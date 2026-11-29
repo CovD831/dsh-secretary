@@ -188,9 +188,9 @@ export function NpcDialog({
 
       {isCollapsed ? (
         <div style={{ ...panelBox, minHeight: 54, padding: '6px 10px', alignItems: 'center', gap: 8 }}>
-          <button type="button" className="dsh-px-slot" aria-label="展开秘书立绘" onClick={onExpand} style={{ ...NINE_SLICE_SLOT, padding: 0, cursor: 'pointer', flexShrink: 0, overflow: 'hidden' }}>
+          <div className="dsh-px-slot" style={{ ...NINE_SLICE_SLOT, padding: 0, flexShrink: 0, overflow: 'hidden' }}>
             <img src={portraitSrc} alt={`秘书立绘缩略 (${mood})`} data-mood={mood} width={40} height={40} style={{ display: 'block', imageRendering: 'pixelated' }} />
-          </button>
+          </div>
           <div style={{ flex: '0 1 190px', minWidth: 60, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12 }}>{latestText}</div>
           <input ref={inputRef} className="dsh-px-input" type="text" aria-label="向秘书发话" placeholder="直接吩咐秘书调度或询问进度…（按 / 快速输入）" value={draft}
             onChange={e => setDraft(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) void handleSend() }}

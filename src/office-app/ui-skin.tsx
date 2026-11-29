@@ -180,49 +180,52 @@ export function MugshotSlot({
   dossierAriaLabel, onOpenDossier, onClick, onDoubleClick,
 }: MugshotSlotProps) {
   return (
-    <div style={{ position: 'relative', width: 48, height: 48 }}>
-      <button
-        type="button" className="dsh-px-slot" title={title} onClick={onClick} onDoubleClick={onDoubleClick}
-        style={{
-          ...NINE_SLICE_SLOT, position: 'relative', width: 48, height: 48, padding: 0, cursor: 'pointer',
-          overflow: 'hidden', borderColor: active ? OFFICE_THEME.borderGold : OFFICE_THEME.borderWood,
-          boxShadow: active ? `0 0 0 1px ${OFFICE_THEME.outline}, inset 0 1px 0 ${OFFICE_THEME.borderGold}` : NINE_SLICE_SLOT.boxShadow,
-        }}
-      >
-        {accentColor && (
-          <span style={{ position: 'absolute', left: 2, right: 2, top: 1, height: 3, background: accentColor, pointerEvents: 'none' }} />
-        )}
-        <img
-          src={src} alt={alt} width={32} height={32}
-          style={{ width: '100%', height: '100%', display: 'block', objectFit: 'cover', objectPosition: 'center top', imageRendering: 'pixelated' }}
-        />
-      </button>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+      <div style={{ position: 'relative', width: 48, height: 48, flexShrink: 0 }}>
+        <button
+          type="button" className="dsh-px-slot" title={title} onClick={onClick} onDoubleClick={onDoubleClick}
+          style={{
+            ...NINE_SLICE_SLOT, position: 'relative', width: 48, height: 48, padding: 0, cursor: 'pointer',
+            overflow: 'hidden', borderColor: active ? OFFICE_THEME.borderGold : OFFICE_THEME.borderWood,
+            boxShadow: active ? `0 0 0 1px ${OFFICE_THEME.outline}, inset 0 1px 0 ${OFFICE_THEME.borderGold}` : NINE_SLICE_SLOT.boxShadow,
+          }}
+        >
+          {accentColor && (
+            <span style={{ position: 'absolute', left: 2, right: 2, top: 1, height: 3, background: accentColor, pointerEvents: 'none' }} />
+          )}
+          <img
+            src={src} alt={alt} width={32} height={32}
+            style={{ width: '100%', height: '100%', display: 'block', objectFit: 'cover', objectPosition: 'center top', imageRendering: 'pixelated' }}
+          />
+        </button>
+        {!(dossierAriaLabel && onOpenDossier) && typeof badgeCount === 'number' && badgeCount > 0 ? (
+          <span style={{
+            position: 'absolute', top: -5, right: -5, minWidth: 16, height: 16, padding: '0 3px',
+            background: OFFICE_THEME.borderGold, color: OFFICE_THEME.inkDark, border: `1px solid ${OFFICE_THEME.outline}`,
+            borderRadius: 3, fontFamily: PIXEL_MONO_FONT, fontSize: 10, lineHeight: '14px', fontWeight: 700, textAlign: 'center', pointerEvents: 'none',
+          }}>{badgeCount}</span>
+        ) : null}
+        <span style={{
+          position: 'absolute', right: -3, bottom: -3, width: 11, height: 11, borderRadius: '50%',
+          background: statusPipColor(status), border: `2px solid ${OFFICE_THEME.outline}`, boxSizing: 'border-box', pointerEvents: 'none',
+        }} />
+      </div>
       {dossierAriaLabel && onOpenDossier ? (
         <button
           type="button" className="dsh-px-btn" aria-label={dossierAriaLabel} title={`打开「${alt.replace(/^房间-/, '')}」工位卷宗`}
           onClick={onOpenDossier}
           style={{
-            position: 'absolute', top: -5, right: -5, minWidth: 18, height: 17, padding: '0 4px',
+            minWidth: 24, height: 24, padding: '0 5px', flexShrink: 0,
             background: badgeCount && badgeCount > 0 ? OFFICE_THEME.borderGold : '#3A2E28',
             color: badgeCount && badgeCount > 0 ? OFFICE_THEME.inkDark : OFFICE_THEME.parchment,
             border: `1px solid ${badgeCount && badgeCount > 0 ? OFFICE_THEME.outline : OFFICE_THEME.borderGold}`,
-            borderRadius: 3, boxShadow: `0 1px 0 ${OFFICE_THEME.outline}`, cursor: 'pointer',
-            fontFamily: PIXEL_MONO_FONT, fontSize: 10, lineHeight: '15px', fontWeight: 700, textAlign: 'center',
+            borderRadius: 4, boxShadow: `0 1px 0 ${OFFICE_THEME.outline}`, cursor: 'pointer',
+            fontFamily: PIXEL_MONO_FONT, fontSize: 12, lineHeight: '22px', fontWeight: 700, textAlign: 'center',
           }}
         >
           {badgeCount && badgeCount > 0 ? badgeCount : '≡'}
         </button>
-      ) : typeof badgeCount === 'number' && badgeCount > 0 ? (
-        <span style={{
-          position: 'absolute', top: -5, right: -5, minWidth: 16, height: 16, padding: '0 3px',
-          background: OFFICE_THEME.borderGold, color: OFFICE_THEME.inkDark, border: `1px solid ${OFFICE_THEME.outline}`,
-          borderRadius: 3, fontFamily: PIXEL_MONO_FONT, fontSize: 10, lineHeight: '14px', fontWeight: 700, textAlign: 'center', pointerEvents: 'none',
-        }}>{badgeCount}</span>
       ) : null}
-      <span style={{
-        position: 'absolute', right: -3, bottom: -3, width: 11, height: 11, borderRadius: '50%',
-        background: statusPipColor(status), border: `2px solid ${OFFICE_THEME.outline}`, boxSizing: 'border-box', pointerEvents: 'none',
-      }} />
     </div>
   )
 }

@@ -22,6 +22,7 @@ const OFFICE_SHELL_HTML = `<!doctype html>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>DSH Pixel Office</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%233A2E28'/%3E%3Crect x='3' y='3' width='10' height='10' fill='%23D4A857'/%3E%3C/svg%3E" />
 </head>
 <body>
   <div id="root"></div>
@@ -145,6 +146,11 @@ export class OfficeServer {
     if (pathname === '/' || pathname === '/index.html') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
       res.end(OFFICE_SHELL_HTML)
+      return
+    }
+    if (pathname === '/favicon.ico') {
+      res.writeHead(204)
+      res.end()
       return
     }
     if (pathname === '/office-app.js') {
