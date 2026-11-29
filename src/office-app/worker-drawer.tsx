@@ -31,8 +31,9 @@ function matchesRoom(t: TicketItem, roomId: string, repo?: string): boolean {
 function summarizeRoom(pool: readonly TicketItem[], roomId: string, repo?: string) {
   const list = pool.filter(t => matchesRoom(t, roomId, repo))
   const subagents = list.reduce((sum, t) => sum + (t.subagents?.length ?? 0), 0)
-  const needs = list.some(t => t.stage === 'person' && t.action !== 'blocked' && t.action !== 'failed')
-  const stuck = list.some(t => t.stage === 'person' || t.action === 'blocked' || t.action === 'failed')
+  const actionOf = (t: TicketItem) => 'action' in t ? t.action : undefined
+  const needs = list.some(t => t.stage === 'person' && actionOf(t) !== 'blocked' && actionOf(t) !== 'failed')
+  const stuck = list.some(t => t.stage === 'person' || actionOf(t) === 'blocked' || actionOf(t) === 'failed')
   const working = list.some(t => t.stage === 'working')
   const label = needs ? '待拍板' : stuck ? '受阻' : working ? '执行中' : '空闲'
   const color = needs ? OFFICE_THEME.needsDecision : stuck ? OFFICE_THEME.stuck : working ? OFFICE_THEME.working : OFFICE_THEME.parchmentSoft

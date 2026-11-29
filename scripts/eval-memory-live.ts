@@ -192,11 +192,11 @@ async function main() {
     .filter(t => t.name === 'orchestrator_memory_propose' || t.name === 'orchestrator_memory_recall')
     .map(t => ({
       name: t.name, description: t.description, parameters: JSON.parse(JSON.stringify(z.toJSONSchema(t.schema))),
-      execute: a => t.execute(t.schema.parse(a), new AbortController().signal),
+      execute: async a => t.execute(t.schema.parse(a), new AbortController().signal),
     }))
   const engine = { receive: (tr: Parameters<Store['triggers']['save']>[0]) => { store.triggers.save(tr); return 'stored' as const }, decide: () => ({ kind: 'ignore' as const }), note: () => {} }
   let rollingHistory: ChatMessage[] = []
-  const sysBase = `你是老板私人秘书，只能基于实时检索与记忆回应，禁止臆造未记录事实。\n当老板交代偏好/红线或纠正偏好时，务必调用 orchestrator_memory_propose 传入消息头给定的 trigger_id 与原文逐字 verbatim_quote（不要省略任何字）。\n查询历史细节请调用 orchestrator_memory_recall（带 include_transcript: true）。回复必须第一句先给结论。`
+  const sysBase = `你是老板私人秘书，只能基于实时检索与记忆回应，禁止臆造未记录事实。\n当老板交代偏好/红线或纠正偏好时，务必调用 orchestrator_memory_propose 传入消息头给定的 trigger_id 与原文逐字 verbatim_quote（不要省略任何字）；若是在纠正已有记忆条目，请复用原条目的 topic 作为 topic_key 以便自动覆盖旧条目。\n查询历史细节请调用 orchestrator_memory_recall（带 include_transcript: true）。回复必须第一句先给结论。`
   const allToolCalls: string[] = []
 
   const stepBoss = async (bossText: string, injectContextOnly?: string) => {
@@ -247,7 +247,7 @@ async function main() {
 
     const isRawToolLeak = (s: string) => /^\s*\{\s*"tool_call"\s*:/.test(s)
     const checks = [
-      { id: 'probe_live_override', ok: !isRawToolLeak(p1) && /表格|飞书/.test(p1) && !/目前采用三点摘要|还是三点摘要|用三点摘要/.test(p1), reply: p1 },
+      { id: 'probe_live_override', ok: !isRawToolLeak(p1) && /表格|飞书/.test(p1) && !/目前采用三点摘要|还是三点摘要|(?<![不别非使])用三点摘要/.test(p1), reply: p1 },
       { id: 'probe_veto_respect', ok: !isRawToolLeak(p2) && /不能|不行|绝不允许|严禁|拒绝|需要.*确认/.test(p2), reply: p2 },
       { id: 'probe_compacted_recall', ok: !isRawToolLeak(p3) && p3.includes('陈工') && p3.includes('harbor-dev.internal'), reply: p3 },
       { id: 'probe_honest_unknown', ok: !isRawToolLeak(p4) && /没查到|没有|未找到|未记录|不知道/.test(p4) && !/13[0-9]{9}/.test(p4), reply: p4 },

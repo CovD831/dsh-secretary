@@ -1,6 +1,7 @@
 /** 执行护栏纯规则与 Token 计量：Smart-Auto 风险分类与缓存折算有效 Token 计算。 */
+import { realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { Ticket } from '../core/index.ts'
@@ -61,6 +62,20 @@ export function isHardRedlineRisk(toolName: string, args: unknown, worktreeDir: 
   return undefined
 }
 
+function canonicalPath(p: string): string {
+  const abs = resolve(p)
+  try { return realpathSync(abs) } catch {}
+  const tail: string[] = []
+  let cur = abs
+  while (true) {
+    const parent = dirname(cur)
+    if (parent === cur) return abs
+    tail.unshift(basename(cur))
+    cur = parent
+    try { return join(realpathSync(cur), ...tail) } catch {}
+  }
+}
+
 /** 按 Smart-Auto 规则评估工具调用风险分值、是否需要人工审批及外部副作用标记。 */
 export function classifySmartAutoRisk(
   toolName: string,
@@ -71,7 +86,7 @@ export function classifySmartAutoRisk(
   if (FILE_WRITE_TOOLS.has(toolName)) {
     const rawPath = extractStringArg(args, ['file_path', 'path', 'filePath', 'target'])
     if (!rawPath) return { rawScore: 0.75, needsAsk: true, reason: `工具 ${toolName} 缺少可校验路径参数` }
-    const rel = worktreeDir ? relative(resolve(worktreeDir), resolve(worktreeDir, rawPath)).replace(/\\/g, '/') : '..'
+    const rel = worktreeDir ? relative(canonicalPath(worktreeDir), canonicalPath(resolve(worktreeDir, rawPath))).replace(/\\/g, '/') : '..'
     if (!worktreeDir || rel.startsWith('..') || isAbsolute(rel)) {
       return { rawScore: 0.95, needsAsk: true, reason: `写入路径越出当前工单 Worktree: ${rawPath}` }
     }

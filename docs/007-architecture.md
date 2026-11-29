@@ -422,6 +422,132 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/client/marks.ts` | The marks of the states the views classify: a Ticket's or a Thread's stage, a Source's state and a Decision's outcome, each as a dot, an icon, a tone and a label |
 | `src/client/locales.ts`, `locales-m4.ts` | All copy in both languages, and the glossary of [001 Domain model](001-domain.md) |
 | `src/client/client.css`, `css.d.ts` | The panel's stylesheet, loaded as text |
+| `src/app/governance-drafts.ts` | 治理草稿箱与桌面/像素办公室裁决分流落地（安全校验、幂等防重与 shadow 安装）。 |
+| `src/app/governance-ops.ts` | M2/M3 运行时治理协同入口：沉淀包自动发现与 LEDGER 派生、记忆读写与工单后补丁、统计 RSI 与校准工作台。 |
+| `src/app/governance-patrol.ts` | 常驻巡检（standing-order）与结合 `defaultShardCache` 的 M0 事件信封读取。 |
+| `src/app/http-governance.ts` | 秘书总线、三工作台（沉淀/记忆/RSI 校准）与 F1 像素样张的管理面 HTTP 路由处理器。 |
+| `src/app/memory-governance-helpers.ts` | 记忆治理宿主辅助：防伪证原文核验、老板话中直改四重鉴权升级、可逆回执、单条作废与运行时装配。 |
+| `src/app/tools/secretary-governance-schemas.ts` | 零执行秘书治理工具 Zod Schema 抽离模块（记忆召回、M0 溯源提议、M6 账本流转与沉淀作者面）。 |
+| `src/authoring/feishu-cards.ts` | 飞书 Card JSON 2.0 构建器、30KB/分块保护、3 秒自更新回调与 14 天滚动过期处理。 |
+| `src/authoring/funnel.ts` | 作者面漏斗：响亮机器门、代修草稿、四分法分流、记忆提案转换与脱敏遥测入脊。 |
+| `src/authoring/index.ts` | 飞书 CardKit 2.0 四分法归因裁决卡与对话式沉淀作者面统一导出。 |
+| `src/authoring/package-writer.ts` | 沉淀包安全落盘器：逐段 lstat 防软链逃逸、落盘前凭据拦截与完整元数据输出。 |
+| `src/client/css.d.ts` | Type declaration for `?raw` stylesheet text imports. |
+| `src/client/eval.tsx` | Eval status view (Decision log) and Eval settings group (Policy rules, per-Source admission, and assessor settings). |
+| `src/client/execution.tsx` | Execution status view (active Tickets and pause control) and Execution settings group (Executor capacity and workspace environment). |
+| `src/client/locales-m4.ts` | Bilingual UI dictionary additions (`[zh, en]`) for Secretary Console, Governance Studios, and Multi-Workspace settings. |
+| `src/client/studio-deposits.tsx` | Deposits governance studio: admission status, gate trigger/verdict statistics, safe stage ladder controls, and LEDGER.md viewer. |
+| `src/client/studio-memory.tsx` | Trustworthy memory and M6 attention notebook studio: believability metrics, M1-M4 table, user_direct writer, and quote patches. |
+| `src/client/studio-rsi.tsx` | Statistical RSI workbench, TemperatureScaler ECE calibration, LOO ablation, sealed holdout opener, and F1 pixel proof card. |
+| `src/client/ticket.tsx` | Ticket detail page: stage and actions, Mandate details, undelivered/delivered Inputs, subscribed Threads, and Assignments. |
+| `src/client/trigger.tsx` | Trigger status view listing Threads filtered by subscription and evaluation activity. |
+| `src/context/capsule.ts` | Module `src/context/capsule.ts`. |
+| `src/context/index.ts` | Module `src/context/index.ts`. |
+| `src/context/slicer.ts` | Module `src/context/slicer.ts`. |
+| `src/executor/adversarial-review.ts` | 宿主侧单轮隔离对抗审视（发射前高危计划批判 + 完工前实质改动 diff 复核），禁由 worker 自评充数。 |
+| `src/executor/completion-metrics.ts` | 完工期轻量代码改动度量：O(改动文件数) 统计实质代码路径、测试路径与净变更行数（零全仓扫描）。 |
+| `src/executor/git-workspace-snapshot.ts` | 工作区 Git 脏路径快照采集、受控撤回核验与校验缓存修订号计算。 |
+| `src/executor/keyword-locator.ts` | 无显式路径时的关键词 rg/Node 源码定位辅助（与 capsule-hook 主流程解耦以控单文件行数）。 |
+| `src/executor/red-green-probe.ts` | 受控 I2 影子基线红绿探针：仅信 M0 锚点、只读本地克隆基线、重写回指软链并隔离执行测试验证撤修复必红。 |
+| `src/executor/runtime-guard-rules.ts` | 执行护栏纯规则与 Token 计量：Smart-Auto 风险分类与缓存折算有效 Token 计算。 |
+| `src/executor/sandbox-runner.ts` | 构造受会话沙箱约束的命令执行器（支持重定根到只读探针临时目录并阻断 sandbox.denied）。 |
+| `src/executor/workflow-risk.ts` | 零 LLM 确定性工作流风险分诊器：发射期与完工期共享同一快速/高危分级逻辑。 |
+| `src/infra/github-app.ts` | Zero-dependency GitHub App JWT, Manifest exchange, installation token cache, and `gh-app` proxy runtime. |
+| `src/judgement/declarative.ts` | Module `src/judgement/declarative.ts`. |
+| `src/judgement/deposit.ts` | Module `src/judgement/deposit.ts`. |
+| `src/judgement/gates/change-test-coverage.ts` | Module `src/judgement/gates/change-test-coverage.ts`. |
+| `src/judgement/gates/changed-paths.ts` | Module `src/judgement/gates/changed-paths.ts`. |
+| `src/judgement/gates/command-contract.ts` | Module `src/judgement/gates/command-contract.ts`. |
+| `src/judgement/gates/diff-review.ts` | Module `src/judgement/gates/diff-review.ts`. |
+| `src/judgement/gates/index.ts` | Module `src/judgement/gates/index.ts`. |
+| `src/judgement/gates/issue-intake.ts` | Module `src/judgement/gates/issue-intake.ts`. |
+| `src/judgement/gates/plan-review.ts` | Module `src/judgement/gates/plan-review.ts`. |
+| `src/judgement/gates/reply-desk.ts` | Module `src/judgement/gates/reply-desk.ts`. |
+| `src/judgement/gates/repro-status.ts` | Module `src/judgement/gates/repro-status.ts`. |
+| `src/judgement/gates/verify-rerun.ts` | Module `src/judgement/gates/verify-rerun.ts`. |
+| `src/judgement/index.ts` | Module `src/judgement/index.ts`. |
+| `src/judgement/ledger-doc.ts` | Module `src/judgement/ledger-doc.ts`. |
+| `src/judgement/paths.ts` | 递归展开类型 `T` 的点分路径联合（深度上限 3），由消费方 `Requires<C>` 直接剔除空串以避免别名塌缩。 |
+| `src/judgement/playbook.ts` | FDE 双面沉淀 Playbook 校验、渐进式匹配渲染与会话规则集代际锁定（Worker Generations）。 |
+| `src/judgement/registry.ts` | Module `src/judgement/registry.ts`. |
+| `src/judgement/requires.ts` | Module `src/judgement/requires.ts`. |
+| `src/judgement/yaml.ts` | Module `src/judgement/yaml.ts`. |
+| `src/memory/codec.ts` | 记忆实体页与 M6 账本的确定性 Markdown + YAML 编解码及路径防逃逸读写。 |
+| `src/memory/dreamer-deep.ts` | 做梦机制深度整理阶段（零 LLM 确定性）：M3->M4 跨仓自动晋升、精确去重与 >80% 常驻预算降级。 |
+| `src/memory/dreamer-llm.ts` | 夜间做梦 REM 阶段单一受控提炼器（零工具 `ctx.llm.stream()`，强制 JSON + sourceSeq 逐字引证）。 |
+| `src/memory/dreamer.ts` | 自动化做梦闭环编排：游标推进、两步失败熔断、宿主三道硬门准入、深度 M4 晋升与常驻压缩。 |
+| `src/memory/epoch-injector.ts` | Epoch 级稳定常驻缓存 + 轮次同回合并增量召回器（保 KV Cache 前缀稳定、防超限清零与同 Epoch 去重）。 |
+| `src/memory/fts-index.ts` | 可删可重建的 SQLite FTS5 派生记忆索引（只读消费 M1–M4 真源，支持 M0 原文受控降级）。 |
+| `src/memory/gold-eval.ts` | 老板黄金评测集执行器：端到端测准直接召回率、话中纠偏覆写率、红线防复活、压缩后转录检索与零误召回。 |
+| `src/memory/index.ts` | 可信记忆系统 M1–M6 公共导出入口。 |
+| `src/memory/lifecycle.ts` | 可信记忆全生命周期：老板直改正门、M3 避坑桥接、逐字引文 Patch 提案、M6 衰减与三项可信指标。 |
+| `src/memory/policy.ts` | 持久化 Bot 通用记忆策略契约：统一分泌与多群持久化 Bot 的密级、作用域与直改权限边界。 |
+| `src/memory/proposal-check.ts` | 记忆提案校验、Git 隔离环境变量与条目实体构建辅助（供 MemoryWriter 单写者服务复用）。 |
+| `src/memory/recall.ts` | 双通道记忆召回、作用域/密级隔离、M6 防打扰过滤与分仓预算账本组装器。 |
+| `src/memory/session-window.ts` | 持久化会话原始窗口读取器（剥离记忆自注入、越过 compaction 遮蔽读取原文）与确定性 Epoch 状态锚点。 |
+| `src/memory/text-search.ts` | 中英文统一分词与 FTS5 精确/降级查询构造（消除单汉字 OR 噪音，统一词法覆盖率门）。 |
+| `src/memory/transcript-fts.ts` | 可删可重建的 DSH 会话原始转录 FTS5 派生索引（专补压缩后旧对话召回，零修改真源）。 |
+| `src/memory/writer.ts` | 可信记忆单写者服务：串行 GitRepoLock、秘密拒写门、CAS 乐观锁、常驻预算闸与审计事件发射。 |
+| `src/office-app/char-variants.ts` | 零新 PNG：基于冻结 46 色板按部位（发型/上衣/肤色/眼镜）确定性衍生 8 套辨识度鲜明的工蜂与负责人像素外观。 |
+| `src/office-app/contact-shadow.ts` | 逐精灵像素级贴地接触阴影生成器（测量实底脚廓线，消除整格菱形外溢造成的桌椅悬浮感）。 |
+| `src/office-app/diorama-catalog.ts` | V2 微缩沙盘扩展图集目录与 9-Slice 游戏 HUD 资产注册表（与 OFFICE_CATALOG 无缝合表）。 |
+| `src/office-app/diorama-polish.ts` | 像素风微调层：时段氛围、护墙板/抖动纹理墙、编织走廊毯、窗光浮尘与贴体轮廓高亮。 |
+| `src/office-app/dusk-exterior.ts` | 档位一纹理化暗调黄昏街角（支持东向单平面动态延展）、待入驻搬家纸箱与街景道具（零新 PNG）。 |
+| `src/office-app/floor-slots.ts` | 非拆除式（只建不拆 + 空房闲置 + 单平面横向扩展）工作区-槽位稳定映射表。 |
+| `src/office-app/game-hud.tsx` | 整数像素木金游戏 HUD：顶部状态与分段镜头栏、左侧半身像与角标卷宗轨、左下实时罗盘小地图与紧凑器物坞。 |
+| `src/office-app/handover-sheet.tsx` | 羊皮纸质感《三段式公文纸》浮层：呈现结论 / 理由 / 影响与 M0 溯源印章。 |
+| `src/office-app/iso-engine.ts` | Module `src/office-app/iso-engine.ts`. |
+| `src/office-app/layout-solver.ts` | Module `src/office-app/layout-solver.ts`. |
+| `src/office-app/living-world.ts` | 活世界微动态与可直读状态层：工位头顶像素状态气泡、子代理 +N 徽章、咖啡热气、饮水机水泡、挂钟走针、木牌状态灯与远侧路人。 |
+| `src/office-app/main.tsx` | 独立像素办公室浏览器入口：设置深胡桃底色并挂载 StageApp。 |
+| `src/office-app/npc-dialog.tsx` | 左下 384×480 秘书立绘与底部 9-Slice 铆钉木金对话框：日常对话态与单栈待裁拍板态切换。 |
+| `src/office-app/office-api.tsx` | 独立像素办公室前端共用同源 API 调用器、SSE 实时流订阅器与 46 色冻结色板器物模态框壳。 |
+| `src/office-app/pixi-diorama.ts` | PixiJS v8 七层微缩沙盘 WebGL 渲染引擎（双档 56px/34px 等距剖面墙、2:1 严密斜接与对拼双椅）。 |
+| `src/office-app/procedural-rooms.ts` | 双档等距剖面墙（后/隔断 56px，前外墙 34px）、肉鸽预制房型与室内规范纯函数工具。 |
+| `src/office-app/prop-cabinet.tsx` | 墙角《机要文件柜》：三抽屉切换（工作区档案 / 沙箱审批与熔断锁 / 秘书形象 46 色 AI 量化管线）。 |
+| `src/office-app/prop-corkboard.tsx` | 后墙《体检与校准软木板》：L1-L13 摩擦标签网格、四分类归因、Rung 1 候选草案、TemperatureScaler/ECE、LOO 消融与 Holdout 开封。 |
+| `src/office-app/prop-ledger.tsx` | 前台《门禁规章册》器物面板：展示判据准入印章、阶段战绩、安全升阶控制与只读 LEDGER.md 卷轴。 |
+| `src/office-app/prop-notebook.tsx` | 秘书手边《皮质备忘手账》：真实感三指标、M1-M3 手写批注纠偏、工单原文便利贴审批与 M6 待办提醒。 |
+| `src/office-app/props-drawer.tsx` | 四大场景治理器物浮层总入口：根据 activeProp 调度《门禁规章册》《皮质备忘手账》《软木体检板》《机要文件柜》。 |
+| `src/office-app/roguelike-pcg.ts` | 受约束肉鸽过程生成引擎（Roguelike Constrained PCG）：为任意 1..999999 种子生成建筑骨架与室内家居组合。 |
+| `src/office-app/room-blueprints.ts` | 通用室内排布硬规（门轴净空、禁直冲门、扶手伴生灯、1 格净空环）与居中偶数倍率大地毯求解器。 |
+| `src/office-app/seat-slots.ts` | 工位多椅展开（双人可用协作桌后排）、紧急度优先落座与超编人数显式统计纯函数模块。 |
+| `src/office-app/stage-app.tsx` | 独立像素办公室主舞台壳：同屏多房间世界、整数缩放拖拽相机、HUD 与智能折叠底栏联动。 |
+| `src/office-app/stage-hotkeys.ts` | 像素办公室全局键盘快捷键（/ 聚焦发话、1/2 切换缩放、Space/0 居中、WASD/方向键漫游、Esc 收起对话）。 |
+| `src/office-app/street-sprites.ts` | 手工 2:1 等距街景像素精灵集（纹理石板、沥青路、屋顶石砖、纸箱、空调外机与街景道具），严格 46 色契约。 |
+| `src/office-app/ui-skin.tsx` | 整数像素立体斜角游戏 HUD 皮肤原语、语义按键体系与角色半身头像卡槽（严格 46 色契约）。 |
+| `src/office-app/worker-drawer.tsx` | 《工作区门牌簿》与《工位工牌卡 & 现场终端卷宗》抽屉组件。 |
+| `src/office-app/world-layout.ts` | 可水平东向扩建的单平面园区等距建筑求解器：1-3房保持 28x20 沙盘，4+房扩宽东西画廊走廊、差异化房型并一屏全览。 |
+| `src/office-app/world-renderer.ts` | V2.5 微缩沙盘 7 层等距渲染与跨走廊 BFS 寻路引擎。 |
+| `src/office-app/world-types.ts` | 同屏多房间像素游戏世界（大楼走廊 + 多工作区独立房间 + 庭院地块 + 整数相机）共用契约类型。 |
+| `src/pixel-office/index.ts` | Module `src/pixel-office/index.ts`. |
+| `src/pixel-office/layout.ts` | Module `src/pixel-office/layout.ts`. |
+| `src/pixel-office/renderer.ts` | Module `src/pixel-office/renderer.ts`. |
+| `src/pixel-office/sprites.ts` | Module `src/pixel-office/sprites.ts`. |
+| `src/projection/avatar-state.ts` | B1–B5 零 LLM 确定性小人状态算子：例程映射表、偏差优先、查表 Barks 与账本编译日程。 |
+| `src/projection/index.ts` | Module `src/projection/index.ts`. |
+| `src/projection/reader.ts` | 严格只读投影读取器：零 SQLite/记忆目录写入，消费 Store 与 stateDir 生成视图。 |
+| `src/projection/shard-cache.ts` | 有界只读 M0 分片内存缓存：校验 inode/dev 与末尾指纹，支持历史分片复用及尾部字节偏移增量解析。 |
+| `src/rsi/calibration.ts` | 统计 RSI 校准底座：多种子 Bootstrap CI、Holdout 开封门、全注册表留一消融与温度/Platt 校准。 |
+| `src/rsi/clustering-eval.ts` | 聚类辅助器：1-Hop 相对导入图构建、Rung 1 草案生成与 Purity / Inverse Purity / BCubed F1 评估。 |
+| `src/rsi/evaluator.ts` | 零耦合评估器核：Beta 后验置信度、前后窗口对比、行为指标、按族切分与样本集一致性守卫。 |
+| `src/rsi/index.ts` | RSI 离线回放、事件脊指针桥接、在线采集回填与统计校准模块统一导出。 |
+| `src/rsi/online-collector.ts` | M0 在线事件采集、L1–L13 天然标签回填、四分归因分母统计与 Seen>=3 / E2E Rung 1 候选提取。 |
+| `src/rsi/problem-clustering.ts` | 因果链回溯 + 1-Hop 代码焦点交集根因聚类与分档特征向量提取。 |
+| `src/rsi/replay.ts` | 作者面 S3 离线回放执行器：在冻结样本集上运行判据并产出双轨报告卡。 |
+| `src/rsi/sop-miner.ts` | 原生会话有序工具链提取与 FDE 工作流 SOP 半自动提炼器（Trace-to-SOP Miner）。 |
+| `src/rsi/sweep.ts` | 参数寻优对比器：零退化护栏 + 覆盖度感知 Pareto 非支配排序（只产提议，绝不改配置）。 |
+| `src/rsi/tier-router.ts` | 基于 Chow 最优升级规则的分档实验路由器及 sweep.ts 参数寻优适配器。 |
+| `src/rsi/trace-bridge.ts` | 事件脊薄账本与 DSH 原生会话轨迹按指针关联的事实提取桥。 |
+| `src/spine/flusher.ts` | 单飞串行合并刷盘器，保证 SQLite 缓冲到 Git 分片的幂等落盘与崩溃恢复。 |
+| `src/spine/git-sink.ts` | A1 记忆 Git 仓分片落盘与单写者仓锁实现。 |
+| `src/spine/index.ts` | 事件脊 M0 与 A1 分片落盘模块统一导出。 |
+| `src/spine/redact.ts` | 纯函数前置脱敏器，阻止密钥与凭据写入 SQLite 或 Git 分片。 |
+| `src/spine/store.ts` | M0 SQLite 缓冲表初始化与事务内幂等写入器。 |
+| `src/workspaces/gc.ts` | Module `src/workspaces/gc.ts`. |
+| `src/workspaces/index.ts` | 零双写多工作区注册表、Orca 式真分支 worktree 建树与 `workspace.gc` 事前判局回收。 |
+| `src/workspaces/registry.ts` | Module `src/workspaces/registry.ts`. |
+| `src/workspaces/worktree.ts` | Module `src/workspaces/worktree.ts`. |
 
 `src/sources/github.ts` and `src/sources/feishu.ts` are also the entries of the two Source plugins, built by `tsdown.config.ts` and exported in `package.json` as `./github-watch` and `./feishu-watch`. The bundle's `cordis.patch.yml` inserts the three plugins, with Feishu disabled.
 
@@ -492,6 +618,40 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/milestone3-memory-rsi.spec.ts` | Milestone 3 verification: CAS/resident write guards, SQLite FTS5 rebuild & M0 fallback, user-direct override, M3 pitfall notes, M6 lifecycle & believability metrics, L1–L13 backfill, 3-day clustering, bootstrap CI, holdout opener, LOO ablation, and temperature-scaling ECE reduction |
 | `tests/f1-pixel-proof.spec.ts` | Parallel track F1 verification: 46-color frozen palette Oklab quantization, integer 2× scaling, suite-footprint non-overlap, deterministic seed layout, 4-state screen shape badges, and 4-mood secretary portraits |
 | `tests/milestone4-studios.spec.tsx` | Milestone 4 verification: incremental M0 shard cache hits, secretary desktop console & single-item ruling queue, deposit/memory/RSI governance studios, F1 proof preview, 3-tier approval, circuit-breaker caps, and multi-workspace settings |
+| `tests/controls.spec.tsx` | Module `tests/controls.spec.tsx`. |
+| `tests/environment.spec.ts` | Module `tests/environment.spec.ts`. |
+| `tests/feishu-image.spec.ts` | Module `tests/feishu-image.spec.ts`. |
+| `tests/github-read.spec.ts` | Module `tests/github-read.spec.ts`. |
+| `tests/index.spec.ts` | Module `tests/index.spec.ts`. |
+| `tests/markdown.spec.ts` | Module `tests/markdown.spec.ts`. |
+| `tests/marks.spec.ts` | Module `tests/marks.spec.ts`. |
+| `tests/memory-long-dialog-stress.spec.ts` | 120 轮真实磁盘 NDJSON 长对话压测：多轮 compaction、>35KB 多批做梦排空、同 Epoch 冷却复注、两次话中改口与脱敏。 |
+| `tests/memory-persistent-loop.spec.ts` | 持久化会话记忆闭环与自动化做梦全链路红绿验收（覆盖 A1–D3 全部原子需求与 35 条老板黄金集）。 |
+| `tests/navigation.spec.ts` | Module `tests/navigation.spec.ts`. |
+| `tests/p0-governance-flow.spec.ts` | Module `tests/p0-governance-flow.spec.ts`. |
+| `tests/p1-fde-playbook.spec.ts` | Module `tests/p1-fde-playbook.spec.ts`. |
+| `tests/p1-trace-sop-miner.spec.ts` | Module `tests/p1-trace-sop-miner.spec.ts`. |
+| `tests/p10-host-adversarial-review.spec.ts` | Module `tests/p10-host-adversarial-review.spec.ts`. |
+| `tests/p2-core-hardening.spec.ts` | Module `tests/p2-core-hardening.spec.ts`. |
+| `tests/p3-capsule-and-kernel.spec.ts` | Module `tests/p3-capsule-and-kernel.spec.ts`. |
+| `tests/p3-secretary-live-friction.spec.ts` | 真机双盲实测四大秘书总线与治理工具摩擦的回归测试。 |
+| `tests/p4-round2-live-fixes.spec.ts` | 第 2 轮真机双盲实测 3 项后端问题 + Opus 终审加固的红绿双向回归测试。 |
+| `tests/p5-github-app.spec.ts` | Module `tests/p5-github-app.spec.ts`. |
+| `tests/p6-substrate-sockets-and-baseline.spec.ts` | Module `tests/p6-substrate-sockets-and-baseline.spec.ts`. |
+| `tests/p7-problem-clustering-sweep.spec.ts` | Module `tests/p7-problem-clustering-sweep.spec.ts`. |
+| `tests/p8-base-tcb-closure.spec.ts` | Module `tests/p8-base-tcb-closure.spec.ts`. |
+| `tests/p9-default-workflow-gates.spec.ts` | Module `tests/p9-default-workflow-gates.spec.ts`. |
+| `tests/panel-deployment.spec.tsx` | Module `tests/panel-deployment.spec.tsx`. |
+| `tests/panel-eval.spec.tsx` | Module `tests/panel-eval.spec.tsx`. |
+| `tests/panel-execution.spec.tsx` | Module `tests/panel-execution.spec.tsx`. |
+| `tests/panel-panel.spec.tsx` | Module `tests/panel-panel.spec.tsx`. |
+| `tests/panel-prompts.spec.tsx` | Module `tests/panel-prompts.spec.tsx`. |
+| `tests/panel-source.spec.tsx` | Module `tests/panel-source.spec.tsx`. |
+| `tests/panel-trigger.spec.tsx` | Module `tests/panel-trigger.spec.tsx`. |
+| `tests/prompt-config.spec.ts` | Module `tests/prompt-config.spec.ts`. |
+| `tests/role-models.spec.ts` | Module `tests/role-models.spec.ts`. |
+| `tests/styles.spec.ts` | Module `tests/styles.spec.ts`. |
+| `tests/subagent-projection.spec.ts` | Module `tests/subagent-projection.spec.ts`. |
 
 `tests/fixtures/` holds what several tests share: `host.ts`, a simulated DeepSeek Harness host; `panel-server.ts` and `panel.tsx`, the fake management API and the panel around a page; `deployment.ts`, a resolved deployment; `git.ts`, the environment of every git the tests start, which names no repository; and `async.ts`.
 

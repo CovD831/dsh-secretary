@@ -2,8 +2,10 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { execFile } from 'node:child_process'
 import { mkdir, rmdir, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { promisify } from 'node:util'
 import { key, latestAssignment, latestReport, liveTicket, runningAssignment, threadKey, waitsForPerson } from '../core/index.ts'
 import type { AssessmentOutcome, Assignment, EngineForExecutor, Execution, Executor, Mandate, PolicyEffect, Ticket, TicketInput, Trigger }
   from '../core/index.ts'
@@ -17,7 +19,7 @@ import type { Sessions } from '../app/sessions.ts'
 import { WorktreeNameSchema } from '../app/assessment.ts'
 import { resultRelay } from '../app/notices.ts'
 import type { HealthEntry } from '../infra/health.ts'
-import { createWorkspaceRegistry, provisionWorktree, type WorkspaceDef } from '../workspaces/index.ts'
+import { createWorkspaceRegistry, provisionWorktree, recordProvisioned, type WorkspaceDef } from '../workspaces/index.ts'
 import type { Verdict } from '../judgement/types.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import { cancelled, collectJob, killJobs, runningJobs, stopBackground, stopSubagents, until, untilQuiet } from './background.ts'
@@ -317,13 +319,30 @@ export class DshExecutor implements Executor {
             throw new PrepareFailed(`The prepare command failed: ${error instanceof Error ? error.message : String(error)}`)
           })
       }
-    } else if (command) await runAsWorker(this.host.context.subprocess, ['sh', '-c', command], dirname(directory), signal, env)
-      .catch(async (error: unknown) => {
-        await cleanEmptyDir()
-        throw new PrepareFailed(`The prepare command failed: ${error instanceof Error ? error.message : String(error)}`)
-      })
+    } else if (command) {
+      await runAsWorker(this.host.context.subprocess, ['sh', '-c', command], dirname(directory), signal, env)
+        .catch(async (error: unknown) => {
+          await cleanEmptyDir()
+          throw new PrepareFailed(`The prepare command failed: ${error instanceof Error ? error.message : String(error)}`)
+        })
+      await this.recordPreparedGitAnchor(ticket.id, directory, signal)
+    }
     await mkdir(directory, { recursive: true })
     await verifyDirectory(directory, this.host.context.subprocess, this.host.lifetime)
+  }
+  /** 为走默认 `executor.prepare` 建出的真 git worktree 补记系统级 `workspace.provisioned` 基线，打通 `verify.changed-paths` 与 `verify.rerun` 审计。 */
+  private async recordPreparedGitAnchor(ticketId: string, directory: string, signal: AbortSignal): Promise<void> {
+    if (!this.host.spineAppender) return
+    const runGit = promisify(execFile)
+    const git = (args: string[]) => runGit('git', args, { cwd: directory, timeout: 5000, encoding: 'utf8', signal }).then(r => r.stdout.trim(), () => '')
+    const [prefix, branch, base] = await Promise.all([
+      git(['rev-parse', '--show-prefix']),
+      git(['symbolic-ref', '--quiet', '--short', 'HEAD']),
+      git(['rev-parse', 'HEAD']),
+    ])
+    if (prefix === '' && branch && /^[0-9a-f]{40}$/i.test(base)) {
+      recordProvisioned(this.host.spineAppender, { ticketId, workspace: 'default', branch, base })
+    }
   }
   /** Enqueues a `launch` effect for an accepted or resumed assignment; launches start in queue order as worker slots free up. */
   start(ticket: Ticket, assignment: Assignment): void {

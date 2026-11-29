@@ -44,8 +44,9 @@ export function mountPixiDioramaStage(canvas: HTMLCanvasElement, getState: () =>
   let backChairCanvas: HTMLCanvasElement | null = null
 
   const getSrc = (img: CanvasImageSource | undefined) => {
-    const ok = img instanceof HTMLCanvasElement ? img.width > 0 : (img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0)
-    if (!ok || !img) return null
+    if (!(img instanceof HTMLCanvasElement || img instanceof HTMLImageElement)) return null
+    const ok = img instanceof HTMLCanvasElement ? img.width > 0 : (img.complete && img.naturalWidth > 0)
+    if (!ok) return null
     let src = sources.get(img); if (!src) { src = new ImageSource({ resource: img, scaleMode: 'nearest' }); sources.set(img, src) }
     return src
   }

@@ -108,43 +108,65 @@ export function createHostDreamExtractor(ctx: Context | undefined, getSettings: 
     const route = await resolveRoute(ctx, getSettings())
     if (!route) return { ok: false, status: 'unavailable', reason: '未配置可用的做梦提炼模型路由' }
     if (signal?.aborted) return { ok: false, status: 'unavailable', reason: '做梦提炼被取消' }
-    const timer = AbortSignal.timeout(25_000)
-    const combined = signal ? AbortSignal.any([timer, signal]) : timer
     const promptLines = slice.lines.map(l => `[seq=${l.seq} role=${l.role} taint=${l.taint}] ${l.text}`).join('\n')
     const userPrompt = `Session: ${sessionId}\nLines:\n${promptLines}`
+    const timeoutMs = 60_000
+    const maxAttempts = 2
 
-    let deltas = '', blocks = ''
-    try {
-      for await (const chunk of route.llm.stream({
-        provider: route.provider, model: route.model, system: DREAM_SYSTEM,
-        messages: [{ role: 'user', content: [{ type: 'text', text: userPrompt }] }],
-        maxTokens: 4096, temperature: 0.1, signal: combined, purpose: 'memory-dream-extract',
-      })) {
-        if (chunk.type === 'text-delta') deltas += chunk.text
-        else if (chunk.type === 'block-end' && chunk.block.type === 'text') blocks += chunk.block.text
-        else if (chunk.type === 'finish') {
-          if (chunk.reason.kind === 'aborted') {
-            return timer.aborted ? { ok: false, status: 'timeout', reason: '做梦提炼超时 (25000ms)' } : { ok: false, status: 'unavailable', reason: chunk.reason.failure.message }
+    let lastParseError = ''
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      let deltas = '', blocks = ''
+      const timer = AbortSignal.timeout(timeoutMs)
+      const combined = signal ? AbortSignal.any([timer, signal]) : timer
+      let timedOut = false
+      const attemptPrompt = attempt === 1
+        ? userPrompt
+        : `${userPrompt}\n\n[重试提示] 上次响应未通过校验（${lastParseError || '超时'}）。请严格只输出一个合法 JSON 对象 {"candidates":[...]}，不要附加任何解释或 Markdown 围栏。`
+      try {
+        for await (const chunk of route.llm.stream({
+          provider: route.provider, model: route.model, system: DREAM_SYSTEM,
+          messages: [{ role: 'user', content: [{ type: 'text', text: attemptPrompt }] }],
+          maxTokens: 4096, temperature: 0.1, signal: combined, purpose: 'memory-dream-extract',
+        })) {
+          if (chunk.type === 'text-delta') deltas += chunk.text
+          else if (chunk.type === 'block-end' && chunk.block.type === 'text') blocks += chunk.block.text
+          else if (chunk.type === 'finish') {
+            if (chunk.reason.kind === 'aborted') {
+              if (timer.aborted) { timedOut = true; break }
+              return { ok: false, status: 'unavailable', reason: chunk.reason.failure.message }
+            }
+            if (chunk.reason.kind === 'error') return { ok: false, status: 'unavailable', reason: chunk.reason.failure.message }
           }
-          if (chunk.reason.kind === 'error') return { ok: false, status: 'unavailable', reason: chunk.reason.failure.message }
         }
+      } catch (err) {
+        if (timer.aborted) timedOut = true
+        else return { ok: false, status: 'unavailable', reason: err instanceof Error ? err.message : String(err) }
       }
-    } catch (err) {
-      if (timer.aborted) return { ok: false, status: 'timeout', reason: '做梦提炼超时 (25000ms)' }
-      return { ok: false, status: 'unavailable', reason: err instanceof Error ? err.message : String(err) }
-    }
+      if (timedOut || timer.aborted) {
+        lastParseError = '超时'
+        if (attempt >= maxAttempts || signal?.aborted) return { ok: false, status: 'timeout', reason: `做梦提炼超时 (${timeoutMs}ms × ${attempt})` }
+        continue
+      }
 
-    const obj = extractJsonObject((deltas || blocks).trim())
-    const rawList = Array.isArray(obj?.['candidates']) ? obj['candidates'] : undefined
-    if (!rawList) return { ok: false, status: 'parse_error', reason: '做梦模型响应未包含有效 JSON candidates 数组' }
-    const candidates: DreamExtractCandidate[] = []
-    for (const item of rawList.slice(0, 8)) {
-      const parsed = RawCandidateSchema.safeParse(cleanRawCandidate(item))
-      if (parsed.success) candidates.push(parsed.data)
+      const obj = extractJsonObject((deltas || blocks).trim())
+      const rawList = Array.isArray(obj?.['candidates']) ? obj['candidates'] : undefined
+      if (!rawList) {
+        lastParseError = '做梦模型响应未包含有效 JSON candidates 数组'
+        if (attempt >= maxAttempts || signal?.aborted) return { ok: false, status: 'parse_error', reason: lastParseError }
+        continue
+      }
+      const candidates: DreamExtractCandidate[] = []
+      for (const item of rawList.slice(0, 8)) {
+        const parsed = RawCandidateSchema.safeParse(cleanRawCandidate(item))
+        if (parsed.success) candidates.push(parsed.data)
+      }
+      if (rawList.length > 0 && candidates.length === 0) {
+        lastParseError = `做梦模型返回的 ${rawList.length} 条候选均未通过结构校验`
+        if (attempt >= maxAttempts || signal?.aborted) return { ok: false, status: 'parse_error', reason: lastParseError }
+        continue
+      }
+      return { ok: true, candidates, model: `${route.provider}/${route.model}` }
     }
-    if (rawList.length > 0 && candidates.length === 0) {
-      return { ok: false, status: 'parse_error', reason: `做梦模型返回的 ${rawList.length} 条候选均未通过结构校验` }
-    }
-    return { ok: true, candidates, model: `${route.provider}/${route.model}` }
+    return { ok: false, status: 'parse_error', reason: lastParseError || '做梦提炼失败' }
   }
 }

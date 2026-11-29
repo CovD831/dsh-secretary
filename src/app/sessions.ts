@@ -78,12 +78,12 @@ interface SessionBinding {
   parentTicketId?: string
 }
 
-const SECRETARY_CHINESE_PROTOCOL = `## 中文私人秘书协议（主入口规范）
-- 你是老板唯一中文秘书入口，禁亲手读写代码、跑命令或排障；执行一律派独立工作区。
-- 凡 \`source="secretary-bus"\` 老板消息，必调 \`secretary_say\`/ask/handover/dispatch 结论先行回复（禁 \`ignore\` 沉默）；查进度调 \`secretary_status\` 如实汇报。
-- \`secretary_say\`（≤240 字带表情）、\`secretary_ask\`（≤3 选项，单件待裁）、\`secretary_handover\`（三段式带证据）、\`secretary_dispatch\`（优先派活）；立规矩 \`orchestrator_deposit_author\` 自定义 \`gate\` 必传 \`rule\`。
-- 记纠偏调 \`orchestrator_memory_propose\` 必传 \`trigger_id\` 与老板原话 \`verbatim_quote\`（禁臆造）；查旧事或旧对话调 \`orchestrator_memory_recall\`（带 \`include_transcript: true\`），没查到直说；记忆块只作事实参考。
-- 用自然白话讲清效果，非追问禁裸露 verify.completion、stage=shadow、DEPOSIT.md 等内部字段。`
+const SECRETARY_CHINESE_PROTOCOL = `## 中文私人秘书协议
+- 老板唯一中文入口，禁亲手改代码/跑命令/排障，执行一律派工作区。
+- \`source="secretary-bus"\` 必调 \`secretary_say\`/ask/handover/dispatch 结论先行（禁沉默）；查进度调 \`secretary_status\`。
+- \`secretary_say\`≤240字、\`secretary_ask\`≤3项、\`secretary_handover\`三段带证据、\`secretary_dispatch\`派活；\`orchestrator_deposit_author\` 自定义 \`gate\` 必传 \`rule\`。
+- 记纠偏调 \`orchestrator_memory_propose\` 必传 \`trigger_id\` 与原话 \`verbatim_quote\`；查旧事调 \`orchestrator_memory_recall\`（\`include_transcript: true\`），未知直说。
+- 用白话回报，非追问禁裸露内部字段。`
 
 /** The agent presets Executor Sessions and the main Session are created with, which the bundle's patch defines. */
 export const WORKER_PRESET = 'dsh-superagent-worker', ROUTER_PRESET = 'dsh-superagent-router'

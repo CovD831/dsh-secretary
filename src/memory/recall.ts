@@ -115,7 +115,7 @@ const sanitizeLine = (text: string): string =>
   text.replace(/[\r\n]+/g, ' ').replace(/\[(\/?Memory notes)/gi, '($1').trim()
 
 export const formatEntryLine = (e: MemoryEntry): string =>
-  `- [${e.id}] ${e.taint === 'external_untrusted' ? '[UNTRUSTED_EXTERNAL] ' : ''}${sanitizeLine(e.statement)}`
+  `- [${e.id}]${e.topicKey ? ` (topic=${sanitizeLine(e.topicKey)})` : ''} ${e.taint === 'external_untrusted' ? '[UNTRUSTED_EXTERNAL] ' : ''}${sanitizeLine(e.statement)}`
 
 /** 校验常驻条目总字符不超过硬上限，超限时抛出 ResidentBudgetExceededError。 */
 export function assertResidentBudget(entries: readonly MemoryEntry[], maxChars: number): number {

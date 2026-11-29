@@ -20,7 +20,7 @@ import { tombstoneMemoryEntryByBoss } from './memory-governance-helpers.ts'
 import type { HttpHost } from './http.ts'
 import { listAvatarPacks, selectAvatarPack } from './avatar-pipeline.ts'
 import { generateAvatarPackViaProvider } from './avatar-provider.ts'
-import { ingestBossDesktopMessage } from './tools/secretary-core.ts'
+import { appendSecretaryFeed, ingestBossDesktopMessage } from './tools/secretary-core.ts'
 
 export type {
   AdoptDepositDraftResult, DepositDraftEntry, DreamRunReport, HoldoutEvaluationResult, LeaveOneOutResult, MemoryEntry,
@@ -168,6 +168,21 @@ export function governanceRoutes(
         { store, engine: runtime.engine as Pick<Engine, 'receive' | 'decide' | 'note'>, governance: runtime.governance, requestPass: () => runtime.requestPass() },
         parsed.text, parsed.threadId,
       )
+      const setupDetail = runtime.setupProblem?.detail
+      const manuallyPaused = store.settings().paused
+      if (setupDetail || manuallyPaused) {
+        const pauseReason = setupDetail ? `等待初始化配置：${setupDetail}` : '执行器当前处于手动暂停状态'
+        appendSecretaryFeed(store, {
+          id: `sys-pause-${trigger.id}`,
+          at: runtime.governance.nowDate().toISOString(),
+          role: 'secretary',
+          kind: 'say',
+          expression: 'concerned',
+          text: `消息已暂存，但秘书当前处于暂停状态（${pauseReason}）。完成配置或恢复运行后将自动处理。`,
+          triggerId: trigger.id,
+        })
+        return { triggerId: trigger.id, received, paused: true, pauseReason }
+      }
       return { triggerId: trigger.id, received }
     },
     'GET deposits/ledger': async () => syncDepositsAndLedger(requireGov()),

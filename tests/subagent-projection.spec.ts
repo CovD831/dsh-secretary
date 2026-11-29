@@ -67,7 +67,7 @@ describe('Backend read-only nested subagent projection', () => {
         closing: () => false,
         environment: () => [],
         tools: () => [{ name: 'orchestrator_report', description: 'report', schema: z.object({}), execute: async () => ({}) }],
-        onSubagentChanged: (tid) => changed.push(tid),
+        onSubagentChanged: (tid: string) => changed.push(tid),
       } as never)
       sessions.install()
 
@@ -84,7 +84,7 @@ describe('Backend read-only nested subagent projection', () => {
 
       const sources = new SourceRegistry(() => store.settings(), { claim: () => ({ set: vi.fn() }) } as never)
       sources.register(feishuKind)
-      const host = { store, sources, links: () => () => ({ url: '', label: { zh: 'feishu', en: 'feishu' } }), subagentsOf: (id: string) => sessions.subagentsFor(id) }
+      const host = { store, sources, links: () => ({ url: '', label: { zh: 'feishu', en: 'feishu' } }), subagentsOf: (id: string) => sessions.subagentsFor(id) }
 
       const list = ticketList(host, 'open', 0, 20)
       const row1 = list.items.find((i) => i.id === ticket.id) as { subagents?: unknown[] }
