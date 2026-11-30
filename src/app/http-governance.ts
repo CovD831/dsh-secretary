@@ -1,4 +1,5 @@
 /** 秘书总线、三工作台（沉淀/记忆/RSI 校准）与 F1 像素样张的管理面 HTTP 路由处理器。 */
+import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { Engine } from '../core/index.ts'
 import type { Stage, TransitionDepositStageResult } from '../judgement/index.ts'
@@ -21,6 +22,7 @@ import type { HttpHost } from './http.ts'
 import { listAvatarPacks, selectAvatarPack } from './avatar-pipeline.ts'
 import { generateAvatarPackViaProvider } from './avatar-provider.ts'
 import { appendSecretaryFeed, ingestBossDesktopMessage } from './tools/secretary-core.ts'
+import { buildInstantAck, hasMemoryIntent, trySecretaryFastReply } from './tools/secretary-fastpath.ts'
 
 export type {
   AdoptDepositDraftResult, DepositDraftEntry, DreamRunReport, HoldoutEvaluationResult, LeaveOneOutResult, MemoryEntry,
@@ -163,18 +165,19 @@ export function governanceRoutes(
     },
     'POST secretary/messages': async ({ body }) => {
       if (!runtime.governance || !runtime.engine.receive) fail400('Secretary bus is not ready')
+      const gov = runtime.governance
       const parsed = BossMessageBody.parse(await body())
-      const { trigger, received } = ingestBossDesktopMessage(
-        { store, engine: runtime.engine as Pick<Engine, 'receive' | 'decide' | 'note'>, governance: runtime.governance, requestPass: () => runtime.requestPass() },
-        parsed.text, parsed.threadId,
-      )
       const setupDetail = runtime.setupProblem?.detail
       const manuallyPaused = store.settings().paused
       if (setupDetail || manuallyPaused) {
+        const { trigger, received } = ingestBossDesktopMessage(
+          { store, engine: runtime.engine as Pick<Engine, 'receive' | 'decide' | 'note'>, governance: gov, requestPass: () => runtime.requestPass() },
+          parsed.text, parsed.threadId,
+        )
         const pauseReason = setupDetail ? `等待初始化配置：${setupDetail}` : '执行器当前处于手动暂停状态'
         appendSecretaryFeed(store, {
           id: `sys-pause-${trigger.id}`,
-          at: runtime.governance.nowDate().toISOString(),
+          at: gov.nowDate().toISOString(),
           role: 'secretary',
           kind: 'say',
           expression: 'concerned',
@@ -183,7 +186,39 @@ export function governanceRoutes(
         })
         return { triggerId: trigger.id, received, paused: true, pauseReason }
       }
-      return { triggerId: trigger.id, received }
+      const fastState = {
+        openTickets: store.tickets.open(),
+        pendingRulings: gov.rulings.list('pending'),
+        workspaces: gov.workspaces.list(),
+        now: gov.nowDate(),
+      }
+      const fast = trySecretaryFastReply(parsed.text, fastState)
+      if (fast) {
+        const triggerId = `desk-${randomUUID().slice(0, 12)}`
+        const sayId = `say-fast-${randomUUID().slice(0, 10)}`
+        const at = fastState.now.toISOString()
+        const bossText = parsed.text.trim()
+        store.atomic(() => {
+          const sourceRef = gov.appender.append({
+            id: `secretary:say:${sayId}`, at, stream: 'secretary:dialog', type: 'secretary.say',
+            source: { kind: 'secretary', ref: 'fastpath' }, evidence: [], taint: 'trusted',
+            payload: { text: fast.text, expression: fast.expression, intent: fast.intent },
+          })
+          appendSecretaryFeed(store, { id: triggerId, at, role: 'boss', kind: 'boss_message', text: bossText, triggerId })
+          appendSecretaryFeed(store, { id: sayId, at, role: 'secretary', kind: 'say', text: fast.text, expression: fast.expression, triggerId, sourceRef })
+        })
+        return { triggerId, received: 'fastpath', fastpath: true }
+      }
+      const { trigger, received } = ingestBossDesktopMessage(
+        { store, engine: runtime.engine as Pick<Engine, 'receive' | 'decide' | 'note'>, governance: gov, requestPass: () => runtime.requestPass() },
+        parsed.text, parsed.threadId,
+      )
+      const memoryHits = hasMemoryIntent(parsed.text)
+        ? await gov.ftsIndex.search(parsed.text, { role: 'secretary', maxClearance: 'private' }, { limit: 3, fallbackToM0: false })
+          .then(r => r.hits.length).catch(() => 0)
+        : 0
+      const instantAck = buildInstantAck(parsed.text, { ...fastState, memoryHits })
+      return { triggerId: trigger.id, received, instantAck }
     },
     'GET deposits/ledger': async () => syncDepositsAndLedger(requireGov()),
     'GET deposits/drafts': ({ query }) => {

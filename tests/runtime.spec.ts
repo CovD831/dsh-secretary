@@ -49,9 +49,13 @@ let guards: Map<string, Guard>
 let restricts: Map<string, unknown[]>
 type HttpHandler = (req: unknown, res: unknown) => Promise<void>
 let http: HttpHandler
-async function api(method: string, path: string): Promise<{ status: number; body: unknown }> {
+async function api(method: string, path: string, body?: unknown): Promise<{ status: number; body: unknown }> {
   let status = 0, text = ''
-  const req = { method, url: `/orchestrator/api/${path}`, headers: { host: '127.0.0.1:3082', 'x-orchestrator-request': '1' } }
+  const req = {
+    method, url: `/orchestrator/api/${path}`,
+    headers: { host: '127.0.0.1:3082', 'x-orchestrator-request': '1', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+    ...(body !== undefined ? { async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)) } } : {}),
+  }
   await http(req, { writeHead: (code: number) => { status = code }, end: (data: string) => { text = data } })
   return { status, body: JSON.parse(text) }
 }
@@ -84,6 +88,7 @@ const AGENT = () => join(directory, 'agent-gh')
 const OTHER = () => join(directory, 'other-gh')
 const BOT = () => join(directory, 'lark-bot')
 const HELPERS = 'git config -z --show-origin --get-all credential.https://github.com.helper'
+const USE_CONFIG_ONLY = 'git config -z --show-origin --get-all user.useConfigOnly'
 const SCOPED = 'git config -z --show-scope --get-regexp ^(credential\\..*|http\\..*extraheader)$'
 const subprocess = { spawn: vi.fn((spec: { argv: readonly string[] }) => {
   // Strip leading `env` and `KEY=VALUE` arguments before looking up the command response.
@@ -93,13 +98,16 @@ const subprocess = { spawn: vi.fn((spec: { argv: readonly string[] }) => {
   const reader = (text: string) => ({ readFrom: () => ({ text, nextOffset: text.length, lossy: false }) })
   return { done: Promise.resolve({ exitCode: answer instanceof Error ? 1 : 0, signal: null }), collected: { stdout: reader(answer instanceof Error ? '' : answer), stderr: reader(answer instanceof Error ? answer.message : '') } }
 }) }
-/** Source account overrides for test setup; `feishu: null` disables the Feishu source. */
-interface Accounts { github?: Record<string, unknown>; feishu?: Record<string, unknown> | null }
+/** Source account overrides for test setup; `null` disables that Source. */
+interface Accounts { github?: Record<string, unknown> | null; feishu?: Record<string, unknown> | null }
 function seed(store: Store, accounts: Accounts = {}): void {
   const settings = store.settings()
   const { feishu: _feishu, ...others } = settings.sources
   const feishu = accounts.feishu === null ? undefined : { ...settings.sources.feishu?.config, cli: BOT(), ...accounts.feishu }
-  store.saveSettings(SettingsSchema.parse({ ...settings, sources: { ...others, github: { enabled: true, config: { repository: 'acme/widgets', cli: AGENT(), ...accounts.github } }, ...feishu ? { feishu: { enabled: true, config: feishu } } : {} } }))
+  const github = accounts.github === null
+    ? { enabled: false, config: { repository: '', cli: '' } }
+    : { enabled: true, config: { repository: 'acme/widgets', cli: AGENT(), ...accounts.github } }
+  store.saveSettings(SettingsSchema.parse({ ...settings, sources: { ...others, github, ...feishu ? { feishu: { enabled: true, config: feishu } } : {} } }))
 }
 let restarts: ReturnType<typeof vi.fn<() => void>>
 async function restart(machine: Partial<Machine> = {}, accounts: Accounts = {}): Promise<Runtime> {
@@ -1755,4 +1763,114 @@ it('keeps the Policy the main Session judges by in its prompt, after admission a
   await runtime.settings.save('policy', { ...saved.policy, rules: rules.map(rule => ({ ...rule, enabled: false })) }, runtime.store.blockRevision('policy'), 'panel')
   expect(policy()).toContain('No rule is enabled: a proactive candidate can only be ignored.')
   expect(policy()).toContain('The accept mode and the rules decide proactive candidates only')
+})
+
+it('starts in local desktop secretary mode when source:github is disabled, handles secretary/messages without pause, and guards re-enabling GitHub', async () => {
+  answers[USE_CONFIG_ONLY] = `file:${workerGitConfig(directory)}\0true\0`
+  const unconfigured = await restart({}, { github: { repository: '', cli: '' }, feishu: null })
+  await unconfigured.ready
+  unconfigured.sources.register(feishuKind); unconfigured.sources.register(githubKind)
+  expect(unconfigured.configured()).toBe(false)
+  expect(unconfigured.setupProblem).toMatchObject({ place: 'github', code: 'repositoryUnset' })
+  // Disabling GitHub while awaiting setup is allowed without failing checkAccounts and schedules a restart.
+  restarts.mockClear()
+  const disabledSave = await unconfigured.settings.save('source:github', { enabled: false, config: { repository: '', cli: '' } },
+    unconfigured.store.blockRevision('source:github'), 'panel')
+  expect(disabledSave).toMatchObject({ saved: true, restarting: true })
+  await vi.waitFor(() => expect(restarts).toHaveBeenCalledTimes(1))
+
+  // Restart with GitHub disabled and no Feishu source: runtime enters local desktop secretary mode.
+  deliveries.mockClear()
+  const next = await restart({}, { github: null, feishu: null })
+  await next.ready
+  next.sources.register(feishuKind); next.sources.register(githubKind)
+  expect(next.configured()).toBe(true)
+  expect(next.setupProblem).toBeUndefined()
+  expect(next.deployment.github).toBeUndefined()
+  expect(next.deployment.repository).toBe('')
+  expect(next.health.runtime).toMatchObject({ state: 'ready' })
+  expect((await api('GET', 'state')).body).toMatchObject({ setup: { problem: null, accounts: { repository: '', agent: '', feishu: null } } })
+
+  // Desktop boss task succeeds without pause notice, returns L1 instantAck, and dispatches to the master secretary session.
+  const msgRes = await api('POST', 'secretary/messages', { text: '帮我核对当前工作区和配置状态' })
+  expect(msgRes.status).toBe(200)
+  expect(msgRes.body).not.toHaveProperty('paused', true)
+  expect(msgRes.body).not.toHaveProperty('fastpath', true)
+  expect((msgRes.body as { instantAck?: string }).instantAck).toBeTruthy()
+  await next.idle()
+  expect(deliveries.mock.calls.some(([call]) => call.sessionId === next.masterId)).toBe(true)
+  const feed = next.store.get(KV.governance.feed) ?? []
+  expect(feed.some(item => item.kind === 'boss_message' && item.text === '帮我核对当前工作区和配置状态')).toBe(true)
+  expect(feed.some(item => item.id.startsWith('sys-pause-'))).toBe(false)
+
+  // Pure greeting fastpath answers immediately without calling the master LLM session.
+  deliveries.mockClear()
+  const fastRes = await api('POST', 'secretary/messages', { text: '你好' })
+  expect(fastRes.status).toBe(200)
+  expect(fastRes.body).toMatchObject({ received: 'fastpath', fastpath: true })
+  await next.idle()
+  expect(deliveries).not.toHaveBeenCalled()
+  const fastFeed = next.store.get(KV.governance.feed) ?? []
+  expect(fastFeed.some(item => item.kind === 'boss_message' && item.text === '你好')).toBe(true)
+  expect(fastFeed.some(item => item.id.startsWith('say-fast-') && item.role === 'secretary')).toBe(true)
+
+  // Editing repository while GitHub remains disabled skips account probing; re-enabling requires panel origin and valid setup.
+  const ghBlock = next.settings.block('source:github')
+  const ghCfg = (ghBlock.value as { config: Record<string, unknown> }).config
+  expect(await next.settings.save('source:github', { enabled: false, config: { ...ghCfg, repository: 'acme/draft' } }, ghBlock.revision, 'panel'))
+    .toMatchObject({ saved: true })
+  await expect(next.settings.save('source:github', { enabled: true, config: { ...ghCfg, repository: '' } },
+    next.store.blockRevision('source:github'), 'tool')).rejects.toThrow('can only be changed in the management panel')
+  await expect(next.settings.save('source:github', { enabled: true, config: { ...ghCfg, repository: '' } },
+    next.store.blockRevision('source:github'), 'panel')).rejects.toMatchObject({ code: 'repositoryUnset' })
+})
+
+it('does not treat sys-pause-* notices as real secretary replies, keeps idle fallback intact, and applies eval.model changes onto an active masterId session', async () => {
+  // 1) Simulate a boss message paused during setup that recorded sys-pause-<triggerId>, then runtime becomes ready and masterId goes idle without replying.
+  const trigger: Trigger = {
+    id: 'desk-pause-1',
+    source: 'secretary-bus',
+    threads: [{ source: 'secretary-bus', id: 'desk-pause-1' }],
+    actor: { source: 'secretary-bus', id: 'boss' },
+    human: true,
+    addressed: 'direct',
+    at: '2026-11-30T14:00:00.000Z',
+    text: '你是谁',
+    meta: { localAuthenticated: true },
+  }
+  runtime.engine.receive(trigger)
+  runtime.store.set(KV.governance.feed, [
+    { id: trigger.id, at: trigger.at, role: 'boss', kind: 'boss_message', text: trigger.text, triggerId: trigger.id },
+    { id: `sys-pause-${trigger.id}`, at: trigger.at, role: 'secretary', kind: 'say', expression: 'concerned',
+      text: '消息已暂存，但秘书当前处于暂停状态（等待初始化配置：The GitHub Source names no repository.）。完成配置或恢复运行后将自动处理。',
+      triggerId: trigger.id },
+  ])
+  const ctx = (runtime as unknown as { ctx: Context }).ctx
+  const master = agents.get(runtime.masterId)! as unknown as { session: { snapshotEvents(): { type: string; data: unknown }[]; requestHeader(): unknown } }
+  ctx.emit('session/event', master.session as never, { type: 'turn/start', data: { turn: 1 } } as never)
+  ctx.emit('agent/status', { agent: master, status: 'idle' } as never)
+  expect(runtime.store.triggers.disposition(trigger.id)?.decisionId).toBeUndefined()
+
+  // 2) Subsequent turn producing plain assistant text still resolves pendingBossFeedId to the boss message, writes say-fallback-*, and settles the trigger.
+  ctx.emit('session/event', master.session as never, { type: 'turn/start', data: { turn: 2 } } as never)
+  ctx.emit('session/event', master.session as never, {
+    type: 'assistant/message',
+    data: { interrupted: false, message: { content: [{ type: 'text', text: '我是你的个人秘书。' }] } },
+  } as never)
+  ctx.emit('agent/status', { agent: master, status: 'idle' } as never)
+  const feed = runtime.store.get(KV.governance.feed) ?? []
+  expect(feed.some(item => item.id.startsWith('say-fallback-') && item.triggerId === trigger.id)).toBe(true)
+  expect(runtime.store.triggers.disposition(trigger.id)?.decisionId).toBeTruthy()
+
+  // 3) Saving a new eval.model on an already-started masterId session (even with requestHeader present) writes model/selection and flushes persistence.
+  vi.spyOn(master.session, 'requestHeader').mockReturnValue({ config: { provider: 'deepseek-official', model: 'deepseek-flash' } } as never)
+  const flush = (services.sessionPersistence as { flush: ReturnType<typeof vi.fn> }).flush
+  flush.mockClear()
+  const evalCfg = runtime.store.settings().eval
+  await runtime.settings.save('eval', { ...evalCfg, model: { provider: 'deepseek-account', model: 'deepseek-flash' } },
+    runtime.store.blockRevision('eval'), 'panel')
+  expect(master.session.snapshotEvents().some(ev => ev.type === 'model/selection'
+    && (ev.data as { provider?: string; model?: string }).provider === 'deepseek-account'
+    && (ev.data as { provider?: string; model?: string }).model === 'deepseek-flash')).toBe(true)
+  expect(flush).toHaveBeenCalled()
 })

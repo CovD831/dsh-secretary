@@ -64,7 +64,7 @@ export function StageApp() {
   const [gateUntil, setGateUntil] = useState(0), [activeProp, setActiveProp] = useState<GovernancePropKind | null>(null)
   const [handoverEntry, setHandoverEntry] = useState<SecretaryFeedEntry | null>(null), [drawerMode, setDrawerMode] = useState<WorkerDrawerMode>(null)
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null), [hoverTarget, setHoverTarget] = useState<WorldPickResult | null>(null)
-  const [pendingBoss, setPendingBoss] = useState<{ text: string; sentAt: number; baseSayId?: string } | null>(null), [actorSnap, setActorSnap] = useState<OfficeActor[]>([])
+  const [pendingBoss, setPendingBoss] = useState<{ text: string; sentAt: number; baseSayId?: string; ack?: string } | null>(null), [actorSnap, setActorSnap] = useState<OfficeActor[]>([])
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null), inputRef = useRef<HTMLInputElement | null>(null)
   const lastGateSeqRef = useRef(0), gateTicketRef = useRef<string | undefined>(undefined), prevSayIdRef = useRef<string | undefined>(undefined), hydratedRef = useRef(false)
@@ -151,7 +151,7 @@ export function StageApp() {
   }, [activeRuling, tickets, world, settings, workspaceId, actorSnap])
 
   const gateBlocked = gateUntil > Date.now()
-  const latestSayId = useMemo(() => [...feed].reverse().find(e => e.role === 'secretary')?.id, [feed])
+  const latestSayId = useMemo(() => [...feed].reverse().find(e => e.role === 'secretary' && e.kind !== 'memory_receipt' && !e.id.startsWith('sys-pause-'))?.id, [feed])
   const latestEntry = feed[feed.length - 1]
   const secretaryThinking = Boolean(pendingBoss) || Boolean(latestEntry?.role === 'boss' && !activeRuling && Date.now() - Date.parse(latestEntry.at) < 45_000)
   const effectiveCollapsed = dialogCollapsed && !activeRuling && !gateBlocked && !secretaryThinking
@@ -262,8 +262,13 @@ export function StageApp() {
     const nz: 1 | 2 = e.deltaY < 0 ? 2 : 1; if (nz !== camera.zoom) zoomTo(nz, nz === 2 ? toCanvasCoords(e.clientX, e.clientY) : undefined)
   }
   const handleSendMessage = async (text: string) => {
-    setDialogCollapsed(false); setPendingBoss({ text, sentAt: Date.now(), baseSayId: latestSayId })
-    try { await officeCall('POST secretary/messages', { body: { text } }); await refreshAll() } catch (err) { setPendingBoss(null); throw err }
+    setDialogCollapsed(false); setPendingBoss({ text, sentAt: Date.now(), baseSayId: latestSayId, ack: '收到，正在处理…' })
+    try {
+      const res = await officeCall('POST secretary/messages', { body: { text } })
+      if (res.fastpath || res.paused) setPendingBoss(null)
+      else if (res.instantAck) setPendingBoss(prev => (prev && prev.text === text ? { ...prev, ack: res.instantAck } : prev))
+      await refreshAll()
+    } catch (err) { setPendingBoss(null); throw err }
   }
   const handleDecideRuling = async (input: { id: string; decision: RulingDecision; optionId?: string; attribution?: FourWayAttribution; note?: string; captureAsRule?: boolean }) => {
     const { id, ...body } = input; await officeCall('POST rulings/:id/decide', { id, body }); await refreshAll()
@@ -297,7 +302,7 @@ export function StageApp() {
           style={{ width: '100%', height: '100%', display: 'block', imageRendering: 'pixelated', cursor: hoverTarget ? 'pointer' : 'grab' }} />
         <NpcDialog feed={feed} activeRuling={activeRuling} pendingCount={pendingCount} avatar={avatar} hasWorkingTickets={tickets.some(t => t.stage === 'working')}
           gateBlocked={gateBlocked} secretaryThinking={secretaryThinking} collapsed={dialogCollapsed} collapsedLeft={computeMinimapWidth(world) + 28}
-          pendingBossText={pendingBoss?.text ?? (latestEntry?.role === 'boss' ? latestEntry.text : null)} inputRef={inputRef} onSendMessage={handleSendMessage}
+          pendingBossText={pendingBoss?.text ?? (latestEntry?.role === 'boss' ? latestEntry.text : null)} pendingAck={pendingBoss?.ack ?? null} inputRef={inputRef} onSendMessage={handleSendMessage}
           onDecideRuling={handleDecideRuling} onOpenHandover={entry => setHandoverEntry(entry)} onExpand={() => setDialogCollapsed(false)} onCollapse={() => setDialogCollapsed(true)} />
       </div>
       <PropsDrawer activeProp={activeProp} activeWorkspaceId={workspaceId} onClose={() => setActiveProp(null)} onChanged={() => { void refreshAll() }} />

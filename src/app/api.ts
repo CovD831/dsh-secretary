@@ -67,7 +67,7 @@ export interface Api {
   'GET rulings': { query?: { status?: RulingStatus }; response: { active: RulingItem | null; pendingCount: number; items: RulingItem[] } }
   'POST rulings/:id/decide': { body: Omit<DecideRulingInput, 'id' | 'actorId'> & { actorId?: string }; response: { ok: boolean; item?: RulingItem; duplicate?: boolean; reason?: string } }
   'GET secretary/feed': { response: { items: SecretaryFeedEntry[]; activeRuling: RulingItem | null; pendingCount: number } }
-  'POST secretary/messages': { body: { text: string; threadId?: string }; response: { triggerId: string; received: string; paused?: boolean; pauseReason?: string } }
+  'POST secretary/messages': { body: { text: string; threadId?: string }; response: { triggerId: string; received: string; paused?: boolean; pauseReason?: string; fastpath?: boolean; instantAck?: string } }
   'GET deposits/ledger': { response: { records: readonly DiscoveredDepositRecord[]; markdown: string } }
   'GET deposits/drafts': { query?: { includeOnlineCandidates?: boolean | '0' | '1' | 'true' | 'false'; mode?: 'production' | 'e2e' }; response: DepositDraftEntry[] }
   'POST deposits/drafts/adopt': {

@@ -15,7 +15,9 @@ import { AgentDelivery, messageId } from './delivery.ts'
 import type { Effects } from './effects.ts'
 import type { Variable } from './execution-environment.ts'
 import { RetryHealth } from './retry-health.ts'
-import { initializeRoleModel, applyThinkingTier } from './role-models.ts'
+import { applyRoleModel, applyThinkingTier, initializeRoleModel } from './role-models.ts'
+import type { RoleModel } from '../policy.ts'
+import { isSystemFeedNotice } from './tools/secretary-core.ts'
 import { bundledSkills } from './skill-files.ts'
 import { SKILL_PREFIX, type PromptVersion, type Prompts } from './prompts.ts'
 import type { Store } from './store.ts'
@@ -146,7 +148,7 @@ export class Sessions {
       if (agent.id === this.host.masterId) {
         if (event.type === 'turn/start') {
           this.masterTurnText = ''
-          const last = [...(this.host.store.get(KV.governance.feed) ?? [])].reverse().find(f => f.kind !== 'memory_receipt')
+          const last = [...(this.host.store.get(KV.governance.feed) ?? [])].reverse().find(f => !isSystemFeedNotice(f))
           this.pendingBossFeedId = last?.role === 'boss' ? last.id : undefined
         } else if (event.type === 'turn/end') {
           this.promptRecalledTurn = false
@@ -254,6 +256,12 @@ export class Sessions {
   async holds(sessionId: string, requestId: string): Promise<boolean> {
     const result = await this.ctx.sessionController.resolveAgent(sessionId as SessionId)
     return !('error' in result) && await this.agentDelivery.holds(result.agent, key(requestId))
+  }
+  /** Explicitly applies a newly saved `eval.model` onto the persistent main Session so runtime switches take effect immediately. */
+  async switchMasterModel(model: RoleModel): Promise<void> {
+    const resolved = await this.ctx.sessionController.resolveAgent(this.host.masterId as SessionId)
+    if ('error' in resolved) return
+    await applyRoleModel(this.ctx, resolved.agent, model)
   }
   /** Deliver a message once per request id: to the next turn, the current one, or `inject`ed with its label without waking the agent. */
   async prompt(sessionId: string, requestId: string, text: string, mode: 'queue' | 'steer' | { inject: string }, authorize?: () => void,

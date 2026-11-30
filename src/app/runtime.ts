@@ -52,7 +52,7 @@ import { Settings } from './settings.ts'
 import { sourceContextOf, type SourceContextDeps } from './source-context.ts'
 import type { ResourceHost } from './resources.ts'
 import { mainTools, type MainToolsHost } from './tools/main.ts'
-import { appendSecretaryFeed } from './tools/secretary-core.ts'
+import { appendSecretaryFeed, isSystemFeedNotice } from './tools/secretary-core.ts'
 import { executorTools, type ExecutorToolsHost } from './tools/executor.ts'
 
 // Source plugins interact with dsh-superagent exclusively through the `SourceHost` service interface.
@@ -205,7 +205,7 @@ export class Runtime extends Service implements SourceHost {
         onMasterSessionIdle: () => { void governance.dreamer.onSessionIdle(masterId).catch(report) },
         onMasterTurnIdleReply: (text, expectedBossFeedId) => {
           const feed = store.get(KV.governance.feed) ?? []
-          const last = [...feed].reverse().find(f => f.kind !== 'memory_receipt')
+          const last = [...feed].reverse().find(f => !isSystemFeedNotice(f))
           if (!last || last.role !== 'boss' || last.id !== expectedBossFeedId) return
           const clipped = text.length > 240 ? `${text.slice(0, 237)}…` : text
           const id = `say-fallback-${randomUUID().slice(0, 10)}`
@@ -229,7 +229,7 @@ export class Runtime extends Service implements SourceHost {
             const boss = feed[i]!
             if (boss.role !== 'boss' || boss.kind !== 'boss_message' || !boss.triggerId) continue
             const replied = feed.some((s, j) => {
-              if (s.role !== 'secretary' || s.kind === 'memory_receipt') return false
+              if (s.role !== 'secretary' || isSystemFeedNotice(s)) return false
               if (s.triggerId) return s.triggerId === boss.triggerId
               return j > i && (turnBossIdx < 0 || i <= turnBossIdx)
             })
@@ -290,7 +290,7 @@ export class Runtime extends Service implements SourceHost {
           // Notify the ticket's conversations whenever it ends via a pull request.
           const ended = event.type === 'ticket.ended' ? store.tickets.get(event.data.ticketId) : undefined
           if (ended) void governance.onTicketEnded(ended)
-          if (ended && setup.configured()) {
+          if (ended && setup.configured() && setup.deployment.repository) {
             const request = store.triggers.get(ended.origin.triggerId)?.text ?? ''
             for (const message of pullEndNotices(ended, request, setup.deployment.repository)) outbox.send(message)
           }

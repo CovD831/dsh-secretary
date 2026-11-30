@@ -43,6 +43,11 @@ const EXPRESSION_BADGE: Readonly<Record<SecretaryExpression, string>> = {
   concerned: '⚠️',
 }
 
+/** 系统自动写入的非秘书真实回复条目（记忆回执或暂停提示），不得参与“是否已回复老板”判定。 */
+export function isSystemFeedNotice(entry: Pick<SecretaryFeedEntry, 'id' | 'kind'>): boolean {
+  return entry.kind === 'memory_receipt' || entry.id.startsWith('sys-pause-')
+}
+
 /** 追加一条桌面端秘书动态并按 id 幂等去重，最多保留最近 200 条。 */
 export function appendSecretaryFeed(store: Pick<Store, 'get' | 'set'>, entry: SecretaryFeedEntry): void {
   const prev = store.get(KV.governance.feed) ?? []

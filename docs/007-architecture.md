@@ -427,6 +427,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/governance-patrol.ts` | 常驻巡检（standing-order）与结合 `defaultShardCache` 的 M0 事件信封读取。 |
 | `src/app/http-governance.ts` | 秘书总线、三工作台（沉淀/记忆/RSI 校准）与 F1 像素样张的管理面 HTTP 路由处理器。 |
 | `src/app/memory-governance-helpers.ts` | 记忆治理宿主辅助：防伪证原文核验、老板话中直改四重鉴权升级、可逆回执、单条作废与运行时装配。 |
+| `src/app/tools/secretary-fastpath.ts` | 桌面私人秘书 L0 封闭集秒回与 L1 真实库事实瞬时预回执（纯函数）。 |
 | `src/app/tools/secretary-governance-schemas.ts` | 零执行秘书治理工具 Zod Schema 抽离模块（记忆召回、M0 溯源提议、M6 账本流转与沉淀作者面）。 |
 | `src/authoring/feishu-cards.ts` | 飞书 Card JSON 2.0 构建器、30KB/分块保护、3 秒自更新回调与 14 天滚动过期处理。 |
 | `src/authoring/funnel.ts` | 作者面漏斗：响亮机器门、代修草稿、四分法分流、记忆提案转换与脱敏遥测入脊。 |
@@ -650,6 +651,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/panel-trigger.spec.tsx` | Module `tests/panel-trigger.spec.tsx`. |
 | `tests/prompt-config.spec.ts` | Module `tests/prompt-config.spec.ts`. |
 | `tests/role-models.spec.ts` | Module `tests/role-models.spec.ts`. |
+| `tests/secretary-fastpath.spec.ts` | Tests for L0 closed-set fast replies and L1 DB-grounded instant acknowledgements. |
 | `tests/styles.spec.ts` | Module `tests/styles.spec.ts`. |
 | `tests/subagent-projection.spec.ts` | Module `tests/subagent-projection.spec.ts`. |
 

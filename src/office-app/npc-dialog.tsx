@@ -15,6 +15,7 @@ export interface NpcDialogProps {
   readonly gateBlocked: boolean
   readonly secretaryThinking?: boolean
   readonly pendingBossText?: string | null
+  readonly pendingAck?: string | null
   readonly collapsed?: boolean
   readonly collapsedLeft?: number
   readonly inputRef?: RefObject<HTMLInputElement>
@@ -45,6 +46,9 @@ const ATTRIBUTIONS: readonly { value: FourWayAttribution; label: string }[] = [
   { value: 'rule_conflict', label: '规则冲突 (rule_conflict)' },
 ]
 
+const isSystemNotice = (entry: SecretaryFeedEntry): boolean =>
+  entry.kind === 'memory_receipt' || entry.id.startsWith('sys-pause-')
+
 export function resolveSecretaryMood(
   activeRuling: RulingItem | null,
   gateBlocked: boolean,
@@ -53,9 +57,11 @@ export function resolveSecretaryMood(
   secretaryThinking = false,
 ): SecretaryExpression {
   if (activeRuling || gateBlocked) return 'concerned'
-  if (secretaryThinking || hasWorkingTickets) return 'working'
+  if (secretaryThinking) return 'neutral'
+  if (hasWorkingTickets) return 'working'
   for (let i = feed.length - 1; i >= 0; i--) {
     const entry = feed[i]!
+    if (isSystemNotice(entry)) continue
     if (entry.role === 'secretary' && entry.expression) return entry.expression
   }
   return 'neutral'
@@ -63,7 +69,7 @@ export function resolveSecretaryMood(
 
 export function NpcDialog({
   feed, activeRuling, pendingCount, avatar, hasWorkingTickets, gateBlocked,
-  secretaryThinking = false, pendingBossText = null, collapsed = false, collapsedLeft = 244, inputRef,
+  secretaryThinking = false, pendingBossText = null, pendingAck = null, collapsed = false, collapsedLeft = 244, inputRef,
   onSendMessage, onDecideRuling, onOpenHandover, onExpand, onCollapse,
 }: NpcDialogProps) {
   const [draft, setDraft] = useState('')
@@ -106,13 +112,18 @@ export function NpcDialog({
   const mood = resolveSecretaryMood(activeRuling, gateBlocked, hasWorkingTickets, feed, secretaryThinking)
   const portraitSrc = avatar?.portraitUrls[mood] ?? `/assets/f1-proof/portrait_${mood}.png`
   const latestSayIdx = useMemo(() => {
-    for (let i = feed.length - 1; i >= 0; i--) if (feed[i]!.role === 'secretary' && feed[i]!.kind !== 'memory_receipt') return i
+    const tail = feed[feed.length - 1]
+    if (tail && tail.role === 'secretary' && tail.id.startsWith('sys-pause-')) return feed.length - 1
+    for (let i = feed.length - 1; i >= 0; i--) {
+      const entry = feed[i]!
+      if (entry.role === 'secretary' && !isSystemNotice(entry)) return i
+    }
     return -1
   }, [feed])
   const latestSay = latestSayIdx >= 0 ? feed[latestSayIdx] : undefined
   const repliedBossText = useMemo(() => {
     for (let i = latestSayIdx - 1; i >= 0; i--) {
-      if (feed[i]!.kind === 'memory_receipt') continue
+      if (isSystemNotice(feed[i]!)) continue
       return feed[i]!.role === 'boss' ? feed[i]!.text : null
     }
     return null
@@ -281,7 +292,7 @@ export function NpcDialog({
                     回应「{repliedBossText.length > 44 ? `${repliedBossText.slice(0, 44)}…` : repliedBossText}」：
                   </div>
                 )}
-                <div style={{ fontSize: 17, lineHeight: 1.55, minHeight: 46, opacity: secretaryThinking ? 0.72 : 1 }}>{latestText}</div>
+                <div style={{ fontSize: 17, lineHeight: 1.55, minHeight: 46, opacity: secretaryThinking ? 0.92 : 1 }}>{secretaryThinking ? (pendingAck || '收到，正在整理回复…') : latestText}</div>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 'auto' }}>
                   <input ref={inputRef} className="dsh-px-input" type="text" aria-label="向秘书发话" placeholder="直接吩咐秘书调度或询问进度…（按 / 快速输入）" value={draft}
                     onChange={e => setDraft(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) void handleSend() }}

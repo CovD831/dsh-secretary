@@ -4,7 +4,7 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { AgentModel, agentEvents, installModelSelection, type Agent, type ModelSelection, type ModelSelectionProjectionState } from '@deepseek-ai/dsh-agent'
 import { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { createUserMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
-import { initializeRoleModel } from '../src/app/role-models.ts'
+import { applyRoleModel, initializeRoleModel } from '../src/app/role-models.ts'
 
 const contexts: Context[] = []
 afterEach(async () => { await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose())); vi.restoreAllMocks() })
@@ -89,4 +89,14 @@ it('inherits the host when unset and fails unavailable routes before recording a
   resolve.mockRejectedValueOnce(new Error('unknown provider'))
   await expect(initializeRoleModel(ctx, agent, { provider: 'unknown', model: 'x' })).rejects.toThrow('unknown provider')
   expect(agent.session.snapshotEvents().some(event => event.type === 'model/selection')).toBe(false)
+})
+
+it('applyRoleModel updates an already-started Session with an explicit model selection and flushes persistence', async () => {
+  const { ctx, agent, flush } = await fixture()
+  agent.session.append('request/header', { header: { config: { provider: 'existing', model: 'old' } }, reason: 'initial' })
+  const selected = await applyRoleModel(ctx, agent, { provider: 'worker', model: 'switched' })
+  expect(selected).toEqual({ provider: 'worker', model: 'switched' })
+  expect(agent.model.current()).toEqual({ provider: 'worker', model: 'switched' })
+  expect(agent.session.snapshotEvents().some(event => event.type === 'model/selection' && (event.data as { model?: string }).model === 'switched')).toBe(true)
+  expect(flush).toHaveBeenCalledOnce()
 })

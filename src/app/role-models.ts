@@ -11,15 +11,21 @@ export async function resolveRoleModel(ctx: Context, model: RoleModel): Promise<
   return { provider: value.provider, model: value.model, ...(value.reasoningEffort ? { reasoningEffort: value.reasoningEffort } : {}) }
 }
 
-/** Seed a role's configured model onto a brand-new session before its first step, leaving later manual or durable selections intact. */
-export async function initializeRoleModel(ctx: Context, agent: Agent, model: RoleModel | null): Promise<void> {
-  if (!model) return
-  if (agent.session.requestHeader() || agent.session.snapshotEvents().some(event => event.type === 'model/selection')) return
+/** Explicitly apply a configured role model onto an existing session (e.g. after saving a new `eval.model` in settings). */
+export async function applyRoleModel(ctx: Context, agent: Agent, model: RoleModel): Promise<ModelSelection> {
   const selected = await resolveRoleModel(ctx, model)
   // Avoid sessionController.selectModel() because it mutates the global DSH default; select only on this Agent's model.
   if (agent.model) agent.model.select(selected)
   else agent.session.append('model/selection', selected)
   await ctx.sessionPersistence.flush()
+  return selected
+}
+
+/** Seed a role's configured model onto a brand-new session before its first step, leaving later manual or durable selections intact. */
+export async function initializeRoleModel(ctx: Context, agent: Agent, model: RoleModel | null): Promise<void> {
+  if (!model) return
+  if (agent.session.requestHeader() || agent.session.snapshotEvents().some(event => event.type === 'model/selection')) return
+  await applyRoleModel(ctx, agent, model)
 }
 
 /** Switch a worker session's `reasoningEffort` per adaptive dispatch tier; falls back cleanly when the provider model lacks reasoning support. */

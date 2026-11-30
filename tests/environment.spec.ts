@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SENSITIVE_ENV_PATTERN, type SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
-import { GIT_LOCATION, agentVariables, credentialHelper, runAsWorker, verifyDirectory, withoutDirectory, workerBin, workerGitConfig, writeEnvironment }
+import { GIT_LOCATION, agentVariables, credentialHelper, runAsWorker, verifyDirectory, verifyEnvironment, withoutDirectory, workerBin, workerGitConfig, writeEnvironment }
   from '../src/infra/environment.ts'
 import { CliError } from '../src/infra/commands.ts'
 import { testDeployment } from './fixtures/deployment.ts'
@@ -68,6 +68,21 @@ describe('worker shims', () => {
     await writeEnvironment(testDeployment({ stateDir: dir }), [])
     expect(readdirSync(workerBin(dir)).sort()).toEqual(['gh', 'lark-cli'])
     expect(readFileSync(workerGitConfig(dir), 'utf8')).toContain('Written by dsh-superagent')
+  })
+  it('writes fail-closed shims and git isolation without GitHub credentials when GitHub is disabled, and verifies useConfigOnly', async () => {
+    await writeEnvironment(testDeployment({ stateDir: dir, repository: '', github: undefined, feishu: undefined }), ['personal-gh'])
+    const bin = workerBin(dir)
+    await expect(exec(join(bin, 'gh'), ['api', 'user'])).rejects.toMatchObject({ code: 1, stderr: 'gh is unavailable: the GitHub Source is disabled.\n' })
+    await expect(exec(join(bin, 'personal-gh'), [])).rejects.toMatchObject({ code: 1, stderr: 'personal-gh is blocked in this installation.\n' })
+    const gitconfig = readFileSync(workerGitConfig(dir), 'utf8')
+    expect(gitconfig).toContain('useConfigOnly = true')
+    expect(gitconfig).toContain('helper =')
+    expect(gitconfig).not.toContain('credential "https://github.com"')
+    const signal = new AbortController().signal
+    await expect(verifyEnvironment({ stateDir: dir, github: undefined }, subprocess(workerGitConfig(dir)), signal)).resolves.toBeUndefined()
+    const emptyConfig = join(dir, 'empty-gitconfig')
+    writeFileSync(emptyConfig, '')
+    await expect(verifyEnvironment({ stateDir: dir, github: undefined }, subprocess(emptyConfig), signal)).rejects.toMatchObject({ code: 'gitTooOld' })
   })
 })
 

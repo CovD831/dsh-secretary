@@ -154,7 +154,13 @@ describe('Phase O3 Pixel Office Stage', () => {
         ]
         return new Response(JSON.stringify({ items, totalMatched: items.length, headSeq: 9, nextSinceSeq: null, hasMore: false }), { status: 200 })
       }
-      if (path === 'secretary/messages') return new Response(JSON.stringify({ triggerId: 'trig-1', received: 'stored' }), { status: 200 })
+      if (path === 'secretary/messages') {
+        return new Response(JSON.stringify({
+          triggerId: 'trig-1',
+          received: 'stored',
+          instantAck: '收到，正在核对当前 1 个在跑工单、0 项待拍板并整理答复…',
+        }), { status: 200 })
+      }
       if (path === 'rulings/r-1/decide' || path === 'rulings/r-2/decide') { activeRuling = null; pendingCount = 0; return new Response(JSON.stringify({ ok: true }), { status: 200 }) }
       return new Response('{}', { status: 200 })
     }))
@@ -183,7 +189,11 @@ describe('Phase O3 Pixel Office Stage', () => {
       expect(calls.some(c => c.method === 'POST' && c.path === 'secretary/messages' && (c.body as Record<string, unknown>)['text'] === '请检查 PR #42')).toBe(true)
     })
     expect(document.querySelector('[aria-label="秘书思考中"]')?.textContent).toContain('请检查 PR #42')
-    expect(document.querySelector<HTMLImageElement>('img[alt="秘书立绘 (working)"]')).toBeTruthy()
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('收到，正在核对当前 1 个在跑工单、0 项待拍板并整理答复…')
+    })
+    expect(document.body.textContent).not.toContain('已整理交接公文。')
+    expect(document.querySelector<HTMLImageElement>('img[alt="秘书立绘 (neutral)"]')).toBeTruthy()
 
     activeRuling = {
       id: 'r-1', kind: 'dsh_approval', status: 'pending', createdAt: '2026-11-26T08:06:00Z',
@@ -628,5 +638,40 @@ describe('Phase O3 Pixel Office Stage', () => {
     expect(calls.some(c => c.method === 'POST' && c.path === 'tickets/t-101/stop')).toBe(false)
     await act(async () => { byText('确认停止？')!.click() })
     await vi.waitFor(() => { expect(calls.some(c => c.method === 'POST' && c.path === 'tickets/t-101/stop')).toBe(true) })
+  })
+
+  it('ignores stale sys-pause-* entries in feed/mood and clears thinking immediately on fastpath replies', async () => {
+    let feedItems = [
+      { id: 'say-real', at: '2026-11-30T07:59:00Z', role: 'secretary', kind: 'say', expression: 'happy', text: '已恢复正常对话。', triggerId: 'b-init' },
+      { id: 'b-old', at: '2026-11-30T08:00:00Z', role: 'boss', kind: 'boss_message', text: '旧消息', triggerId: 'b-old' },
+      { id: 'sys-pause-b-old', at: '2026-11-30T08:00:01Z', role: 'secretary', kind: 'say', expression: 'concerned', text: '消息已暂存，请先配置。', triggerId: 'b-old' },
+      { id: 'b-later', at: '2026-11-30T08:05:00Z', role: 'boss', kind: 'boss_message', text: '后续消息', triggerId: 'b-later' },
+    ]
+    const origFetch = globalThis.fetch
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      const path = String(url).replace(/^\/orchestrator\/api\//, '').split('?')[0]!
+      if (path === 'secretary/feed') return new Response(JSON.stringify({ items: feedItems, activeRuling: null, pendingCount: 0 }), { status: 200 })
+      if (path === 'tickets') return new Response(JSON.stringify({ items: [], next_offset: null }), { status: 200 })
+      if (path === 'secretary/messages') {
+        feedItems = [
+          ...feedItems,
+          { id: 'b-fast', at: '2026-11-30T08:06:00Z', role: 'boss', kind: 'boss_message', text: '你好', triggerId: 'b-fast' },
+          { id: 'say-fast-1', at: '2026-11-30T08:06:00Z', role: 'secretary', kind: 'say', expression: 'happy', text: '在的老板！目前 0 个在跑工单。', triggerId: 'b-fast' },
+        ]
+        return new Response(JSON.stringify({ triggerId: 'b-fast', received: 'fastpath', fastpath: true }), { status: 200 })
+      }
+      return origFetch(url, init)
+    }))
+    await act(async () => { root!.render(<StageApp />) })
+    await waitText('已恢复正常对话。')
+    expect(document.body.textContent).not.toContain('消息已暂存')
+    expect(document.querySelector<HTMLImageElement>('img[alt="秘书立绘缩略 (happy)"]')).toBeTruthy()
+
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="向秘书发话"]')!
+    await act(async () => { setInputValue(input, '你好') })
+    await act(async () => { byText('发送')!.click() })
+    await waitText('在的老板！目前 0 个在跑工单。')
+    expect(document.querySelector('[aria-label="秘书思考中"]')).toBeNull()
+    expect(document.body.textContent).not.toContain('消息已暂存')
   })
 })
