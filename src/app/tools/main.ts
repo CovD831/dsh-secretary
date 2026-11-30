@@ -14,6 +14,7 @@ import type { GovernanceRuntime } from '../governance.ts'
 import type { Sessions } from '../sessions.ts'
 import type { Settings } from '../settings.ts'
 import type { Store } from '../store.ts'
+import { isDesktopOnlyMode } from '../secretary-effort.ts'
 import { appendSecretaryFeed, secretaryCoreTools } from './secretary-core.ts'
 import { secretaryGovernanceTools } from './secretary-governance.ts'
 import { AcknowledgementSchema, readTool, tool, type Tool } from './tool.ts'
@@ -186,10 +187,20 @@ function routeTool(host: MainToolsHost): Tool {
     },
   })
 }
+const EXTERNAL_ONLY_TOOLS = new Set([
+  'orchestrator_eval',
+  'orchestrator_eval_read',
+  'orchestrator_eval_decide',
+  'orchestrator_reply',
+  'orchestrator_thread_unsubscribe',
+  'orchestrator_policy_sync',
+  'orchestrator_trigger_requeue',
+])
+
 /** Builds the main Session's tools; `agent` scopes prompt preview resources to that Session. */
 export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
   const resources: MainResourceHost = { ...host.resources, sessions: host.sessions, settings: host.settings }
-  return [
+  const all = [
     readTool('Read one page of a resource the resource parameter lists, such as the ticket list or a ticket. Follow next_offset, and next_resource where a page names one.',
       false, (resource, offset, limit, signal) => readResource(resources, resource, offset, limit, undefined, signal)),
     routeTool(host),
@@ -394,4 +405,8 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
       : []),
     ...(host.governance ? secretaryGovernanceTools(host.governance) : []),
   ]
+  const settings = typeof host.store?.settings === 'function' ? host.store.settings() : undefined
+  return settings && isDesktopOnlyMode(settings, host.store)
+    ? all.filter(item => !EXTERNAL_ONLY_TOOLS.has(item.name))
+    : all
 }

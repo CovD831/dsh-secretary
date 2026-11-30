@@ -90,7 +90,11 @@ export function hasMemoryIntent(text: string): boolean {
 }
 
 /** 根据本地真实状态生成 0~1.5s 首字前瞬态预回执（绝不猜答案、绝不写历史真源）。 */
-export function buildInstantAck(text: string, state: SecretaryFastState & { readonly memoryHits?: number }): string {
+export function buildInstantAck(
+  text: string,
+  state: SecretaryFastState & { readonly memoryHits?: number; readonly deepThink?: boolean },
+): string {
+  if (state.deepThink) return '收到，已开启深度思考模式，正在综合分析…'
   const { working, pendingRulings } = countOpen(state)
   if (hasMemoryIntent(text)) {
     const hits = state.memoryHits ?? 0
@@ -102,7 +106,7 @@ export function buildInstantAck(text: string, state: SecretaryFastState & { read
     return `收到，正在核对当前 ${working} 个在跑工单、${pendingRulings} 项待拍板并整理答复…`
   }
   if (/帮我|排查|修复|修改|实现|检查|看看|看下|分析|重构|派|写|删/.test(text)) {
-    return `收到，正在核对当前 ${state.workspaces.length} 个工作区配置与规则后回复…`
+    return `收到，正在核对当前 ${Math.max(1, state.workspaces.length)} 个工作区配置与规则后回复…`
   }
   return '收到，正在整理回复…'
 }

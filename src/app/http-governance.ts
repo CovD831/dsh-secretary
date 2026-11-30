@@ -23,6 +23,7 @@ import { listAvatarPacks, selectAvatarPack } from './avatar-pipeline.ts'
 import { generateAvatarPackViaProvider } from './avatar-provider.ts'
 import { appendSecretaryFeed, ingestBossDesktopMessage } from './tools/secretary-core.ts'
 import { buildInstantAck, hasMemoryIntent, trySecretaryFastReply } from './tools/secretary-fastpath.ts'
+import { extractExplicitDeepThink } from './secretary-effort.ts'
 
 export type {
   AdoptDepositDraftResult, DepositDraftEntry, DreamRunReport, HoldoutEvaluationResult, LeaveOneOutResult, MemoryEntry,
@@ -67,6 +68,7 @@ const DecideRulingBody = z.object({
 const BossMessageBody = z.object({
   text: z.string().trim().min(1).max(4000),
   threadId: z.string().trim().min(1).max(120).optional(),
+  deepThink: z.boolean().optional(),
 }).strict()
 
 const DepositStageBody = z.object({
@@ -167,12 +169,15 @@ export function governanceRoutes(
       if (!runtime.governance || !runtime.engine.receive) fail400('Secretary bus is not ready')
       const gov = runtime.governance
       const parsed = BossMessageBody.parse(await body())
+      const extracted = extractExplicitDeepThink(parsed.text)
+      const deepThink = Boolean(parsed.deepThink || extracted.deepThink)
+      const messageText = extracted.cleanText || parsed.text
       const setupDetail = runtime.setupProblem?.detail
       const manuallyPaused = store.settings().paused
       if (setupDetail || manuallyPaused) {
         const { trigger, received } = ingestBossDesktopMessage(
           { store, engine: runtime.engine as Pick<Engine, 'receive' | 'decide' | 'note'>, governance: gov, requestPass: () => runtime.requestPass() },
-          parsed.text, parsed.threadId,
+          messageText, parsed.threadId, { deepThink },
         )
         const pauseReason = setupDetail ? `等待初始化配置：${setupDetail}` : '执行器当前处于手动暂停状态'
         appendSecretaryFeed(store, {
@@ -192,12 +197,12 @@ export function governanceRoutes(
         workspaces: gov.workspaces.list(),
         now: gov.nowDate(),
       }
-      const fast = trySecretaryFastReply(parsed.text, fastState)
+      const fast = deepThink ? undefined : trySecretaryFastReply(messageText, fastState)
       if (fast) {
         const triggerId = `desk-${randomUUID().slice(0, 12)}`
         const sayId = `say-fast-${randomUUID().slice(0, 10)}`
         const at = fastState.now.toISOString()
-        const bossText = parsed.text.trim()
+        const bossText = messageText.trim()
         store.atomic(() => {
           const sourceRef = gov.appender.append({
             id: `secretary:say:${sayId}`, at, stream: 'secretary:dialog', type: 'secretary.say',
@@ -211,13 +216,13 @@ export function governanceRoutes(
       }
       const { trigger, received } = ingestBossDesktopMessage(
         { store, engine: runtime.engine as Pick<Engine, 'receive' | 'decide' | 'note'>, governance: gov, requestPass: () => runtime.requestPass() },
-        parsed.text, parsed.threadId,
+        messageText, parsed.threadId, { deepThink },
       )
-      const memoryHits = hasMemoryIntent(parsed.text)
-        ? await gov.ftsIndex.search(parsed.text, { role: 'secretary', maxClearance: 'private' }, { limit: 3, fallbackToM0: false })
+      const memoryHits = hasMemoryIntent(messageText)
+        ? await gov.ftsIndex.search(messageText, { role: 'secretary', maxClearance: 'private' }, { limit: 3, fallbackToM0: false })
           .then(r => r.hits.length).catch(() => 0)
         : 0
-      const instantAck = buildInstantAck(parsed.text, { ...fastState, memoryHits })
+      const instantAck = buildInstantAck(messageText, { ...fastState, memoryHits, deepThink })
       return { triggerId: trigger.id, received, instantAck }
     },
     'GET deposits/ledger': async () => syncDepositsAndLedger(requireGov()),

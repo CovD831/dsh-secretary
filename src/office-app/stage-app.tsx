@@ -14,6 +14,7 @@ import { HandoverSheet } from './handover-sheet.tsx'
 import type { OfficeActor, OfficeSprites } from './iso-engine.ts'
 import { CANVAS_H, CANVAS_W } from './layout-solver.ts'
 import { NpcDialog, resolveSecretaryMood } from './npc-dialog.tsx'
+import { reduceSecretaryStreamEvent, type SecretaryStreamState } from './secretary-stream.ts'
 import { OFFICE_THEME, officeCall, subscribeOfficeStream } from './office-api.tsx'
 import { mountPixiDioramaStage } from './pixi-diorama.ts'
 import { PropsDrawer, type GovernancePropKind } from './props-drawer.tsx'
@@ -62,19 +63,16 @@ export function StageApp() {
   const [tickets, setTickets] = useState<TicketItem[]>([]), [settings, setSettings] = useState<SettingsView | null>(null)
   const [avatar, setAvatar] = useState<AvatarPackSummary | null>(null), [streamTick, setStreamTick] = useState(0), [online, setOnline] = useState(false), [spriteVer, setSpriteVer] = useState(0)
   const [gateUntil, setGateUntil] = useState(0), [activeProp, setActiveProp] = useState<GovernancePropKind | null>(null)
-  const [handoverEntry, setHandoverEntry] = useState<SecretaryFeedEntry | null>(null), [drawerMode, setDrawerMode] = useState<WorkerDrawerMode>(null)
-  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null), [hoverTarget, setHoverTarget] = useState<WorldPickResult | null>(null)
-  const [pendingBoss, setPendingBoss] = useState<{ text: string; sentAt: number; baseSayId?: string; ack?: string } | null>(null), [actorSnap, setActorSnap] = useState<OfficeActor[]>([])
-
+  const [handoverEntry, setHandoverEntry] = useState<SecretaryFeedEntry | null>(null), [drawerMode, setDrawerMode] = useState<WorkerDrawerMode>(null), [selectedTicketId, setSelectedTicketId] = useState<string | null>(null)
+  const [hoverTarget, setHoverTarget] = useState<WorldPickResult | null>(null), [actorSnap, setActorSnap] = useState<OfficeActor[]>([])
+  const [pendingBoss, setPendingBoss] = useState<{ text: string; sentAt: number; baseSayId?: string; ack?: string } | null>(null)
+  const [liveStream, setLiveStream] = useState<SecretaryStreamState | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null), inputRef = useRef<HTMLInputElement | null>(null)
   const lastGateSeqRef = useRef(0), gateTicketRef = useRef<string | undefined>(undefined), prevSayIdRef = useRef<string | undefined>(undefined), hydratedRef = useRef(false)
   const dragRef = useRef<{ startX: number; startY: number; panX: number; panY: number; moved: boolean } | null>(null)
   const suppressClickRef = useRef(false), spritesRef = useRef<OfficeSprites>({ images: {} })
 
-  const workspaces = useMemo<WorkspaceWingSpec[]>(() => [
-    { id: 'default', title: 'default', repository: settings?.environment.root },
-    ...(settings?.blocks.workspaces.value ?? []).map(w => ({ id: w.id, title: w.id, repository: w.repository })),
-  ], [settings])
+  const workspaces = useMemo<WorkspaceWingSpec[]>(() => [{ id: 'default', title: 'default', repository: settings?.environment.root }, ...(settings?.blocks.workspaces.value ?? []).map(w => ({ id: w.id, title: w.id, repository: w.repository }))], [settings])
   const syncedSlots = useMemo(() => (settings || slotRegistry.length === 0) ? reconcileSlotRegistry(slotRegistry, workspaces, worldSeed) : slotRegistry, [settings, slotRegistry, workspaces, worldSeed])
   useEffect(() => {
     if (!settings || JSON.stringify(syncedSlots) === JSON.stringify(slotRegistry)) return
@@ -85,34 +83,27 @@ export function StageApp() {
   const actorsRef = useRef<OfficeActor[]>(createInitialWorldActors(world)), renderCamRef = useRef<OfficeCamera>(camera)
   const seatPlan = useMemo(() => assignRoomTicketsToSeats(tickets, world, t => resolveRoomId(t, settings)), [tickets, world, settings])
   const subagentTotal = useMemo(() => tickets.reduce((sum, t) => sum + (t.subagents?.length ?? 0), 0), [tickets])
-
   const roomTickets = useMemo(() => tickets.filter(t => resolveRoomId(t, settings) === workspaceId), [tickets, workspaceId, settings])
   const roomStats = useMemo(() => Object.fromEntries(workspaces.map(ws => {
     const list = tickets.filter(t => resolveRoomId(t, settings) === ws.id)
     const status: StatusKind | 'idle' = list.some(t => t.stage === 'person') ? 'needsDecision' : list.some(t => t.stage === 'working') ? 'working' : list.length > 0 ? 'done' : 'idle'
     return [ws.id, { count: list.length, status }]
   })) as Record<string, RoomHudStat>, [workspaces, tickets, settings])
-
   useEffect(() => { const imm = !hydratedRef.current && tickets.length > 0; if (tickets.length > 0) hydratedRef.current = true; const synced = syncWorldActors(actorsRef.current, world, seatPlan.assignments, imm); actorsRef.current = synced; setActorSnap(synced) }, [tickets, world, seatPlan])
 
   const refreshAll = useCallback(async () => {
     try {
       const [feedRes, ticketRes, settingsRes, avatarRes, spineRes] = await Promise.all([
-        officeCall('GET secretary/feed'), officeCall('GET tickets', { query: { state: 'open', limit: 20 } }),
-        officeCall('GET settings'), officeCall('GET avatars'),
+        officeCall('GET secretary/feed'), officeCall('GET tickets', { query: { state: 'open', limit: 20 } }), officeCall('GET settings'), officeCall('GET avatars'),
         officeCall('GET projection/spine', { query: { type: 'gate.evaluated', limit: 10, tail: '1', ...(lastGateSeqRef.current > 0 ? { sinceSeq: lastGateSeqRef.current } : {}) } }),
       ])
-      setFeed(feedRes.items); setActiveRuling(feedRes.activeRuling); setPendingCount(feedRes.pendingCount)
-      setTickets(ticketRes.items); setSettings(settingsRes)
+      setFeed(feedRes.items); setActiveRuling(feedRes.activeRuling); setPendingCount(feedRes.pendingCount); setTickets(ticketRes.items); setSettings(settingsRes)
       setAvatar(avatarRes.items.find(i => i.id === avatarRes.activeId) ?? avatarRes.items[0] ?? null)
       const latestDeny = [...spineRes.items].reverse().find(ev => {
         const v = (ev.payload as Record<string, unknown> | undefined)?.verdict, kind = typeof v === 'string' ? v : (v as { kind?: unknown } | undefined)?.kind
         return ev.seq > lastGateSeqRef.current && (kind === 'deny' || kind === 'unmeasured') && Date.now() - Date.parse(ev.at) < 15_000
       })
-      if (latestDeny) {
-        lastGateSeqRef.current = latestDeny.seq; const tid = (latestDeny.payload as Record<string, unknown> | undefined)?.ticketId
-        gateTicketRef.current = typeof tid === 'string' ? tid : undefined; setGateUntil(Date.now() + 8_000)
-      }
+      if (latestDeny) { lastGateSeqRef.current = latestDeny.seq; const tid = (latestDeny.payload as Record<string, unknown> | undefined)?.ticketId; gateTicketRef.current = typeof tid === 'string' ? tid : undefined; setGateUntil(Date.now() + 8_000) }
       setOnline(true)
     } catch { setOnline(false) }
   }, [])
@@ -123,10 +114,15 @@ export function StageApp() {
   useEffect(() => {
     void refreshAll()
     let debounceTimer: ReturnType<typeof setTimeout> | undefined
-    const unsub = subscribeOfficeStream(() => {
-      setOnline(true); setStreamTick(t => t + 1)
-      if (debounceTimer) clearTimeout(debounceTimer)
-      debounceTimer = setTimeout(() => { void refreshAll() }, 120)
+    const scheduleRefresh = () => { if (debounceTimer) clearTimeout(debounceTimer); debounceTimer = setTimeout(() => { void refreshAll() }, 120) }
+    const unsub = subscribeOfficeStream(msg => {
+      setOnline(true)
+      if (msg.event === 'secretary.stream') {
+        setLiveStream(prev => reduceSecretaryStreamEvent(prev, msg.data).state)
+        if (msg.data['kind'] === 'end' && msg.data['outcome'] === 'committed') scheduleRefresh()
+        return
+      }
+      setStreamTick(t => t + 1); scheduleRefresh()
     }, () => setOnline(false))
     const timer = setInterval(() => { void refreshAll() }, 8000)
     return () => { unsub(); clearInterval(timer); if (debounceTimer) clearTimeout(debounceTimer) }
@@ -153,19 +149,23 @@ export function StageApp() {
   const gateBlocked = gateUntil > Date.now()
   const latestSayId = useMemo(() => [...feed].reverse().find(e => e.role === 'secretary' && e.kind !== 'memory_receipt' && !e.id.startsWith('sys-pause-'))?.id, [feed])
   const latestEntry = feed[feed.length - 1]
-  const secretaryThinking = Boolean(pendingBoss) || Boolean(latestEntry?.role === 'boss' && !activeRuling && Date.now() - Date.parse(latestEntry.at) < 45_000)
+  const secretaryThinking = Boolean(pendingBoss || (liveStream && !activeRuling)) || Boolean(latestEntry?.role === 'boss' && !activeRuling && Date.now() - Date.parse(latestEntry.at) < 45_000)
   const effectiveCollapsed = dialogCollapsed && !activeRuling && !gateBlocked && !secretaryThinking
   const secretaryMood = resolveSecretaryMood(activeRuling, gateBlocked, tickets.some(t => t.stage === 'working'), feed, secretaryThinking)
   const secretaryPortraitSrc = avatar?.portraitUrls[secretaryMood] ?? `/assets/f1-proof/portrait_${secretaryMood}.png`
 
   useEffect(() => { if (activeRuling || gateBlocked || secretaryThinking) setDialogCollapsed(false) }, [activeRuling, gateBlocked, secretaryThinking])
-  useEffect(() => { if (prevSayIdRef.current && latestSayId && prevSayIdRef.current !== latestSayId) setDialogCollapsed(false); prevSayIdRef.current = latestSayId }, [latestSayId])
   useEffect(() => {
-    if (!pendingBoss) return
-    if (activeRuling || (latestSayId && latestSayId !== pendingBoss.baseSayId)) { setPendingBoss(null); return }
-    const timer = setTimeout(() => setPendingBoss(null), Math.max(0, 45_000 - (Date.now() - pendingBoss.sentAt)))
+    if (activeRuling || (latestSayId && prevSayIdRef.current !== latestSayId)) { setLiveStream(null); if (prevSayIdRef.current && latestSayId) setDialogCollapsed(false) }
+    prevSayIdRef.current = latestSayId
+  }, [activeRuling, latestSayId])
+  useEffect(() => {
+    if (pendingBoss && (activeRuling || (latestSayId && latestSayId !== pendingBoss.baseSayId))) { setPendingBoss(null); setLiveStream(null); return }
+    const waitMs = pendingBoss ? 45_000 - (Date.now() - pendingBoss.sentAt) : liveStream ? 45_000 - (Date.now() - liveStream.updatedAt) : -1
+    if (waitMs < 0) return
+    const timer = setTimeout(() => { setPendingBoss(null); setLiveStream(null) }, waitMs)
     return () => clearTimeout(timer)
-  }, [pendingBoss, activeRuling, latestSayId])
+  }, [pendingBoss, liveStream, activeRuling, latestSayId])
   useEffect(() => { if (!secretaryThinking) return; const fast = setInterval(() => { void refreshAll() }, 1200); return () => clearInterval(fast) }, [secretaryThinking, refreshAll])
   const pixiHandleRef = useRef<{ resize: (w: number, h: number) => void; destroy: () => void } | null>(null)
   useEffect(() => {
@@ -261,14 +261,15 @@ export function StageApp() {
     if (Math.abs(e.deltaY) < 4) return
     const nz: 1 | 2 = e.deltaY < 0 ? 2 : 1; if (nz !== camera.zoom) zoomTo(nz, nz === 2 ? toCanvasCoords(e.clientX, e.clientY) : undefined)
   }
-  const handleSendMessage = async (text: string) => {
-    setDialogCollapsed(false); setPendingBoss({ text, sentAt: Date.now(), baseSayId: latestSayId, ack: '收到，正在处理…' })
+  const handleSendMessage = async (text: string, options?: { deepThink?: boolean }) => {
+    const ack = options?.deepThink ? '收到，已开启深度思考模式，正在综合分析…' : '收到，正在处理…'
+    setDialogCollapsed(false); setLiveStream(null); setPendingBoss({ text, sentAt: Date.now(), baseSayId: latestSayId, ack })
     try {
-      const res = await officeCall('POST secretary/messages', { body: { text } })
-      if (res.fastpath || res.paused) setPendingBoss(null)
+      const res = await officeCall('POST secretary/messages', { body: { text, ...(options?.deepThink ? { deepThink: true } : {}) } })
+      if (res.fastpath || res.paused) { setPendingBoss(null); setLiveStream(null) }
       else if (res.instantAck) setPendingBoss(prev => (prev && prev.text === text ? { ...prev, ack: res.instantAck } : prev))
       await refreshAll()
-    } catch (err) { setPendingBoss(null); throw err }
+    } catch (err) { setPendingBoss(null); setLiveStream(null); throw err }
   }
   const handleDecideRuling = async (input: { id: string; decision: RulingDecision; optionId?: string; attribution?: FourWayAttribution; note?: string; captureAsRule?: boolean }) => {
     const { id, ...body } = input; await officeCall('POST rulings/:id/decide', { id, body }); await refreshAll()
@@ -301,7 +302,7 @@ export function StageApp() {
           onClick={e => { if (suppressClickRef.current) { suppressClickRef.current = false; return } handleCanvasClick(e.clientX, e.clientY) }}
           style={{ width: '100%', height: '100%', display: 'block', imageRendering: 'pixelated', cursor: hoverTarget ? 'pointer' : 'grab' }} />
         <NpcDialog feed={feed} activeRuling={activeRuling} pendingCount={pendingCount} avatar={avatar} hasWorkingTickets={tickets.some(t => t.stage === 'working')}
-          gateBlocked={gateBlocked} secretaryThinking={secretaryThinking} collapsed={dialogCollapsed} collapsedLeft={computeMinimapWidth(world) + 28}
+          gateBlocked={gateBlocked} secretaryThinking={secretaryThinking} liveStream={liveStream} collapsed={dialogCollapsed} collapsedLeft={computeMinimapWidth(world) + 28}
           pendingBossText={pendingBoss?.text ?? (latestEntry?.role === 'boss' ? latestEntry.text : null)} pendingAck={pendingBoss?.ack ?? null} inputRef={inputRef} onSendMessage={handleSendMessage}
           onDecideRuling={handleDecideRuling} onOpenHandover={entry => setHandoverEntry(entry)} onExpand={() => setDialogCollapsed(false)} onCollapse={() => setDialogCollapsed(true)} />
       </div>

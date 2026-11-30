@@ -207,7 +207,7 @@ export class Runtime extends Service implements SourceHost {
           const feed = store.get(KV.governance.feed) ?? []
           const last = [...feed].reverse().find(f => !isSystemFeedNotice(f))
           if (!last || last.role !== 'boss' || last.id !== expectedBossFeedId) return
-          const clipped = text.length > 240 ? `${text.slice(0, 237)}…` : text
+          const clipped = text.length > 1200 ? `${text.slice(0, 1197)}…` : text
           const id = `say-fallback-${randomUUID().slice(0, 10)}`
           const at = governance.nowDate().toISOString()
           store.atomic(() => {
@@ -221,7 +221,14 @@ export class Runtime extends Service implements SourceHost {
               ...(last.triggerId ? { triggerId: last.triggerId } : {}),
             })
           })
+          const trig = last.triggerId ? store.triggers.get(last.triggerId) : undefined
+          if (trig?.channel && trig.channel.source !== 'secretary-bus') {
+            const outText = clipped.length > 400 ? `${clipped.slice(0, 397)}…` : clipped
+            this.outbox.send({ id: `sec-out:${id}`, channel: trig.channel, text: outText, kind: 'notice' })
+          }
         },
+        pendingRulingCount: () => governance.rulings.list('pending').length,
+        onMasterAssistantStream: frame => { this.officeServer?.broadcast({ type: 'secretary.stream', data: frame }) },
         onMasterTurnSettled: turnBossFeedId => {
           const feed = (store.get(KV.governance.feed) ?? []).slice(-30)
           const turnBossIdx = turnBossFeedId ? feed.findIndex(f => f.id === turnBossFeedId) : -1

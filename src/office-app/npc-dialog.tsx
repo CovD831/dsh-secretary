@@ -4,6 +4,7 @@ import type { AvatarPackSummary } from '../app/avatar-pipeline.ts'
 import type { FourWayAttribution, RulingDecision, RulingItem, RulingOrigin } from '../app/ruling-queue.ts'
 import type { SecretaryExpression, SecretaryFeedEntry } from '../app/tools/secretary-core.ts'
 import { OFFICE_THEME } from './office-api.tsx'
+import { formatDialogSegments, stripDialogMarkdown, toolPhaseLabel, type SecretaryStreamState } from './secretary-stream.ts'
 import { NINE_SLICE_PANEL, NINE_SLICE_SLOT, PIXEL_UI_FONT, nineSliceButtonStyle } from './ui-skin.tsx'
 
 export interface NpcDialogProps {
@@ -14,19 +15,15 @@ export interface NpcDialogProps {
   readonly hasWorkingTickets: boolean
   readonly gateBlocked: boolean
   readonly secretaryThinking?: boolean
+  readonly liveStream?: SecretaryStreamState | null
   readonly pendingBossText?: string | null
   readonly pendingAck?: string | null
   readonly collapsed?: boolean
   readonly collapsedLeft?: number
   readonly inputRef?: RefObject<HTMLInputElement>
-  readonly onSendMessage: (text: string) => Promise<void>
+  readonly onSendMessage: (text: string, options?: { deepThink?: boolean }) => Promise<void>
   readonly onDecideRuling: (input: {
-    id: string
-    decision: RulingDecision
-    optionId?: string
-    attribution?: FourWayAttribution
-    note?: string
-    captureAsRule?: boolean
+    id: string; decision: RulingDecision; optionId?: string; attribution?: FourWayAttribution; note?: string; captureAsRule?: boolean
   }) => Promise<void>
   readonly onOpenHandover: (entry: SecretaryFeedEntry) => void
   readonly onExpand?: () => void
@@ -69,18 +66,13 @@ export function resolveSecretaryMood(
 
 export function NpcDialog({
   feed, activeRuling, pendingCount, avatar, hasWorkingTickets, gateBlocked,
-  secretaryThinking = false, pendingBossText = null, pendingAck = null, collapsed = false, collapsedLeft = 244, inputRef,
+  secretaryThinking = false, liveStream = null, pendingBossText = null, pendingAck = null, collapsed = false, collapsedLeft = 244, inputRef,
   onSendMessage, onDecideRuling, onOpenHandover, onExpand, onCollapse,
 }: NpcDialogProps) {
-  const [draft, setDraft] = useState('')
-  const [selectedOption, setSelectedOption] = useState<string | undefined>(undefined)
-  const [note, setNote] = useState('')
-  const [attribution, setAttribution] = useState<FourWayAttribution>('missing_rule')
-  const [captureAsRule, setCaptureAsRule] = useState(false)
-  const [historyOpen, setHistoryOpen] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [dots, setDots] = useState(1)
-  const [error, setError] = useState<string | null>(null)
+  const [draft, setDraft] = useState(''), [deepThink, setDeepThink] = useState(false)
+  const [selectedOption, setSelectedOption] = useState<string | undefined>(undefined), [note, setNote] = useState('')
+  const [attribution, setAttribution] = useState<FourWayAttribution>('missing_rule'), [captureAsRule, setCaptureAsRule] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(false), [busy, setBusy] = useState(false), [dots, setDots] = useState(1), [error, setError] = useState<string | null>(null)
   const historyRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -134,15 +126,17 @@ export function NpcDialog({
     && /^(?:reject|deny|veto|block|opt[-_]?deny|opt[-_]?reject)$/i.test(effectiveOption?.trim() ?? '')
   const isCollapsed = Boolean(collapsed) && !activeRuling && !gateBlocked && !secretaryThinking
   const latestText = latestSay?.text ?? '老板好，办公室已就绪。点按场景器物可查阅卷宗，或直接在此吩咐任务。'
+  const renderText = (raw: string) => formatDialogSegments(raw).map((seg, i) => seg.bold ? <strong key={i} style={{ color: OFFICE_THEME.borderGold }}>{seg.text}</strong> : seg.text)
 
   const handleSend = async () => {
     const text = draft.trim()
     if (!text || busy) return
-    setBusy(true); setError(null); setDraft('')
+    const useDeep = deepThink
+    setBusy(true); setError(null); setDraft(''); setDeepThink(false)
     try {
-      await onSendMessage(text)
+      await onSendMessage(text, useDeep ? { deepThink: true } : undefined)
     } catch (err) {
-      setDraft(text)
+      setDraft(text); setDeepThink(useDeep)
       setError(err instanceof Error ? err.message : String(err))
     } finally { setBusy(false) }
   }
@@ -188,10 +182,8 @@ export function NpcDialog({
           {feed.length === 0 ? <p style={{ opacity: 0.7 }}>暂无对话记录。</p> : feed.slice(-20).map(item => (
             <div key={item.id} style={{ padding: '6px 0', borderBottom: `1px solid ${OFFICE_THEME.borderWood}` }}>
               <span style={{ color: OFFICE_THEME.borderGold, marginRight: 6 }}>[{item.role === 'boss' ? '老板' : '秘书'}]</span>
-              <span>{item.text}</span>
-              {item.handover && (
-                <button type="button" className="dsh-px-btn" onClick={() => onOpenHandover(item)} style={{ ...btnPaper, marginLeft: 8, padding: '2px 7px', fontSize: 11 }}>公文纸</button>
-              )}
+              <span>{renderText(item.text)}</span>
+              {item.handover && <button type="button" className="dsh-px-btn" onClick={() => onOpenHandover(item)} style={{ ...btnPaper, marginLeft: 8, padding: '2px 7px', fontSize: 11 }}>公文纸</button>}
             </div>
           ))}
         </div>
@@ -202,7 +194,7 @@ export function NpcDialog({
           <div className="dsh-px-slot" style={{ ...NINE_SLICE_SLOT, padding: 0, flexShrink: 0, overflow: 'hidden' }}>
             <img src={portraitSrc} alt={`秘书立绘缩略 (${mood})`} data-mood={mood} width={40} height={40} style={{ display: 'block', imageRendering: 'pixelated' }} />
           </div>
-          <div style={{ flex: '0 1 190px', minWidth: 60, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12 }}>{latestText}</div>
+          <div style={{ flex: '0 1 190px', minWidth: 60, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12 }}>{stripDialogMarkdown(latestText)}</div>
           <input ref={inputRef} className="dsh-px-input" type="text" aria-label="向秘书发话" placeholder="直接吩咐秘书调度或询问进度…（按 / 快速输入）" value={draft}
             onChange={e => setDraft(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) void handleSend() }}
             style={{ ...inputBox, minWidth: 100, fontSize: 12 }} />
@@ -275,36 +267,40 @@ export function NpcDialog({
               </>
             ) : (
               <>
-                {secretaryThinking && (
+                {(secretaryThinking || Boolean(liveStream?.text)) && (
                   <div role="status" aria-label="秘书思考中" style={{
                     ...NINE_SLICE_SLOT, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10,
                     flexWrap: 'wrap', padding: '5px 10px', fontSize: 13,
                   }}>
-                    <span>
-                      <strong style={{ color: OFFICE_THEME.borderGold }}>你：</strong>
-                      <span>「{pendingBossText ?? '刚发送指令'}」</span>
+                    <span><strong style={{ color: OFFICE_THEME.borderGold }}>你：</strong><span>「{pendingBossText ?? '刚发送指令'}」</span></span>
+                    <span style={{ color: OFFICE_THEME.working, fontWeight: 700 }}>
+                      {liveStream?.phase === 'streaming' ? '秘书正在回复…'
+                        : liveStream?.phase === 'tool' ? toolPhaseLabel(liveStream.toolName)
+                        : liveStream?.phase === 'reasoning' ? `秘书正在深度思考 ${'·'.repeat(dots)}`
+                        : `秘书正在思考回应 ${'·'.repeat(dots)}`}
                     </span>
-                    <span style={{ color: OFFICE_THEME.working, fontWeight: 700 }}>秘书正在思考回应 {'·'.repeat(dots)}</span>
                   </div>
                 )}
-                {!secretaryThinking && repliedBossText && (
+                {!secretaryThinking && !liveStream?.text && repliedBossText && (
                   <div style={{ fontSize: 12, color: OFFICE_THEME.borderGold, opacity: 0.9 }}>
                     回应「{repliedBossText.length > 44 ? `${repliedBossText.slice(0, 44)}…` : repliedBossText}」：
                   </div>
                 )}
-                <div style={{ fontSize: 17, lineHeight: 1.55, minHeight: 46, opacity: secretaryThinking ? 0.92 : 1 }}>{secretaryThinking ? (pendingAck || '收到，正在整理回复…') : latestText}</div>
+                <div style={{ fontSize: 17, lineHeight: 1.55, minHeight: 46, whiteSpace: 'pre-wrap', opacity: secretaryThinking && !liveStream?.text ? 0.92 : 1 }}>
+                  {liveStream?.text ? <>{renderText(liveStream.text)}<span aria-hidden="true">▌</span></> : secretaryThinking ? (pendingAck || '收到，正在整理回复…') : renderText(latestText)}
+                </div>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 'auto' }}>
                   <input ref={inputRef} className="dsh-px-input" type="text" aria-label="向秘书发话" placeholder="直接吩咐秘书调度或询问进度…（按 / 快速输入）" value={draft}
                     onChange={e => setDraft(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) void handleSend() }}
-                    style={{ ...inputBox, minWidth: 240, fontSize: 13 }} />
+                    style={{ ...inputBox, minWidth: 220, fontSize: 13 }} />
+                  <button type="button" aria-pressed={deepThink} className="dsh-px-btn" onClick={() => setDeepThink(v => !v)}
+                    style={{ ...nineSliceButtonStyle(deepThink), fontSize: 12, padding: '6px 10px' }}>
+                    {deepThink ? '深度思考 ✓' : '深度思考'}
+                  </button>
                   <button type="button" className="dsh-px-btn" disabled={busy || !draft.trim()} onClick={() => void handleSend()} style={{ ...btnGold, fontSize: 13, padding: '6px 16px' }}>发送</button>
-                  {latestHandover && (
-                    <button type="button" className="dsh-px-btn" onClick={() => onOpenHandover(latestHandover)} style={{ ...btnPaper, fontSize: 12, padding: '6px 11px' }}>展开三段式公文纸</button>
-                  )}
+                  {latestHandover && <button type="button" className="dsh-px-btn" onClick={() => onOpenHandover(latestHandover)} style={{ ...btnPaper, fontSize: 12, padding: '6px 11px' }}>展开三段式公文纸</button>}
                   <button type="button" data-history-toggle="1" className="dsh-px-btn" onClick={() => setHistoryOpen(v => !v)} style={{ ...nineSliceButtonStyle(historyOpen), fontSize: 12, padding: '6px 11px' }}>历史回看 ({feed.length})</button>
-                  {onCollapse && (
-                    <button type="button" className="dsh-px-btn" onClick={onCollapse} style={{ ...btnActive, fontSize: 12, padding: '6px 11px' }}>收起巡视</button>
-                  )}
+                  {onCollapse && <button type="button" className="dsh-px-btn" onClick={onCollapse} style={{ ...btnActive, fontSize: 12, padding: '6px 11px' }}>收起巡视</button>}
                 </div>
               </>
             )}

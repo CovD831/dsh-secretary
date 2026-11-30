@@ -347,6 +347,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/delivery.ts` | `AgentDelivery`: delivers a message to a DeepSeek Harness agent once per request id, also across a restored Session |
 | `src/app/retry-health.ts` | `RetryHealth`: which Sessions wait on a model budget retry, for the `models` health entry |
 | `src/app/role-models.ts` | Resolves the Eval and Executor models, and seeds a new Session with its role's model |
+| `src/app/secretary-effort.ts` | 桌面极简模式判定与主会话结构化思考强度路由（零额外 LLM RTT） |
 | `src/app/assessment.ts` | The MasterAssessor, the assessment schema and the window `orchestrator_eval` answers |
 | `src/app/execution-environment.ts` | The execution environment: its variables, a Ticket's values, the directory root and the lines of the prompt section, which `src/app/prompts.ts` fills into its template |
 | `src/app/source-context.ts` | `sourceContextOf`: each Source kind's `SourceContext` |
@@ -513,6 +514,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/office-app/roguelike-pcg.ts` | 受约束肉鸽过程生成引擎（Roguelike Constrained PCG）：为任意 1..999999 种子生成建筑骨架与室内家居组合。 |
 | `src/office-app/room-blueprints.ts` | 通用室内排布硬规（门轴净空、禁直冲门、扶手伴生灯、1 格净空环）与居中偶数倍率大地毯求解器。 |
 | `src/office-app/seat-slots.ts` | 工位多椅展开（双人可用协作桌后排）、紧急度优先落座与超编人数显式统计纯函数模块。 |
+| `src/office-app/secretary-stream.ts` | 独立像素办公室前端秘书原生 SSE 流式文本状态归约器与工具阶段中文提示。 |
 | `src/office-app/stage-app.tsx` | 独立像素办公室主舞台壳：同屏多房间世界、整数缩放拖拽相机、HUD 与智能折叠底栏联动。 |
 | `src/office-app/stage-hotkeys.ts` | 像素办公室全局键盘快捷键（/ 聚焦发话、1/2 切换缩放、Space/0 居中、WASD/方向键漫游、Esc 收起对话）。 |
 | `src/office-app/street-sprites.ts` | 手工 2:1 等距街景像素精灵集（纹理石板、沥青路、屋顶石砖、纸箱、空调外机与街景道具），严格 46 色契约。 |
@@ -592,6 +594,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/health.spec.ts` | One health entry per part, each cleared by its own next success |
 | `tests/delivery.spec.ts` | `AgentDelivery` |
 | `tests/retry-health.spec.ts`, `tests/role-models.spec.ts` | Model budget retries, and the models of the two roles |
+| `tests/secretary-effort.spec.ts` | 桌面极简模式提示词/工具瘦身、候选卡真实正文识别与主会话结构化思考强度路由 |
 | `tests/runtime.spec.ts` | The whole application on a simulated DeepSeek Harness host, through tools and HTTP |
 | `tests/tools.spec.ts` | The Sessions' tools: what `orchestrator_read` reads for each role, and the shapes and checks of the other main Session tools |
 | `tests/runtime-concurrency.spec.ts` | Work that overlaps: Triggers during a pass, Tickets that change during deliveries and launches |

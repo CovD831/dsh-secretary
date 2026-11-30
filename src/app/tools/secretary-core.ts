@@ -82,6 +82,7 @@ export function ingestBossDesktopMessage(
   host: Pick<SecretaryCoreHost, 'store' | 'engine' | 'governance' | 'requestPass'>,
   text: string,
   threadId?: string,
+  options?: { deepThink?: boolean },
 ): { trigger: Trigger; received: string } {
   const trimmed = text.trim()
   if (!trimmed) throw new Error('消息内容不能为空')
@@ -97,7 +98,7 @@ export function ingestBossDesktopMessage(
     addressed: 'direct',
     at,
     text: trimmed,
-    meta: { localAuthenticated: true },
+    meta: { localAuthenticated: true, ...(options?.deepThink ? { deepThink: true } : {}) },
   }
   const received = host.engine.receive(trigger)
   appendSecretaryFeed(host.store, { id: trigger.id, at, role: 'boss', kind: 'boss_message', text: trimmed, triggerId: trigger.id })
@@ -303,12 +304,17 @@ export function secretaryCoreTools(host: SecretaryCoreHost): Tool[] {
           .filter(t => !args.workspace || t.execution?.workspace === args.workspace)
           .slice(0, args.limit)
           .map(t => ({ ...ticketCard(t), workspace: t.execution?.workspace ?? null, dispatch_key: t.execution?.dispatchKey ?? null }))
+        const configured = gov.workspaces.list().map(w => ({ id: w.id, isolation: w.isolation, baseBranch: w.baseBranch, kind: 'configured' as const }))
+        const workspaces = [
+          ...(configured.some(w => w.id === 'default') ? [] : [{ id: 'default', isolation: 'default', baseBranch: null, kind: 'builtin' as const }]),
+          ...configured,
+        ]
         return {
           found: allTickets.length > 0,
           ...(allTickets.length === 0 ? { message: '没查到工单记录' } : {}),
           tickets: allTickets,
           rulings: gov.rulings.active(),
-          workspaces: gov.workspaces.list().map(w => ({ id: w.id, isolation: w.isolation, baseBranch: w.baseBranch })),
+          workspaces,
           latest_spine_seq: gov.latestSpineSeq(),
         }
       },

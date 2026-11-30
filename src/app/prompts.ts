@@ -8,7 +8,16 @@ import { promptsNotice } from './notices.ts'
 import type { Sessions } from './sessions.ts'
 import type { Store } from './store.ts'
 import { Versions } from './versions.ts'
+import { isDesktopOnlyMode } from './secretary-effort.ts'
 import { KV } from '../kv.ts'
+
+const DESKTOP_ORCHESTRATOR_GUIDE = [
+  '## Desktop secretary routing',
+  '- Only the local desktop boss channel is active (external GitHub/Feishu sources are disabled).',
+  '- Direct conversation and memory Q&A: answer directly in concise Chinese (conclusion first); use `orchestrator_memory_recall` / `orchestrator_memory_propose` when needed.',
+  '- Code/command/investigation work: never execute directly; dispatch to a workspace with `secretary_dispatch` (or inspect and manage active tickets with `secretary_status`, `orchestrator_ticket_retry`, `orchestrator_ticket_request_status`, `orchestrator_ticket_note`).',
+  '- Decisions and formal reports: use `secretary_ask` (<=3 options) for human rulings and `secretary_handover` for 3-part evidenced handovers.',
+].join('\n')
 
 /** Prompt sections the team writes; the built-in parts follow dsh-superagent's text until the team overrides them. */
 export const TEAM_SECTIONS = ['communication', 'scope', 'delivery'] as const
@@ -99,11 +108,32 @@ export function policySection(settings: Settings, config: PromptConfig = default
  * Assemble a role's system prompt sections in order from fixed templates, team sections, the generated execution environment
  * and, last, the main Session's generated Policy section, which nothing follows, and whose change leaves the rest unchanged.
  */
-export function promptParts(config: PromptConfig, role: Role, environment?: string, policy?: { key: string; text: string }) {
+export function promptParts(
+  config: PromptConfig,
+  role: Role,
+  environment?: string,
+  policy?: { key: string; text: string },
+  options?: { desktopOnly?: boolean },
+) {
   // A built-in part names the key its text is overridden by, which for the handoff names the role.
   const fixed = (name: string, part = name) => ({ name, kind: 'fixed' as const, key: part, text: builtIn(config, part as PartKey) })
   const team = (name: TeamSection) => ({ name, kind: 'team' as const, heading: `## ${TEAM_HEADINGS[name]}`,
     text: config[name] ? `## ${TEAM_HEADINGS[name]}\n${config[name]}` : '' })
+  if (role === 'orchestrator' && options?.desktopOnly) {
+    const customTeam = (name: TeamSection) => ({
+      name,
+      kind: 'team' as const,
+      heading: `## ${TEAM_HEADINGS[name]}`,
+      text: config[name] && config[name] !== teamDefaults[name] ? `## ${TEAM_HEADINGS[name]}\n${config[name]}` : '',
+    })
+    return [
+      fixed('runtime/shared'), fixed('runtime/orchestrator'),
+      ...TEAM_SECTIONS.map(customTeam),
+      { name: 'runtime/desktop', kind: 'fixed' as const, key: 'runtime/desktop', text: DESKTOP_ORCHESTRATOR_GUIDE },
+      fixed('runtime/handoff', 'runtime/handoff/orchestrator'),
+      ...environment ? [{ name: 'runtime/environment', kind: 'generated' as const, key: 'runtime/environment', text: environment }] : [],
+    ].filter(part => part.text)
+  }
   return [
     fixed('runtime/shared'), fixed(`runtime/${role}`),
     ...TEAM_SECTIONS.map(team),
@@ -114,8 +144,14 @@ export function promptParts(config: PromptConfig, role: Role, environment?: stri
     ...role === 'orchestrator' && policy ? [{ name: 'runtime/policy', kind: 'generated' as const, ...policy }] : [],
   ].filter(part => part.text)
 }
-export function composePrompt(config: PromptConfig, role: Role, environment?: string, policy?: { key: string; text: string }): string {
-  return promptParts(config, role, environment, policy).map(part => part.text).join('\n\n')
+export function composePrompt(
+  config: PromptConfig,
+  role: Role,
+  environment?: string,
+  policy?: { key: string; text: string },
+  options?: { desktopOnly?: boolean },
+): string {
+  return promptParts(config, role, environment, policy, options).map(part => part.text).join('\n\n')
 }
 export function composeSkill(config: PromptConfig, name: string): string {
   return name === 'feishu' || name === 'github' ? builtIn(config, `skill/${name}`) : config.skills[name] ?? ''
@@ -140,11 +176,18 @@ export class Prompts {
   }
   /** A role's prompt; the main Session's Policy section follows the settings as they are now, at each model request. */
   compose(config: PromptConfig, role: Role, variables = this.environment()): string {
-    return composePrompt(config, role, environmentSection(config, variables), role === 'orchestrator' ? policySection(this.store.settings(), config) : undefined)
+    const settings = this.store.settings()
+    const desktopOnly = role === 'orchestrator' && isDesktopOnlyMode(settings, this.store)
+    return composePrompt(
+      config, role, environmentSection(config, variables),
+      role === 'orchestrator' && !desktopOnly ? policySection(settings, config) : undefined,
+      { desktopOnly },
+    )
   }
-  /** Returns skills to register in every Session: built-in Source skills (`feishu` only when a Feishu bot is configured) followed by team skills. */
+  /** Returns skills to register in every Session: built-in Source skills (omitted when their Source is disabled) followed by team skills. */
   skills(config: PromptConfig): [string, string][] {
-    return [...this.feishu() ? ['feishu'] : [], 'github', ...Object.keys(config.skills)].map(name => [name, composeSkill(config, name)])
+    const githubEnabled = this.store.settings().sources.github?.enabled !== false
+    return [...this.feishu() ? ['feishu'] : [], ...githubEnabled ? ['github'] : [], ...Object.keys(config.skills)].map(name => [name, composeSkill(config, name)])
   }
   current(): PromptVersion {
     const revision = this.versions.revision()

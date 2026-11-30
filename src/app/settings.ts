@@ -76,7 +76,7 @@ export interface SettingsHost {
   readonly context: Context
   readonly lifetime: AbortSignal
   /** Session manager through which the main Session is notified of saved settings. */
-  readonly sessions: Pick<Sessions, 'notify' | 'delivery' | 'switchMasterModel'>
+  readonly sessions: Pick<Sessions, 'notify' | 'delivery' | 'switchMasterModel'> & Partial<Pick<Sessions, 'refreshMasterTools'>>
   /** Source host passed to source kinds' policy syncs and label refreshes. */
   readonly sourceHost: SourceHost
   /** Setup state, account/command checks, and restart trigger when setup-read fields change. */
@@ -208,6 +208,9 @@ export class Settings {
     if (changed) await this.host.setup.blockCommands(blocked)
     if (!restarting && block === 'eval' && settings.eval.model && JSON.stringify(settings.eval.model) !== JSON.stringify(old.eval.model)) {
       await sessions.switchMasterModel(settings.eval.model)
+    }
+    if (!restarting && block.startsWith('source:')) {
+      await sessions.refreshMasterTools?.()
     }
     // When restarting, the notice stays pending until after the restart; `setup.restart()` defers until this call returns.
     const delivery = restarting ? 'pending' : await sessions.delivery(`settings:${block}`)

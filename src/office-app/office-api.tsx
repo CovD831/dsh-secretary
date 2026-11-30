@@ -60,7 +60,7 @@ export function subscribeOfficeStream(onMessage: (msg: OfficeRealtimeMessage) =>
   const forward = (event: string) => (ev: MessageEvent) => {
     try { onMessage({ event, data: JSON.parse(String(ev.data)) as Record<string, unknown> }) } catch { /* ignore malformed frame */ }
   }
-  for (const name of ['ready', 'spine', 'ruling.queued', 'ruling.decided', 'domain', 'message', 'subagent']) {
+  for (const name of ['ready', 'spine', 'ruling.queued', 'ruling.decided', 'domain', 'message', 'subagent', 'secretary.stream']) {
     es.addEventListener(name, forward(name) as EventListener)
   }
   es.onerror = () => { onError?.() }

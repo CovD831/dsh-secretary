@@ -103,5 +103,6 @@ describe('secretary-fastpath L0 & L1', () => {
       }),
     })).toContain('2 个工作区')
     expect(buildInstantAck('你是谁', baseState())).toBe('收到，正在整理回复…')
+    expect(buildInstantAck('帮我修一下构建脚本', baseState({ workspaces: [] }))).toContain('1 个工作区')
   })
 })

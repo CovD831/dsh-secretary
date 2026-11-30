@@ -17,6 +17,7 @@ import type { Variable } from './execution-environment.ts'
 import { RetryHealth } from './retry-health.ts'
 import { applyRoleModel, applyThinkingTier, initializeRoleModel } from './role-models.ts'
 import type { RoleModel } from '../policy.ts'
+import { decideMasterReasoningEffort, isDesktopOnlyMode } from './secretary-effort.ts'
 import { isSystemFeedNotice } from './tools/secretary-core.ts'
 import { bundledSkills } from './skill-files.ts'
 import { SKILL_PREFIX, type PromptVersion, type Prompts } from './prompts.ts'
@@ -34,11 +35,21 @@ export interface TicketSubagentView {
   readonly createdAt?: string
 }
 
+/** Process-local streaming projection frame emitted by the master secretary session. */
+export interface SecretaryStreamFrame {
+  readonly kind: 'start' | 'text' | 'reasoning' | 'tool' | 'end'
+  readonly attemptId: string
+  readonly revision: number
+  readonly delta?: string
+  readonly toolName?: string
+  readonly outcome?: 'committed' | 'abandoned'
+}
+
 /** Host dependencies used by `Sessions`. */
 export interface SessionsHost {
   /** DSH Cordis context: sessions, agents, persistence, and their events. */
   readonly context: Context
-  readonly store: Pick<Store, 'tickets' | 'settings' | 'get' | 'set' | 'keys'>
+  readonly store: Pick<Store, 'tickets' | 'triggers' | 'settings' | 'get' | 'set' | 'keys'>
   readonly prompts: Pick<Prompts, 'current' | 'version' | 'compose' | 'skills'>
   readonly effects: Pick<Effects, 'enqueue' | 'handle' | 'idle' | 'pending'>
   /** The `models` health entry, which reports managed sessions waiting on a model-budget retry. */
@@ -62,6 +73,10 @@ export interface SessionsHost {
   onMasterTurnIdleReply?(text: string, expectedBossFeedId: string): void
   /** Optional hook called when the main Session settles into idle (after any fallback reply). */
   onMasterTurnSettled?(expectedBossFeedId?: string): void
+  /** Optional process-local streaming hook called on master assistant text/tool/reasoning chunks. */
+  onMasterAssistantStream?(frame: SecretaryStreamFrame): void
+  /** Optional count of pending human rulings used by structural effort escalation. */
+  pendingRulingCount?(): number
   /** Optional read-only UI stream hook called when a worker subagent is attached, transitions status, or disposes. */
   onSubagentChanged?(ticketId: string): void
 }
@@ -72,6 +87,8 @@ export interface SessionsHost {
  */
 interface SessionBinding {
   disposers: (() => void)[]
+  toolDisposers?: (() => void)[]
+  desktopOnly?: boolean
   restrictDispose?: () => void
   lastAllow?: string
   scope?: Context
@@ -82,10 +99,10 @@ interface SessionBinding {
 
 const SECRETARY_CHINESE_PROTOCOL = `## 中文私人秘书协议
 - 老板唯一中文入口，禁亲手改代码/跑命令/排障，执行一律派工作区。
-- \`source="secretary-bus"\` 必调 \`secretary_say\`/ask/handover/dispatch 结论先行（禁沉默）；查进度调 \`secretary_status\`。
-- \`secretary_say\`≤240字、\`secretary_ask\`≤3项、\`secretary_handover\`三段带证据、\`secretary_dispatch\`派活；\`orchestrator_deposit_author\` 自定义 \`gate\` 必传 \`rule\`。
+- 普通对话/简短答复直接输出中文正文（结论先行、白话简明，自动流式展示给老板，无需再包 \`secretary_say\`；禁沉默、少用 Markdown 星号等修饰符号）。
+- 仅在需要结构化动作时调专用工具：拍板提问调 \`secretary_ask\`（≤3项）、三段证据交接调 \`secretary_handover\`、派活调 \`secretary_dispatch\`、查进度调 \`secretary_status\`；\`orchestrator_deposit_author\` 自定义 \`gate\` 必传 \`rule\`。
 - 记纠偏调 \`orchestrator_memory_propose\` 必传 \`trigger_id\` 与原话 \`verbatim_quote\`；查旧事调 \`orchestrator_memory_recall\`（\`include_transcript: true\`），未知直说。
-- 用白话回报，非追问禁裸露内部字段。`
+- 非追问禁裸露内部字段、JSON 或工具名。`
 
 /** The agent presets Executor Sessions and the main Session are created with, which the bundle's patch defines. */
 export const WORKER_PRESET = 'dsh-superagent-worker', ROUTER_PRESET = 'dsh-superagent-router'
@@ -120,6 +137,7 @@ export class Sessions {
   private masterTurnText = ''
   private pendingBossFeedId?: string
   private promptRecalledTurn = false
+  private lastMasterEffort?: string
   private readonly ctx: Context
   /** Registers ordered `relay` and `notice` effect handlers that deliver to the main Session. */
   constructor(private readonly host: SessionsHost) {
@@ -137,7 +155,7 @@ export class Sessions {
       this.release(agent)
       this.retryHealth.clear(agent.id); this.updateModelHealth()
       if (subTicket && !this.host.closing()) this.host.onSubagentChanged?.(subTicket)
-      if (agent.id === this.host.masterId) { this.masterTurnText = ''; this.pendingBossFeedId = undefined }
+      if (agent.id === this.host.masterId) { this.masterTurnText = ''; this.pendingBossFeedId = undefined; this.lastMasterEffort = undefined }
     })
     ctx.on('session/event', (session, event) => {
       const agent = ctx.agents.get(session.id)
@@ -259,9 +277,31 @@ export class Sessions {
   }
   /** Explicitly applies a newly saved `eval.model` onto the persistent main Session so runtime switches take effect immediately. */
   async switchMasterModel(model: RoleModel): Promise<void> {
+    this.lastMasterEffort = model.reasoningEffort
     const resolved = await this.ctx.sessionController.resolveAgent(this.host.masterId as SessionId)
     if ('error' in resolved) return
     await applyRoleModel(this.ctx, resolved.agent, model)
+  }
+  /** Refreshes own-scope master tools and built-in skills when switching between desktop-only and external-source modes. */
+  async refreshMasterTools(): Promise<void> {
+    const resolved = await this.ctx.sessionController.resolveAgent(this.host.masterId as SessionId)
+    if ('error' in resolved) return
+    const binding = this.bindings.get(resolved.agent)
+    if (!binding) return
+    const desktopOnly = isDesktopOnlyMode(this.host.store.settings(), this.host.store)
+    if (binding.desktopOnly === desktopOnly) return
+    for (const dispose of (binding.toolDisposers ?? []).splice(0).reverse()) {
+      try { dispose() } catch { /* ignore */ }
+    }
+    const target = binding.toolDisposers ??= []
+    const register = this.registerTool(resolved.agent, target)
+    for (const tool of this.host.tools(resolved.agent, undefined)) register(tool.name, tool.description, tool.schema, tool.execute)
+    binding.desktopOnly = desktopOnly
+    if (binding.scope) {
+      binding.skills?.dispose()
+      binding.skills = undefined
+      this.bindSkills(binding, this.host.prompts.current())
+    }
   }
   /** Deliver a message once per request id: to the next turn, the current one, or `inject`ed with its label without waking the agent. */
   async prompt(sessionId: string, requestId: string, text: string, mode: 'queue' | 'steer' | { inject: string }, authorize?: () => void,
@@ -272,7 +312,26 @@ export class Sessions {
     await this.heal(result.agent)
     const isSystemJsonRelay = mode === 'steer' && text.trimStart().startsWith('{')
     if (sessionId === this.host.masterId) {
-      await initializeRoleModel(this.ctx, result.agent, this.host.store.settings().eval.model)
+      const baseModel = this.host.store.settings().eval.model
+      await initializeRoleModel(this.ctx, result.agent, baseModel)
+      if (baseModel && typeof mode === 'string') {
+        const desired = decideMasterReasoningEffort({
+          baseModel,
+          text,
+          mode,
+          pendingRulingCount: this.host.pendingRulingCount?.() ?? 0,
+          openTicketCount: this.host.store.tickets.open().length,
+          lookupTrigger: id => this.host.store.triggers.get(id),
+        })
+        const currentEffort = this.lastMasterEffort
+          ?? (result.agent.model?.current?.()?.reasoningEffort ? String(result.agent.model.current()?.reasoningEffort) : baseModel.reasoningEffort)
+        if (desired && desired !== currentEffort) {
+          try {
+            await applyRoleModel(this.ctx, result.agent, { provider: baseModel.provider, model: baseModel.model, reasoningEffort: desired })
+            this.lastMasterEffort = desired
+          } catch { /* ignore when provider model rejects explicit effort */ }
+        }
+      }
       // 系统 JSON relay 不阻塞 Effects/Assessor 投递通道；其真实推理前仍由 agent/pre-step (step=1) 兜底召回。
       if (!isSystemJsonRelay && this.host.prepareSecretaryTurnRecall && !(await this.agentDelivery.holds(result.agent, key(requestId)))) {
         const delta = await this.host.prepareSecretaryTurnRecall(text).catch(() => '')
@@ -338,11 +397,11 @@ export class Sessions {
     return revision === this.promptVersion(sessionId).revision || (this.host.store.get(KV.sessions.prompts(sessionId)) ?? []).includes(revision)
   }
   /** Returns a tool registrar for `agent` that renders tool output as JSON text and attaches `output.image` as an image when present. */
-  private registerTool(agent: Agent, binding: SessionBinding): RegisterTool {
+  private registerTool(agent: Agent, disposers: (() => void)[]): RegisterTool {
     return (name, description, schema, execute) => {
       // Strip non-enumerable Zod 4 symbols (such as `~standard`) so DSH rc.5's lossless-JSON parameter check passes.
       const parameters = JSON.parse(JSON.stringify(z.toJSONSchema(schema))) as Record<string, unknown>
-      binding.disposers.push(agent.ctx.tools.register({ name, description, parameters,
+      disposers.push(agent.ctx.tools.register({ name, description, parameters,
         output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => {
           const text = { type: 'text' as const, text: JSON.stringify(value) }
           const image = value && typeof value === 'object' && 'image' in value ? (value as { image: never }).image : undefined
@@ -399,12 +458,41 @@ export class Sessions {
       const memoryTail = master ? (host.secretaryMemorySection?.() ?? '') : ''
       return `[dsh-superagent prompt revision ${version.revision}]\n${secretaryHead}${composed}${memoryTail}\n${current ? mandateInstructions(current.mandate) : ''}`
     }, ...(master ? { complete: true } : {}) }))
-    const register = this.registerTool(agent, binding)
+    const toolTarget = master ? (binding.toolDisposers = []) : binding.disposers
+    if (master) binding.desktopOnly = isDesktopOnlyMode(host.store.settings(), host.store)
+    const register = this.registerTool(agent, toolTarget)
     for (const tool of host.tools(agent, ticket)) register(tool.name, tool.description, tool.schema, tool.execute)
     if (master) {
       // Own-scope `orchestrator_*` tools registered above are exempt from `restrict()`; `allow: []` masks all inherited global tools.
       binding.disposers.push(agent.ctx.tools.restrict({ allow: [] }))
       if (typeof agent.ctx?.on === 'function') {
+        let lastReasoningAttempt = ''
+        let lastReasoningAt = 0
+        binding.disposers.push(agent.ctx.on('agent/assistant-stream', ({ frame }) => {
+          const emit = this.host.onMasterAssistantStream
+          if (!emit) return
+          const attemptId = String(frame.attemptId)
+          if (frame.type === 'start') {
+            lastReasoningAttempt = attemptId
+            lastReasoningAt = 0
+            emit({ kind: 'start', attemptId, revision: frame.revision })
+          } else if (frame.type === 'chunk') {
+            if (frame.chunk.type === 'text-delta' && frame.chunk.text) {
+              emit({ kind: 'text', attemptId, revision: frame.revision, delta: frame.chunk.text })
+            } else if (frame.chunk.type === 'reasoning-delta') {
+              const now = Date.now()
+              if (attemptId !== lastReasoningAttempt || now - lastReasoningAt >= 400) {
+                lastReasoningAttempt = attemptId
+                lastReasoningAt = now
+                emit({ kind: 'reasoning', attemptId, revision: frame.revision })
+              }
+            } else if (frame.chunk.type === 'tool-call-delta' && frame.chunk.name) {
+              emit({ kind: 'tool', attemptId, revision: frame.revision, toolName: frame.chunk.name })
+            }
+          } else if (frame.type === 'end') {
+            emit({ kind: 'end', attemptId, revision: frame.revision, outcome: frame.outcome.kind })
+          }
+        }))
         binding.disposers.push(agent.ctx.on('agent/pre-step', async ({ messages, signal, step }, next) => {
           const decision = await next()
           if (decision.kind === 'reject' || signal.aborted || step !== 1 || decision.messages.length === 0) return decision
@@ -546,7 +634,7 @@ export class Sessions {
     if (!binding) return
     this.bindings.delete(agent)
     binding.skills?.dispose()
-    for (const dispose of binding.disposers.splice(0).reverse()) {
+    for (const dispose of [...(binding.toolDisposers ?? []).splice(0).reverse(), ...binding.disposers.splice(0).reverse()]) {
       try { dispose() } catch (error) { this.ctx.logger.warn('dsh-superagent could not release what it registered for a Session: %s', String(error)) }
     }
   }

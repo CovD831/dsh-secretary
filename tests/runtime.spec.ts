@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'v
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { Runtime } from '../src/app/runtime.ts'
+import { OfficeServer } from '../src/app/office-server.ts'
 import { jobRegistry } from './fixtures/host.ts'
 import { evalsHealth } from '../src/app/views/overview.ts'
 import { mandateInstructions } from '../src/executor/dsh.ts'
@@ -1873,4 +1874,53 @@ it('does not treat sys-pause-* notices as real secretary replies, keeps idle fal
     && (ev.data as { provider?: string; model?: string }).provider === 'deepseek-account'
     && (ev.data as { provider?: string; model?: string }).model === 'deepseek-flash')).toBe(true)
   expect(flush).toHaveBeenCalled()
+})
+
+it('forwards master agent/assistant-stream frames as secretary.stream SSE events and routes deepThink turns to high then back to low', async () => {
+  const broadcasts: unknown[] = []
+  vi.spyOn(OfficeServer.prototype, 'broadcast').mockImplementation(function (this: OfficeServer, event) {
+    broadcasts.push(event)
+  })
+  const master = agents.get(runtime.masterId)! as unknown as {
+    ctx: Context
+    session: { snapshotEvents(): { type: string; data: unknown }[] }
+  }
+  master.ctx.emit('agent/assistant-stream', { agent: master, frame: { type: 'start', attemptId: 'a1' as never, revision: 1, turn: 1, step: 1 } } as never)
+  master.ctx.emit('agent/assistant-stream', { agent: master, frame: { type: 'chunk', attemptId: 'a1' as never, revision: 1, index: 0, time: 1, chunk: { type: 'reasoning-delta', index: 0, text: 'think' } } } as never)
+  master.ctx.emit('agent/assistant-stream', { agent: master, frame: { type: 'chunk', attemptId: 'a1' as never, revision: 1, index: 1, time: 2, chunk: { type: 'text-delta', index: 1, text: '先说结论' } } } as never)
+  master.ctx.emit('agent/assistant-stream', { agent: master, frame: { type: 'chunk', attemptId: 'a1' as never, revision: 1, index: 2, time: 3, chunk: { type: 'tool-call-delta', index: 2, id: 'c1' as never, name: 'secretary_status', argumentsDelta: '{}' } } } as never)
+  master.ctx.emit('agent/assistant-stream', { agent: master, frame: { type: 'end', attemptId: 'a1' as never, revision: 1, index: 3, outcome: { kind: 'committed', eventType: 'assistant/message', seq: 1 } } } as never)
+  expect(broadcasts).toEqual([
+    { type: 'secretary.stream', data: { kind: 'start', attemptId: 'a1', revision: 1 } },
+    { type: 'secretary.stream', data: { kind: 'reasoning', attemptId: 'a1', revision: 1 } },
+    { type: 'secretary.stream', data: { kind: 'text', attemptId: 'a1', revision: 1, delta: '先说结论' } },
+    { type: 'secretary.stream', data: { kind: 'tool', attemptId: 'a1', revision: 1, toolName: 'secretary_status' } },
+    { type: 'secretary.stream', data: { kind: 'end', attemptId: 'a1', revision: 1, outcome: 'committed' } },
+  ])
+
+  const evalCfg = runtime.store.settings().eval
+  await runtime.settings.save('eval', { ...evalCfg, model: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' } },
+    runtime.store.blockRevision('eval'), 'panel')
+
+  const deepRes = await api('POST', 'secretary/messages', { text: '你好', deepThink: true })
+  expect(deepRes.status).toBe(200)
+  expect(deepRes.body).not.toHaveProperty('fastpath', true)
+  const deepTrig = runtime.store.triggers.get(String((deepRes.body as Record<string, unknown>)['triggerId']))!
+  expect(deepTrig.meta['deepThink']).toBe(true)
+  await runtime.idle()
+
+  const nextRes = await api('POST', 'secretary/messages', { text: '你是谁' })
+  expect(nextRes.status).toBe(200)
+  await runtime.idle()
+
+  const selections = (master.session.snapshotEvents() as { type: string; data: { reasoningEffort?: string } }[])
+    .filter(ev => ev.type === 'model/selection')
+    .map(ev => ev.data.reasoningEffort)
+  expect(selections).toContain('high')
+  expect(selections.at(-1)).toBe('low')
+
+  const statusOut = await runTool(runtime.masterId, 'secretary_status', {}) as {
+    workspaces: { id: string; kind?: string }[]
+  }
+  expect(statusOut.workspaces[0]).toMatchObject({ id: 'default', kind: 'builtin' })
 })

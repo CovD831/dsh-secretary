@@ -674,4 +674,89 @@ describe('Phase O3 Pixel Office Stage', () => {
     expect(document.querySelector('[aria-label="秘书思考中"]')).toBeNull()
     expect(document.body.textContent).not.toContain('消息已暂存')
   })
+
+  it('renders native secretary.stream SSE text deltas without polling feed per chunk and submits deepThink toggle once', async () => {
+    let feedRequests = 0
+    let postedDeepThink: boolean | undefined
+    const origFetch = globalThis.fetch
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      const path = String(url).replace(/^\/orchestrator\/api\//, '').split('?')[0]!
+      if (path === 'secretary/feed') {
+        feedRequests += 1
+        return new Response(JSON.stringify({ items: [{ id: 's0', at: '2026-12-01T00:00:00Z', role: 'secretary', kind: 'say', text: '准备就绪。' }], activeRuling: null, pendingCount: 0 }), { status: 200 })
+      }
+      if (path === 'secretary/messages') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { deepThink?: boolean }
+        postedDeepThink = body.deepThink
+        return new Response(JSON.stringify({ triggerId: 'trig-stream', received: 'stored', instantAck: '收到，已开启深度思考模式，正在综合分析…' }), { status: 200 })
+      }
+      return origFetch(url, init)
+    }))
+    await act(async () => { root!.render(<StageApp />) })
+    await waitText('准备就绪。')
+
+    await act(async () => { byText('展开立绘')!.click() })
+    const deepBtn = document.querySelector<HTMLButtonElement>('button[aria-pressed]')!
+    expect(deepBtn.getAttribute('aria-pressed')).toBe('false')
+    await act(async () => { deepBtn.click() })
+    expect(deepBtn.getAttribute('aria-pressed')).toBe('true')
+
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="向秘书发话"]')!
+    await act(async () => { setInputValue(input, '帮我推演架构边界') })
+    await act(async () => { byText('发送')!.click() })
+    expect(postedDeepThink).toBe(true)
+    expect(deepBtn.getAttribute('aria-pressed')).toBe('false')
+
+    const beforeChunks = feedRequests
+    const sse = MockEventSource.instances[0]!
+    await act(async () => {
+      sse.emit('secretary.stream', { kind: 'start', attemptId: 'att-1', revision: 1 })
+      sse.emit('secretary.stream', { kind: 'text', attemptId: 'att-1', revision: 1, delta: '先说' })
+      sse.emit('secretary.stream', { kind: 'text', attemptId: 'att-1', revision: 1, delta: '结论' })
+    })
+    expect(document.body.textContent).toContain('先说结论▌')
+    expect(feedRequests).toBe(beforeChunks)
+
+    await act(async () => { sse.emit('secretary.stream', { kind: 'tool', attemptId: 'att-1', revision: 1, toolName: 'secretary_status' }) })
+    expect(document.body.textContent).toContain('正在核对工单状态')
+    expect(document.body.textContent).not.toContain('先说结论▌')
+
+    await act(async () => { sse.emit('secretary.stream', { kind: 'end', attemptId: 'att-1', revision: 1, outcome: 'committed' }) })
+    await vi.waitFor(() => expect(feedRequests).toBeGreaterThan(beforeChunks))
+  })
+
+  it('formats inline **bold** cleanly in collapsed bar, streaming cursor, dialog body, and history drawer', async () => {
+    const origFetch = globalThis.fetch
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      const path = String(url).replace(/^\/orchestrator\/api\//, '').split('?')[0]!
+      if (path === 'secretary/feed') {
+        return new Response(JSON.stringify({
+          items: [{ id: 's-md', at: '2026-12-01T00:00:00Z', role: 'secretary', kind: 'say', text: '**结论：**测试内容 `v2`' }],
+          activeRuling: null, pendingCount: 0,
+        }), { status: 200 })
+      }
+      if (path === 'secretary/messages') {
+        return new Response(JSON.stringify({ triggerId: 'trig-md', received: 'stored', instantAck: '收到…' }), { status: 200 })
+      }
+      return origFetch(url, init)
+    }))
+    await act(async () => { root!.render(<StageApp />) })
+    await waitText('结论：测试内容 v2')
+    expect(document.body.textContent).not.toContain('**')
+
+    await act(async () => { byText('展开立绘')!.click() })
+    await act(async () => { document.querySelector<HTMLButtonElement>('[data-history-toggle="1"]')!.click() })
+    await waitText('历史回看 (1)')
+    const strongs = [...document.querySelectorAll('strong')].map(el => el.textContent)
+    expect(strongs).toContain('结论：')
+    expect(document.body.textContent).not.toContain('**')
+
+    const sse = MockEventSource.instances[0]!
+    await act(async () => {
+      sse.emit('secretary.stream', { kind: 'start', attemptId: 'att-md', revision: 1 })
+      sse.emit('secretary.stream', { kind: 'text', attemptId: 'att-md', revision: 1, delta: '**结论' })
+    })
+    expect(document.body.textContent).toContain('结论▌')
+    expect(document.body.textContent).not.toContain('**')
+  })
 })
