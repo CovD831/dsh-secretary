@@ -126,17 +126,17 @@ export function GameHud({
         </div>
 
         {nextAttention && (
-          <NineSliceButton variant="danger" ariaLabel="跳至待处理房间" title={`点击轮巡待处理房间：${nextAttention.id}`}
-            onClick={() => jumpToRoom(nextAttention.id)} style={{ padding: '5px 9px', fontSize: 11 }}>
+          <NineSliceButton variant="danger" size="sm" ariaLabel="跳至待处理房间" title={`点击轮巡待处理房间：${nextAttention.id}`}
+            onClick={() => jumpToRoom(nextAttention.id)} style={{ minHeight: 26, padding: '0 10px', fontSize: 11 }}>
             {attentionRooms.length} 待处理
           </NineSliceButton>
         )}
 
         <div style={{ ...NINE_SLICE_PANEL, padding: '3px 6px', display: 'flex', alignItems: 'center', gap: 4 }}>
           <img src={UI_SKIN_URLS.zoom} alt="" width={16} height={16} style={{ display: 'block', imageRendering: 'pixelated' }} />
-          <NineSliceButton ariaLabel="全楼视角" title="全览一屏视野 (快捷键 1)" active={camera.zoom <= 1.01} onClick={() => onZoomChange(1)} style={{ padding: '3px 8px', fontFamily: PIXEL_MONO_FONT, fontSize: 11 }}>1×</NineSliceButton>
-          <NineSliceButton ariaLabel="近景视角" title="近景细节视野 (快捷键 2)" active={camera.zoom > 1.01} onClick={() => onZoomChange(2)} style={{ padding: '3px 8px', fontFamily: PIXEL_MONO_FONT, fontSize: 11 }}>2×</NineSliceButton>
-          <NineSliceButton variant="ghost" ariaLabel="重置镜头" title="居中全园 (快捷键 Space)" onClick={onResetCamera} style={{ padding: '3px 8px', fontSize: 11 }}>居中</NineSliceButton>
+          <NineSliceButton size="sm" ariaLabel="全楼视角" title="全览一屏视野 (快捷键 1)" active={camera.zoom <= 1.01} onClick={() => onZoomChange(1)} style={{ minHeight: 24, padding: '0 8px', fontFamily: PIXEL_MONO_FONT, fontSize: 11 }}>1×</NineSliceButton>
+          <NineSliceButton size="sm" ariaLabel="近景视角" title="近景细节视野 (快捷键 2)" active={camera.zoom > 1.01} onClick={() => onZoomChange(2)} style={{ minHeight: 24, padding: '0 8px', fontFamily: PIXEL_MONO_FONT, fontSize: 11 }}>2×</NineSliceButton>
+          <NineSliceButton size="sm" variant="ghost" ariaLabel="重置镜头" title="居中全园 (快捷键 Space)" onClick={onResetCamera} style={{ minHeight: 24, padding: '0 8px', fontSize: 11 }}>居中</NineSliceButton>
           <span style={{ width: 1, height: 16, background: OFFICE_THEME.borderWood, margin: '0 2px' }} />
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, color: OFFICE_THEME.parchmentSoft }}>
             <span style={{ fontFamily: PIXEL_MONO_FONT }}>#</span>
@@ -144,7 +144,7 @@ export function GameHud({
               onChange={(e) => setSeedDraft(e.target.value)} onBlur={commitSeed} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) commitSeed() }}
               style={{ width: 42, padding: '2px 4px', fontSize: 11, fontFamily: PIXEL_MONO_FONT, textAlign: 'center', background: OFFICE_THEME.bgDeep, color: OFFICE_THEME.inkCream, border: `1px solid ${OFFICE_THEME.borderWood}`, borderRadius: 2 }} />
           </label>
-          <NineSliceButton variant="ghost" ariaLabel="切换布局种子" title="随机生成新肉鸽房型与家居布局" onClick={onRerollSeed} style={{ padding: '3px 8px', fontSize: 11 }}>随机</NineSliceButton>
+          <NineSliceButton size="sm" variant="ghost" ariaLabel="切换布局种子" title="随机生成新肉鸽房型与家居布局" onClick={onRerollSeed} style={{ minHeight: 24, padding: '0 8px', fontSize: 11 }}>随机</NineSliceButton>
         </div>
       </div>
 
@@ -254,8 +254,8 @@ export function GameHud({
         zIndex: 21, padding: '4px 5px', display: 'flex', alignItems: 'center', gap: 4,
       }}>
         {DOCK_PROPS.map(p => (
-          <NineSliceButton key={p.id} variant="ghost" iconSrc={p.icon} iconSize={20} label={p.label} column
-            onClick={() => onOpenProp(p.id)} style={{ padding: '4px 6px', fontSize: 10, minWidth: 48 }} />
+          <NineSliceButton key={p.id} variant="ghost" size="sm" iconSrc={p.icon} iconSize={20} label={p.label} column
+            onClick={() => onOpenProp(p.id)} style={{ padding: '4px 8px', fontSize: 11, minWidth: 50, minHeight: 40 }} />
         ))}
       </div>
     </>

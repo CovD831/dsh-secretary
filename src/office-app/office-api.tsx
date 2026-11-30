@@ -97,30 +97,31 @@ export function DiegeticModal({
       display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20,
     }}>
       <div onClick={e => e.stopPropagation()} style={{
-        backgroundColor: OFFICE_THEME.bgPanel, border: `2px solid ${OFFICE_THEME.outline}`, borderRadius: 4,
-        boxShadow: `inset 0 0 0 2px #5A463A, inset 0 2px 0 2px ${OFFICE_THEME.woodWarm}, 0 6px 0 ${OFFICE_THEME.outline}`,
-        color: OFFICE_THEME.inkCream, imageRendering: 'pixelated', boxSizing: 'border-box',
-        width: '100%', maxWidth: width, maxHeight: '86vh',
+        backgroundColor: OFFICE_THEME.bgPanel, border: `2px solid ${OFFICE_THEME.outline}`, borderRadius: 10,
+        boxShadow: `inset 0 0 0 1px #5A463A, 0 12px 32px rgba(26, 20, 18, 0.55)`,
+        color: OFFICE_THEME.inkCream, boxSizing: 'border-box',
+        width: '100%', maxWidth: width, maxHeight: '88vh',
         display: 'flex', flexDirection: 'column', overflow: 'hidden',
         fontFamily: "'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, -apple-system, sans-serif",
       }}>
         <div style={{
-          display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px',
-          borderBottom: `2px solid ${OFFICE_THEME.borderGold}`, background: OFFICE_THEME.bgDeep,
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 20px',
+          borderBottom: `1px solid ${OFFICE_THEME.borderGold}`, background: OFFICE_THEME.bgDeep, gap: 12,
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <img src={MODAL_ICON[variant]} alt="" width={20} height={20} style={{ display: 'block', imageRendering: 'pixelated' }} />
-            <strong style={{ fontSize: 16, letterSpacing: 0.5, color: OFFICE_THEME.borderGold }}>{title}</strong>
-            {subtitle && <span style={{ marginLeft: 4, fontSize: 12, color: OFFICE_THEME.parchmentSoft }}>{subtitle}</span>}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <img src={MODAL_ICON[variant]} alt="" width={20} height={20} style={{ display: 'block', imageRendering: 'pixelated', flexShrink: 0 }} />
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
+              <strong style={{ fontSize: 17, fontWeight: 700, letterSpacing: -0.2, color: OFFICE_THEME.inkCream }}>{title}</strong>
+              {subtitle && <span style={{ fontSize: 12, color: OFFICE_THEME.parchmentSoft }}>{subtitle}</span>}
+            </div>
           </div>
-          <button type="button" className="dsh-px-btn" aria-label="关闭器物面板" onClick={onClose} style={{
-            background: OFFICE_THEME.woodDark, color: OFFICE_THEME.inkCream,
-            border: `2px solid ${OFFICE_THEME.outline}`, borderRadius: 3,
-            boxShadow: `inset 0 2px 0 ${OFFICE_THEME.woodMid}, inset 0 -2px 0 #2C211B, 0 2px 0 ${OFFICE_THEME.outline}`,
-            padding: '4px 10px', cursor: 'pointer', fontSize: 12, fontWeight: 600,
-          }}>收起 [ESC]</button>
+          <button type="button" className="dsh-px-btn dsh-px-ghost" aria-label="关闭器物面板" onClick={onClose} style={{
+            background: '#2C211B', color: OFFICE_THEME.parchment,
+            border: `1px solid ${OFFICE_THEME.borderWood}`, borderRadius: 6,
+            height: 28, padding: '0 10px', cursor: 'pointer', fontSize: 12, fontWeight: 500, whiteSpace: 'nowrap',
+          }}>收起 · ESC</button>
         </div>
-        <div style={{ ...BODY_STYLE[variant], padding: 14, overflowY: 'auto', flex: 1 }}>{children}</div>
+        <div className="dsh-modal-scroll" style={{ ...BODY_STYLE[variant], padding: '18px 20px', overflowY: 'auto', flex: 1, fontSize: 13, lineHeight: 1.5 }}>{children}</div>
       </div>
     </div>
   )

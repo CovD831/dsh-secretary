@@ -78,18 +78,17 @@ export function HandoverSheet({ entry, onClose }: HandoverSheetProps) {
         ))}
 
         <div style={{
-          paddingTop: 10, borderTop: `1px dashed ${OFFICE_THEME.woodMid}`,
+          paddingTop: 12, borderTop: `1px dashed ${OFFICE_THEME.woodMid}`,
           display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap',
         }}>
           <strong style={{ fontSize: 12, color: OFFICE_THEME.woodDark }}>M0 溯源印章：</strong>
           {handover.evidenceRefs.length > 0 ? handover.evidenceRefs.map(ref => (
-            <button key={ref} type="button" className="dsh-px-btn" onClick={() => { void inspectRef(ref) }} style={{
-              ...nineSliceButtonStyle(selectedRef === ref),
-              color: OFFICE_THEME.parchment, padding: '2px 8px', fontSize: 12,
+            <button key={ref} type="button" className="dsh-chip" onClick={() => { void inspectRef(ref) }} style={{
+              ...nineSliceButtonStyle(selectedRef === ref, false, selectedRef === ref ? 'gold' : 'wood', 'sm'),
             }}>
               {ref}
             </button>
-          )) : <span style={{ fontSize: 12, opacity: 0.7 }}>无附加溯源印章</span>}
+          )) : <span style={{ fontSize: 12, color: '#5A463A' }}>无附加溯源印章</span>}
         </div>
         {selectedRef && (
           <div style={{

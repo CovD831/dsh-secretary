@@ -23,7 +23,7 @@ import type {
 import type { DepositFixtureCase } from '../authoring/index.ts'
 import type { DiscoveredDepositRecord, Stage } from '../judgement/index.ts'
 import type { AvatarPackSummary } from './avatar-pipeline.ts'
-import type { ByokProvidersView, ProviderApiProtocol } from './byok-providers.ts'
+import type { ByokProvidersView, ProbeByokResult, ProviderApiProtocol } from './byok-providers.ts'
 import type { DirectoryProbeResult, PickDirectoryResult } from './system-dialog.ts'
 import type { TicketTranscriptView } from './transcript-reader.ts'
 
@@ -111,6 +111,10 @@ export interface Api {
   'POST providers/test': {
     body: { providerId?: string; api: ProviderApiProtocol; baseURL: string; apiKey?: string }
     response: { ok: boolean; discoveryFailed?: boolean; discovered: readonly { id: string; name: string }[]; message?: string; error?: string }
+  }
+  'POST providers/probe': {
+    body: { providerId?: string; api: ProviderApiProtocol; baseURL: string; apiKey?: string; modelId: string }
+    response: ProbeByokResult
   }
   'PUT providers/:id': {
     body: {

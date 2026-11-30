@@ -8,6 +8,7 @@ import {
   credentialRefForProvider,
   deleteByokProvider,
   listByokProviders,
+  probeByokConnectivity,
   testByokProvider,
   updateSubagentModels,
   upsertByokProvider,
@@ -172,5 +173,55 @@ describe('BYOK providers & role model management', () => {
     const resolved = await resolveRoleModel(h.ctx, { provider: 'kimi', model: 'kimi-k2.5', reasoningEffort: 'low' })
     expect(resolved).toEqual({ provider: 'kimi', model: 'kimi-k2.5' })
     expect(h.resolveCallConfig).toHaveBeenCalledTimes(2)
+  })
+
+  it('probeByokConnectivity tests real endpoints across protocols, retries max_completion_tokens, classifies HTTP errors, and sanitizes keys', async () => {
+    const h = makeFakeHost()
+    const emptyModel = await probeByokConnectivity(h.ctx, { api: 'openai-completions', baseURL: 'https://api.deepseek.com/v1', apiKey: 'sk-abc', modelId: '  ' })
+    expect(emptyModel).toMatchObject({ ok: false, error: expect.stringContaining('模型 ID') })
+
+    // 1) OpenAI Completions 400 max_completion_tokens fallback retry -> 200
+    const mockOpenAi = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'Unsupported parameter: max_tokens. Use max_completion_tokens.' } }), { status: 400 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'ok' }), { status: 200 }))
+    const openaiOk = await probeByokConnectivity(h.ctx, { api: 'openai-completions', baseURL: 'https://api.openai.com/v1/', apiKey: '  sk-openai-live-7777  ', modelId: 'o4-mini' }, mockOpenAi)
+    expect(openaiOk).toMatchObject({ ok: true, status: 200, model: 'o4-mini', message: expect.stringContaining('连通正常 · o4-mini') })
+    expect(openaiOk.latencyMs).toBeGreaterThanOrEqual(1)
+    expect(mockOpenAi).toHaveBeenCalledTimes(2)
+    expect(mockOpenAi.mock.calls[0]?.[0]).toBe('https://api.openai.com/v1/chat/completions')
+    expect(JSON.parse(String(mockOpenAi.mock.calls[1]?.[1]?.body))).toMatchObject({ max_completion_tokens: 16 })
+
+    // 2) Anthropic /v1/messages + x-api-key
+    const mockAnthropic = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response('{}', { status: 200 }))
+    const anthOk = await probeByokConnectivity(h.ctx, { api: 'anthropic-messages', baseURL: 'https://api.anthropic.com', apiKey: 'sk-ant-9999', modelId: 'claude-sonnet-4-20250514' }, mockAnthropic)
+    expect(anthOk.ok).toBe(true)
+    expect(mockAnthropic.mock.calls[0]?.[0]).toBe('https://api.anthropic.com/v1/messages')
+    expect(mockAnthropic.mock.calls[0]?.[1]?.headers).toMatchObject({ 'x-api-key': 'sk-ant-9999', 'anthropic-version': '2023-06-01' })
+
+    // 3) Gemini uses header key and never leaks secret into URL
+    const mockGemini = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response('{}', { status: 200 }))
+    const gemOk = await probeByokConnectivity(h.ctx, { api: 'google-generative-ai', baseURL: 'https://generativelanguage.googleapis.com', apiKey: 'AIzaTestKey1234', modelId: 'gemini-2.5-flash' }, mockGemini)
+    expect(gemOk.ok).toBe(true)
+    expect(String(mockGemini.mock.calls[0]?.[0])).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent')
+    expect(String(mockGemini.mock.calls[0]?.[0])).not.toContain('AIzaTestKey1234')
+    expect(mockGemini.mock.calls[0]?.[1]?.headers).toMatchObject({ 'x-goog-api-key': 'AIzaTestKey1234' })
+
+    // 4) Status classification + secret redaction + stored key resolution
+    await h.secrets.set(credentialRefForProvider('deepseek'), 'sk-stored-secret-9876')
+    const mockFail = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'bad key sk-stored-secret-9876' } }), { status: 401 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ message: 'insufficient balance' }), { status: 402 }))
+      .mockResolvedValueOnce(new Response('model not found', { status: 404 }))
+      .mockResolvedValueOnce(new Response('rate limit', { status: 429 }))
+      .mockRejectedValueOnce(new Error('ECONNREFUSED with sk-stored-secret-9876'))
+    const r401 = await probeByokConnectivity(h.ctx, { providerId: 'deepseek', api: 'openai-completions', baseURL: 'https://api.deepseek.com/v1', modelId: 'deepseek-chat' }, mockFail)
+    expect(r401).toMatchObject({ ok: false, status: 401, error: expect.stringContaining('鉴权失败') })
+    expect(r401.error).not.toContain('sk-stored-secret-9876')
+    expect((await probeByokConnectivity(h.ctx, { providerId: 'deepseek', api: 'openai-completions', baseURL: 'https://api.deepseek.com/v1', modelId: 'deepseek-chat' }, mockFail)).error).toContain('余额不足 (402)')
+    expect((await probeByokConnectivity(h.ctx, { providerId: 'deepseek', api: 'openai-completions', baseURL: 'https://api.deepseek.com/v1', modelId: 'deepseek-chat' }, mockFail)).error).toContain('(404)')
+    expect((await probeByokConnectivity(h.ctx, { providerId: 'deepseek', api: 'openai-completions', baseURL: 'https://api.deepseek.com/v1', modelId: 'deepseek-chat' }, mockFail)).error).toContain('(429)')
+    const rNet = await probeByokConnectivity(h.ctx, { providerId: 'deepseek', api: 'openai-completions', baseURL: 'https://api.deepseek.com/v1', modelId: 'deepseek-chat' }, mockFail)
+    expect(rNet.error).toContain('网络或连接失败')
+    expect(rNet.error).not.toContain('sk-stored-secret-9876')
   })
 })

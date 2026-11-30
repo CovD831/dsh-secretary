@@ -57,7 +57,7 @@ export function PropsDrawer({ activeProp, cabinetTab, activeWorkspaceId, onClose
     }
     return (
       <div style={{ position: 'fixed', right: 16, top: 56, zIndex: 35 }}>
-        <button type="button" className="dsh-px-btn" style={nineSliceButtonStyle(false, false, 'warn')} onClick={() => setWizardDismissed(false)}>
+        <button type="button" className="dsh-px-btn" style={nineSliceButtonStyle(false, false, 'warn', 'sm')} onClick={() => setWizardDismissed(false)}>
           待接入模型接口（点击配置）
         </button>
       </div>

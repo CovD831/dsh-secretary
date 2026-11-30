@@ -1,4 +1,4 @@
-/** 墙角《机要文件柜》：4 正交标签页（工作区 / 模型与接口 / 安全与熔断 / 通道与形象），保存即热生效，彻底脱离外部面板。 */
+/** 墙角《机要文件柜》：4 正交分段标签页（工作区 / 模型与接口 / 安全与熔断 / 通道与形象），保存即热生效。 */
 import { useCallback, useEffect, useState } from 'react'
 import type { ApiResponse } from '../app/api.ts'
 import type { AvatarPackSummary } from '../app/avatar-pipeline.ts'
@@ -8,11 +8,10 @@ import { CabinetModelsTab } from './cabinet-models.tsx'
 import { CabinetExtensionsTab, CabinetSafetyTab } from './cabinet-safety-ext.tsx'
 import { CabinetWorkspacesTab } from './cabinet-workspaces.tsx'
 import { DiegeticModal, OFFICE_THEME, officeCall } from './office-api.tsx'
-import { DIEGETIC_WALNUT_CARD, nineSliceButtonStyle } from './ui-skin.tsx'
+import { DS, segmentedTabBarStyle, segmentedTabStyle, statusBannerStyle } from './ui-skin.tsx'
 
 export type CabinetTab = 'workspaces' | 'models' | 'safety' | 'extensions'
 type WorkspaceItem = NonNullable<ApiResponse<'GET settings'>['blocks']['workspaces']['value']>[number]
-const btnStyle = (active = false) => nineSliceButtonStyle(active)
 
 export function PropCabinet({
   open, initialTab = 'workspaces', onClose, onChanged,
@@ -38,11 +37,8 @@ export function PropCabinet({
   const load = useCallback(async () => {
     try {
       const [st, md, pv, av, proj] = await Promise.all([
-        officeCall('GET settings'),
-        officeCall('GET models'),
-        officeCall('GET providers').catch(() => null),
-        officeCall('GET avatars'),
-        officeCall('GET projection/state'),
+        officeCall('GET settings'), officeCall('GET models'), officeCall('GET providers').catch(() => null),
+        officeCall('GET avatars'), officeCall('GET projection/state'),
       ])
       setSettings(st); setModels(md); setProvidersView(pv); setAvatars(av); setPaused(proj.avatar.paused)
       setWsList(st.blocks.workspaces.value ?? [])
@@ -69,16 +65,19 @@ export function PropCabinet({
   const switchTab = (next: CabinetTab) => { setTab(next); setNotice('') }
 
   return (
-    <DiegeticModal open={open} title="机要文件柜" subtitle="墙角 · 本地工作区、BYOK 模型、安全熔断与扩展定制" variant="walnut" width={920} onClose={onClose}>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
-        <button type="button" className="dsh-px-btn" style={btnStyle(tab === 'workspaces')} onClick={() => switchTab('workspaces')}>工作区{wsDirty ? ' ●' : ''}</button>
-        <button type="button" className="dsh-px-btn" style={btnStyle(tab === 'models')} onClick={() => switchTab('models')}>
-          模型与接口{providersView?.needsSetup ? ' !' : ''}
-        </button>
-        <button type="button" className="dsh-px-btn" style={btnStyle(tab === 'safety')} onClick={() => switchTab('safety')}>安全与熔断{execDirty ? ' ●' : ''}</button>
-        <button type="button" className="dsh-px-btn" style={btnStyle(tab === 'extensions')} onClick={() => switchTab('extensions')}>通道与形象</button>
+    <DiegeticModal open={open} title="机要文件柜" subtitle="本地工作区、BYOK 模型、安全熔断与形象定制" variant="walnut" width={920} onClose={onClose}>
+      <div style={{ marginBottom: DS.space.lg }}>
+        <div role="tablist" aria-label="机要文件柜分页" style={segmentedTabBarStyle}>
+          <button type="button" role="tab" aria-selected={tab === 'workspaces'} className="dsh-tab" style={segmentedTabStyle(tab === 'workspaces')} onClick={() => switchTab('workspaces')}>工作区{wsDirty ? ' ●' : ''}</button>
+          <button type="button" role="tab" aria-selected={tab === 'models'} className="dsh-tab" style={segmentedTabStyle(tab === 'models')} onClick={() => switchTab('models')}>
+            <span>模型与接口</span>
+            {providersView?.needsSetup && <span style={{ color: OFFICE_THEME.stuck, fontWeight: 700 }}>!</span>}
+          </button>
+          <button type="button" role="tab" aria-selected={tab === 'safety'} className="dsh-tab" style={segmentedTabStyle(tab === 'safety')} onClick={() => switchTab('safety')}>安全与熔断{execDirty ? ' ●' : ''}</button>
+          <button type="button" role="tab" aria-selected={tab === 'extensions'} className="dsh-tab" style={segmentedTabStyle(tab === 'extensions')} onClick={() => switchTab('extensions')}>通道与形象</button>
+        </div>
       </div>
-      {notice && <p style={{ ...DIEGETIC_WALNUT_CARD, backgroundColor: OFFICE_THEME.bgDeep, margin: '0 0 10px', fontSize: 12 }}>{notice}</p>}
+      {notice && <p style={{ ...statusBannerStyle('info'), margin: '0 0 14px' }}>{notice}</p>}
 
       {tab === 'workspaces' && (
         <CabinetWorkspacesTab settings={settings} wsList={wsList} probes={probes} wsDirty={wsDirty} busy={busy}

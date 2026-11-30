@@ -36,6 +36,15 @@ export interface SubagentModelSelectionView {
   readonly allowedModels: readonly { readonly provider: string; readonly model: string }[]
 }
 
+export interface ProbeByokResult {
+  readonly ok: boolean
+  readonly latencyMs: number
+  readonly status?: number
+  readonly model: string
+  readonly message?: string
+  readonly error?: string
+}
+
 export interface ByokProvidersView {
   readonly writable: boolean
   readonly presets: readonly ByokProviderPreset[]

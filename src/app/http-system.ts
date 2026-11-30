@@ -1,7 +1,7 @@
 /** BYOK 模型接口管理与本机原生目录选择/安全初始化 HTTP 路由（仅回环同源可用）。 */
 import { z } from 'zod'
 import type { Api, ApiResponse } from './api.ts'
-import { deleteByokProvider, listByokProviders, testByokProvider, updateSubagentModels, upsertByokProvider } from './byok-providers.ts'
+import { deleteByokProvider, listByokProviders, probeByokConnectivity, testByokProvider, updateSubagentModels, upsertByokProvider } from './byok-providers.ts'
 import type { HttpHost } from './http.ts'
 import type { GovernanceRouteInput } from './http-governance.ts'
 import { initLocalGitRepo, pickLocalDirectory, probeWorkspaceDirectory } from './system-dialog.ts'
@@ -9,6 +9,7 @@ import { initLocalGitRepo, pickLocalDirectory, probeWorkspaceDirectory } from '.
 export type SystemProviderRouteKeys =
   | 'GET providers'
   | 'POST providers/test'
+  | 'POST providers/probe'
   | 'PUT providers/:id'
   | 'DELETE providers/:id'
   | 'PUT providers-subagent'
@@ -23,6 +24,10 @@ const TestProviderBody = z.object({
   api: ApiProtocolSchema.default('openai-completions'),
   baseURL: z.string().trim().min(1).max(500),
   apiKey: z.string().max(500).optional(),
+}).strict()
+
+const ProbeProviderBody = TestProviderBody.extend({
+  modelId: z.string().trim().min(1).max(200),
 }).strict()
 
 const ModelItemBody = z.object({
@@ -68,6 +73,7 @@ export function systemAndProviderRoutes(
   return {
     'GET providers': () => listByokProviders(runtime.context),
     'POST providers/test': async ({ body }) => testByokProvider(runtime.context, TestProviderBody.parse(await body())),
+    'POST providers/probe': async ({ body }) => probeByokConnectivity(runtime.context, ProbeProviderBody.parse(await body())),
     'PUT providers/:id': async ({ params, body }) => {
       const parsed = UpsertProviderBody.parse(await body())
       try {

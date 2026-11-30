@@ -192,6 +192,12 @@ describe('Phase O4: 4 Diegetic Governance Prop Modals', () => {
           : [],
         subagentModels: { enabled: false, allowedModels: [] },
       }),
+      'POST providers/test': () => ({
+        ok: true, discovered: [{ id: 'deepseek-chat', name: 'DeepSeek-V3' }, { id: 'deepseek-reasoner', name: 'DeepSeek-R1' }], message: '已获取 2 个可用模型',
+      }),
+      'POST providers/probe': () => ({
+        ok: true, latencyMs: 36, status: 200, model: 'deepseek-chat', message: '连通正常 · deepseek-chat (36 ms)',
+      }),
       'PUT providers/deepseek': () => {
         providerAdded = true
         return {
@@ -249,13 +255,24 @@ describe('Phase O4: 4 Diegetic Governance Prop Modals', () => {
     await flush()
     expect(reqs.find(r => r.path === 'settings/workspaces' && r.method === 'PUT')?.body).toMatchObject({ revision: 2 })
 
-    // 2) Models & BYOK tab: configure preset Key, save provider, save secretary model
+    // 2) Models & BYOK tab: orthogonal 获取模型 + 检测连通 buttons, save provider, probe saved card, save secretary model
     await act(async () => { byText('模型与接口').click() })
     await flush()
     await act(async () => { setField(byLabel<HTMLInputElement>('接口 API Key'), 'sk-test-1234') })
+    await act(async () => { byText('获取模型').click() })
+    await flush()
+    expect(reqs.find(r => r.path === 'providers/test' && r.method === 'POST')).toBeTruthy()
+    expect(document.body.textContent).toContain('+ deepseek-reasoner')
+    await act(async () => { byText('检测连通').click() })
+    await flush()
+    expect(reqs.find(r => r.path === 'providers/probe' && r.method === 'POST')?.body).toMatchObject({ modelId: 'deepseek-chat', apiKey: 'sk-test-1234' })
+    expect(document.body.textContent).toContain('连通正常 · deepseek-chat (36 ms)')
     await act(async () => { byText('保存接口').closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
     await flush()
     expect(reqs.find(r => r.path === 'providers/deepseek' && r.method === 'PUT')).toBeTruthy()
+    await act(async () => { byText('检测连通').click() })
+    await flush()
+    expect(reqs.filter(r => r.path === 'providers/probe' && r.method === 'POST').pop()?.body).toMatchObject({ providerId: 'deepseek', modelId: 'deepseek-chat' })
     await act(async () => { byText('保存秘书模型').click() })
     await flush()
     expect(reqs.find(r => r.path === 'settings/eval' && r.method === 'PUT')?.body).toMatchObject({ revision: 1 })
@@ -298,6 +315,12 @@ describe('Phase O4: 4 Diegetic Governance Prop Modals', () => {
         providers: [],
         subagentModels: { enabled: false, allowedModels: [] },
       }),
+      'POST providers/test': () => ({
+        ok: true, discovered: [{ id: 'kimi-k2.5', name: 'Kimi K2.5' }, { id: 'kimi-k2-thinking', name: 'Kimi K2 Thinking' }], message: '已获取 2 个可用模型',
+      }),
+      'POST providers/probe': () => ({
+        ok: true, latencyMs: 28, status: 200, model: 'kimi-k2.5', message: '连通正常 · kimi-k2.5 (28 ms)',
+      }),
       'PUT providers/kimi': () => {
         setupDone = true
         return { writable: true, needsSetup: false, presets: [], providers: [], subagentModels: { enabled: false, allowedModels: [] } }
@@ -310,6 +333,13 @@ describe('Phase O4: 4 Diegetic Governance Prop Modals', () => {
     await flush()
     expect(document.body.textContent).toContain('欢迎使用 DSH 私人秘书')
     await act(async () => { setField(byLabel<HTMLInputElement>('向导 API Key'), 'sk-kimi-wizard-8888') })
+    await act(async () => { byText('获取模型').click() })
+    await flush()
+    expect(document.body.textContent).toContain('kimi-k2-thinking')
+    await act(async () => { byText('检测连通').click() })
+    await flush()
+    expect(reqs.find(r => r.path === 'providers/probe' && r.method === 'POST')?.body).toMatchObject({ modelId: 'kimi-k2.5', apiKey: 'sk-kimi-wizard-8888' })
+    expect(document.body.textContent).toContain('连通正常 · kimi-k2.5 (28 ms)')
     await act(async () => { byText('完成配置并进入办公室').closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
     await flush()
     expect(reqs.find(r => r.path === 'providers/kimi' && r.method === 'PUT')?.body).toMatchObject({

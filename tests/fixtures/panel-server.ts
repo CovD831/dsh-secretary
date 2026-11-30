@@ -537,6 +537,7 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
   'POST avatars/generate': { body: true, answer: () => ({ ok: false, error: 'stub' }) },
   'GET providers': { answer: () => ({ writable: false, presets: [], providers: [], subagentModels: { enabled: false, allowedModels: [] }, needsSetup: false }) },
   'POST providers/test': { body: true, answer: () => ({ ok: true, discovered: [] }) },
+  'POST providers/probe': { body: true, answer: ({ body }) => ({ ok: true, latencyMs: 42, status: 200, model: body.modelId, message: '连通正常' }) },
   'PUT providers/:id': { body: true, answer: () => ({ writable: false, presets: [], providers: [], subagentModels: { enabled: false, allowedModels: [] }, needsSetup: false }) },
   'DELETE providers/:id': { answer: () => ({ writable: false, presets: [], providers: [], subagentModels: { enabled: false, allowedModels: [] }, needsSetup: false }) },
   'PUT providers-subagent': { body: true, answer: () => ({ writable: false, presets: [], providers: [], subagentModels: { enabled: false, allowedModels: [] }, needsSetup: false }) },
