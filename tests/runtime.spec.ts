@@ -1924,3 +1924,91 @@ it('forwards master agent/assistant-stream frames as secretary.stream SSE events
   }
   expect(statusOut.workspaces[0]).toMatchObject({ id: 'default', kind: 'builtin' })
 })
+
+it('persists direct plain-text replies on proactive worker_report and post-dispatch turns while preventing duplication and external noise', async () => {
+  const ctx = (runtime as unknown as { ctx: Context }).ctx
+  const master = agents.get(runtime.masterId)! as unknown as { session: unknown }
+
+  // 1) Proactive worker_report turn after a secretary ask (last feed role is secretary, pendingBossFeedId is undefined).
+  runtime.store.set(KV.governance.feed, [
+    { id: 'rul-old-1', at: '2026-12-01T00:00:00.000Z', role: 'secretary', kind: 'ask', text: '需要您拍板' },
+  ])
+  runtime.sessions.relay('report:tk-live-1', JSON.stringify({
+    kind: 'worker_report',
+    ticket: { ticket_id: 'tk-live-1', title: '修 calc' },
+    state: 'ready',
+    summary: '4 pass / 0 fail',
+  }))
+  await runtime.idle()
+  ctx.emit('session/event', master.session as never, { type: 'turn/start', data: { turn: 1 } } as never)
+  ctx.emit('session/event', master.session as never, {
+    type: 'assistant/message',
+    data: { interrupted: false, message: { content: [{ type: 'text', text: '修好了，测试全绿。' }] } },
+  } as never)
+  ctx.emit('agent/status', { agent: master, status: 'idle' } as never)
+  const feed1 = runtime.store.get(KV.governance.feed) ?? []
+  expect(feed1.at(-1)).toMatchObject({
+    role: 'secretary', kind: 'say', text: '修好了，测试全绿。', ticketId: 'tk-live-1',
+  })
+  expect(feed1.at(-1)!.id.startsWith('say-fallback-')).toBe(true)
+
+  // 2) Post-secretary_dispatch turn producing plain assistant text persists say-fallback-* with triggerId and ticketId.
+  const msgRes = await api('POST', 'secretary/messages', { text: '帮我修复 calc 边界问题' })
+  expect(msgRes.status).toBe(200)
+  const bossTrigId = String((msgRes.body as Record<string, unknown>)['triggerId'])
+  await runtime.idle()
+  ctx.emit('session/event', master.session as never, { type: 'turn/start', data: { turn: 2 } } as never)
+  const dispatchOut = await runTool(runtime.masterId, 'secretary_dispatch', {
+    title: '修复 calc',
+    objective: '修复 clamp 边界并补单测',
+    acceptance: 'node --test 全绿',
+    verify_commands: ['node --test'],
+    dispatch_key: 'fix-calc-persist-test',
+    worktree_name: 'fix-calc-persist-test',
+    trigger_id: bossTrigId,
+  }) as { ticket?: { ticket_id: string } }
+  const dispatchedTicketId = dispatchOut.ticket!.ticket_id
+  ctx.emit('session/event', master.session as never, {
+    type: 'assistant/message',
+    data: { interrupted: false, message: { content: [{ type: 'text', text: '已派发，正在执行。' }] } },
+  } as never)
+  ctx.emit('agent/status', { agent: master, status: 'idle' } as never)
+  const feed2 = runtime.store.get(KV.governance.feed) ?? []
+  expect(feed2.some(item => item.id === `feed-disp-${dispatchedTicketId}` && item.kind === 'dispatch')).toBe(true)
+  expect(feed2.at(-1)).toMatchObject({
+    role: 'secretary', kind: 'say', text: '已派发，正在执行。', triggerId: bossTrigId, ticketId: dispatchedTicketId,
+  })
+  expect(feed2.at(-1)!.id.startsWith('say-fallback-')).toBe(true)
+
+  // 3) Turn that already called secretary_say followed by trailing text does NOT duplicate a say-fallback-* entry.
+  const msgSay = await api('POST', 'secretary/messages', { text: '帮我核对当前进展并简要汇报' })
+  const sayTrigId = String((msgSay.body as Record<string, unknown>)['triggerId'])
+  await runtime.idle()
+  ctx.emit('session/event', master.session as never, { type: 'turn/start', data: { turn: 3 } } as never)
+  await runTool(runtime.masterId, 'secretary_say', { text: '核对完毕，进展正常。', expression: 'happy', trigger_id: sayTrigId })
+  ctx.emit('session/event', master.session as never, {
+    type: 'assistant/message',
+    data: { interrupted: false, message: { content: [{ type: 'text', text: '补充尾巴正文' }] } },
+  } as never)
+  ctx.emit('agent/status', { agent: master, status: 'idle' } as never)
+  const feed3 = runtime.store.get(KV.governance.feed) ?? []
+  expect(feed3.filter(item => item.triggerId === sayTrigId && item.role === 'secretary')).toHaveLength(1)
+  expect(feed3.some(item => item.text === '补充尾巴正文')).toBe(false)
+
+  // 4) External GitHub candidate prompt with plain text does NOT leak into desktop KV.governance.feed.
+  const ghMention = commentTrigger(
+    { id: 99, body: '@agent-bot check pr', user: { login: 'alice' }, html_url: 'https://github.com/acme/widgets/pull/99#issuecomment-99', created_at: '2026-09-09T00:05:00Z' },
+    { number: 99, isPr: true },
+    'conversation',
+    'agent-bot',
+  )
+  await receive(ghMention)
+  ctx.emit('session/event', master.session as never, { type: 'turn/start', data: { turn: 4 } } as never)
+  ctx.emit('session/event', master.session as never, {
+    type: 'assistant/message',
+    data: { interrupted: false, message: { content: [{ type: 'text', text: 'Ignored external PR noise.' }] } },
+  } as never)
+  ctx.emit('agent/status', { agent: master, status: 'idle' } as never)
+  const feed4 = runtime.store.get(KV.governance.feed) ?? []
+  expect(feed4.some(item => item.text === 'Ignored external PR noise.')).toBe(false)
+})

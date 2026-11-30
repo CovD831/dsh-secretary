@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { Context } from '@deepseek-ai/cordis'
@@ -10,7 +10,7 @@ import type { Ticket } from '../src/core/index.ts'
 import { findRevertedSessionPaths } from '../src/executor/git-workspace-snapshot.ts'
 import { PreExecuteCompletionGuard } from '../src/executor/pre-execute-gates.ts'
 import { inferTicketTaskType, isTestOverlayPath } from '../src/executor/red-green-probe.ts'
-import { RuntimeGuard } from '../src/executor/runtime-guard.ts'
+import { isHardRedlineRisk, RuntimeGuard } from '../src/executor/runtime-guard.ts'
 import { buildSessionSandboxRunner } from '../src/executor/sandbox-runner.ts'
 import { createVerifyRerunGate, evaluateVerifyRerun, executeVerifyRerunCommands } from '../src/judgement/gates/verify-rerun.ts'
 import { createJudgementRegistry, discoverAndRegisterDeposits } from '../src/judgement/index.ts'
@@ -242,6 +242,40 @@ describe('P8 L1 base TCB closure', () => {
     expect(await fire('write', { file_path: join(setup2.wt, 'keys/id_rsa_prod') })).toMatchObject({ kind: 'ask' })
     expect(await fire('write', { file_path: join(setup2.wt, '.dsh/secret.json') })).toMatchObject({ kind: 'ask' })
     expect(await fire('write', { file_path: join(setup2.wt, '.envrc') })).toMatchObject({ kind: 'ask' })
+
+    // 6. Default ~/.dsh/state/<profile>/work/<wt> worktree allows normal files/shell commands inside that worktree while still blocking escapes, symlinks, .dsh, and .env*
+    const fakeProfileRoot = makeDir('dsh-fake-home-')
+    const wtInDsh = join(fakeProfileRoot, '.dsh', 'state', 'superagent', 'work', 'wt-a')
+    const siblingWt = join(fakeProfileRoot, '.dsh', 'state', 'superagent', 'work', 'wt-b')
+    const outsideDsh = join(fakeProfileRoot, '.dsh', 'state', 'superagent')
+    mkdirSync(wtInDsh, { recursive: true })
+    mkdirSync(siblingWt, { recursive: true })
+    writeFileSync(join(fakeProfileRoot, '.dsh', 'config.json'), '{}')
+    symlinkSync(join(fakeProfileRoot, '.dsh', 'config.json'), join(wtInDsh, 'escape-link.json'))
+
+    expect(isHardRedlineRisk('write', { file_path: join(wtInDsh, 'calc.mjs') }, wtInDsh)).toBeUndefined()
+    expect(isHardRedlineRisk('write', { file_path: 'calc.mjs' }, wtInDsh)).toBeUndefined()
+    expect(isHardRedlineRisk('bash', { command: `cd "${wtInDsh}" && node --test` }, wtInDsh)).toBeUndefined()
+    expect(isHardRedlineRisk('bash', { command: `node ${join(wtInDsh, 'calc.test.mjs')}` }, wtInDsh)).toBeUndefined()
+
+    const realStyleWt = join(homedir(), '.dsh', 'state', 'superagent', 'work', 'synthetic-wt-check')
+    expect(isHardRedlineRisk('write', { file_path: join(realStyleWt, 'calc.mjs') }, realStyleWt)).toBeUndefined()
+    expect(isHardRedlineRisk('write', { file_path: 'calc.mjs' }, realStyleWt)).toBeUndefined()
+    expect(isHardRedlineRisk('bash', { command: `cd "${realStyleWt}" && node --test` }, realStyleWt)).toBeUndefined()
+
+    expect(isHardRedlineRisk('write', { file_path: join(wtInDsh, '.dsh/secret.json') }, wtInDsh)).toBeTruthy()
+    expect(isHardRedlineRisk('write', { file_path: join(wtInDsh, '.env.local') }, wtInDsh)).toBeTruthy()
+    expect(isHardRedlineRisk('write', { file_path: join(wtInDsh, 'escape-link.json') }, wtInDsh)).toBeTruthy()
+    expect(isHardRedlineRisk('write', { file_path: join(wtInDsh, '..', 'wt-b', 'calc.mjs') }, wtInDsh)).toBeTruthy()
+    expect(isHardRedlineRisk('write', { file_path: join(outsideDsh, 'orchestrator.sqlite') }, wtInDsh)).toBeTruthy()
+    expect(isHardRedlineRisk('write', { file_path: '~/.dsh/config.json' }, realStyleWt)).toBeTruthy()
+    expect(isHardRedlineRisk('write', { file_path: join(realStyleWt, '.env.local') }, realStyleWt)).toBeTruthy()
+    expect(isHardRedlineRisk('bash', { command: `cat "${wtInDsh}/../wt-b/calc.mjs"` }, wtInDsh)).toBeTruthy()
+    expect(isHardRedlineRisk('bash', { command: `cat "${wtInDsh}/.dsh/secret"` }, wtInDsh)).toBeTruthy()
+    expect(isHardRedlineRisk('bash', { command: `cat "${wtInDsh}/.env"` }, wtInDsh)).toBeTruthy()
+    expect(isHardRedlineRisk('bash', { command: `cat "${join(siblingWt, 'calc.mjs')}"` }, wtInDsh)).toBeTruthy()
+    expect(isHardRedlineRisk('bash', { command: 'echo x >> ~/.dsh/config.json' }, wtInDsh)).toBeTruthy()
+    expect(isHardRedlineRisk('bash', { command: 'cd .dsh&&ls' }, wtInDsh)).toBeTruthy()
 
     rg.dispose(); g2.dispose(); guard.dispose()
   })

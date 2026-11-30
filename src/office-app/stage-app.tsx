@@ -131,11 +131,11 @@ export function StageApp() {
   const { screenStates, subagentCounts } = useMemo(() => {
     const out: Record<string, StatusKind | 'off'> = {}, subs: Record<string, number> = {}
     const statusOf = (t: TicketItem): StatusKind => t.stage === 'person' ? (t.action === 'blocked' || t.action === 'failed' ? 'stuck' : 'needsDecision') : t.stage === 'working' ? 'working' : 'done'
+    const rulingRoom = activeRuling ? (activeRuling.workspace || (activeRuling.ticketId ? resolveRoomId(tickets.find(t => t.id === activeRuling.ticketId) ?? ({} as TicketItem), settings) : workspaceId)) : null
     for (const wing of world.wings) {
       if (!wing.workspaceId) continue
-      const roomList = tickets.filter(t => resolveRoomId(t, settings) === wing.workspaceId)
-      const primaryId = wing.suites[0]?.id
-      if (primaryId) out[primaryId] = (activeRuling && wing.workspaceId === workspaceId) || roomList.some(t => statusOf(t) === 'needsDecision') ? 'needsDecision' : roomList.some(t => statusOf(t) === 'stuck') ? 'stuck' : roomList.some(t => statusOf(t) === 'working') ? 'working' : roomList.length > 0 ? 'done' : 'off'
+      const roomList = tickets.filter(t => resolveRoomId(t, settings) === wing.workspaceId), primaryId = wing.suites[0]?.id
+      if (primaryId) out[primaryId] = (rulingRoom !== null && wing.workspaceId === rulingRoom) || roomList.some(t => statusOf(t) === 'needsDecision') ? 'needsDecision' : roomList.some(t => statusOf(t) === 'stuck') ? 'stuck' : roomList.some(t => statusOf(t) === 'working') ? 'working' : roomList.length > 0 ? 'done' : 'off'
     }
     for (const actor of actorSnap) {
       if (actor.role !== 'worker' || !actor.assignedSuiteId || actor.lifecycle === 'leaving') continue

@@ -14,7 +14,7 @@ import {
   effectiveApprovalMode, effectiveUsageTokens, isHardRedlineRisk, resolveRootTicketId,
 } from './runtime-guard-rules.ts'
 
-export { classifySmartAutoRisk, effectiveApprovalMode, effectiveUsageTokens, resolveRootTicketId } from './runtime-guard-rules.ts'
+export { classifySmartAutoRisk, effectiveApprovalMode, effectiveUsageTokens, isHardRedlineRisk, resolveRootTicketId } from './runtime-guard-rules.ts'
 
 export interface HostApprovalRequest {
   readonly agent: Agent; readonly toolName: string; readonly callId?: unknown; readonly reason?: string; readonly signal?: AbortSignal

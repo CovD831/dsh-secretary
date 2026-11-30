@@ -42,22 +42,50 @@ function extractStringArg(args: unknown, keys: readonly string[]): string | unde
   return undefined
 }
 
-/** 校验是否触及 `.env*`/`.envrc`/`~/.dsh` 不可豁免硬红线（即使 `full-trust` 也须拦截）。 */
+function maskSafeWorktreeCmdTokens(normCmd: string, worktreeDir: string): string {
+  if (!worktreeDir) return normCmd
+  const canonWorktree = canonicalPath(worktreeDir).replace(/\\/g, '/').replace(/\/+$/, '')
+  const rawRoot = resolve(worktreeDir).replace(/\\/g, '/').replace(/\/+$/, '')
+  const roots = [...new Set([rawRoot, canonWorktree])].filter(Boolean).sort((a, b) => b.length - a.length)
+  return normCmd.replace(/[^\s"'=<>|;&()]+/g, tok => {
+    const tokNorm = tok.replace(/\\/g, '/').replace(/\/+$/, '')
+    const matched = roots.find(r => tokNorm === r || tokNorm.startsWith(`${r}/`))
+    if (!matched) return tok
+    const sub = tokNorm.length === matched.length ? '' : tokNorm.slice(matched.length + 1)
+    if (sub && (sub.split('/').includes('..') || HARD_REDLINE_PATH_RE.test(sub) || /[$`*?~]/.test(sub))) return tok
+    const canonSub = canonicalPath(resolve(worktreeDir, sub || '.'))
+    const rel = relative(canonWorktree, canonSub).replace(/\\/g, '/')
+    if (rel !== '' && (rel.startsWith('..') || isAbsolute(rel))) return tok
+    return '__WORKTREE__'
+  })
+}
+
+/** 校验是否触及 `.env*`/`.envrc`/`~/.dsh` 不可豁免硬红线（即使 `full-trust` 也须拦截；严格位于当前工单 Worktree 内的常规文件除外）。 */
 export function isHardRedlineRisk(toolName: string, args: unknown, worktreeDir: string): string | undefined {
   if (FILE_WRITE_TOOLS.has(toolName)) {
     const rawPath = extractStringArg(args, ['file_path', 'path', 'filePath', 'target'])
     if (!rawPath) return undefined
     const normRaw = rawPath.trim().replace(/\\/g, '/')
+    const expanded = normRaw === '~' ? homedir() : normRaw.startsWith('~/') ? join(homedir(), normRaw.slice(2)) : normRaw
+    const absTarget = resolve(worktreeDir || '.', expanded)
+    const canonTarget = canonicalPath(absTarget)
+    const canonWorktree = worktreeDir ? canonicalPath(worktreeDir) : ''
+    const relToWorktree = canonWorktree ? relative(canonWorktree, canonTarget).replace(/\\/g, '/') : '..'
+    const insideWorktree = Boolean(canonWorktree) && relToWorktree !== '' && !relToWorktree.startsWith('..') && !isAbsolute(relToWorktree)
+    if (insideWorktree) {
+      if (HARD_REDLINE_PATH_RE.test(relToWorktree)) return `触碰不可豁免硬红线路径: ${rawPath}`
+      return undefined
+    }
     if (HARD_REDLINE_PATH_RE.test(normRaw)) return `触碰不可豁免硬红线路径: ${rawPath}`
-    const dshHome = resolve(homedir(), '.dsh')
-    const absTarget = resolve(worktreeDir || '.', rawPath)
-    const relDsh = relative(dshHome, absTarget).replace(/\\/g, '/')
+    const dshHome = canonicalPath(resolve(homedir(), '.dsh'))
+    const relDsh = relative(dshHome, canonTarget).replace(/\\/g, '/')
     if (relDsh === '' || (!relDsh.startsWith('..') && !isAbsolute(relDsh))) return `禁止越权触碰生产 ~/.dsh: ${rawPath}`
   }
   if (SHELL_TOOLS.has(toolName)) {
     const normCmd = (extractStringArg(args, ['command', 'cmd', 'script']) ?? '').replace(/\\\r?\n/g, ' ')
     if (/(?:^|[\s"'=/>(<;|&])\.env(?:\.[a-zA-Z0-9_-]+|rc)?(?=$|[\s"';|&>)])/i.test(normCmd)) return `命令触碰敏感 .env* 凭据文件: ${normCmd.slice(0, 120)}`
-    if (/(?:^|[\s"'=/>(<;|&])(?:~\/|\$HOME\/|\/[^\s"']*)?\.dsh(?=$|[\s/"';|&>)])/i.test(normCmd)) return `命令触碰敏感 .dsh 目录: ${normCmd.slice(0, 120)}`
+    const maskedCmd = maskSafeWorktreeCmdTokens(normCmd, worktreeDir)
+    if (/(?:^|[\s"'=/>(<;|&])(?:~\/|\$HOME\/|\/[^\s"']*)?\.dsh(?=$|[\s/"';|&>)])/i.test(maskedCmd)) return `命令触碰敏感 .dsh 目录: ${normCmd.slice(0, 120)}`
   }
   return undefined
 }

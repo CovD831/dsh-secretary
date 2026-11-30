@@ -203,10 +203,16 @@ export class Runtime extends Service implements SourceHost {
           return res.anchorText
         },
         onMasterSessionIdle: () => { void governance.dreamer.onSessionIdle(masterId).catch(report) },
-        onMasterTurnIdleReply: (text, expectedBossFeedId) => {
+        onMasterTurnIdleReply: (text, meta) => {
           const feed = store.get(KV.governance.feed) ?? []
-          const last = [...feed].reverse().find(f => !isSystemFeedNotice(f))
-          if (!last || last.role !== 'boss' || last.id !== expectedBossFeedId) return
+          const startIdx = meta.feedBaselineId ? feed.findIndex(f => f.id === meta.feedBaselineId) : -1
+          const turnEntries = startIdx >= 0 ? feed.slice(startIdx + 1) : (meta.feedBaselineId ? [] : feed)
+          if (turnEntries.some(f => f.role === 'secretary' && (f.kind === 'say' || f.kind === 'ask' || f.kind === 'handover'))) return
+          const bossEntry = meta.expectedBossFeedId ? feed.find(f => f.id === meta.expectedBossFeedId && f.role === 'boss') : undefined
+          if (!bossEntry && meta.externalCandidate) return
+          const dispatchTicketId = [...turnEntries].reverse().find(f => f.kind === 'dispatch' && f.ticketId)?.ticketId
+          const ticketId = meta.ticketId ?? dispatchTicketId
+          const triggerId = bossEntry?.triggerId
           const clipped = text.length > 1200 ? `${text.slice(0, 1197)}…` : text
           const id = `say-fallback-${randomUUID().slice(0, 10)}`
           const at = governance.nowDate().toISOString()
@@ -214,14 +220,15 @@ export class Runtime extends Service implements SourceHost {
             const sourceRef = governance.appender.append({
               id: `secretary:say:${id}`, at, stream: 'secretary:dialog', type: 'secretary.say',
               source: { kind: 'secretary', ref: 'assistant_fallback' }, evidence: [], taint: 'untrusted',
-              payload: { text: clipped, expression: 'neutral' },
+              payload: { text: clipped, expression: 'neutral', ...(ticketId ? { ticketId } : {}) },
             })
             appendSecretaryFeed(store, {
               id, at, role: 'secretary', kind: 'say', text: clipped, expression: 'neutral', sourceRef,
-              ...(last.triggerId ? { triggerId: last.triggerId } : {}),
+              ...(triggerId ? { triggerId } : {}),
+              ...(ticketId ? { ticketId } : {}),
             })
           })
-          const trig = last.triggerId ? store.triggers.get(last.triggerId) : undefined
+          const trig = triggerId ? store.triggers.get(triggerId) : undefined
           if (trig?.channel && trig.channel.source !== 'secretary-bus') {
             const outText = clipped.length > 400 ? `${clipped.slice(0, 397)}…` : clipped
             this.outbox.send({ id: `sec-out:${id}`, channel: trig.channel, text: outText, kind: 'notice' })

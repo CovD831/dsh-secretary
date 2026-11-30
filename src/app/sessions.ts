@@ -45,6 +45,16 @@ export interface SecretaryStreamFrame {
   readonly outcome?: 'committed' | 'abandoned'
 }
 
+/** Per-turn context passed when the master Session finishes idle with plain assistant text. */
+export interface MasterTurnIdleMeta {
+  readonly expectedBossFeedId?: string
+  readonly feedBaselineId?: string
+  readonly externalCandidate: boolean
+  readonly ticketId?: string
+}
+
+const EXTERNAL_REPLY_TOOLS = new Set(['orchestrator_reply'])
+
 /** Host dependencies used by `Sessions`. */
 export interface SessionsHost {
   /** DSH Cordis context: sessions, agents, persistence, and their events. */
@@ -70,7 +80,7 @@ export interface SessionsHost {
   /** Optional hook triggered when the main Session finishes a run and settles to idle. */
   onMasterSessionIdle?(): void
   /** Optional fallback called when the main Session finishes a turn idle with plain assistant text. */
-  onMasterTurnIdleReply?(text: string, expectedBossFeedId: string): void
+  onMasterTurnIdleReply?(text: string, meta: MasterTurnIdleMeta): void
   /** Optional hook called when the main Session settles into idle (after any fallback reply). */
   onMasterTurnSettled?(expectedBossFeedId?: string): void
   /** Optional process-local streaming hook called on master assistant text/tool/reasoning chunks. */
@@ -136,6 +146,11 @@ export class Sessions {
   private readonly retryHealth = new RetryHealth()
   private masterTurnText = ''
   private pendingBossFeedId?: string
+  private masterTurnFeedBaselineId?: string
+  private masterTurnCalledExternalReply = false
+  private masterTurnExternalCandidate = false
+  private masterTurnTicketId?: string
+  private pendingMasterContext: { externalCandidate: boolean; ticketId?: string } = { externalCandidate: false }
   private promptRecalledTurn = false
   private lastMasterEffort?: string
   private readonly ctx: Context
@@ -155,7 +170,12 @@ export class Sessions {
       this.release(agent)
       this.retryHealth.clear(agent.id); this.updateModelHealth()
       if (subTicket && !this.host.closing()) this.host.onSubagentChanged?.(subTicket)
-      if (agent.id === this.host.masterId) { this.masterTurnText = ''; this.pendingBossFeedId = undefined; this.lastMasterEffort = undefined }
+      if (agent.id === this.host.masterId) {
+        this.masterTurnText = ''; this.pendingBossFeedId = undefined
+        this.masterTurnFeedBaselineId = undefined; this.masterTurnCalledExternalReply = false
+        this.masterTurnExternalCandidate = false; this.masterTurnTicketId = undefined
+        this.pendingMasterContext = { externalCandidate: false }; this.lastMasterEffort = undefined
+      }
     })
     ctx.on('session/event', (session, event) => {
       const agent = ctx.agents.get(session.id)
@@ -166,8 +186,14 @@ export class Sessions {
       if (agent.id === this.host.masterId) {
         if (event.type === 'turn/start') {
           this.masterTurnText = ''
-          const last = [...(this.host.store.get(KV.governance.feed) ?? [])].reverse().find(f => !isSystemFeedNotice(f))
+          const feed = this.host.store.get(KV.governance.feed) ?? []
+          this.masterTurnFeedBaselineId = feed.at(-1)?.id
+          const last = [...feed].reverse().find(f => !isSystemFeedNotice(f))
           this.pendingBossFeedId = last?.role === 'boss' ? last.id : undefined
+          this.masterTurnCalledExternalReply = false
+          this.masterTurnExternalCandidate = this.pendingBossFeedId ? false : this.pendingMasterContext.externalCandidate
+          this.masterTurnTicketId = this.pendingMasterContext.ticketId
+          this.pendingMasterContext = { externalCandidate: false }
         } else if (event.type === 'turn/end') {
           this.promptRecalledTurn = false
         } else if ((event.type as string) === 'compaction/end') {
@@ -183,6 +209,9 @@ export class Sessions {
           }).catch(() => undefined)
         } else if (event.type === 'assistant/message' && event.data.interrupted !== true) {
           const content = event.data.message.content
+          if (content.some(b => b.type === 'tool-call' && typeof (b as { name?: unknown }).name === 'string' && EXTERNAL_REPLY_TOOLS.has((b as { name: string }).name))) {
+            this.masterTurnCalledExternalReply = true
+          }
           if (content.some(b => b.type !== 'text' && b.type !== 'reasoning')) {
             this.masterTurnText = ''
           } else {
@@ -215,8 +244,18 @@ export class Sessions {
           this.promptRecalledTurn = false
           const text = this.masterTurnText.trim()
           const bossId = this.pendingBossFeedId
+          const feedBaselineId = this.masterTurnFeedBaselineId
+          const calledExternalReply = this.masterTurnCalledExternalReply
+          const externalCandidate = this.masterTurnExternalCandidate
+          const ticketId = this.masterTurnTicketId
           this.masterTurnText = ''; this.pendingBossFeedId = undefined
-          if (text && bossId) this.host.onMasterTurnIdleReply?.(text, bossId)
+          this.masterTurnFeedBaselineId = undefined; this.masterTurnCalledExternalReply = false
+          this.masterTurnExternalCandidate = false; this.masterTurnTicketId = undefined
+          if (text && !calledExternalReply) {
+            this.host.onMasterTurnIdleReply?.(text, {
+              expectedBossFeedId: bossId, feedBaselineId, externalCandidate, ...(ticketId ? { ticketId } : {}),
+            })
+          }
           this.host.onMasterTurnSettled?.(bossId)
           this.host.onMasterSessionIdle?.()
         }
@@ -303,6 +342,30 @@ export class Sessions {
       this.bindSkills(binding, this.host.prompts.current())
     }
   }
+  private observeMasterPrompt(text: string): void {
+    let externalCandidate = false
+    let ticketId: string | undefined
+    const trimmed = text.trimStart()
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown> | null
+        const kind = parsed && typeof parsed === 'object' && typeof parsed['kind'] === 'string' ? parsed['kind'] : undefined
+        if (kind === 'candidate' || kind === 'follow_up') {
+          const triggerId = typeof parsed!['trigger_id'] === 'string' ? parsed!['trigger_id'] : undefined
+          const trigger = triggerId ? this.host.store.triggers.get(triggerId) : undefined
+          if (trigger && trigger.source !== 'secretary-bus') externalCandidate = true
+        } else if (parsed && typeof parsed === 'object') {
+          const tk = parsed['ticket'] as Record<string, unknown> | undefined
+          if (typeof parsed['ticket_id'] === 'string') ticketId = parsed['ticket_id']
+          else if (typeof tk?.['ticket_id'] === 'string') ticketId = tk['ticket_id']
+          else if (typeof tk?.['id'] === 'string') ticketId = tk['id']
+        }
+      } catch { /* plain text or partial payload */ }
+    }
+    this.pendingMasterContext = { externalCandidate, ...(ticketId ? { ticketId } : {}) }
+    if (!externalCandidate) this.masterTurnExternalCandidate = false
+    if (ticketId) this.masterTurnTicketId = ticketId
+  }
   /** Deliver a message once per request id: to the next turn, the current one, or `inject`ed with its label without waking the agent. */
   async prompt(sessionId: string, requestId: string, text: string, mode: 'queue' | 'steer' | { inject: string }, authorize?: () => void,
     accepted?: () => void): Promise<void> {
@@ -312,6 +375,7 @@ export class Sessions {
     await this.heal(result.agent)
     const isSystemJsonRelay = mode === 'steer' && text.trimStart().startsWith('{')
     if (sessionId === this.host.masterId) {
+      if (typeof mode === 'string') this.observeMasterPrompt(text)
       const baseModel = this.host.store.settings().eval.model
       await initializeRoleModel(this.ctx, result.agent, baseModel)
       if (baseModel && typeof mode === 'string') {
