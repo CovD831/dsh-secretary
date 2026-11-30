@@ -171,7 +171,7 @@ export const OFFICE_CATALOG: Record<string, OfficeAssetMeta> = {
   },
   exec_desk: {
     id: 'exec_desk',
-    name: { zh: '队长双屏桌', en: 'Lead Dual-Monitor Desk' },
+    name: { zh: '主工位双屏桌', en: 'Primary Dual-Monitor Desk' },
     spriteUrl: '/assets/office/exec_desk.png',
     layer: 'entity',
     nativeSize: [96, 72],
@@ -264,7 +264,7 @@ export const OFFICE_CATALOG: Record<string, OfficeAssetMeta> = {
   },
   char_lead: {
     id: 'char_lead',
-    name: { zh: '队长', en: 'Lead' },
+    name: { zh: '主工位执行器', en: 'Primary Worker' },
     spriteUrl: '/assets/office/char_lead.png',
     layer: 'entity',
     nativeSize: [32, 48],

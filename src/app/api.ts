@@ -23,6 +23,8 @@ import type {
 import type { DepositFixtureCase } from '../authoring/index.ts'
 import type { DiscoveredDepositRecord, Stage } from '../judgement/index.ts'
 import type { AvatarPackSummary } from './avatar-pipeline.ts'
+import type { ByokProvidersView, ProviderApiProtocol } from './byok-providers.ts'
+import type { DirectoryProbeResult, PickDirectoryResult } from './system-dialog.ts'
 import type { TicketTranscriptView } from './transcript-reader.ts'
 
 export const TICKET_FILTERS = ['open', 'person', 'working', 'idle', 'ended'] as const
@@ -105,6 +107,24 @@ export interface Api {
   'GET avatars': { response: { activeId: string; items: AvatarPackSummary[] } }
   'POST avatars/select': { body: { avatarId: string }; response: { ok: boolean; activeId: string } }
   'POST avatars/generate': { body: { name: string; prompt: string; seed?: number }; response: { ok: boolean; pack?: AvatarPackSummary; error?: string } }
+  'GET providers': { response: ByokProvidersView }
+  'POST providers/test': {
+    body: { providerId?: string; api: ProviderApiProtocol; baseURL: string; apiKey?: string }
+    response: { ok: boolean; discoveryFailed?: boolean; discovered: readonly { id: string; name: string }[]; message?: string; error?: string }
+  }
+  'PUT providers/:id': {
+    body: {
+      displayName?: string; presetId?: string; api: ProviderApiProtocol; baseURL: string; apiKey?: string
+      models: readonly { id: string; name?: string; reasoningEfforts?: Record<string, string> }[]
+      setAsDefault?: boolean; defaultModel?: string; executorModel?: string
+    }
+    response: ByokProvidersView
+  }
+  'DELETE providers/:id': { response: ByokProvidersView }
+  'PUT providers-subagent': { body: { enabled: boolean; allowedModels: readonly { provider: string; model: string }[] }; response: ByokProvidersView }
+  'POST system/pick-directory': { body: { prompt?: string; defaultPath?: string }; response: PickDirectoryResult }
+  'POST system/probe-directory': { body: { path: string }; response: DirectoryProbeResult }
+  'POST system/init-git-repo': { body: { path: string }; response: DirectoryProbeResult }
 }
 type Path<K> = K extends `${string} ${infer P}` ? P : never
 type Params<P> = P extends `${string}:${infer Name}/${infer Rest}` ? Record<Name, string> & Params<Rest>

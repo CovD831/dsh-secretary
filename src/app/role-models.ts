@@ -4,11 +4,17 @@ import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { RoleModel } from '../policy.ts'
 
-/** Resolve a configured route through the live provider; catalog membership is not a restriction. */
+/** Resolve a configured route through the live provider; falls back without reasoningEffort if the endpoint rejects explicit efforts. */
 export async function resolveRoleModel(ctx: Context, model: RoleModel): Promise<ModelSelection> {
-  const value = await ctx.llm.resolveCallConfig({ provider: model.provider, model: model.model,
-    ...(model.reasoningEffort ? { reasoningEffort: ReasoningEffortId(model.reasoningEffort) } : {}) })
-  return { provider: value.provider, model: value.model, ...(value.reasoningEffort ? { reasoningEffort: value.reasoningEffort } : {}) }
+  try {
+    const value = await ctx.llm.resolveCallConfig({ provider: model.provider, model: model.model,
+      ...(model.reasoningEffort ? { reasoningEffort: ReasoningEffortId(model.reasoningEffort) } : {}) })
+    return { provider: value.provider, model: value.model, ...(value.reasoningEffort ? { reasoningEffort: value.reasoningEffort } : {}) }
+  } catch (err) {
+    if (!model.reasoningEffort) throw err
+    const value = await ctx.llm.resolveCallConfig({ provider: model.provider, model: model.model })
+    return { provider: value.provider, model: value.model }
+  }
 }
 
 /** Explicitly apply a configured role model onto an existing session (e.g. after saving a new `eval.model` in settings). */

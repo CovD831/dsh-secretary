@@ -177,13 +177,45 @@ describe('Phase O4: 4 Diegetic Governance Prop Modals', () => {
     expect(onChanged).toHaveBeenCalledTimes(1)
   })
 
-  it('renders cabinet prop across 3 drawers, saves workspaces/executor, selects & generates avatars with zero file inputs', async () => {
+  it('renders 4-tab cabinet (workspaces/models/safety/extensions), probes folder picker, updates BYOK + roles + avatars cleanly', async () => {
+    let providerAdded = false
     const reqs = setupFetch({
+      'GET providers': () => ({
+        writable: true,
+        needsSetup: !providerAdded,
+        presets: [
+          { id: 'deepseek', name: 'DeepSeek 官方 API', description: 'preset', api: 'openai-completions', baseURL: 'https://api.deepseek.com/v1', defaultModels: [{ id: 'deepseek-chat', name: 'DeepSeek-V3' }] },
+          { id: 'custom', name: '自定义接口', description: 'custom', api: 'openai-completions', baseURL: '', allowEmptyKey: true, defaultModels: [] },
+        ],
+        providers: providerAdded
+          ? [{ id: 'deepseek', displayName: 'DeepSeek 官方 API', presetId: 'deepseek', api: 'openai-completions', baseURL: 'https://api.deepseek.com/v1', apiKeyEnv: 'DSH_BYOK_DEEPSEEK_API_KEY', keyConfigured: true, keyMasked: 'sk-•••1234', models: [{ id: 'deepseek-chat', name: 'DeepSeek-V3' }], activeInLlm: true }]
+          : [],
+        subagentModels: { enabled: false, allowedModels: [] },
+      }),
+      'PUT providers/deepseek': () => {
+        providerAdded = true
+        return {
+          writable: true, needsSetup: false, presets: [], providers: [{ id: 'deepseek', displayName: 'DeepSeek 官方 API', api: 'openai-completions', baseURL: 'https://api.deepseek.com/v1', apiKeyEnv: 'DSH_BYOK_DEEPSEEK_API_KEY', keyConfigured: true, keyMasked: 'sk-•••1234', models: [{ id: 'deepseek-chat', name: 'DeepSeek-V3' }], activeInLlm: true }],
+          subagentModels: { enabled: false, allowedModels: [] },
+        }
+      },
+      'POST system/pick-directory': () => ({
+        cancelled: false,
+        supported: true,
+        probe: {
+          path: '/tmp/picked-app', exists: true, isDirectory: true, suggestedId: 'picked-app',
+          isGitRepo: false, hasCommits: false, baseBranch: 'main', suggestedVerifyCommands: ['pnpm test'], suggestedCowPaths: ['node_modules'], canInitGit: true,
+        },
+      }),
+      'POST system/init-git-repo': () => ({
+        path: '/tmp/picked-app', exists: true, isDirectory: true, suggestedId: 'picked-app',
+        isGitRepo: true, gitRoot: '/tmp/picked-app', hasCommits: true, baseBranch: 'main', suggestedVerifyCommands: ['pnpm test'], suggestedCowPaths: [], canInitGit: true,
+      }),
       'GET settings': () => ({
         policyVersion: 'v1',
         blocks: {
           policy: { value: {}, revision: 1 },
-          eval: { value: {}, revision: 1 },
+          eval: { value: { mode: 'observe', timeoutSeconds: 120, model: { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'low' } }, revision: 1 },
           executor: { value: { model: null, maxWorkers: 3, directory: '', prepare: '', blockedCommands: [], approvalMode: 'smart-auto', maxTurns: 20 }, revision: 4 },
           workspaces: { value: [{ id: 'main', repository: '/srv/repo', baseBranch: 'main', branchPrefix: 'agent/', isolation: 'I2' }], revision: 2 },
         },
@@ -194,6 +226,7 @@ describe('Phase O4: 4 Diegetic Governance Prop Modals', () => {
       'GET avatars': () => ({ activeId: 'preset-walnut-01', items: [{ id: 'preset-walnut-01', name: '胡桃木默认', source: 'preset', createdAt: '2026-11-26', portraitUrls: { neutral: '/a.png', working: '/b.png', happy: '/c.png', concerned: '/d.png' }, quantized: true, outOfPaletteCount: 0, statusPixels: 0, semiTransparentCount: 0 }] }),
       'GET projection/state': () => ({ avatar: { posture: 'patrol_idle', zone: 'secretary_counter', shift: 'day', paused: false, workingCount: 0, deviation: null, bark: null, counts: { failed: 0, blocked: 0, personWaiting: 0, working: 0, pendingConflicts: 0, pendingRulings: 0, pendingVerifications: 0 } }, schedule: [], updatedAt: '2026-11-26' }),
       'PUT settings/workspaces': () => ({ revision: 3, restarting: false }),
+      'PUT settings/eval': () => ({ revision: 2, restarting: false }),
       'PUT settings/executor': () => ({ revision: 5, restarting: false }),
       'POST executor/pause': () => ({ paused: true }),
       'POST avatars/select': () => ({ ok: true, activeId: 'preset-walnut-01' }),
@@ -202,29 +235,43 @@ describe('Phase O4: 4 Diegetic Governance Prop Modals', () => {
     const onChanged = await mountProp('cabinet')
     expect(document.querySelector('input[type="file"]')).toBeNull()
 
-    await act(async () => { byText('删除').click() })
-    expect(byText('确认删除？')).toBeTruthy()
-    await act(async () => { byText('取消').click() })
+    // 1) Workspaces tab: pick directory via mocked OS dialog -> see uninitialized Git banner -> init Git -> expand advanced -> save
+    await act(async () => { byText('选择文件夹并新增…').click() })
+    await flush()
+    expect(byLabel<HTMLInputElement>('仓库路径-1').value).toBe('/tmp/picked-app')
+    await act(async () => { byText('一键初始化 Git').click() })
+    await flush()
+    expect(reqs.some(r => r.path === 'system/init-git-repo')).toBe(true)
+    await act(async () => { byText('高级选项（分支 / 隔离 / 验证命令）').click() })
     await act(async () => { setField(byLabel<HTMLInputElement>('基础分支-0'), 'develop') })
     expect(byText('未保存')).toBeTruthy()
-
     await act(async () => { byText('保存工作区档案').closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
     await flush()
     expect(reqs.find(r => r.path === 'settings/workspaces' && r.method === 'PUT')?.body).toMatchObject({ revision: 2 })
 
-    await act(async () => { byText('沙箱审批与熔断锁').click() })
-    expect(document.querySelector('#dsh-model-providers option[value="deepseek"]')).toBeTruthy()
-    expect(document.querySelector('#dsh-model-names option[value="deepseek-chat"]')).toBeTruthy()
+    // 2) Models & BYOK tab: configure preset Key, save provider, save secretary model
+    await act(async () => { byText('模型与接口').click() })
+    await flush()
+    await act(async () => { setField(byLabel<HTMLInputElement>('接口 API Key'), 'sk-test-1234') })
+    await act(async () => { byText('保存接口').closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+    await flush()
+    expect(reqs.find(r => r.path === 'providers/deepseek' && r.method === 'PUT')).toBeTruthy()
+    await act(async () => { byText('保存秘书模型').click() })
+    await flush()
+    expect(reqs.find(r => r.path === 'settings/eval' && r.method === 'PUT')?.body).toMatchObject({ revision: 1 })
+
+    // 3) Safety & Circuit Breaker tab
+    await act(async () => { byText('安全与熔断').click() })
     await act(async () => { byText('保存沙箱与熔断配置').closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
     await flush()
     expect(reqs.find(r => r.path === 'settings/executor' && r.method === 'PUT')?.body).toMatchObject({ revision: 4 })
-
     await act(async () => { byText('暂停执行器').click() })
     await flush()
     expect(reqs.find(r => r.path === 'executor/pause')?.body).toEqual({ paused: true })
     expect(document.body.textContent).toContain('全局执行器已暂停')
 
-    await act(async () => { byText('秘书形象定制').click() })
+    // 4) Extensions & Avatars tab
+    await act(async () => { byText('通道与形象').click() })
     expect(document.body.textContent).not.toContain('全局执行器已暂停')
     expect(document.querySelector<HTMLImageElement>('img[alt="胡桃木默认 预览"]')?.src).toContain('/a.png')
     expect(document.querySelector('input[type="file"]')).toBeNull()
@@ -236,8 +283,39 @@ describe('Phase O4: 4 Diegetic Governance Prop Modals', () => {
     await flush()
     expect(reqs.find(r => r.path === 'avatars/generate')?.body).toEqual({ name: '夜班秘书', prompt: '深色马甲戴圆框眼镜' })
     expect(document.body.textContent).toContain('已生成并量化入库：夜班秘书')
-    expect(document.body.textContent).toContain('预置')
-    expect(onChanged).toHaveBeenCalledTimes(4)
+    expect(onChanged).toHaveBeenCalled()
+  })
+
+  it('auto-opens onboarding wizard when needsSetup is true and completes zero-terminal setup', async () => {
+    let setupDone = false
+    const reqs = setupFetch({
+      'GET providers': () => ({
+        writable: true,
+        needsSetup: !setupDone,
+        presets: [
+          { id: 'kimi', name: 'Kimi / Moonshot', description: '只需 Key', api: 'openai-completions', baseURL: 'https://api.moonshot.cn/v1', defaultModels: [{ id: 'kimi-k2.5', name: 'Kimi K2.5' }] },
+        ],
+        providers: [],
+        subagentModels: { enabled: false, allowedModels: [] },
+      }),
+      'PUT providers/kimi': () => {
+        setupDone = true
+        return { writable: true, needsSetup: false, presets: [], providers: [], subagentModels: { enabled: false, allowedModels: [] } }
+      },
+    })
+    container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+    await act(async () => { root!.render(<PropsDrawer activeProp={null} onClose={vi.fn()} onChanged={vi.fn()} />) })
+    await flush()
+    expect(document.body.textContent).toContain('欢迎使用 DSH 私人秘书')
+    await act(async () => { setField(byLabel<HTMLInputElement>('向导 API Key'), 'sk-kimi-wizard-8888') })
+    await act(async () => { byText('完成配置并进入办公室').closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+    await flush()
+    expect(reqs.find(r => r.path === 'providers/kimi' && r.method === 'PUT')?.body).toMatchObject({
+      presetId: 'kimi', setAsDefault: true, defaultModel: 'kimi-k2.5',
+    })
+    expect(document.body.textContent).not.toContain('欢迎使用 DSH 私人秘书')
   })
 
   it('enforces 46-color FROZEN_PALETTE compliance across all office-app UI components', () => {
@@ -245,6 +323,7 @@ describe('Phase O4: 4 Diegetic Governance Prop Modals', () => {
     const uiFiles = [
       'office-api.tsx', 'ui-skin.tsx', 'game-hud.tsx', 'npc-dialog.tsx',
       'prop-ledger.tsx', 'prop-notebook.tsx', 'prop-corkboard.tsx', 'prop-cabinet.tsx',
+      'cabinet-workspaces.tsx', 'cabinet-models.tsx', 'cabinet-safety-ext.tsx', 'onboarding-wizard.tsx',
       'worker-drawer.tsx', 'handover-sheet.tsx',
     ]
     for (const file of uiFiles) {

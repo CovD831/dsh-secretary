@@ -34,6 +34,7 @@ import { executorLoad, ticketDetail, ticketList } from './views/tickets.ts'
 import { readTicketTranscript } from './transcript-reader.ts'
 
 export interface HttpHost {
+  readonly context?: Context
   readonly store: Store
   /** Feishu message links resolved since startup, used by search to match AppLink URLs. */
   readonly sourceLinks: Pick<TextCache, 'entries'>

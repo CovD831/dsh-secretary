@@ -32,6 +32,7 @@ export interface TicketSubagentView {
   readonly status: 'running' | 'idle'
   readonly depth: number
   readonly preset?: string
+  readonly model?: string
   readonly createdAt?: string
 }
 
@@ -643,12 +644,15 @@ export class Sessions {
       const owner = this.resolveOwnerTicket(agent)
       if (owner?.ticketId !== ticketId) continue
       const header = agent.session?.header
+      const curModel = agent.model?.current?.()
+      const modelLabel = curModel?.provider && curModel?.model ? `${curModel.provider}/${curModel.model}` : undefined
       out.push({
         id: agent.id,
         parentSessionId: String(header?.parentSession ?? ''),
         status: agent.status === 'running' ? 'running' : 'idle',
         depth: header?.delegationDepth ?? owner.depth,
         ...(header?.agentPreset ? { preset: header.agentPreset } : {}),
+        ...(modelLabel ? { model: modelLabel } : {}),
         ...(typeof header?.createdAt === 'number' ? { createdAt: new Date(header.createdAt).toISOString() } : {}),
       })
     }

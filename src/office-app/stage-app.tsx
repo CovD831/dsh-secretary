@@ -17,7 +17,7 @@ import { NpcDialog, resolveSecretaryMood } from './npc-dialog.tsx'
 import { reduceSecretaryStreamEvent, type SecretaryStreamState } from './secretary-stream.ts'
 import { OFFICE_THEME, officeCall, subscribeOfficeStream } from './office-api.tsx'
 import { mountPixiDioramaStage } from './pixi-diorama.ts'
-import { PropsDrawer, type GovernancePropKind } from './props-drawer.tsx'
+import { PropsDrawer, type CabinetTab, type GovernancePropKind } from './props-drawer.tsx'
 import { assignRoomTicketsToSeats } from './seat-slots.ts'
 import { PixelUiStyles } from './ui-skin.tsx'
 import { useStageHotkeys } from './stage-hotkeys.ts'
@@ -63,7 +63,7 @@ export function StageApp() {
   const [tickets, setTickets] = useState<TicketItem[]>([]), [settings, setSettings] = useState<SettingsView | null>(null)
   const [avatar, setAvatar] = useState<AvatarPackSummary | null>(null), [streamTick, setStreamTick] = useState(0), [online, setOnline] = useState(false), [spriteVer, setSpriteVer] = useState(0)
   const [gateUntil, setGateUntil] = useState(0), [activeProp, setActiveProp] = useState<GovernancePropKind | null>(null)
-  const [handoverEntry, setHandoverEntry] = useState<SecretaryFeedEntry | null>(null), [drawerMode, setDrawerMode] = useState<WorkerDrawerMode>(null), [selectedTicketId, setSelectedTicketId] = useState<string | null>(null)
+  const [handoverEntry, setHandoverEntry] = useState<SecretaryFeedEntry | null>(null), [drawerMode, setDrawerMode] = useState<WorkerDrawerMode>(null), [selectedTicketId, setSelectedTicketId] = useState<string | null>(null), [cabinetTab, setCabinetTab] = useState<CabinetTab | undefined>(undefined)
   const [hoverTarget, setHoverTarget] = useState<WorldPickResult | null>(null), [actorSnap, setActorSnap] = useState<OfficeActor[]>([])
   const [pendingBoss, setPendingBoss] = useState<{ text: string; sentAt: number; baseSayId?: string; ack?: string } | null>(null)
   const [liveStream, setLiveStream] = useState<SecretaryStreamState | null>(null)
@@ -235,7 +235,7 @@ export function StageApp() {
       const cell = screenToWorldIso(x, y, world, renderCamRef.current), rw = world.wings.find(w => w.kind === 'studio' && w.workspaceId && w.cells?.some(c => c.u === cell.u && c.v === cell.v))
       if (rw) focusWing(rw); return
     }
-    if (hit.type === 'prop') { if (hit.workspaceId) setWorkspaceId(hit.workspaceId); if (hit.prop === 'doorplate') setDrawerMode('doorplate'); else setActiveProp(hit.prop) }
+    if (hit.type === 'prop') { if (hit.workspaceId) setWorkspaceId(hit.workspaceId); if (hit.prop === 'doorplate') setDrawerMode('doorplate'); else { if (hit.prop === 'cabinet') setCabinetTab(undefined); setActiveProp(hit.prop) } }
     else if (hit.type === 'wing') { const w = world.wings.find(item => item.id === hit.wingId); if (w) focusWing(w); else if (hit.workspaceId) setWorkspaceId(hit.workspaceId) }
     else if (hit.role === 'secretary') { setDialogCollapsed(false); setTimeout(() => inputRef.current?.focus(), 0) }
     else {
@@ -292,7 +292,7 @@ export function StageApp() {
         <GameHud online={online} activeWorkspaceId={workspaceId} world={world} actors={actorSnap.length > 0 ? actorSnap : actorsRef.current} roomStats={roomStats} screenStates={screenStates}
           workingCount={tickets.filter(t => t.stage === 'working').length} subagentTotal={subagentTotal} camera={camera} dialogCollapsed={effectiveCollapsed} viewport={viewport}
           secretaryMood={secretaryMood} secretaryPortraitSrc={secretaryPortraitSrc} gateBlocked={gateBlocked} seed={worldSeed} allWorkspaces={workspaces} spriteImages={spritesRef.current.images} spriteVersion={spriteVer}
-          onSelectWorkspace={selectWorkspace} onSetSeed={applySeed} onRerollSeed={rerollSeed} onOpenProp={p => { if (p === 'doorplate') setDrawerMode('doorplate'); else setActiveProp(p) }}
+          onSelectWorkspace={selectWorkspace} onSetSeed={applySeed} onRerollSeed={rerollSeed} onOpenProp={p => { if (p === 'doorplate') setDrawerMode('doorplate'); else { if (p === 'cabinet') setCabinetTab(undefined); setActiveProp(p) } }}
           onZoomChange={zoomTo} onResetCamera={resetCam}
           onFocusLobby={() => { setCamera(c => cameraForGridPoint(world.lobby.focusPoint, world, c.zoom, viewport.w, viewport.h)); setDialogCollapsed(false) }}
           onSelectWing={focusWing} onOpenRoomDrawer={roomId => { selectWorkspace(roomId); setSelectedTicketId(tickets.find(t => resolveRoomId(t, settings) === roomId)?.id ?? null); setDrawerMode('worker') }} />
@@ -306,10 +306,10 @@ export function StageApp() {
           pendingBossText={pendingBoss?.text ?? (latestEntry?.role === 'boss' ? latestEntry.text : null)} pendingAck={pendingBoss?.ack ?? null} inputRef={inputRef} onSendMessage={handleSendMessage}
           onDecideRuling={handleDecideRuling} onOpenHandover={entry => setHandoverEntry(entry)} onExpand={() => setDialogCollapsed(false)} onCollapse={() => setDialogCollapsed(true)} />
       </div>
-      <PropsDrawer activeProp={activeProp} activeWorkspaceId={workspaceId} onClose={() => setActiveProp(null)} onChanged={() => { void refreshAll() }} />
+      <PropsDrawer activeProp={activeProp} cabinetTab={cabinetTab} activeWorkspaceId={workspaceId} onClose={() => { setActiveProp(null); setCabinetTab(undefined) }} onChanged={() => { void refreshAll() }} />
       <HandoverSheet entry={handoverEntry} onClose={() => setHandoverEntry(null)} />
       <WorkerDrawer mode={drawerMode} workspaceId={workspaceId} settings={settings} tickets={roomTickets} allTickets={tickets} selectedTicketId={selectedTicketId}
-        streamTick={streamTick} onSelectWorkspace={selectWorkspace} onSelectTicket={id => setSelectedTicketId(id)} onChanged={() => { void refreshAll() }} onClose={() => setDrawerMode(null)} />
+        streamTick={streamTick} onSelectWorkspace={selectWorkspace} onSelectTicket={id => setSelectedTicketId(id)} onManageWorkspaces={() => { setDrawerMode(null); setCabinetTab('workspaces'); setActiveProp('cabinet') }} onChanged={() => { void refreshAll() }} onClose={() => setDrawerMode(null)} />
     </div>
   )
 }

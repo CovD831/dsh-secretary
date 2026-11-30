@@ -322,7 +322,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/memory/types.ts`, `codec.ts`, `writer.ts`, `fts-index.ts`, `recall.ts`, `lifecycle.ts`, `index.ts` | M1–M6 memory types, Markdown+YAML codec, CAS/resident-guarded writer, rebuildable SQLite FTS5 index with M0 fallback, hybrid recall, and lifecycle/believability metrics |
 | `src/authoring/types.ts`, `feishu-cards.ts`, `funnel.ts`, `package-writer.ts`, `index.ts` | Feishu interactive card builders, safe deposit authoring funnel (tombstone/counter-rule/param guards), and `DEPOSIT.md` package writer |
 | `src/pixel-office/palette.ts`, `layout.ts`, `sprites.ts`, `renderer.ts`, `index.ts` | F1 isometric 2:1 pixel office visual style proof: 46-color Oklab quantizer, deterministic suite-footprint room layout, AI-quantized sprite loader, and 1440×900 PNG/HTML proof renderer |
-| `src/office-app/catalog.ts`, `diorama-catalog.ts`, `layout-solver.ts`, `iso-engine.ts`, `world-types.ts`, `procedural-rooms.ts`, `world-layout.ts`, `world-renderer.ts`, `pixi-diorama.ts`, `ui-skin.tsx`, `game-hud.tsx`, `office-api.tsx`, `props-drawer.tsx`, `prop-ledger.tsx`, `prop-notebook.tsx`, `prop-corkboard.tsx`, `prop-cabinet.tsx`, `npc-dialog.tsx`, `handover-sheet.tsx`, `worker-drawer.tsx`, `stage-app.tsx`, `main.tsx` | Browser-safe PixiJS v8 7-layer isometric 2:1 cutaway diorama & Canvas 2D fallback engine, seeded roguelike irregular prefab rooms & MST-loop corridors, 9-slice riveted wood-gold game HUD, mugshot rail, compass minimap, 5-icon governance dock, shared API/SSE client, 4 diegetic governance prop modals, collapsible 384×480 secretary portrait + ruling dialog, 3-part handover sheet, doorplate & live transcript drawer, and standalone stage entry |
+| `src/office-app/catalog.ts`, `diorama-catalog.ts`, `layout-solver.ts`, `iso-engine.ts`, `world-types.ts`, `procedural-rooms.ts`, `world-layout.ts`, `world-renderer.ts`, `pixi-diorama.ts`, `ui-skin.tsx`, `game-hud.tsx`, `office-api.tsx`, `props-drawer.tsx`, `prop-ledger.tsx`, `prop-notebook.tsx`, `prop-corkboard.tsx`, `prop-cabinet.tsx`, `cabinet-workspaces.tsx`, `cabinet-models.tsx`, `cabinet-safety-ext.tsx`, `onboarding-wizard.tsx`, `npc-dialog.tsx`, `handover-sheet.tsx`, `worker-drawer.tsx`, `stage-app.tsx`, `main.tsx` | Browser-safe PixiJS v8 7-layer isometric 2:1 cutaway diorama & Canvas 2D fallback engine, seeded roguelike irregular prefab rooms & MST-loop corridors, 9-slice riveted wood-gold game HUD, mugshot rail, compass minimap, 5-icon governance dock, shared API/SSE client, first-run BYOK onboarding wizard, 4-tab cabinet modal, collapsible 384×480 secretary portrait + ruling dialog, 3-part handover sheet, doorplate & live transcript drawer, and standalone stage entry |
 | `src/app/governance.ts`, `src/app/governance-ops.ts` | Runtime governance wiring for spine, judgement gates, deposit auto-discovery/`LEDGER.md`, workspace provisioning, context capsules, FTS5 memory recall/patches, and RSI/calibration operations |
 | `src/app/ruling-queue.ts` | Unified single-item ruling queue merging secretary questions, DeepSeek Harness `approval/request` prompts, and circuit-breaker/unknown-side-effect escalations |
 | `src/app/governance-ruling.ts` | Governance ruling handler for Feishu interactive card callbacks: operator authorization, idempotency, M1–M6 memory persistence, and M0 spine recording |
@@ -346,7 +346,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/sessions.ts` | Sessions |
 | `src/app/delivery.ts` | `AgentDelivery`: delivers a message to a DeepSeek Harness agent once per request id, also across a restored Session |
 | `src/app/retry-health.ts` | `RetryHealth`: which Sessions wait on a model budget retry, for the `models` health entry |
-| `src/app/role-models.ts` | Resolves the Eval and Executor models, and seeds a new Session with its role's model |
+| `src/app/role-models.ts`, `byok-presets.ts`, `byok-providers.ts` | Resolves Eval/Executor/BYOK models, manages official presets & custom URL/Key endpoints via DSH `llm-pi-ai` and `credentials`, and seeds Sessions |
+| `src/app/system-dialog.ts` | Native OS folder picker (Finder/Linux/Windows), read-only Git repo probing, and safe `--allow-empty` workspace repo initialization |
 | `src/app/secretary-effort.ts` | 桌面极简模式判定与主会话结构化思考强度路由（零额外 LLM RTT） |
 | `src/app/assessment.ts` | The MasterAssessor, the assessment schema and the window `orchestrator_eval` answers |
 | `src/app/execution-environment.ts` | The execution environment: its variables, a Ticket's values, the directory root and the lines of the prompt section, which `src/app/prompts.ts` fills into its template |
@@ -359,7 +360,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/tools/secretary-core.ts` | Chinese personal secretary structured speaking, cross-workspace dispatch, status tools, and local desktop message bus |
 | `src/app/tools/secretary-governance.ts` | Zero-execution secretary governance tools for memory recall, status queries, and Feishu deposit/ruling card dispatch |
 | `src/app/tools/executor.ts` | An Executor Session's tools |
-| `src/app/http.ts`, `src/app/http-governance.ts` | The `/orchestrator/api` routes: the same-origin check, reusable API dispatcher, request limits, governance/studio handlers, and one status per kind of failure |
+| `src/app/http.ts`, `src/app/http-governance.ts`, `src/app/http-system.ts` | The `/orchestrator/api` routes: the same-origin check, reusable API dispatcher, request limits, governance/studio/BYOK/system handlers, and one status per kind of failure |
 | `src/app/office-server.ts` | Standalone loopback HTTP + SSE server for the Pixel Office frontend, static/avatar asset serving, and live governance event stream |
 | `src/app/transcript-reader.ts` | Read-only ticket terminal transcript projection merging DSH persistent session events and M0 spine events with full secret redaction |
 | `src/app/avatar-pipeline.ts` | Custom secretary avatar 46-color Oklab quantization, background removal, nearest-neighbor downsampling, and active-avatar switching pipeline |
@@ -593,7 +594,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/followups.spec.ts` | A person's follow-up on a Ticket's Thread: its notice to the main Session, the tools that act on it, what a burst costs; a worker's hand-back and context follow, and the main Session's note |
 | `tests/health.spec.ts` | One health entry per part, each cleared by its own next success |
 | `tests/delivery.spec.ts` | `AgentDelivery` |
-| `tests/retry-health.spec.ts`, `tests/role-models.spec.ts` | Model budget retries, and the models of the two roles |
+| `tests/retry-health.spec.ts`, `tests/role-models.spec.ts`, `tests/byok-providers.spec.ts`, `tests/system-dialog.spec.ts` | Model budget retries, role models, BYOK presets & credential handling, and native directory probe/safe git init |
 | `tests/secretary-effort.spec.ts` | 桌面极简模式提示词/工具瘦身、候选卡真实正文识别与主会话结构化思考强度路由 |
 | `tests/runtime.spec.ts` | The whole application on a simulated DeepSeek Harness host, through tools and HTTP |
 | `tests/tools.spec.ts` | The Sessions' tools: what `orchestrator_read` reads for each role, and the shapes and checks of the other main Session tools |

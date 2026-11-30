@@ -21,6 +21,7 @@ import { tombstoneMemoryEntryByBoss } from './memory-governance-helpers.ts'
 import type { HttpHost } from './http.ts'
 import { listAvatarPacks, selectAvatarPack } from './avatar-pipeline.ts'
 import { generateAvatarPackViaProvider } from './avatar-provider.ts'
+import { systemAndProviderRoutes, type SystemProviderRouteKeys } from './http-system.ts'
 import { appendSecretaryFeed, ingestBossDesktopMessage } from './tools/secretary-core.ts'
 import { buildInstantAck, hasMemoryIntent, trySecretaryFastReply } from './tools/secretary-fastpath.ts'
 import { extractExplicitDeepThink } from './secretary-effort.ts'
@@ -45,6 +46,7 @@ export type GovernanceRouteKeys =
   | 'GET rsi/workbench' | 'POST rsi/ablation' | 'POST rsi/holdout'
   | 'GET pixel-office/proof'
   | 'GET avatars' | 'POST avatars/select' | 'POST avatars/generate'
+  | SystemProviderRouteKeys
 
 const count = z.coerce.number().int().nonnegative()
 const limit = (fallback: number, max: number) => z.coerce.number().int().positive().catch(fallback).transform(v => Math.min(max, v))
@@ -299,5 +301,6 @@ export function governanceRoutes(
         return { ok: false, error: err instanceof Error ? err.message : String(err) }
       }
     },
+    ...systemAndProviderRoutes(runtime, fail400),
   }
 }

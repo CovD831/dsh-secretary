@@ -19,6 +19,7 @@ export interface WorkerDrawerProps {
   readonly streamTick: number
   readonly onSelectWorkspace: (workspaceId: string) => void
   readonly onSelectTicket: (ticketId: string) => void
+  readonly onManageWorkspaces?: () => void
   readonly onChanged: () => void
   readonly onClose: () => void
 }
@@ -51,7 +52,7 @@ const KIND_COLOR: Record<string, string> = {
 
 export function WorkerDrawer({
   mode, workspaceId, settings, tickets, allTickets, selectedTicketId, streamTick,
-  onSelectWorkspace, onSelectTicket, onChanged, onClose,
+  onSelectWorkspace, onSelectTicket, onManageWorkspaces, onChanged, onClose,
 }: WorkerDrawerProps) {
   const [endedTickets, setEndedTickets] = useState<TicketItem[]>([])
   const [transcript, setTranscript] = useState<TicketTranscriptView | null>(null)
@@ -112,6 +113,12 @@ export function WorkerDrawer({
     return (
       <DiegeticModal open variant="walnut" title="工作区门牌簿" subtitle="点击切换当前房间" width={680} onClose={onClose}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {onManageWorkspaces && (
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <span style={{ fontSize: 12, opacity: 0.85 }}>直接在本地新增目录或调整隔离、验证配置</span>
+              <button type="button" className="dsh-px-btn" style={nineSliceButtonStyle(false, false, 'gold')} onClick={onManageWorkspaces}>+ 新增 / 管理工作区</button>
+            </div>
+          )}
           {rooms.map(room => {
             const current = room.id === workspaceId
             const roomStat = summarizeRoom(allTickets ?? tickets, room.id, room.repository)
@@ -217,13 +224,14 @@ export function WorkerDrawer({
             <div style={{ fontSize: 12, fontWeight: 700, color: OFFICE_THEME.borderGold }}>活跃嵌套子代理 ({activeTicket.subagents!.length})</div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               {activeTicket.subagents!.map(sub => (
-                <span key={sub.id} title={`${sub.id} · parent=${sub.parentSessionId} · L${sub.depth}${sub.preset ? ` · ${sub.preset}` : ''}`} style={{
+                <span key={sub.id} title={`${sub.id} · parent=${sub.parentSessionId} · L${sub.depth}${sub.preset ? ` · ${sub.preset}` : ''}${sub.model ? ` · ${sub.model}` : ''}`} style={{
                   display: 'inline-flex', alignItems: 'center', gap: 5, padding: '3px 8px', borderRadius: 3, fontSize: 11,
                   fontFamily: PIXEL_MONO_FONT, background: OFFICE_THEME.bgDeep, border: `1px solid ${OFFICE_THEME.borderWood}`, color: OFFICE_THEME.inkCream,
                 }}>
                   <span style={{ width: 7, height: 7, borderRadius: '50%', display: 'inline-block', background: sub.status === 'running' ? OFFICE_THEME.working : OFFICE_THEME.parchmentSoft }} />
                   <strong style={{ color: OFFICE_THEME.borderGold }}>L{sub.depth}</strong>
                   <span>{sub.id.length > 16 ? `…${sub.id.slice(-12)}` : sub.id}</span>
+                  {sub.model && <span style={{ color: OFFICE_THEME.parchment }}>· {sub.model}</span>}
                   {sub.preset && <span style={{ opacity: 0.72 }}>· {sub.preset}</span>}
                 </span>
               ))}

@@ -50,6 +50,56 @@ def ensure_office_port(profile, port):
     return f'http://127.0.0.1:{web_match.group(1)}' if web_match else None
 
 
+def ensure_office_byok(profile):
+    """Disable built-in DeepSeek official/account plugins in the standalone Pixel Office profile so BYOK leads."""
+    if os.environ.get('DSH_OFFICE_KEEP_OFFICIAL') == '1':
+        return
+    patch_file = resolve_dsh_home() / 'profiles' / profile / 'cordis.patch.yml'
+    if not patch_file.exists():
+        return
+    text = patch_file.read_text(encoding='utf-8')
+    targets = ('deepseek-account', 'llm-deepseek-account', 'llm-deepseek')
+    lines = text.splitlines(keepends=True)
+    if text.strip() in ('', '[]'):
+        updated = ''.join(f'- id: {tid}\n  disabled: true\n' for tid in targets)
+        patch_file.write_text(updated, encoding='utf-8')
+        return
+    present = set()
+    out = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        m = re.match(r'^-\s+id:\s*([^\s#]+)\s*$', line)
+        out.append(line)
+        i += 1
+        if m and m.group(1) in targets:
+            tid = m.group(1)
+            present.add(tid)
+            block = []
+            while i < len(lines) and not re.match(r'^-\s', lines[i]):
+                block.append(lines[i])
+                i += 1
+            replaced = False
+            new_block = []
+            for b in block:
+                if re.match(r'^\s+disabled:\s*', b):
+                    new_block.append('  disabled: true\n')
+                    replaced = True
+                else:
+                    new_block.append(b)
+            if not replaced:
+                new_block.insert(0, '  disabled: true\n')
+            out.extend(new_block)
+    updated = ''.join(out)
+    missing = [tid for tid in targets if tid not in present]
+    if missing:
+        if updated and not updated.endswith('\n'):
+            updated += '\n'
+        updated += ''.join(f'- id: {tid}\n  disabled: true\n' for tid in missing)
+    if updated != text:
+        patch_file.write_text(updated, encoding='utf-8')
+
+
 def office_state(url):
     req = urllib.request.Request(url.rstrip('/') + '/orchestrator/api/state', headers={'x-orchestrator-request': '1'})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -71,6 +121,7 @@ def main():
     office_url = f'http://127.0.0.1:{args.port}'
     if args.action in ('start', 'restart'):
         ensure_office_port(args.profile, args.port)
+        ensure_office_byok(args.profile)
 
     env = dict(os.environ)
     env['NO_PROXY'] = '127.0.0.1,localhost'
