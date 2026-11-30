@@ -1,6 +1,6 @@
-/** 本机系统文件夹选择弹窗（macOS 访达 / Linux / Windows）、目录只读嗅探与安全一键初始化 Git 仓库。 */
+/** 本机系统文件夹选择弹窗（macOS 访达 / Linux / Windows）、目录只读嗅探与安全自动初始化 Git 仓库。 */
 import { execFile } from 'node:child_process'
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -12,6 +12,8 @@ export interface DirectoryProbeResult {
   readonly exists: boolean
   readonly isDirectory: boolean
   readonly suggestedId: string
+  readonly isEmpty: boolean
+  readonly hasNestedGitRepos: boolean
   readonly isGitRepo: boolean
   readonly gitRoot?: string
   readonly hasCommits: boolean
@@ -31,6 +33,10 @@ export interface PickDirectoryResult {
 }
 
 let pickerOpen = false
+
+const IGNORED_META_FILES = new Set(['.DS_Store', '.localized', 'Thumbs.db'])
+const PUBLIC_HOME_FOLDERS = ['Desktop', 'Documents', 'Downloads', 'Movies', 'Music', 'Pictures', 'Public']
+const CLOUD_OR_SYSTEM_SUBTREES = ['Library', 'Dropbox', 'Google Drive', 'OneDrive']
 
 const MACOS_PICKER_SCRIPT = `
 on run argv
@@ -57,7 +63,7 @@ function normalizeDirPath(rawPath: string): string {
   }
 }
 
-/** 检查路径是否允许执行原地 `git init`：硬拦截系统根目录、用户主目录及 `~/.dsh`。 */
+/** 检查路径是否允许执行原地 `git init`：硬拦截系统根目录、用户主目录、公共目录、云同步目录及 `~/.dsh`。 */
 export function isSafeGitInitTarget(rawTarget: string): { readonly ok: boolean; readonly reason?: string } {
   const absPath = normalizeDirPath(rawTarget)
   if (!absPath || !isAbsolute(absPath)) return { ok: false, reason: '必须为绝对路径' }
@@ -66,11 +72,20 @@ export function isSafeGitInitTarget(rawTarget: string): { readonly ok: boolean; 
   const defaultDsh = normalizeDirPath(join(homedir(), '.dsh'))
   const forbiddenExact = new Set(['/', '/System', '/Library', '/usr', '/etc', '/var', '/bin', '/sbin', '/Applications', '/private', '/private/etc', home, dirname(home)])
   if (forbiddenExact.has(absPath)) return { ok: false, reason: '禁止在系统根目录或用户主目录初始化 Git 仓库' }
+  if (PUBLIC_HOME_FOLDERS.some(f => normalizeDirPath(join(home, f)) === absPath)) {
+    return { ok: false, reason: '禁止在桌面/文档/下载等系统公共目录直接初始化 Git 仓库，请新建或进入具体项目子目录' }
+  }
   if (absPath === dshDir || absPath.startsWith(`${dshDir}/`) || absPath === defaultDsh || absPath.startsWith(`${defaultDsh}/`)) {
     return { ok: false, reason: '禁止在 DSH 状态目录内初始化工作区仓库' }
   }
   for (const sysPrefix of ['/System/', '/Library/', '/usr/', '/bin/', '/sbin/', '/private/etc/']) {
     if (absPath.startsWith(sysPrefix)) return { ok: false, reason: '禁止在系统保护目录下初始化 Git 仓库' }
+  }
+  for (const sub of CLOUD_OR_SYSTEM_SUBTREES) {
+    const base = normalizeDirPath(join(home, sub))
+    if (absPath === base || absPath.startsWith(`${base}/`)) {
+      return { ok: false, reason: '禁止在云同步或系统数据目录内初始化 Git 仓库' }
+    }
   }
   return { ok: true }
 }
@@ -100,9 +115,21 @@ async function execQuiet(cmd: string, args: readonly string[], cwd?: string, tim
   }
 }
 
+function inspectDirContents(absPath: string, isGitRepo: boolean): { isEmpty: boolean; hasNestedGitRepos: boolean } {
+  try {
+    const entries = readdirSync(absPath, { withFileTypes: true })
+    const isEmpty = !entries.some(e => !IGNORED_META_FILES.has(e.name))
+    const hasNestedGitRepos = !isGitRepo && entries.some(e =>
+      !e.name.startsWith('.') && (e.isDirectory() || e.isSymbolicLink()) && existsSync(join(absPath, e.name, '.git')),
+    )
+    return { isEmpty, hasNestedGitRepos }
+  } catch {
+    return { isEmpty: false, hasNestedGitRepos: false }
+  }
+}
+
 function detectProjectHints(dir: string): { verifyCommands: string[]; cowPaths: string[] } {
-  const verifyCommands: string[] = []
-  const cowPaths: string[] = []
+  const verifyCommands: string[] = [], cowPaths: string[] = []
   try {
     const pkgPath = join(dir, 'package.json')
     if (existsSync(pkgPath)) {
@@ -123,7 +150,7 @@ function detectProjectHints(dir: string): { verifyCommands: string[]; cowPaths: 
   return { verifyCommands, cowPaths }
 }
 
-/** 只读探测本地目录是否存在、是否为 Git 仓库、默认分支及可推断的验证/CoW 配置。 */
+/** 只读探测本地目录是否存在、是否空目录、是否为 Git 仓库/多仓父目录及自动初始化资格。 */
 export async function probeWorkspaceDirectory(rawPath: string, existingIds: readonly string[] = []): Promise<DirectoryProbeResult> {
   const absPath = normalizeDirPath(rawPath)
   const suggestedId = slugifyWorkspaceId(absPath, existingIds)
@@ -132,7 +159,8 @@ export async function probeWorkspaceDirectory(rawPath: string, existingIds: read
   const safeInit = isSafeGitInitTarget(absPath)
   if (!isDirectory) {
     return {
-      path: absPath, exists, isDirectory: false, suggestedId, isGitRepo: false, hasCommits: false, baseBranch: 'main',
+      path: absPath, exists, isDirectory: false, suggestedId, isEmpty: false, hasNestedGitRepos: false,
+      isGitRepo: false, hasCommits: false, baseBranch: 'main',
       suggestedVerifyCommands: [], suggestedCowPaths: [], canInitGit: false,
       initBlockReason: exists ? '所选路径不是文件夹' : '目录不存在',
     }
@@ -141,44 +169,38 @@ export async function probeWorkspaceDirectory(rawPath: string, existingIds: read
   const gitRootRaw = await execQuiet('git', ['rev-parse', '--show-toplevel'], absPath)
   const gitRoot = gitRootRaw ? normalizeDirPath(gitRootRaw) : undefined
   const isGitRepo = Boolean(gitRoot)
-  let baseBranch = 'main'
-  let hasCommits = false
+  let baseBranch = 'main', hasCommits = false
 
   if (isGitRepo) {
     const headBranch = await execQuiet('git', ['symbolic-ref', '--short', 'HEAD'], absPath)
-    const revOk = await execQuiet('git', ['rev-parse', '--verify', 'HEAD'], absPath)
-    hasCommits = Boolean(revOk)
-    if (headBranch) {
-      baseBranch = headBranch
-    } else {
+    hasCommits = Boolean(await execQuiet('git', ['rev-parse', '--verify', 'HEAD'], absPath))
+    if (headBranch) baseBranch = headBranch
+    else {
       const hasMaster = await execQuiet('git', ['rev-parse', '--verify', 'refs/heads/master'], absPath)
       const hasMain = await execQuiet('git', ['rev-parse', '--verify', 'refs/heads/main'], absPath)
       if (!hasMain && hasMaster) baseBranch = 'master'
     }
   }
 
+  const { isEmpty, hasNestedGitRepos } = inspectDirContents(absPath, isGitRepo)
+  const canInitGit = safeInit.ok && (isGitRepo || !hasNestedGitRepos)
+  const initBlockReason = !safeInit.ok
+    ? safeInit.reason
+    : !isGitRepo && hasNestedGitRepos
+      ? '该目录下已包含其他 Git 仓库，请进入具体项目子目录或新建独立文件夹'
+      : undefined
   const hints = detectProjectHints(gitRoot ?? absPath)
   return {
-    path: absPath,
-    exists,
-    isDirectory: true,
-    suggestedId,
-    isGitRepo,
-    ...(gitRoot ? { gitRoot } : {}),
-    hasCommits,
-    baseBranch,
-    suggestedVerifyCommands: hints.verifyCommands,
-    suggestedCowPaths: hints.cowPaths,
-    canInitGit: safeInit.ok,
-    ...(safeInit.reason ? { initBlockReason: safeInit.reason } : {}),
+    path: absPath, exists, isDirectory: true, suggestedId, isEmpty, hasNestedGitRepos, isGitRepo,
+    ...(gitRoot ? { gitRoot } : {}), hasCommits, baseBranch,
+    suggestedVerifyCommands: hints.verifyCommands, suggestedCowPaths: hints.cowPaths, canInitGit,
+    ...(initBlockReason ? { initBlockReason } : {}),
   }
 }
 
 /** 唤起操作系统原生目录选择面板（macOS 访达 / Linux / Windows），取消时安静返回。 */
 export async function pickLocalDirectory(options?: {
-  readonly prompt?: string
-  readonly defaultPath?: string
-  readonly existingIds?: readonly string[]
+  readonly prompt?: string; readonly defaultPath?: string; readonly existingIds?: readonly string[]
 }): Promise<PickDirectoryResult> {
   if (pickerOpen) {
     return { cancelled: false, supported: true, busy: true, reason: '已有系统目录选择窗口打开中，请先完成选择或取消' }
@@ -229,7 +251,7 @@ export async function pickLocalDirectory(options?: {
   }
 }
 
-/** 在用户刚新建或未初始化 Git 的安全目录中原地初始化仓库（`--allow-empty` 首提交，绝不自动 `git add .` 泄露秘密文件）。 */
+/** 在安全目录中原地初始化仓库（`--allow-empty` 首提交，绝不自动 `git add .` 泄露秘密文件）。 */
 export async function initLocalGitRepo(rawPath: string, existingIds: readonly string[] = []): Promise<DirectoryProbeResult> {
   const probe = await probeWorkspaceDirectory(rawPath, existingIds)
   if (!probe.isDirectory) throw new Error(probe.initBlockReason || '目录不存在或不是有效文件夹')

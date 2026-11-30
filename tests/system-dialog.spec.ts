@@ -55,11 +55,34 @@ describe('system-dialog directory probing & safe git initialization', () => {
     expect(subProbe.gitRoot).toBe(root)
   })
 
-  it('blocks dangerous git init targets including /, homedir(), and DSH_HOME', async () => {
+  it('blocks dangerous git init targets including /, homedir(), Desktop/Downloads/Documents, Library/cloud sync, parent dirs with nested repos, and DSH_HOME while allowing project subfolders', async () => {
+    const home = realpathSync(homedir())
     expect(isSafeGitInitTarget('/').ok).toBe(false)
-    expect(isSafeGitInitTarget(realpathSync(homedir())).ok).toBe(false)
-    const dshHome = process.env.DSH_HOME?.trim() || join(homedir(), '.dsh')
+    expect(isSafeGitInitTarget(home).ok).toBe(false)
+    expect(isSafeGitInitTarget(join(home, 'Desktop')).ok).toBe(false)
+    expect(isSafeGitInitTarget(join(home, 'Documents')).ok).toBe(false)
+    expect(isSafeGitInitTarget(join(home, 'Downloads')).ok).toBe(false)
+    expect(isSafeGitInitTarget(join(home, 'Library', 'Mobile Documents', 'demo')).ok).toBe(false)
+    expect(isSafeGitInitTarget(join(home, 'Desktop', 'my-new-project')).ok).toBe(true)
+
+    const dshHome = process.env.DSH_HOME?.trim() || join(home, '.dsh')
     expect(isSafeGitInitTarget(join(dshHome, 'work', 'demo')).ok).toBe(false)
-    await expect(initLocalGitRepo(homedir())).rejects.toThrow()
+    await expect(initLocalGitRepo(home)).rejects.toThrow()
+
+    const emptyDir = makeTemp()
+    writeFileSync(join(emptyDir, '.DS_Store'), '')
+    const emptyProbe = await probeWorkspaceDirectory(emptyDir)
+    expect(emptyProbe.isEmpty).toBe(true)
+    expect(emptyProbe.hasNestedGitRepos).toBe(false)
+    expect(emptyProbe.canInitGit).toBe(true)
+
+    const parentDir = makeTemp()
+    const childRepo = join(parentDir, 'existing-app')
+    mkdirSync(join(childRepo, '.git'), { recursive: true })
+    const parentProbe = await probeWorkspaceDirectory(parentDir)
+    expect(parentProbe.isEmpty).toBe(false)
+    expect(parentProbe.hasNestedGitRepos).toBe(true)
+    expect(parentProbe.canInitGit).toBe(false)
+    await expect(initLocalGitRepo(parentDir)).rejects.toThrow('已包含其他 Git 仓库')
   })
 })

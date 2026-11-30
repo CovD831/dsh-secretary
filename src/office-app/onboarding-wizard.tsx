@@ -1,4 +1,4 @@
-/** 首次上手引导浮层：预设一键填 Key 或自定义 URL，「获取模型」与「检测连通」正交拆分，可选访达绑定目录。 */
+/** 首次上手引导浮层：预设一键填 Key 或自定义 URL，「获取模型」与「检测连通」正交拆分，保存时自动初始化安全空 Git 目录。 */
 import { type FormEvent, useState } from 'react'
 import type { ApiResponse } from '../app/api.ts'
 import type { ProviderApiProtocol } from '../app/byok-presets.ts'
@@ -10,7 +10,7 @@ import {
 } from './ui-skin.tsx'
 
 type ProvidersView = ApiResponse<'GET providers'>
-type BusyAction = 'fetch' | 'probe' | 'pick' | 'git' | 'submit' | null
+type BusyAction = 'fetch' | 'probe' | 'pick' | 'submit' | null
 const card = { ...DIEGETIC_WALNUT_CARD, display: 'grid', gap: DS.space.md } as const
 const inp = { ...DIEGETIC_DARK_INPUT } as const
 const firstModel = (raw: string) => raw.split(/[\n,]+/).map(s => s.trim()).find(Boolean) ?? ''
@@ -86,13 +86,18 @@ export function OnboardingWizard({ open, providersView, onCompleted, onSkip }: O
     } catch (err) { setNotice({ tone: 'error', text: err instanceof Error ? err.message : String(err) }) } finally { setAction(null) }
   }
 
-  const initGit = async () => {
-    if (!wsProbe || busy) return
-    setAction('git'); setNotice(null)
-    try {
-      const next = await officeCall('POST system/init-git-repo', { body: { path: wsProbe.path } })
-      setWsProbe(next); setNotice({ tone: 'ok', text: `已初始化 Git 仓库并建立初始分支 ${next.baseBranch}` })
-    } catch (err) { setNotice({ tone: 'error', text: err instanceof Error ? err.message : String(err) }) } finally { setAction(null) }
+  const resolveReadyWorkspace = async (): Promise<DirectoryProbeResult | null> => {
+    const manual = manualWsPath.trim()
+    let cur = wsProbe
+    if (manual && cur?.path !== manual) cur = await officeCall('POST system/probe-directory', { body: { path: manual } })
+    if (!cur) return null
+    if (!cur.isDirectory) throw new Error(cur.initBlockReason || '所选目录不存在或不是有效文件夹')
+    if (!cur.isGitRepo || !cur.hasCommits) {
+      if (!cur.canInitGit) throw new Error(cur.initBlockReason || '该目录不允许初始化 Git 仓库，请另选项目子目录')
+      cur = await officeCall('POST system/init-git-repo', { body: { path: cur.path } })
+      setWsProbe(cur)
+    }
+    return cur
   }
 
   const isLocal = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)/i.test(baseURL.trim())
@@ -102,6 +107,7 @@ export function OnboardingWizard({ open, providersView, onCompleted, onSkip }: O
     e.preventDefault(); if (!canSubmit) return
     setAction('submit'); setNotice(null)
     try {
+      const readyWs = await resolveReadyWorkspace()
       const providerId = presetId === 'custom' ? 'custom-api' : presetId, target = modelId.trim()
       const models = selectedPreset.defaultModels.some(m => m.id === target)
         ? selectedPreset.defaultModels : [{ id: target, name: target }, ...selectedPreset.defaultModels]
@@ -112,17 +118,17 @@ export function OnboardingWizard({ open, providersView, onCompleted, onSkip }: O
           ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}), models, setAsDefault: true, defaultModel: target,
         },
       })
-      const repoPath = (wsProbe?.gitRoot || wsProbe?.path || manualWsPath.trim())
-      if (repoPath) {
+      if (readyWs) {
         const st = await officeCall('GET settings'), existing = st.blocks.workspaces.value ?? []
-        const id = (wsId.trim() || wsProbe?.suggestedId || 'ws-1').toLowerCase()
+        const id = (wsId.trim() || readyWs.suggestedId || 'ws-1').toLowerCase()
         if (!existing.some(w => w.id === id)) {
           await officeCall('PUT settings/:block', {
             block: 'workspaces',
             body: {
               value: [...existing, {
-                id, repository: repoPath, baseBranch: wsProbe?.baseBranch || 'main', branchPrefix: 'agent/', isolation: 'I2',
-                ...(wsProbe?.suggestedVerifyCommands.length ? { verifyCommands: [...wsProbe.suggestedVerifyCommands] } : {}),
+                id, repository: readyWs.gitRoot || readyWs.path, baseBranch: readyWs.baseBranch || 'main',
+                branchPrefix: 'agent/', isolation: 'I2',
+                ...(readyWs.suggestedVerifyCommands.length ? { verifyCommands: [...readyWs.suggestedVerifyCommands] } : {}),
               }],
               revision: st.blocks.workspaces.revision,
             },
@@ -132,6 +138,8 @@ export function OnboardingWizard({ open, providersView, onCompleted, onSkip }: O
       onCompleted()
     } catch (err) { setNotice({ tone: 'error', text: err instanceof Error ? err.message : String(err) }) } finally { setAction(null) }
   }
+
+  const needsAutoInit = Boolean(wsProbe && wsProbe.isDirectory && (!wsProbe.isGitRepo || !wsProbe.hasCommits))
 
   return (
     <DiegeticModal open={open} title="欢迎使用 DSH 私人秘书" subtitle="本地 BYOK · 密钥仅存于本机凭据库" variant="walnut" width={820} onClose={onSkip}>
@@ -187,9 +195,7 @@ export function OnboardingWizard({ open, providersView, onCompleted, onSkip }: O
           {discovered.length > 0 && (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               {discovered.slice(0, 12).map(m => (
-                <button key={m.id} type="button" className="dsh-chip" style={chipButtonStyle(modelId === m.id)} onClick={() => setModelId(m.id)}>
-                  {m.id}
-                </button>
+                <button key={m.id} type="button" className="dsh-chip" style={chipButtonStyle(modelId === m.id)} onClick={() => setModelId(m.id)}>{m.id}</button>
               ))}
             </div>
           )}
@@ -203,17 +209,22 @@ export function OnboardingWizard({ open, providersView, onCompleted, onSkip }: O
               <div style={{ fontSize: DS.font.caption, color: OFFICE_THEME.parchmentSoft, marginTop: 4 }}>
                 {wsProbe ? <code style={{ fontFamily: PIXEL_MONO_FONT, fontSize: DS.font.mono, color: OFFICE_THEME.inkCream }}>{wsProbe.path}</code> : '稍后在「门牌簿 / 机要柜」也可随时添加'}
               </div>
+              {needsAutoInit && wsProbe?.canInitGit && wsProbe.isEmpty && (
+                <div style={{ fontSize: DS.font.caption, color: OFFICE_THEME.parchmentSoft, marginTop: 4 }}>
+                  空白目录 · 完成配置时将自动初始化本地 Git 仓库
+                </div>
+              )}
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
               <button type="button" className="dsh-px-btn" disabled={busy} style={nineSliceButtonStyle(false, busy, 'wood')} onClick={() => { void pickFolder() }}>选择文件夹…</button>
               <button type="button" className="dsh-px-btn dsh-px-ghost" style={nineSliceButtonStyle(showManualWs, false, 'ghost')} onClick={() => setShowManualWs(v => !v)}>手动填路径</button>
             </div>
           </div>
-          {wsProbe && !wsProbe.isGitRepo && wsProbe.canInitGit && (
-            <div style={{ ...statusBannerStyle('warn'), display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
-              <span>所选目录尚未初始化 Git 仓库</span>
-              <button type="button" className="dsh-px-btn" disabled={busy} style={nineSliceButtonStyle(false, busy, 'warn', 'sm')} onClick={() => { void initGit() }}>一键初始化 Git</button>
-            </div>
+          {needsAutoInit && !wsProbe?.canInitGit && (
+            <div style={statusBannerStyle('error')}>{wsProbe?.initBlockReason || '该目录不允许自动初始化 Git 仓库'}</div>
+          )}
+          {needsAutoInit && wsProbe?.canInitGit && !wsProbe.isEmpty && (
+            <div style={statusBannerStyle('info')}>该目录已有文件且未初始化 Git；完成配置时将自动建空基线，原有未提交文件不会进入工蜂工作树</div>
           )}
           {showManualWs && (
             <input aria-label="向导项目目录" className="dsh-px-input" style={{ ...inp, fontFamily: PIXEL_MONO_FONT, fontSize: DS.font.mono }} value={manualWsPath} onChange={e => setManualWsPath(e.target.value)} placeholder="/Users/.../my-project" />

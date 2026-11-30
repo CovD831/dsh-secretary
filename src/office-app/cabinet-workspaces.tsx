@@ -1,4 +1,4 @@
-/** 《机要文件柜 · 工作区标签页》：本机访达/系统文件夹选择器、Git 状态自动嗅探、安全一键初始化与渐进式高级配置。 */
+/** 《机要文件柜 · 工作区标签页》：访达文件夹选择、保存时自动安全初始化 Git、高危父目录拦截与高级配置。 */
 import { type CSSProperties, type FormEvent, useState } from 'react'
 import type { ApiResponse } from '../app/api.ts'
 import type { DirectoryProbeResult } from '../app/system-dialog.ts'
@@ -50,6 +50,7 @@ export function CabinetWorkspacesTab({
 }: CabinetWorkspacesTabProps) {
   const [confirmDelIdx, setConfirmDelIdx] = useState<number | null>(null)
   const [expandedAdvanced, setExpandedAdvanced] = useState<Record<number, boolean>>({})
+  const [dirtyPathIndices, setDirtyPathIndices] = useState<Record<number, boolean>>({})
 
   const applyProbe = (idx: number | null, probe: DirectoryProbeResult) => {
     onRecordProbe(probe.path, probe)
@@ -61,10 +62,17 @@ export function CabinetWorkspacesTab({
     }
     if (idx === null) {
       onUpdateList(prev => [...prev, nextItem], true)
-      onNotice(probe.isGitRepo ? `已选中目录并自动识别分支 ${probe.baseBranch}，请点「保存工作区档案」生效` : '已选中目录（未初始化 Git），可点卡片内「一键初始化 Git」后保存')
+      if (probe.isGitRepo && probe.hasCommits) {
+        onNotice(`已选中目录并自动识别分支 ${probe.baseBranch}，请点「保存工作区档案」生效`)
+      } else if (probe.canInitGit) {
+        onNotice('已选中目录，点「保存工作区档案」时将自动初始化本地 Git 仓库')
+      } else {
+        onNotice(probe.initBlockReason || '所选目录不允许自动初始化 Git，请另选具体项目子目录')
+      }
     } else {
+      setDirtyPathIndices(d => ({ ...d, [idx]: false }))
       onUpdateList(prev => prev.map((x, i) => i === idx ? {
-        ...x, repository: probe.path, baseBranch: probe.baseBranch || x.baseBranch,
+        ...x, repository: probe.gitRoot || probe.path, baseBranch: probe.baseBranch || x.baseBranch,
         ...(!x.verifyCommands?.length && probe.suggestedVerifyCommands.length ? { verifyCommands: [...probe.suggestedVerifyCommands] } : {}),
       } : x), true)
     }
@@ -91,21 +99,38 @@ export function CabinetWorkspacesTab({
     catch (err) { onNotice(err instanceof Error ? err.message : String(err)) } finally { onBusy(false) }
   }
 
-  const initGit = async (path: string, idx: number) => {
-    if (!path.trim() || busy) return
-    onBusy(true); onNotice('')
-    try {
-      const probe = await officeCall('POST system/init-git-repo', { body: { path: path.trim() } })
-      applyProbe(idx, probe); onNotice(`已完成 Git 初始化并建立初始分支 ${probe.baseBranch}`)
-    } catch (err) { onNotice(err instanceof Error ? err.message : String(err)) } finally { onBusy(false) }
-  }
-
   const saveWorkspaces = async (e: FormEvent) => {
     e.preventDefault(); if (!settings || busy) return
     onBusy(true); onNotice('')
     try {
-      await officeCall('PUT settings/:block', { block: 'workspaces', body: { value: [...wsList], revision: settings.blocks.workspaces.revision } })
-      setConfirmDelIdx(null); onNotice('工作区档案已保存并即时生效'); await onSaved()
+      const prepared: WorkspaceItem[] = []
+      let autoInitializedCount = 0
+      for (let i = 0; i < wsList.length; i++) {
+        let item = wsList[i]!
+        const repoPath = item.repository.trim()
+        let probe = repoPath ? probes[repoPath] : undefined
+        if (!probe && repoPath && dirtyPathIndices[i]) {
+          probe = await officeCall('POST system/probe-directory', { body: { path: repoPath } })
+          onRecordProbe(probe.path, probe)
+        }
+        if (probe) {
+          if (!probe.isDirectory) throw new Error(`工作区 ${item.id || `#${i + 1}`} 目录无效：${probe.initBlockReason || '目录不存在'}`)
+          if (!probe.isGitRepo || !probe.hasCommits) {
+            if (!probe.canInitGit) throw new Error(`工作区 ${item.id || `#${i + 1}`} 无法使用：${probe.initBlockReason || '不允许初始化 Git'}`)
+            probe = await officeCall('POST system/init-git-repo', { body: { path: probe.path } })
+            onRecordProbe(probe.path, probe)
+            item = { ...item, repository: probe.gitRoot || probe.path, baseBranch: probe.baseBranch || item.baseBranch }
+            autoInitializedCount++
+          }
+        }
+        prepared.push(item)
+      }
+      onUpdateList(() => prepared, false)
+      setDirtyPathIndices({})
+      await officeCall('PUT settings/:block', { block: 'workspaces', body: { value: prepared, revision: settings.blocks.workspaces.revision } })
+      setConfirmDelIdx(null)
+      onNotice(autoInitializedCount > 0 ? `已自动初始化 ${autoInitializedCount} 个工作区的 Git 仓库并保存生效` : '工作区档案已保存并即时生效')
+      await onSaved()
     } catch (err) { onNotice(err instanceof Error ? err.message : String(err)) } finally { onBusy(false) }
   }
 
@@ -115,6 +140,7 @@ export function CabinetWorkspacesTab({
         <button type="button" className="dsh-px-btn" disabled={busy} style={nineSliceButtonStyle(false, busy, 'gold')} onClick={() => { void pickDirectory(null) }}>选择文件夹并新增…</button>
         <button type="button" className="dsh-px-btn dsh-px-ghost" disabled={busy} style={nineSliceButtonStyle(false, busy, 'ghost')} onClick={() => {
           setConfirmDelIdx(null)
+          setDirtyPathIndices(d => ({ ...d, [wsList.length]: true }))
           onUpdateList(prev => [...prev, { id: `ws-${prev.length + 1}`, repository: settings?.environment.root ?? '', baseBranch: 'main', branchPrefix: 'agent/', isolation: 'I2' }], true)
         }}>手动填路径</button>
         <button type="submit" className="dsh-px-btn" disabled={busy} style={{ ...nineSliceButtonStyle(false, busy, wsDirty ? 'approve' : 'wood'), marginLeft: 'auto' }}>
@@ -124,21 +150,25 @@ export function CabinetWorkspacesTab({
 
       {wsList.length === 0 && (
         <div style={{ ...boxStyle, fontSize: DS.font.body, color: OFFICE_THEME.parchmentSoft }}>
-          暂未绑定外部项目目录（目前仅默认总台）。点上方「选择文件夹并新增…」即可从访达/系统窗口挑目录，支持新建空白目录后一键初始化 Git。
+          暂未绑定外部项目目录（目前仅默认总台）。点上方「选择文件夹并新增…」即可从访达/系统窗口挑目录，保存时会自动为新目录完成安全初始化。
         </div>
       )}
 
       {wsList.map((ws, idx) => {
         const probe = ws.repository ? probes[ws.repository] : undefined
         const advOpen = Boolean(expandedAdvanced[idx])
-        const editItem = (patch: Partial<WorkspaceItem>) => onUpdateList(p => p.map((x, i) => i === idx ? { ...x, ...patch } : x), true)
+        const editItem = (patch: Partial<WorkspaceItem>) => {
+          if (patch.repository !== undefined) setDirtyPathIndices(d => ({ ...d, [idx]: true }))
+          onUpdateList(p => p.map((x, i) => i === idx ? { ...x, ...patch } : x), true)
+        }
         return (
           <div key={idx} style={{ ...boxStyle, display: 'grid', gap: DS.space.md }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <strong style={SECTION_TITLE_STYLE}>#{idx + 1} {ws.id || '未命名'}</strong>
                 {probe?.isDirectory && probe.isGitRepo && probe.hasCommits && <span style={badgeStyle(OFFICE_THEME.done)}>Git 就绪 · {probe.baseBranch}</span>}
-                {probe?.isDirectory && (!probe.isGitRepo || !probe.hasCommits) && <span style={badgeStyle(OFFICE_THEME.stuck)}>{probe.isGitRepo ? 'Git 尚无提交' : '非 Git 目录'}</span>}
+                {probe?.isDirectory && (!probe.isGitRepo || !probe.hasCommits) && probe.canInitGit && <span style={badgeStyle(OFFICE_THEME.borderGold)}>保存时自动初始化 Git</span>}
+                {probe?.isDirectory && (!probe.isGitRepo || !probe.hasCommits) && !probe.canInitGit && <span style={badgeStyle(OFFICE_THEME.needsDecision)}>不可初始化</span>}
                 {probe && !probe.isDirectory && <span style={badgeStyle(OFFICE_THEME.needsDecision)}>目录不存在</span>}
               </div>
               {confirmDelIdx === idx ? (
@@ -158,11 +188,12 @@ export function CabinetWorkspacesTab({
               <button type="button" className="dsh-px-btn" disabled={busy || !ws.repository.trim()} style={nineSliceButtonStyle(false, busy || !ws.repository.trim(), 'wood')} onClick={() => { void probePath(ws.repository, idx) }}>检测</button>
             </div>
 
-            {probe?.isDirectory && (!probe.isGitRepo || !probe.hasCommits) && probe.canInitGit && (
-              <div style={{ ...statusBannerStyle('warn'), display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                <span style={{ color: OFFICE_THEME.parchment }}>工作树派单需要至少一个 Git 提交（仅建立空基线提交，不会上传或提交现有文件）。</span>
-                <button type="button" className="dsh-px-btn" disabled={busy} style={nineSliceButtonStyle(false, busy, 'warn', 'sm')} onClick={() => { void initGit(ws.repository, idx) }}>一键初始化 Git</button>
-              </div>
+            {probe?.isDirectory && (!probe.isGitRepo || !probe.hasCommits) && !probe.canInitGit && (
+              <div style={statusBannerStyle('error')}>{probe.initBlockReason || '该目录不允许自动初始化 Git 仓库'}</div>
+            )}
+
+            {probe?.isDirectory && (!probe.isGitRepo || !probe.hasCommits) && probe.canInitGit && !probe.isEmpty && (
+              <div style={statusBannerStyle('info')}>保存时将自动建空基线（不提交现有文件）；工蜂工作树不包含未提交的旧文件</div>
             )}
 
             {probe?.gitRoot && probe.gitRoot !== probe.path && (

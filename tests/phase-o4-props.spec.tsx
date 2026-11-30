@@ -210,11 +210,13 @@ describe('Phase O4: 4 Diegetic Governance Prop Modals', () => {
         supported: true,
         probe: {
           path: '/tmp/picked-app', exists: true, isDirectory: true, suggestedId: 'picked-app',
+          isEmpty: true, hasNestedGitRepos: false,
           isGitRepo: false, hasCommits: false, baseBranch: 'main', suggestedVerifyCommands: ['pnpm test'], suggestedCowPaths: ['node_modules'], canInitGit: true,
         },
       }),
       'POST system/init-git-repo': () => ({
         path: '/tmp/picked-app', exists: true, isDirectory: true, suggestedId: 'picked-app',
+        isEmpty: false, hasNestedGitRepos: false,
         isGitRepo: true, gitRoot: '/tmp/picked-app', hasCommits: true, baseBranch: 'main', suggestedVerifyCommands: ['pnpm test'], suggestedCowPaths: [], canInitGit: true,
       }),
       'GET settings': () => ({
@@ -241,18 +243,19 @@ describe('Phase O4: 4 Diegetic Governance Prop Modals', () => {
     const onChanged = await mountProp('cabinet')
     expect(document.querySelector('input[type="file"]')).toBeNull()
 
-    // 1) Workspaces tab: pick directory via mocked OS dialog -> see uninitialized Git banner -> init Git -> expand advanced -> save
+    // 1) Workspaces tab: pick empty directory via mocked OS dialog -> no manual init button -> auto-inits Git on save
     await act(async () => { byText('选择文件夹并新增…').click() })
     await flush()
     expect(byLabel<HTMLInputElement>('仓库路径-1').value).toBe('/tmp/picked-app')
-    await act(async () => { byText('一键初始化 Git').click() })
-    await flush()
-    expect(reqs.some(r => r.path === 'system/init-git-repo')).toBe(true)
+    expect(byText('一键初始化 Git')).toBeUndefined()
+    expect(document.body.textContent).toContain('保存时自动初始化 Git')
+    expect(reqs.some(r => r.path === 'system/init-git-repo')).toBe(false)
     await act(async () => { byText('高级选项（分支 / 隔离 / 验证命令）').click() })
     await act(async () => { setField(byLabel<HTMLInputElement>('基础分支-0'), 'develop') })
     expect(byText('未保存')).toBeTruthy()
     await act(async () => { byText('保存工作区档案').closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
     await flush()
+    expect(reqs.some(r => r.path === 'system/init-git-repo')).toBe(true)
     expect(reqs.find(r => r.path === 'settings/workspaces' && r.method === 'PUT')?.body).toMatchObject({ revision: 2 })
 
     // 2) Models & BYOK tab: orthogonal 获取模型 + 检测连通 buttons, save provider, probe saved card, save secretary model
@@ -325,6 +328,29 @@ describe('Phase O4: 4 Diegetic Governance Prop Modals', () => {
         setupDone = true
         return { writable: true, needsSetup: false, presets: [], providers: [], subagentModels: { enabled: false, allowedModels: [] } }
       },
+      'POST system/pick-directory': () => ({
+        cancelled: false,
+        supported: true,
+        probe: {
+          path: '/tmp/wizard-blank', exists: true, isDirectory: true, suggestedId: 'wizard-blank',
+          isEmpty: true, hasNestedGitRepos: false,
+          isGitRepo: false, hasCommits: false, baseBranch: 'main', suggestedVerifyCommands: [], suggestedCowPaths: [], canInitGit: true,
+        },
+      }),
+      'POST system/init-git-repo': () => ({
+        path: '/tmp/wizard-blank', exists: true, isDirectory: true, suggestedId: 'wizard-blank',
+        isEmpty: false, hasNestedGitRepos: false,
+        isGitRepo: true, gitRoot: '/tmp/wizard-blank', hasCommits: true, baseBranch: 'main', suggestedVerifyCommands: [], suggestedCowPaths: [], canInitGit: true,
+      }),
+      'GET settings': () => ({
+        policyVersion: 'v1',
+        blocks: {
+          policy: { value: {}, revision: 1 }, eval: { value: {}, revision: 1 }, executor: { value: {}, revision: 1 },
+          workspaces: { value: [], revision: 0 },
+        },
+        sources: [], environment: { root: '/tmp/work', variables: [] },
+      }),
+      'PUT settings/workspaces': () => ({ revision: 1, restarting: false }),
     })
     container = document.createElement('div')
     document.body.append(container)
@@ -340,7 +366,14 @@ describe('Phase O4: 4 Diegetic Governance Prop Modals', () => {
     await flush()
     expect(reqs.find(r => r.path === 'providers/probe' && r.method === 'POST')?.body).toMatchObject({ modelId: 'kimi-k2.5', apiKey: 'sk-kimi-wizard-8888' })
     expect(document.body.textContent).toContain('连通正常 · kimi-k2.5 (28 ms)')
+    await act(async () => { byText('选择文件夹…').click() })
+    await flush()
+    expect(document.body.textContent).toContain('空白目录 · 完成配置时将自动初始化本地 Git 仓库')
+    expect(byText('一键初始化 Git')).toBeUndefined()
     await act(async () => { byText('完成配置并进入办公室').closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+    await flush()
+    expect(reqs.find(r => r.path === 'system/init-git-repo' && r.method === 'POST')?.body).toEqual({ path: '/tmp/wizard-blank' })
+    expect(reqs.find(r => r.path === 'settings/workspaces' && r.method === 'PUT')?.body).toMatchObject({ value: [expect.objectContaining({ id: 'wizard-blank', repository: '/tmp/wizard-blank' })] })
     await flush()
     expect(reqs.find(r => r.path === 'providers/kimi' && r.method === 'PUT')?.body).toMatchObject({
       presetId: 'kimi', setAsDefault: true, defaultModel: 'kimi-k2.5',

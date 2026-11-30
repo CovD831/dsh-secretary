@@ -542,8 +542,8 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
   'DELETE providers/:id': { answer: () => ({ writable: false, presets: [], providers: [], subagentModels: { enabled: false, allowedModels: [] }, needsSetup: false }) },
   'PUT providers-subagent': { body: true, answer: () => ({ writable: false, presets: [], providers: [], subagentModels: { enabled: false, allowedModels: [] }, needsSetup: false }) },
   'POST system/pick-directory': { body: true, answer: () => ({ cancelled: true, supported: true }) },
-  'POST system/probe-directory': { body: true, answer: ({ body }) => ({ path: body.path, exists: false, isDirectory: false, suggestedId: 'ws-1', isGitRepo: false, hasCommits: false, baseBranch: 'main', suggestedVerifyCommands: [], suggestedCowPaths: [], canInitGit: false }) },
-  'POST system/init-git-repo': { body: true, answer: ({ body }) => ({ path: body.path, exists: true, isDirectory: true, suggestedId: 'ws-1', isGitRepo: true, gitRoot: body.path, hasCommits: true, baseBranch: 'main', suggestedVerifyCommands: [], suggestedCowPaths: [], canInitGit: true }) },
+  'POST system/probe-directory': { body: true, answer: ({ body }) => ({ path: body.path, exists: false, isDirectory: false, suggestedId: 'ws-1', isEmpty: false, hasNestedGitRepos: false, isGitRepo: false, hasCommits: false, baseBranch: 'main', suggestedVerifyCommands: [], suggestedCowPaths: [], canInitGit: false }) },
+  'POST system/init-git-repo': { body: true, answer: ({ body }) => ({ path: body.path, exists: true, isDirectory: true, suggestedId: 'ws-1', isEmpty: false, hasNestedGitRepos: false, isGitRepo: true, gitRoot: body.path, hasCommits: true, baseBranch: 'main', suggestedVerifyCommands: [], suggestedCowPaths: [], canInitGit: true }) },
 }
 
 function match(method: string, segments: string[]) {
