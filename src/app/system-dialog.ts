@@ -7,6 +7,11 @@ import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
 
+export interface NestedGitRepoInfo {
+  readonly name: string
+  readonly path: string
+}
+
 export interface DirectoryProbeResult {
   readonly path: string
   readonly exists: boolean
@@ -14,6 +19,7 @@ export interface DirectoryProbeResult {
   readonly suggestedId: string
   readonly isEmpty: boolean
   readonly hasNestedGitRepos: boolean
+  readonly nestedGitRepos?: readonly NestedGitRepoInfo[]
   readonly isGitRepo: boolean
   readonly gitRoot?: string
   readonly hasCommits: boolean
@@ -115,16 +121,18 @@ async function execQuiet(cmd: string, args: readonly string[], cwd?: string, tim
   }
 }
 
-function inspectDirContents(absPath: string, isGitRepo: boolean): { isEmpty: boolean; hasNestedGitRepos: boolean } {
+function inspectDirContents(absPath: string, isGitRepo: boolean): { isEmpty: boolean; hasNestedGitRepos: boolean; nestedGitRepos: NestedGitRepoInfo[] } {
   try {
     const entries = readdirSync(absPath, { withFileTypes: true })
     const isEmpty = !entries.some(e => !IGNORED_META_FILES.has(e.name))
-    const hasNestedGitRepos = !isGitRepo && entries.some(e =>
-      !e.name.startsWith('.') && (e.isDirectory() || e.isSymbolicLink()) && existsSync(join(absPath, e.name, '.git')),
-    )
-    return { isEmpty, hasNestedGitRepos }
+    const nestedGitRepos = isGitRepo ? [] : entries
+      .filter(e => !e.name.startsWith('.') && (e.isDirectory() || e.isSymbolicLink()) && existsSync(join(absPath, e.name, '.git')))
+      .map(e => ({ name: e.name, path: normalizeDirPath(join(absPath, e.name)) }))
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .slice(0, 20)
+    return { isEmpty, hasNestedGitRepos: nestedGitRepos.length > 0, nestedGitRepos }
   } catch {
-    return { isEmpty: false, hasNestedGitRepos: false }
+    return { isEmpty: false, hasNestedGitRepos: false, nestedGitRepos: [] }
   }
 }
 
@@ -150,7 +158,7 @@ function detectProjectHints(dir: string): { verifyCommands: string[]; cowPaths: 
   return { verifyCommands, cowPaths }
 }
 
-/** 只读探测本地目录是否存在、是否空目录、是否为 Git 仓库/多仓父目录及自动初始化资格。 */
+/** 只读探测本地目录是否存在、是否空目录、是否为 Git 仓库、直属子仓库清单及自动初始化资格。 */
 export async function probeWorkspaceDirectory(rawPath: string, existingIds: readonly string[] = []): Promise<DirectoryProbeResult> {
   const absPath = normalizeDirPath(rawPath)
   const suggestedId = slugifyWorkspaceId(absPath, existingIds)
@@ -182,17 +190,16 @@ export async function probeWorkspaceDirectory(rawPath: string, existingIds: read
     }
   }
 
-  const { isEmpty, hasNestedGitRepos } = inspectDirContents(absPath, isGitRepo)
+  const { isEmpty, hasNestedGitRepos, nestedGitRepos } = inspectDirContents(absPath, isGitRepo)
   const canInitGit = safeInit.ok && (isGitRepo || !hasNestedGitRepos)
-  const initBlockReason = !safeInit.ok
-    ? safeInit.reason
-    : !isGitRepo && hasNestedGitRepos
-      ? '该目录下已包含其他 Git 仓库，请进入具体项目子目录或新建独立文件夹'
-      : undefined
+  const preview = nestedGitRepos.slice(0, 3).map(r => r.name).join('、')
+  const nestedReason = `当前目录本身不是 Git 仓库，但在其下发现了 ${nestedGitRepos.length} 个子 Git 项目（${preview}${nestedGitRepos.length > 3 ? ' 等' : ''}）。请点选具体子项目绑定，或另选独立文件夹。`
+  const initBlockReason = !safeInit.ok ? safeInit.reason : !isGitRepo && hasNestedGitRepos ? nestedReason : undefined
   const hints = detectProjectHints(gitRoot ?? absPath)
   return {
-    path: absPath, exists, isDirectory: true, suggestedId, isEmpty, hasNestedGitRepos, isGitRepo,
-    ...(gitRoot ? { gitRoot } : {}), hasCommits, baseBranch,
+    path: absPath, exists, isDirectory: true, suggestedId, isEmpty, hasNestedGitRepos,
+    ...(nestedGitRepos.length > 0 ? { nestedGitRepos } : {}),
+    isGitRepo, ...(gitRoot ? { gitRoot } : {}), hasCommits, baseBranch,
     suggestedVerifyCommands: hints.verifyCommands, suggestedCowPaths: hints.cowPaths, canInitGit,
     ...(initBlockReason ? { initBlockReason } : {}),
   }

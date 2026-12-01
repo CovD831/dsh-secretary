@@ -381,6 +381,69 @@ describe('Phase O4: 4 Diegetic Governance Prop Modals', () => {
     expect(document.body.textContent).not.toContain('欢迎使用 DSH 私人秘书')
   })
 
+  it('discovers nested git repos in parent folders across cabinet (batch import) and onboarding wizard (single pick)', async () => {
+    const reqs = setupFetch({
+      'GET providers': () => ({
+        writable: true, needsSetup: true,
+        presets: [{ id: 'deepseek', name: 'DeepSeek', description: 'preset', api: 'openai-completions', baseURL: 'https://api.deepseek.com/v1', defaultModels: [{ id: 'deepseek-chat', name: 'DeepSeek' }] }],
+        providers: [], subagentModels: { enabled: false, allowedModels: [] },
+      }),
+      'GET settings': () => ({
+        policyVersion: 'v1',
+        blocks: { policy: { value: {}, revision: 1 }, eval: { value: {}, revision: 1 }, executor: { value: {}, revision: 1 }, workspaces: { value: [], revision: 0 } },
+        sources: [], environment: { root: '/tmp/work', variables: [] },
+      }),
+      'GET models': () => ({ default: { provider: 'deepseek', model: 'deepseek-chat' }, groups: [] }),
+      'GET avatars': () => ({ activeId: 'preset-walnut-01', items: [] }),
+      'GET projection/state': () => ({ avatar: { posture: 'patrol_idle', zone: 'secretary_counter', shift: 'day', paused: false, workingCount: 0, deviation: null, bark: null, counts: { failed: 0, blocked: 0, personWaiting: 0, working: 0, pendingConflicts: 0, pendingRulings: 0, pendingVerifications: 0 } }, schedule: [], updatedAt: '2026-11-26' }),
+      'POST system/pick-directory': () => ({
+        cancelled: false, supported: true,
+        probe: {
+          path: '/tmp/my-projects', exists: true, isDirectory: true, suggestedId: 'my-projects',
+          isEmpty: false, hasNestedGitRepos: true,
+          nestedGitRepos: [{ name: 'app-alpha', path: '/tmp/my-projects/app-alpha' }, { name: 'app-beta', path: '/tmp/my-projects/app-beta' }],
+          isGitRepo: false, hasCommits: false, baseBranch: 'main', suggestedVerifyCommands: [], suggestedCowPaths: [], canInitGit: false,
+          initBlockReason: '当前目录本身不是 Git 仓库',
+        },
+      }),
+      'POST system/probe-directory': (body) => {
+        const p = String((body as { path: string }).path), id = p.split('/').pop()!
+        return {
+          path: p, exists: true, isDirectory: true, suggestedId: id, isEmpty: false, hasNestedGitRepos: false,
+          isGitRepo: true, gitRoot: p, hasCommits: true, baseBranch: 'main', suggestedVerifyCommands: [], suggestedCowPaths: [], canInitGit: true,
+        }
+      },
+    })
+
+    // 1) Cabinet: picking parent folder discovers 2 nested repos -> one-click batch import replaces placeholder with 2 ready cards
+    await mountProp('cabinet')
+    await act(async () => { byText('选择文件夹并新增…').click() })
+    await flush()
+    expect(document.body.textContent).toContain('检测到 2 个子项目')
+    await act(async () => { byText('一键全部导入 (2 个房间)').click() })
+    await flush()
+    expect(byLabel<HTMLInputElement>('工作区ID-0').value).toBe('app-alpha')
+    expect(byLabel<HTMLInputElement>('工作区ID-1').value).toBe('app-beta')
+    expect(document.body.textContent).not.toContain('/tmp/my-projects ·')
+    expect(reqs.filter(r => r.path === 'system/probe-directory').length).toBe(2)
+
+    // 2) Onboarding wizard: picking parent folder displays clickable child repo chips
+    act(() => { root?.unmount() })
+    container?.remove()
+    container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+    await act(async () => { root!.render(<PropsDrawer activeProp={null} onClose={vi.fn()} onChanged={vi.fn()} />) })
+    await flush()
+    await act(async () => { byText('选择文件夹…').click() })
+    await flush()
+    expect(document.body.textContent).toContain('当前文件夹本身不是 Git 仓库，但在其下检测到 2 个 Git 项目')
+    await act(async () => { byText('app-alpha').click() })
+    await flush()
+    expect(document.body.textContent).toContain('/tmp/my-projects/app-alpha')
+    expect(document.body.textContent).not.toContain('检测到 2 个 Git 项目')
+  })
+
   it('enforces 46-color FROZEN_PALETTE compliance across all office-app UI components', () => {
     const allowed = new Set(FROZEN_PALETTE.map(e => e.hex.toUpperCase()))
     const uiFiles = [

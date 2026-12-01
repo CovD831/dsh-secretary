@@ -1,4 +1,4 @@
-/** 首次上手引导浮层：预设一键填 Key 或自定义 URL，「获取模型」与「检测连通」正交拆分，保存时自动初始化安全空 Git 目录。 */
+/** 首次上手引导浮层：预设一键填 Key 或自定义 URL，「获取模型」与「检测连通」正交拆分，保存自动初始化与子仓库发现。 */
 import { type FormEvent, useState } from 'react'
 import type { ApiResponse } from '../app/api.ts'
 import type { ProviderApiProtocol } from '../app/byok-presets.ts'
@@ -86,6 +86,15 @@ export function OnboardingWizard({ open, providersView, onCompleted, onSkip }: O
     } catch (err) { setNotice({ tone: 'error', text: err instanceof Error ? err.message : String(err) }) } finally { setAction(null) }
   }
 
+  const selectNestedRepo = async (path: string) => {
+    if (busy) return
+    setAction('pick'); setNotice(null)
+    try {
+      const probed = await officeCall('POST system/probe-directory', { body: { path } })
+      setWsProbe(probed); setWsId(probed.suggestedId)
+    } catch (err) { setNotice({ tone: 'error', text: err instanceof Error ? err.message : String(err) }) } finally { setAction(null) }
+  }
+
   const resolveReadyWorkspace = async (): Promise<DirectoryProbeResult | null> => {
     const manual = manualWsPath.trim()
     let cur = wsProbe
@@ -93,7 +102,7 @@ export function OnboardingWizard({ open, providersView, onCompleted, onSkip }: O
     if (!cur) return null
     if (!cur.isDirectory) throw new Error(cur.initBlockReason || '所选目录不存在或不是有效文件夹')
     if (!cur.isGitRepo || !cur.hasCommits) {
-      if (!cur.canInitGit) throw new Error(cur.initBlockReason || '该目录不允许初始化 Git 仓库，请另选项目子目录')
+      if (!cur.canInitGit) throw new Error(cur.initBlockReason || '该目录不允许初始化 Git 仓库，请点选子项目或另选文件夹')
       cur = await officeCall('POST system/init-git-repo', { body: { path: cur.path } })
       setWsProbe(cur)
     }
@@ -220,9 +229,18 @@ export function OnboardingWizard({ open, providersView, onCompleted, onSkip }: O
               <button type="button" className="dsh-px-btn dsh-px-ghost" style={nineSliceButtonStyle(showManualWs, false, 'ghost')} onClick={() => setShowManualWs(v => !v)}>手动填路径</button>
             </div>
           </div>
-          {needsAutoInit && !wsProbe?.canInitGit && (
+          {needsAutoInit && !wsProbe?.canInitGit && (wsProbe?.nestedGitRepos?.length ? (
+            <div style={{ ...statusBannerStyle('info'), display: 'grid', gap: 8 }}>
+              <span style={{ color: OFFICE_THEME.inkCream }}>当前文件夹本身不是 Git 仓库，但在其下检测到 {wsProbe.nestedGitRepos.length} 个 Git 项目，点选即可直接绑定：</span>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {wsProbe.nestedGitRepos.map(repo => (
+                  <button key={repo.path} type="button" className="dsh-chip" disabled={busy} style={chipButtonStyle(false, busy)} onClick={() => { void selectNestedRepo(repo.path) }}>{repo.name}</button>
+                ))}
+              </div>
+            </div>
+          ) : (
             <div style={statusBannerStyle('error')}>{wsProbe?.initBlockReason || '该目录不允许自动初始化 Git 仓库'}</div>
-          )}
+          ))}
           {needsAutoInit && wsProbe?.canInitGit && !wsProbe.isEmpty && (
             <div style={statusBannerStyle('info')}>该目录已有文件且未初始化 Git；完成配置时将自动建空基线，原有未提交文件不会进入工蜂工作树</div>
           )}
