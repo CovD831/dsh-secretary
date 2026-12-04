@@ -1,11 +1,14 @@
 /** M0 SQLite 缓冲表初始化与事务内幂等写入器。 */
 import type { DatabaseSync } from 'node:sqlite'
 import { isoTime } from '../core/model.ts'
-import type { Store } from '../app/store.ts'
 import { redactDraft } from './redact.ts'
 import { SPINE_VERSION, type SourceRef, type SpineAppender, type SpineDraft, type SpineEnvelope, type SpineFlusher } from './types.ts'
 
-export type SpineStore = Pick<Store, 'db' | 'atomic' | 'afterCommit'>
+export interface SpineStore {
+  readonly db: DatabaseSync
+  atomic<T>(fn: () => T): T
+  afterCommit(fn: () => void): void
+}
 
 export function ensureSpineSchema(db: DatabaseSync, tailSeq?: number): void {
   if (tailSeq !== undefined && (!Number.isSafeInteger(tailSeq) || tailSeq < 0)) {

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { Store } from '../src/app/store.ts'
+import { StateStore as Store } from '../src/storage/state-store.ts'
 import {
   assembleMemoryPrompt, canCallerReadEntry, decodeMemoryPage, listMemoryPages,
   matchesTriggerKeys, MEMORY_PROMPT_GUARDRAIL, memoryTaintOf, MemoryWriter,

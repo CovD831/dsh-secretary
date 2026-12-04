@@ -290,38 +290,4 @@ describe('P7：因果链/1-Hop 根因聚类与分档寻优离线闭环', () => {
     expect(bootstrapDeltaCI([1, -1, 0, 1, -1, 0]).verdict).toBe('unmeasured')
     expect(splitByFamily(cases, { train: 0.5, validation: 0.25, holdout: 0.25 }, 7).train.length).toBeGreaterThan(0)
   })
-
-  it('线上工作台 readRsiStudioView 默认以 e2e 模式输出去噪前筛分档，patrol 过滤保现场噪声', async () => {
-    const [{ GovernanceRuntime }, { readRsiStudioView }, { runStandingOrderPatrol }, { Store }] = await Promise.all([
-      import('../src/app/governance.ts'), import('../src/app/governance-ops.ts'),
-      import('../src/app/governance-patrol.ts'), import('../src/app/store.ts'),
-    ])
-    const dir = mkTmp('dsh-p7-gov-wb-'), repoDir = join(dir, 'repo')
-    mkdirSync(join(repoDir, 'src'), { recursive: true })
-    writeFileSync(join(repoDir, 'src/slug.mjs'), 'export const s = x => x\n')
-    writeFileSync(join(repoDir, 'src/a.mjs'), "import { s } from './slug.mjs'\nexport const a = s\n")
-    writeFileSync(join(repoDir, 'src/b.mjs'), "import { s } from './slug.mjs'\nexport const b = s\n")
-    const store = new Store(join(dir, 'state.sqlite'))
-    store.saveSettings({ ...store.settings(), workspaces: [{ id: 'app', repository: repoDir, baseBranch: 'main', branchPrefix: 't/', isolation: 'I2' }] })
-    const gov = new GovernanceRuntime({ store, stateDir: dir, now: () => new Date('2026-11-27T10:00:00Z') })
-    await gov.recover()
-    for (const [id, p] of [['t1', 'src/a.mjs'], ['t2', 'src/b.mjs']] as const) gov.appender.append({
-      id: `vr-${id}`, at: '2026-11-27T10:01:00Z', stream: `ticket:${id}`, type: 'gate.evaluated', source: { kind: 'system', ref: 't' }, evidence: [], taint: 'trusted',
-      payload: { ticketId: id, workspace: 'app', point: 'verify.rerun', verdict: { kind: 'deny', blockers: ['fail'] }, declaredPaths: [p] },
-    })
-    gov.appender.append({
-      id: 'gc-noise', at: '2026-11-27T10:02:00Z', stream: 'ticket:t1', type: 'gate.evaluated', source: { kind: 'system', ref: 't' }, evidence: [], taint: 'trusted',
-      payload: { ticketId: 't1', workspace: 'app', point: 'workspace.gc', verdict: { kind: 'deny', blockers: ['dirty'] }, plan: { kind: 'keep' } },
-    })
-    await gov.flush()
-    const wbE2E = await readRsiStudioView(gov)
-    expect(wbE2E.collectionMode).toBe('e2e')
-    expect(wbE2E.routedClusters?.some(r => r.cluster.key === 'code-locus:app:src/slug.mjs' && r.decision.tier === 'T2_heavy_causal')).toBe(true)
-    expect(wbE2E.routedClusters?.some(r => r.cluster.point === 'workspace.gc')).toBe(false)
-    expect(wbE2E.snapshot.candidateDrafts.some(d => d.id === 'friction.code-locus-app-src-slug.mjs')).toBe(true)
-    const wbProd = await readRsiStudioView(gov, undefined, { collectionMode: 'production' })
-    expect(wbProd.snapshot.candidateDrafts.some(d => d.id === 'friction.code-locus-app-src-slug.mjs')).toBe(false)
-    await runStandingOrderPatrol(gov)
-    await gov.shutdown(); store.close()
-  })
 })

@@ -1,5 +1,5 @@
 /** 原生会话有序工具链提取与 FDE 工作流 SOP 半自动提炼器（Trace-to-SOP Miner）。 */
-import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import type { TraceEvent } from '../trace/types.ts'
 import type { DepositDraft, DepositFixtureCase } from '../authoring/types.ts'
 import type { CommandCheckConfig } from '../judgement/types.ts'
 import { redactValue } from '../spine/redact.ts'
@@ -116,7 +116,7 @@ function parseToolResultOutcome(tool: string, text: string, isError: boolean, me
 }
 
 /** 从原生 DSH 会话事件提取脱敏后的低基数有序工具调用步骤序列。 */
-export function extractSessionStepSequence(events: readonly SessionEvent[], maxSteps = 64): SessionStepTrace[] {
+export function extractSessionStepSequence(events: readonly TraceEvent[], maxSteps = 64): SessionStepTrace[] {
   const limit = Math.max(1, maxSteps), steps: SessionStepTrace[] = [], byCallId = new Map<string, number>()
   for (const ev of events) {
     if (ev.type === 'tool/call') {

@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmS
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { Store } from '../src/app/store.ts'
+import { StateStore as Store } from '../src/storage/state-store.ts'
 import {
   REDACTED, createGitShardSink, createSpineAppender, createSpineFlusher,
   ensureSpineSchema, joinTaint, pickShard, redactValue,

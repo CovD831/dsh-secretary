@@ -55,8 +55,8 @@ export {
   type EpochMemoryInjectorOptions, type TurnDeltaResult,
 } from './epoch-injector.ts'
 export {
-  createHostDreamExtractor,
-  type DreamExtractCandidate, type DreamExtractOutcome, type DreamExtractorFn,
+  createTextDreamExtractor,
+  type DreamExtractCandidate, type DreamExtractOutcome, type DreamExtractorFn, type TextCompletionFn,
 } from './dreamer-llm.ts'
 export { runDeepConsolidation, type DeepConsolidationReport } from './dreamer-deep.ts'
 export {

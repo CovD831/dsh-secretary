@@ -1,6 +1,5 @@
 /** 持久化会话原始窗口读取器（剥离记忆自注入、越过 compaction 遮蔽读取原文）与确定性 Epoch 状态锚点。 */
-import type { SessionEvent } from '@deepseek-ai/dsh-session'
-import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
+import type { TraceEvent, TracePersistenceLike } from '../trace/types.ts'
 import { redactValue } from '../spine/redact.ts'
 
 export interface SessionDialogLine {
@@ -41,11 +40,11 @@ export function extractSessionText(content: unknown): string {
 }
 
 /** 识别系统注入的 recall/snapshot/notice 或记忆块回声，严禁再次喂给做梦提取防止自我放大循环。 */
-export function isInjectedSystemContext(ev: SessionEvent, text: string): boolean {
+export function isInjectedSystemContext(ev: TraceEvent, text: string): boolean {
   const trimmed = text.trim()
   if (SELF_INJECT_PREFIXES.some(prefix => trimmed.startsWith(prefix))) return true
   if (ev.type === 'user/message') {
-    const src = ev.data?.source as { kind?: unknown; form?: unknown } | undefined
+    const src = ev.data?.['source'] as { kind?: unknown; form?: unknown } | undefined
     if (src?.kind === 'system-prompt') return true
     if (src?.form === 'recall' || src?.form === 'snapshot' || src?.form === 'notice') return true
   }
@@ -60,7 +59,7 @@ function isoTime(raw: unknown): string {
 
 /** 从 SessionPersistence 读取 `seq > afterSeq` 的真实用户/助手对话（含已 compaction 遮蔽旧轮次）。 */
 export async function readUnextractedSessionWindow(
-  persistence: Pick<SessionPersistence, 'flush' | 'open'> | undefined,
+  persistence: TracePersistenceLike | undefined,
   sessionId: string,
   options: {
     readonly afterSeq: number
@@ -73,9 +72,9 @@ export async function readUnextractedSessionWindow(
   if (!persistence) return empty
   try { await persistence.flush() } catch { /* 会话尚未持久化时返回空窗口 */ }
 
-  const events: SessionEvent[] = []
+  const events: TraceEvent[] = []
   try {
-    await using handle = await persistence.open(sessionId as never, 'read')
+    await using handle = await persistence.open(sessionId, 'read')
     for (let offset = 0; ;) {
       const page = await handle.read(offset, 512)
       if (!page.events.length) break
@@ -100,11 +99,12 @@ export async function readUnextractedSessionWindow(
       throughSeq = Math.max(throughSeq, seq)
       continue
     }
-    if (ev.type === 'assistant/message' && ev.data?.interrupted === true) {
+    if (ev.type === 'assistant/message' && ev.data?.['interrupted'] === true) {
       throughSeq = Math.max(throughSeq, seq)
       continue
     }
-    const raw = ev.type === 'user/message' ? extractSessionText(ev.data?.content) : extractSessionText(ev.data?.message?.content)
+    const assistantMsg = isRecord(ev.data?.['message']) ? ev.data!['message'] : undefined
+    const raw = ev.type === 'user/message' ? extractSessionText(ev.data?.['content']) : extractSessionText(assistantMsg?.['content'])
     if (!raw.trim() || isInjectedSystemContext(ev, raw)) {
       throughSeq = Math.max(throughSeq, seq)
       continue

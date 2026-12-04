@@ -1,16 +1,7 @@
-/** 夜间做梦 REM 阶段单一受控提炼器（零工具 `ctx.llm.stream()`，强制 JSON + sourceSeq 逐字引证）。 */
-import type { Context } from '@deepseek-ai/cordis'
-import type { LlmRuntime } from '@deepseek-ai/dsh-llm'
+/** 夜间做梦 REM 阶段单一受控提炼器（零工具单轮纯文本补全，强制 JSON + sourceSeq 逐字引证）。 */
 import { z } from 'zod'
-import type { Settings } from '../policy.ts'
 import type { SessionWindowSlice } from './session-window.ts'
 import type { M2Kind } from './types.ts'
-
-declare module '@deepseek-ai/dsh-llm' {
-  interface LlmRequestPurposeMap {
-    'memory-dream-extract': true
-  }
-}
 
 export interface DreamExtractCandidate {
   readonly layer: 'm1' | 'm2' | 'm3'
@@ -34,6 +25,14 @@ export type DreamExtractorFn = (input: {
   readonly slice: SessionWindowSlice
   readonly signal?: AbortSignal
 }) => Promise<DreamExtractOutcome>
+
+export type TextCompletionFn = (input: {
+  readonly system: string
+  readonly user: string
+  readonly maxTokens?: number
+  readonly temperature?: number
+  readonly signal?: AbortSignal
+}) => Promise<{ readonly text: string; readonly model: string } | undefined>
 
 const RawCandidateSchema = z.object({
   layer: z.enum(['m1', 'm2', 'm3']),
@@ -89,66 +88,36 @@ function extractJsonObject(raw: string): Record<string, unknown> | undefined {
   return undefined
 }
 
-async function resolveRoute(ctx: Context | undefined, settings?: Settings) {
-  const llm = ctx?.get?.('llm' as never) as LlmRuntime | undefined
-  if (!llm || typeof llm.stream !== 'function') return undefined
-  let route: { provider: string; model: string } | undefined = settings?.eval?.model ?? settings?.executor?.model ?? undefined
-  if (!route?.provider || !route?.model) {
-    const sc = ctx?.get?.('sessionController' as never) as { modelCatalog?: () => Promise<{ default?: { provider: string; model: string } | null }> } | undefined
-    route = (await sc?.modelCatalog?.().catch(() => undefined))?.default ?? undefined
-  }
-  if (!route?.provider || !route?.model) return undefined
-  if (typeof llm.listProviders === 'function' && !llm.listProviders().some(p => p.id === route!.provider)) return undefined
-  return { llm, provider: route.provider, model: route.model }
-}
-
-/** 创建基于宿主单轮无工具 LLM 的做梦提炼器（失败或未配模型时诚实返回 status）。 */
-export function createHostDreamExtractor(ctx: Context | undefined, getSettings: () => Settings | undefined): DreamExtractorFn {
+/** 创建基于纯文本补全回调的做梦提炼器（无工具、超时保护、双次校验，失败诚实返回状态）。 */
+export function createTextDreamExtractor(complete: TextCompletionFn | undefined, timeoutMs = 60_000): DreamExtractorFn {
   return async ({ sessionId, slice, signal }) => {
-    const route = await resolveRoute(ctx, getSettings())
-    if (!route) return { ok: false, status: 'unavailable', reason: '未配置可用的做梦提炼模型路由' }
+    if (!complete) return { ok: false, status: 'unavailable', reason: '未配置可用的做梦提炼模型回调' }
     if (signal?.aborted) return { ok: false, status: 'unavailable', reason: '做梦提炼被取消' }
     const promptLines = slice.lines.map(l => `[seq=${l.seq} role=${l.role} taint=${l.taint}] ${l.text}`).join('\n')
     const userPrompt = `Session: ${sessionId}\nLines:\n${promptLines}`
-    const timeoutMs = 60_000
     const maxAttempts = 2
 
     let lastParseError = ''
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      let deltas = '', blocks = ''
       const timer = AbortSignal.timeout(timeoutMs)
       const combined = signal ? AbortSignal.any([timer, signal]) : timer
-      let timedOut = false
       const attemptPrompt = attempt === 1
         ? userPrompt
         : `${userPrompt}\n\n[重试提示] 上次响应未通过校验（${lastParseError || '超时'}）。请严格只输出一个合法 JSON 对象 {"candidates":[...]}，不要附加任何解释或 Markdown 围栏。`
+      let res: { readonly text: string; readonly model: string } | undefined
       try {
-        for await (const chunk of route.llm.stream({
-          provider: route.provider, model: route.model, system: DREAM_SYSTEM,
-          messages: [{ role: 'user', content: [{ type: 'text', text: attemptPrompt }] }],
-          maxTokens: 4096, temperature: 0.1, signal: combined, purpose: 'memory-dream-extract',
-        })) {
-          if (chunk.type === 'text-delta') deltas += chunk.text
-          else if (chunk.type === 'block-end' && chunk.block.type === 'text') blocks += chunk.block.text
-          else if (chunk.type === 'finish') {
-            if (chunk.reason.kind === 'aborted') {
-              if (timer.aborted) { timedOut = true; break }
-              return { ok: false, status: 'unavailable', reason: chunk.reason.failure.message }
-            }
-            if (chunk.reason.kind === 'error') return { ok: false, status: 'unavailable', reason: chunk.reason.failure.message }
-          }
-        }
+        res = await complete({ system: DREAM_SYSTEM, user: attemptPrompt, maxTokens: 4096, temperature: 0.1, signal: combined })
       } catch (err) {
-        if (timer.aborted) timedOut = true
-        else return { ok: false, status: 'unavailable', reason: err instanceof Error ? err.message : String(err) }
+        if (timer.aborted) {
+          lastParseError = '超时'
+          if (attempt >= maxAttempts || signal?.aborted) return { ok: false, status: 'timeout', reason: `做梦提炼超时 (${timeoutMs}ms × ${attempt})` }
+          continue
+        }
+        return { ok: false, status: 'unavailable', reason: err instanceof Error ? err.message : String(err) }
       }
-      if (timedOut || timer.aborted) {
-        lastParseError = '超时'
-        if (attempt >= maxAttempts || signal?.aborted) return { ok: false, status: 'timeout', reason: `做梦提炼超时 (${timeoutMs}ms × ${attempt})` }
-        continue
-      }
+      if (!res) return { ok: false, status: 'unavailable', reason: '未配置可用的做梦提炼模型路由' }
 
-      const obj = extractJsonObject((deltas || blocks).trim())
+      const obj = extractJsonObject(res.text.trim())
       const rawList = Array.isArray(obj?.['candidates']) ? obj['candidates'] : undefined
       if (!rawList) {
         lastParseError = '做梦模型响应未包含有效 JSON candidates 数组'
@@ -165,7 +134,7 @@ export function createHostDreamExtractor(ctx: Context | undefined, getSettings: 
         if (attempt >= maxAttempts || signal?.aborted) return { ok: false, status: 'parse_error', reason: lastParseError }
         continue
       }
-      return { ok: true, candidates, model: `${route.provider}/${route.model}` }
+      return { ok: true, candidates, model: res.model }
     }
     return { ok: false, status: 'parse_error', reason: lastParseError || '做梦提炼失败' }
   }

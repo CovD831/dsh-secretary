@@ -1,5 +1,8 @@
 /** Component health registry displayed in the overview and source status panels. */
-import type { Health } from '../sources/host.ts'
+export interface Health {
+  readonly state: 'starting' | 'ok' | 'degraded' | 'error' | 'stopped'
+  readonly detail: string
+}
 
 export interface HealthEntry {
   get(): Health | undefined

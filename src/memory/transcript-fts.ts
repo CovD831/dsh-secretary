@@ -3,8 +3,7 @@ import { existsSync, rmSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import type { SessionEvent } from '@deepseek-ai/dsh-session'
-import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
+import type { TraceEvent, TracePersistenceLike } from '../trace/types.ts'
 import { redactValue } from '../spine/redact.ts'
 import { extractSessionText, isInjectedSystemContext } from './session-window.ts'
 import { buildSmartFtsQueries, scoreTokenCoverage, tokenizeForSearch } from './text-search.ts'
@@ -106,7 +105,7 @@ export class TranscriptFtsIndex {
 
   /** 按会话游标增量读取 SessionPersistence 原始 JSONL（先脱敏再建索引，跳过 recall/snapshot 自注入）。 */
   async syncSession(
-    persistence: Pick<SessionPersistence, 'flush' | 'open'> | undefined,
+    persistence: TracePersistenceLike | undefined,
     sessionId: string,
     clearance: Clearance = 'private',
   ): Promise<{ indexed: number; lastSeq: number }> {
@@ -117,9 +116,9 @@ export class TranscriptFtsIndex {
     const prevSeq = typeof cursorRow?.last_seq === 'number' ? cursorRow.last_seq : -1
     try { await persistence.flush() } catch { /* 未落盘或无脏页时继续只读读取 */ }
 
-    const events: SessionEvent[] = []
+    const events: TraceEvent[] = []
     try {
-      await using handle = await persistence.open(sessionId as never, 'read')
+      await using handle = await persistence.open(sessionId, 'read')
       for (let offset = 0; ;) {
         const page = await handle.read(offset, 512)
         if (!page.events.length) break
@@ -146,8 +145,10 @@ export class TranscriptFtsIndex {
       for (const ev of events) {
         if (typeof ev.seq === 'number' && ev.seq > maxSeq) maxSeq = ev.seq
         if (ev.type !== 'user/message' && ev.type !== 'assistant/message') continue
-        if (ev.type === 'assistant/message' && ev.data?.interrupted === true) continue
-        const raw = ev.type === 'user/message' ? extractSessionText(ev.data?.content) : extractSessionText(ev.data?.message?.content)
+        if (ev.type === 'assistant/message' && ev.data?.['interrupted'] === true) continue
+        const msgRec = ev.data?.['message']
+        const msgContent = msgRec && typeof msgRec === 'object' && !Array.isArray(msgRec) ? (msgRec as Record<string, unknown>)['content'] : undefined
+        const raw = ev.type === 'user/message' ? extractSessionText(ev.data?.['content']) : extractSessionText(msgContent)
         if (!raw.trim() || isInjectedSystemContext(ev, raw)) continue
         const safe = redactValue(raw).value.trim()
         if (!safe) continue

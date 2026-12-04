@@ -22,6 +22,7 @@ export interface WorkspaceDef {
   isolation: IsolationTier
   prepare?: string
   approvalMode?: 'always-ask' | 'smart-auto' | 'full-trust'
+  editMode?: 'worktree' | 'in-place'
   cowPaths?: readonly string[]
   verifyCommands?: readonly string[]
 }

@@ -3,10 +3,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { ToolCallId, createToolResultMessage } from '@deepseek-ai/dsh-llm'
-import { SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { afterEach, describe, expect, it } from 'vitest'
-import { Store } from '../src/app/store.ts'
+import { StateStore as Store } from '../src/storage/state-store.ts'
+import type { TraceEvent } from '../src/trace/types.ts'
 import { validateDepositDraft } from '../src/authoring/funnel.ts'
 import { matchPitfalls } from '../src/context/capsule.ts'
 import { createJudgementRegistry } from '../src/judgement/registry.ts'
@@ -255,10 +254,10 @@ describe('里程碑 3C：M0 在线收集回填、Seen>=3 跨日聚类、Bootstra
       mkEv(18, '2026-11-24T11:00:00Z', 'ticket.ended', 'T4', { outcome: 'completed' }),
       mkEv(19, '2026-11-24T12:00:00Z', 'escalation.ruled', 'T4', { attribution: 'wrong_rule', decision: 'approve', naturalLabel: 'L7:ruling_decided' }),
     ]
-    const sessionLog: SessionEvent[] = [
-      { type: 'tool/call', seq: SessionSeq(0), time: 1000, data: { turn: 1, step: 1, callId: ToolCallId('c1'), name: 'bash', arguments: '{}' } },
-      { type: 'tool/result', seq: SessionSeq(1), time: 2000, surfaceOp: 'append', data: { turn: 1, step: 1, message: createToolResultMessage({ callId: ToolCallId('c1'), content: [{ type: 'text', text: 'err\n[exit code: 1]' }], isError: true }) } },
-      { type: 'assistant/message', seq: SessionSeq(2), time: 3000, surfaceOp: 'append', data: { turn: 1, step: 1, message: { id: 'm1' as never, role: 'assistant', content: [{ type: 'text', text: 'ok' }], source: { kind: 'model', provider: 'p', model: 'm' } }, stream: [], usage: { inputTokens: 10, outputTokens: 5 } } },
+    const sessionLog: TraceEvent[] = [
+      { type: 'tool/call', seq: 0, time: 1000, data: { turn: 1, step: 1, callId: 'c1', name: 'bash', arguments: '{}' } },
+      { type: 'tool/result', seq: 1, time: 2000, surfaceOp: 'append', data: { turn: 1, step: 1, message: { toolCallId: 'c1', content: [{ type: 'text', text: 'err\n[exit code: 1]' }], isError: true } } },
+      { type: 'assistant/message', seq: 2, time: 3000, surfaceOp: 'append', data: { turn: 1, step: 1, message: { id: 'm1', role: 'assistant', content: [{ type: 'text', text: 'ok' }] }, stream: [], usage: { inputTokens: 10, outputTokens: 5 } } },
     ]
     const snap = await collectOnlineRsiSnapshot({
       events,

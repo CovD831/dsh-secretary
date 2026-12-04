@@ -3,15 +3,10 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Effects } from '../src/app/effects.ts'
-import { Store } from '../src/app/store.ts'
-import type { Ticket } from '../src/core/index.ts'
-import { DshExecutor } from '../src/executor/dsh.ts'
-import { HealthBoard } from '../src/infra/health.ts'
+import { afterEach, describe, expect, it } from 'vitest'
+import { StateStore as Store } from '../src/storage/state-store.ts'
 import { createJudgementRegistry } from '../src/judgement/index.ts'
-import { KV } from '../src/kv.ts'
-import { SettingsSchema } from '../src/policy.ts'
+import { SettingsSchema, type Settings } from '../src/policy.ts'
 import { createSpineAppender, ensureSpineSchema } from '../src/spine/index.ts'
 import {
   WORKSPACE_GC_GATE,
@@ -69,24 +64,19 @@ describe('workspaces zero-double-write registry & isolation pairing', () => {
     const dir = makeTempDir('ws-reg-')
     const repoDir = join(dir, 'repo')
     mkdirSync(repoDir, { recursive: true })
-    const store = new Store(join(dir, 'orchestrator.sqlite'))
-    try {
-      const registry = createWorkspaceRegistry(store)
-      expect(registry.list()).toEqual([])
+    let currentSettings: Settings = SettingsSchema.parse({})
+    const registry = createWorkspaceRegistry(() => currentSettings)
+    expect(registry.list()).toEqual([])
 
-      const ws = makeWs(repoDir, { source: 'github', isolation: 'I1' })
-      store.saveSettings(SettingsSchema.parse({ workspaces: [ws] }))
-      expect(registry.list()).toEqual([ws])
-      expect(registry.resolve({ execution: { name: 'fix-a', directory: join(dir, 'wt'), assignment: '', workspace: 'core-app' } })).toEqual(ws)
-      expect(registry.resolve({ execution: { name: 'fix-a', directory: join(dir, 'wt'), assignment: '' } })).toBeUndefined()
+    const ws = makeWs(repoDir, { source: 'github', isolation: 'I1' })
+    currentSettings = SettingsSchema.parse({ workspaces: [ws] })
+    expect(registry.list()).toEqual([ws])
+    expect(registry.resolve({ execution: { name: 'fix-a', directory: join(dir, 'wt'), assignment: '', workspace: 'core-app' } })).toEqual(ws)
+    expect(registry.resolve({ execution: { name: 'fix-a', directory: join(dir, 'wt'), assignment: '' } })).toBeUndefined()
 
-      store.set(KV.runtime.masters, { 'core-app': 'master-core-app' })
-      expect(store.get(KV.runtime.masters)).toEqual({ 'core-app': 'master-core-app' })
-
-      expect(() => SettingsSchema.parse({ workspaces: [{ ...ws, id: 'Bad_Id' }] })).toThrow()
-      expect(() => SettingsSchema.parse({ workspaces: [{ ...ws, repository: 'relative/path' }] })).toThrow()
-      expect(() => SettingsSchema.parse({ workspaces: [ws, ws] })).toThrow(/Duplicate workspace IDs/)
-    } finally { store.close() }
+    expect(() => SettingsSchema.parse({ workspaces: [{ ...ws, id: 'Bad_Id' }] })).toThrow()
+    expect(() => SettingsSchema.parse({ workspaces: [{ ...ws, repository: 'relative/path' }] })).toThrow()
+    expect(() => SettingsSchema.parse({ workspaces: [ws, ws] })).toThrow(/Duplicate workspace IDs/)
   })
 
   it('enforces Mandate x isolation ceiling so worktree never elevates I1/I2 permissions', async () => {
@@ -106,7 +96,7 @@ describe('workspaces zero-double-write registry & isolation pairing', () => {
   })
 })
 
-describe('Orca true-branch worktree provisioning & DshExecutor integration', () => {
+describe('Orca true-branch worktree provisioning', () => {
   it('provisions a true branch worktree, records branch.<name>.base and M0 event, and fails closed on bad base', async () => {
     const dir = makeTempDir('ws-prov-')
     const { repoDir, baseSha } = await initRepo(dir)
@@ -135,65 +125,6 @@ describe('Orca true-branch worktree provisioning & DshExecutor integration', () 
       await expect(provisionWorktree({ ticketId: 'bad-dir', workspace: makeWs(repoDir), executionName: 'bad-dir', targetDir: repoDir })).rejects.toThrow()
       await expect(provisionWorktree({ ticketId: 'bad-git', workspace: makeWs(repoDir), executionName: 'bad-git', targetDir: join(repoDir, '.git', 'wt') })).rejects.toThrow()
       await expect(provisionWorktree({ ticketId: 'bad-ref', workspace: makeWs(repoDir, { baseBranch: '-f' }), executionName: 'bad-ref', targetDir: badTarget })).rejects.toThrow()
-    } finally { store.close() }
-  })
-
-  it('delegates DshExecutor.prepareDirectory to provisionWorktree and fails closed without blind retry on error', async () => {
-    const dir = makeTempDir('ws-exec-')
-    const { repoDir, baseSha } = await initRepo(dir)
-    const store = new Store(join(dir, 'orchestrator.sqlite'))
-    const board = new HealthBoard()
-    const effects = new Effects(store, board)
-    try {
-      store.saveSettings(SettingsSchema.parse({ workspaces: [makeWs(repoDir), makeWs(repoDir, { id: 'broken-ws', baseBranch: 'missing-ref' })] }))
-      const ensure = vi.fn(async () => ({ inbox: { remove: vi.fn() } }) as never)
-      const prompt = vi.fn(async () => {})
-      const report = vi.fn((ticketId: string, payload: { state: string; summary: string }) => {
-        const cur = store.tickets.get(ticketId)!
-        const updated = { ...cur, assignments: cur.assignments.map((a, i) => i === cur.assignments.length - 1
-          ? { ...a, state: 'ended' as const, report: { ...payload, state: payload.state as 'failed', at: new Date().toISOString() } } : a) }
-        store.tickets.save(updated)
-        return updated
-      })
-      const executor = new DshExecutor({
-        context: {
-          subprocess: { spawn: () => ({ done: Promise.resolve({ exitCode: 1 }), collected: { stdout: { readFrom: () => ({ text: '' }) }, stderr: { readFrom: () => ({ text: '' }) } } }) },
-          agents: { get: () => undefined },
-        } as never,
-        engine: { assignmentStarted: vi.fn(), inputsDelivered: vi.fn(), inputsRead: vi.fn(), turnEnded: vi.fn(), deliveryFailed: vi.fn(), report: report as never, assignmentInterrupted: vi.fn() },
-        store, effects, health: board.claim('worker'), machine: { stateDir: dir }, lifetime: new AbortController().signal,
-        sessions: { ensure, prompt, promptedId: id => id as never, relay: vi.fn(), holds: vi.fn(async () => false) },
-        closing: () => false, paused: () => false, environment: () => [], sourceLink: async () => ({}), repliedTo: () => undefined,
-      })
-
-      const goodDir = join(dir, 'work', 'feat-good-ticket123456')
-      const goodTicket: Ticket = {
-        id: 'ticket1234567890', title: 'Good worktree', decisionId: 'd1',
-        mandate: { strength: 'explicit', policyVersion: 'v1', basis: { via: 'listed' }, actor: { source: 'github', id: 'alice' }, scope: '' },
-        channels: [], assignments: [{ id: 'a1', state: 'pending', createdAt: '2026-11-24T00:00:00.000Z' }],
-        inputs: [], undelivered: [], createdAt: '2026-11-24T00:00:00.000Z', updatedAt: '2026-11-24T00:00:00.000Z',
-        origin: { triggerId: 'tr1', triggerIds: ['tr1'] },
-        execution: { name: 'feat-good-ticket123456', directory: goodDir, assignment: '', workspace: 'core-app' },
-      }
-      effects.start()
-      store.tickets.save(goodTicket)
-      executor.start(goodTicket, goodTicket.assignments[0]!)
-      await effects.idle('launch')
-      expect(ensure).toHaveBeenCalledOnce()
-      expect(await git(goodDir, 'symbolic-ref', '--short', 'HEAD')).toBe('agent/feat-good-ticket123456')
-      expect(await git(repoDir, 'config', '--get', 'branch.agent/feat-good-ticket123456.base')).toBe(baseSha)
-
-      const badDir = join(dir, 'work', 'feat-bad-ticket999999')
-      const badTicket: Ticket = {
-        ...goodTicket, id: 'ticket9999999999',
-        assignments: [{ id: 'a2', state: 'pending', createdAt: '2026-11-24T00:00:00.000Z' }],
-        execution: { name: 'feat-bad-ticket999999', directory: badDir, assignment: '', workspace: 'broken-ws' },
-      }
-      store.tickets.save(badTicket)
-      executor.start(badTicket, badTicket.assignments[0]!)
-      await effects.idle('launch')
-      expect(report).toHaveBeenCalledWith('ticket9999999999', expect.objectContaining({ state: 'failed' }))
-      expect(existsSync(badDir)).toBe(false)
     } finally { store.close() }
   })
 })

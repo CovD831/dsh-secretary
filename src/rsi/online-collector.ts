@@ -2,7 +2,7 @@
 import { lstat, readdir, readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
+import type { TracePersistenceLike } from '../trace/types.ts'
 import type { DepositDraft } from '../authoring/types.ts'
 import type { SourceRef, SpineEnvelope } from '../spine/types.ts'
 import { compareWindows, computeBehavioralMetrics, toEvaluationReading } from './evaluator.ts'
@@ -24,7 +24,7 @@ const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof 
 
 export interface OnlineCollectOptions {
   readonly events?: readonly SpineEnvelope[]; readonly db?: DatabaseSync; readonly memoryDir?: string
-  readonly persistence?: Pick<SessionPersistence, 'flush' | 'open'>; readonly readSessionEvents?: SessionEventsReader
+  readonly persistence?: TracePersistenceLike; readonly readSessionEvents?: SessionEventsReader
   readonly baselineWindow?: WindowSample; readonly windowDurationMs?: number; readonly minSeen?: number; readonly minDistinctDays?: number
   readonly collectionMode?: 'production' | 'e2e'
   readonly workspaceDirs?: Readonly<Record<string, string>>

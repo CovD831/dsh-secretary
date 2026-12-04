@@ -1,6 +1,6 @@
 /** 自动化做梦闭环编排：游标推进、两步失败熔断、宿主三道硬门准入、深度 M4 晋升与常驻压缩。 */
 import { randomUUID } from 'node:crypto'
-import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
+import type { TracePersistenceLike } from '../trace/types.ts'
 import type { Ticket } from '../core/model.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import { runDeepConsolidation } from './dreamer-deep.ts'
@@ -48,7 +48,7 @@ export interface DreamStatusSummary {
 
 export interface MemoryDreamerOptions {
   readonly memoryDir: string
-  readonly persistence?: Pick<SessionPersistence, 'flush' | 'open'>
+  readonly persistence?: TracePersistenceLike
   readonly ftsIndex: MemoryFtsIndex
   readonly transcriptFts?: TranscriptFtsIndex
   readonly memory: MemoryWriter

@@ -1,13 +1,10 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ToolCallId, createToolResultMessage } from '@deepseek-ai/dsh-llm'
-import { SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { afterEach, describe, expect, it } from 'vitest'
-import { GovernanceRuntime } from '../src/app/governance.ts'
-import { adoptDepositDraft, listDepositDrafts } from '../src/app/governance-drafts.ts'
-import { Store } from '../src/app/store.ts'
-import { validateDepositDraft } from '../src/authoring/index.ts'
+import { StateStore as Store } from '../src/storage/state-store.ts'
+import type { TraceEvent } from '../src/trace/types.ts'
+import { validateDepositDraft, writeDepositDraftPackage } from '../src/authoring/index.ts'
 import { compileDeclarativeEntry, compileDeclarativeRuleFn, loadDepositPackage, runDepositCases, validateDeclarativeRule, type CommandCheckConfig } from '../src/judgement/index.ts'
 import { collectOnlineRsiSnapshot, extractSessionStepSequence, joinNativeSessionMetrics, mineWorkflowSopDrafts } from '../src/rsi/index.ts'
 import { createSpineAppender, ensureSpineSchema, type SpineEnvelope } from '../src/spine/index.ts'
@@ -17,14 +14,14 @@ afterEach(() => {
   while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true })
 })
 
-const callEv = (seq: number, callId: string, name: string, args: Record<string, unknown>): SessionEvent => ({
-  type: 'tool/call', seq: SessionSeq(seq), time: 1000 + seq * 100,
-  data: { turn: 1, step: seq + 1, callId: ToolCallId(callId), name, arguments: JSON.stringify(args) },
+const callEv = (seq: number, callId: string, name: string, args: Record<string, unknown>): TraceEvent => ({
+  type: 'tool/call', seq, time: 1000 + seq * 100,
+  data: { turn: 1, step: seq + 1, callId, name, arguments: JSON.stringify(args) },
 })
 
-const resEv = (seq: number, callId: string, text: string, isError = false): SessionEvent => ({
-  type: 'tool/result', seq: SessionSeq(seq), time: 1000 + seq * 100, surfaceOp: 'append',
-  data: { turn: 1, step: seq, message: createToolResultMessage({ callId: ToolCallId(callId), content: [{ type: 'text', text }], isError }) },
+const resEv = (seq: number, callId: string, text: string, isError = false): TraceEvent => ({
+  type: 'tool/result', seq, time: 1000 + seq * 100, surfaceOp: 'append',
+  data: { turn: 1, step: seq, message: { toolCallId: callId, content: [{ type: 'text', text }], isError } },
 })
 
 const spineEv = (seq: number, ticketId: string, type: `${string}.${string}`, payload: Record<string, unknown>, sessionId?: string): SpineEnvelope => ({
@@ -37,7 +34,7 @@ const spineEv = (seq: number, ticketId: string, type: `${string}.${string}`, pay
 
 describe('P1 Trace-to-SOP Miner', () => {
   it('提取脱敏低基数有序工具步骤并挂载到 JoinedSessionMetricRow', async () => {
-    const events: SessionEvent[] = [
+    const events: TraceEvent[] = [
       callEv(0, 'c1', 'read_file', { file_path: 'src/rsi/types.ts', apiKey: 'sk-secret1234567890abcdef' }),
       resEv(1, 'c1', 'ok'),
       callEv(2, 'c2', 'edit_file', { file_path: 'src/rsi/sop-miner.ts' }),
@@ -69,7 +66,7 @@ describe('P1 Trace-to-SOP Miner', () => {
   })
 
   it('模式 A（返工收敛）与模式 B（support>=3 高频 SOP）提炼出可编译影子草稿与真实红绿用例', async () => {
-    const reworkLog: SessionEvent[] = [
+    const reworkLog: TraceEvent[] = [
       callEv(0, 'r1', 'read_file', { path: 'src/app/governance.ts' }), resEv(1, 'r1', 'ok'),
       callEv(2, 'r2', 'bash', { command: 'pnpm typecheck' }), resEv(3, 'r2', 'TS fail\n[exit code: 1]'),
       callEv(4, 'r3', 'edit_file', { path: 'src/app/governance.ts' }), resEv(5, 'r3', 'ok'),
@@ -77,7 +74,7 @@ describe('P1 Trace-to-SOP Miner', () => {
       callEv(8, 'r5', 'bash', { command: 'vitest run tests/p0-governance-flow.spec.ts' }), resEv(9, 'r5', 'ok\n[exit code: 0]'),
       callEv(10, 'r6', 'present', {}), resEv(11, 'r6', 'ok'),
     ]
-    const cleanLog: SessionEvent[] = [
+    const cleanLog: TraceEvent[] = [
       callEv(0, 'k1', 'grep', { path: 'src/rsi' }), resEv(1, 'k1', 'ok'),
       callEv(2, 'k2', 'edit_file', { path: 'src/rsi/evaluator.ts' }), resEv(3, 'k2', 'ok'),
       callEv(4, 'k3', 'bash', { command: 'vitest run' }), resEv(5, 'k3', 'ok\n[exit code: 0]'),
@@ -90,7 +87,7 @@ describe('P1 Trace-to-SOP Miner', () => {
       spineEv(4, 't-c2', 'ticket.ended', { outcome: 'completed' }, 's-c2'),
       spineEv(5, 't-c3', 'ticket.ended', { outcome: 'completed' }, 's-c3'),
     ]
-    const logs = new Map<string, SessionEvent[]>([['s-rework', reworkLog], ['s-c1', cleanLog], ['s-c2', cleanLog], ['s-c3', cleanLog]])
+    const logs = new Map<string, TraceEvent[]>([['s-rework', reworkLog], ['s-c1', cleanLog], ['s-c2', cleanLog], ['s-c3', cleanLog]])
     const joined = await joinNativeSessionMetrics(events, id => logs.get(id))
     const drafts = mineWorkflowSopDrafts({ events, joinedSessionMetrics: joined })
     expect(drafts.length).toBe(2)
@@ -117,15 +114,13 @@ describe('P1 Trace-to-SOP Miner', () => {
     expect(twoOnly).toHaveLength(0)
   })
 
-  it('接入 online-collector 并通过 GET/adopt 零胶水影子安装', async () => {
+  it('接入 online-collector 并写盘沉淀包后通过红绿用例与变异校验', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dsh-p1-sop-'))
     dirs.push(dir)
     const store = new Store(join(dir, 'state.sqlite'))
     ensureSpineSchema(store.db)
-    const gov = new GovernanceRuntime({ store, stateDir: dir, now: () => new Date('2026-11-26T10:00:00.000Z') })
-    await gov.recover()
     const appender = createSpineAppender(store)
-    const log: SessionEvent[] = [
+    const log: TraceEvent[] = [
       callEv(0, 'a1', 'read_file', { path: 'src/rsi/types.ts' }), resEv(1, 'a1', 'ok'),
       callEv(2, 'a2', 'bash', { command: 'tsc --noEmit' }), resEv(3, 'a2', 'fail\n[exit code: 2]'),
       callEv(4, 'a3', 'bash', { command: 'tsc --noEmit' }), resEv(5, 'a3', 'ok\n[exit code: 0]'),
@@ -134,34 +129,24 @@ describe('P1 Trace-to-SOP Miner', () => {
     appender.append({ ...spineEv(1, 't-online', 'worker.tool_finished', { toolName: 'bash', isError: true }, 's-on'), id: 'on-1' })
     appender.append({ ...spineEv(2, 't-online', 'ticket.ended', { outcome: 'completed' }, 's-on'), id: 'on-2' })
 
-    const snap = await collectOnlineRsiSnapshot({ db: store.db, memoryDir: gov.memoryDir, readSessionEvents: id => (id === 's-on' ? log : undefined) })
+    const snap = await collectOnlineRsiSnapshot({ db: store.db, memoryDir: join(dir, 'mem'), readSessionEvents: id => (id === 's-on' ? log : undefined) })
     const mined = snap.minedSopDrafts ?? []
     expect(mined).toHaveLength(1)
     expect(snap.candidateDrafts.some(d => d.id === mined[0]!.id)).toBe(true)
 
-    const saved = await adoptDepositDraft(gov, { draft: mined[0] as unknown as Record<string, unknown>, installShadow: false })
-    expect(saved.ok).toBe(true)
-    const listed = await listDepositDrafts(gov, { includeOnlineCandidates: true })
-    const sopEntry = listed.find(e => e.id === mined[0]!.id)
-    expect(sopEntry?.ready).toBe(true)
-
-    const adopted = await adoptDepositDraft(gov, { draftId: mined[0]!.id, installShadow: true })
-    expect(adopted.ok && adopted.installed && adopted.stage === 'shadow' && adopted.enforce === false).toBe(true)
-    expect(gov.registry.list().some(g => g.id === mined[0]!.id && g.stage === 'shadow')).toBe(true)
-    if (adopted.ok && adopted.packageDir) {
-      const loaded = await loadDepositPackage(adopted.packageDir)
-      expect(loaded.admission.admitted).toBe(true)
-      if (!loaded.admission.admitted) throw new Error('expected admitted')
-      const entry = compileDeclarativeEntry(loaded.admission.manifest)
-      const report = await runDepositCases(entry, loaded.cases)
-      expect(report.ok).toBe(true)
-      expect(report.mutationPassed).toBe(true)
-    }
-    await gov.shutdown()
+    const written = await writeDepositDraftPackage(join(dir, 'deposits'), mined[0]!)
+    const loaded = await loadDepositPackage(written.packageDir)
+    expect(loaded.admission.admitted).toBe(true)
+    if (!loaded.admission.admitted) throw new Error('expected admitted')
+    const entry = compileDeclarativeEntry(loaded.admission.manifest)
+    const report = await runDepositCases(entry, loaded.cases)
+    expect(report.ok).toBe(true)
+    expect(report.mutationPassed).toBe(true)
+    store.close()
   })
 
   it('拦截脱敏/阶段误判/未收敛失败工单（Blocker 1-3 回归守卫）', async () => {
-    const noisyLog: SessionEvent[] = [
+    const noisyLog: TraceEvent[] = [
       callEv(0, 'n1', 'bash', { command: 'mysql -pMyPass123' }), resEv(1, 'n1', 'ok'),
       callEv(2, 'n2', 'bash', { command: 'git diff tests/a.ts' }), resEv(3, 'n2', 'ok'),
       callEv(4, 'n3', 'bash', { command: 'rg check src/' }), resEv(5, 'n3', 'ok'),
@@ -185,7 +170,7 @@ describe('P1 Trace-to-SOP Miner', () => {
       { type: 'tool/call', seq: 0, time: 1000, data: { id: 'call-1', toolName: 'bash', arguments: { command: 'npm test' } } },
       { type: 'tool/result', seq: 1, time: 1500, data: { callId: 'call-1', toolName: 'bash', isError: true, content: '{"exitCode":1,"stdout":"","stderr":"fail"}' } },
       { type: 'assistant/message', seq: 2, time: 2000, data: { usage: { input_tokens: 180, output_tokens: 45 }, message: { content: [{ type: 'text', text: 'done' }] } } },
-    ] as unknown as SessionEvent[]
+    ] as unknown as TraceEvent[]
 
     const steps = extractSessionStepSequence(legacyEvents)
     expect(steps).toHaveLength(1)

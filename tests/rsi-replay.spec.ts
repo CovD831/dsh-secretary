@@ -1,10 +1,9 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ToolCallId, createToolResultMessage } from '@deepseek-ai/dsh-llm'
-import { SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { afterEach, describe, expect, it } from 'vitest'
-import { Store } from '../src/app/store.ts'
+import { StateStore as Store } from '../src/storage/state-store.ts'
+import type { TraceEvent } from '../src/trace/types.ts'
 import type { DomainEvent } from '../src/core/ports.ts'
 import { createSpineAppender, ensureSpineSchema, type SpineEnvelope } from '../src/spine/index.ts'
 import {
@@ -184,18 +183,18 @@ describe('trace-bridge 轻指针桥接 DSH 原生会话指标', () => {
       .map(r => JSON.parse(r.value) as SpineEnvelope)
     store.close()
 
-    const healthyLog: SessionEvent[] = [
-      { type: 'tool/call', seq: SessionSeq(0), time: 1000, data: { turn: 1, step: 1, callId: ToolCallId('c1'), name: 'bash', arguments: '{"command":"pnpm test"}' } },
-      { type: 'tool/result', seq: SessionSeq(1), time: 2500, surfaceOp: 'append', data: { turn: 1, step: 1, message: createToolResultMessage({ callId: ToolCallId('c1'), content: [{ type: 'text', text: 'fail\n[exit code: 2]' }], isError: false }) } },
-      { type: 'tool/call', seq: SessionSeq(2), time: 3000, data: { turn: 1, step: 2, callId: ToolCallId('c2'), name: 'bash', arguments: '{"command":"echo ok"}' } },
-      { type: 'tool/result', seq: SessionSeq(3), time: 3500, surfaceOp: 'append', data: { turn: 1, step: 2, message: createToolResultMessage({ callId: ToolCallId('c2'), content: [{ type: 'text', text: 'ok' }], isError: false }) } },
-      { type: 'assistant/message', seq: SessionSeq(4), time: 5000, surfaceOp: 'append', data: { turn: 1, step: 2, message: { id: 'm1' as never, role: 'assistant', content: [{ type: 'text', text: 'done' }], source: { kind: 'model', provider: 'p', model: 'm' } }, stream: [], usage: { inputTokens: 120, outputTokens: 30, cacheReadTokens: 50 } } },
+    const healthyLog: TraceEvent[] = [
+      { type: 'tool/call', seq: 0, time: 1000, data: { turn: 1, step: 1, callId: 'c1', name: 'bash', arguments: '{"command":"pnpm test"}' } },
+      { type: 'tool/result', seq: 1, time: 2500, surfaceOp: 'append', data: { turn: 1, step: 1, message: { toolCallId: 'c1', content: [{ type: 'text', text: 'fail\n[exit code: 2]' }], isError: false } } },
+      { type: 'tool/call', seq: 2, time: 3000, data: { turn: 1, step: 2, callId: 'c2', name: 'bash', arguments: '{"command":"echo ok"}' } },
+      { type: 'tool/result', seq: 3, time: 3500, surfaceOp: 'append', data: { turn: 1, step: 2, message: { toolCallId: 'c2', content: [{ type: 'text', text: 'ok' }], isError: false } } },
+      { type: 'assistant/message', seq: 4, time: 5000, surfaceOp: 'append', data: { turn: 1, step: 2, message: { id: 'm1', role: 'assistant', content: [{ type: 'text', text: 'done' }] }, stream: [], usage: { inputTokens: 120, outputTokens: 30, cacheReadTokens: 50 } } },
     ]
-    const partialLog: SessionEvent[] = [
-      { type: 'tool/call', seq: SessionSeq(0), time: 2000, data: { turn: 1, step: 1, callId: ToolCallId('c3'), name: 'read', arguments: '{}' } },
-      { type: 'assistant/message', seq: SessionSeq(1), time: 2600, surfaceOp: 'append', data: { turn: 1, step: 1, message: { id: 'm2' as never, role: 'assistant', content: [{ type: 'text', text: 'ok' }], source: { kind: 'model', provider: 'p', model: 'm' } }, stream: [] } },
+    const partialLog: TraceEvent[] = [
+      { type: 'tool/call', seq: 0, time: 2000, data: { turn: 1, step: 1, callId: 'c3', name: 'read', arguments: '{}' } },
+      { type: 'assistant/message', seq: 1, time: 2600, surfaceOp: 'append', data: { turn: 1, step: 1, message: { id: 'm2', role: 'assistant', content: [{ type: 'text', text: 'ok' }] }, stream: [] } },
     ]
-    const storeMap = new Map<string, readonly SessionEvent[]>([['worker-t1', healthyLog], ['worker-partial', partialLog]])
+    const storeMap = new Map<string, readonly TraceEvent[]>([['worker-t1', healthyLog], ['worker-partial', partialLog]])
     const rows = await joinNativeSessionMetrics(envelopes, id => storeMap.get(id))
 
     expect(rows).toHaveLength(5)

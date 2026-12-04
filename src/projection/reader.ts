@@ -1,7 +1,16 @@
 /** 严格只读投影读取器：零 SQLite/记忆目录写入，消费 Store 与 stateDir 生成视图。 */
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { Store } from '../app/store.ts'
+import type { DatabaseSync } from 'node:sqlite'
+import type { Ticket } from '../core/model.ts'
+import type { Key } from '../kv.ts'
+
+export interface ProjectionStore {
+  readonly db: DatabaseSync
+  get<T>(key: Key<T>): T | undefined
+  settings(): { readonly paused: boolean }
+  readonly tickets: { open(): readonly Ticket[] }
+}
 import { ticketStage } from '../core/stage.ts'
 import { packagePath } from '../infra/paths.ts'
 import { KV } from '../kv.ts'
@@ -80,7 +89,7 @@ async function readDiskShards(stateDir: string): Promise<SpineEnvelope[]> {
   return out
 }
 
-function readSqliteBuffer(store: Pick<Store, 'db'> | undefined): SpineEnvelope[] {
+function readSqliteBuffer(store: Pick<ProjectionStore, 'db'> | undefined): SpineEnvelope[] {
   const db = store?.db
   if (!db) return []
   try {
@@ -96,7 +105,7 @@ function readSqliteBuffer(store: Pick<Store, 'db'> | undefined): SpineEnvelope[]
   } catch { return [] }
 }
 
-async function readMergedSpine(store: Pick<Store, 'db'> | undefined, stateDir: string): Promise<SpineEnvelope[]> {
+async function readMergedSpine(store: Pick<ProjectionStore, 'db'> | undefined, stateDir: string): Promise<SpineEnvelope[]> {
   const bySeq = new Map<number, SpineEnvelope>()
   for (const ev of readSqliteBuffer(store)) bySeq.set(ev.seq, ev)
   for (const ev of await readDiskShards(stateDir)) if (!bySeq.has(ev.seq)) bySeq.set(ev.seq, ev)
@@ -105,7 +114,7 @@ async function readMergedSpine(store: Pick<Store, 'db'> | undefined, stateDir: s
 
 /** 合并磁盘 M0 分片完整行与 SQLite `event_spine` 未刷盘缓冲，按 `seq` 去重升序分页；`tail` 无 `sinceSeq` 时逆序早停。 */
 export async function readSpineProjection(
-  store: Pick<Store, 'db'> | undefined,
+  store: Pick<ProjectionStore, 'db'> | undefined,
   stateDir: string,
   query: SpineQuery = {},
 ): Promise<SpineProjectionView> {
@@ -213,7 +222,7 @@ async function scanDepositRoot(rootDir: string, source: 'builtin' | 'state'): Pr
 
 /** 扫描内置与状态目录沉淀包并关联 M0 `gate.evaluated` 统计，生成战绩面只读视图。 */
 export async function readDepositsProjection(
-  store: Pick<Store, 'db' | 'get'> | undefined,
+  store: Pick<ProjectionStore, 'db' | 'get'> | undefined,
   stateDir: string,
   repoDepositsDir = packagePath('deposits'),
 ): Promise<DepositsProjectionView> {
@@ -242,7 +251,7 @@ async function readM2Monikers(stateDir: string): Promise<M2MonikerRef[]> {
 
 /** 聚合工单状态、M6 账本、M2 内部指称与最近 M0 事件，生成只读状态与编译日程。 */
 export async function readStateProjection(
-  store: Pick<Store, 'db' | 'settings' | 'tickets'>,
+  store: Pick<ProjectionStore, 'db' | 'settings' | 'tickets'>,
   stateDir: string,
   now = new Date(),
 ): Promise<StateProjectionView> {

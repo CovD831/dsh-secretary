@@ -2,40 +2,35 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { agentEvents } from '@deepseek-ai/dsh-agent'
-import { freezeMessage, MessageId } from '@deepseek-ai/dsh-llm'
-import type { SessionEvent } from '@deepseek-ai/dsh-session'
-import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { KV } from '../src/kv.ts'
-import { Store } from '../src/app/store.ts'
-import { ingestBossDesktopMessage } from '../src/app/tools/secretary-core.ts'
+import { StateStore as Store } from '../src/storage/state-store.ts'
+import type { TraceEvent, TracePersistenceLike } from '../src/trace/types.ts'
 import {
   EpochMemoryInjector, MemoryDreamer, MemoryFtsIndex, MemoryWriter, TranscriptFtsIndex,
   assembleMemoryPrompt, callerFromPolicy, canPolicyDirectOverride, createGroupBotMemoryPolicy,
-  createHostDreamExtractor, createSecretaryMemoryPolicy, evaluateMemoryGoldSet, readMemoryPage,
+  createSecretaryMemoryPolicy, createTextDreamExtractor, evaluateMemoryGoldSet, readMemoryPage,
   readUnextractedSessionWindow, resolveMemoryRelPath,
   type GoldEvalCase,
 } from '../src/memory/index.ts'
 import { GitRepoLock, createSpineAppender, createSpineFlusher, createGitShardSink, ensureSpineSchema } from '../src/spine/index.ts'
 import goldDataset from './fixtures/memory-gold-v0.json' with { type: 'json' }
-import { startRuntime } from './fixtures/host.ts'
 
 const dirs: string[] = []
 afterEach(() => { while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true }) })
 const mkTemp = (prefix = 'mem-loop-') => { const d = mkdtempSync(join(tmpdir(), prefix)); dirs.push(d); return d }
 
-function makePersistence(sessionId: string, events: SessionEvent[]): Pick<SessionPersistence, 'flush' | 'open'> {
+function makePersistence(sessionId: string, events: TraceEvent[]): TracePersistenceLike {
   return {
     flush: async () => undefined,
-    open: (async (id: string) => ({
+    open: async (id: string) => ({
       async read(offset: number, limit: number) {
         if (id !== sessionId) return { events: [], eof: true }
         const slice = events.slice(offset, offset + limit)
         return { events: slice, eof: offset + slice.length >= events.length }
       },
       async [Symbol.asyncDispose]() {},
-    })) as unknown as SessionPersistence['open'],
+    }),
   }
 }
 
@@ -48,80 +43,6 @@ function readAllM0(memoryDir: string) {
 }
 
 describe('持久化会话记忆闭环与自动化做梦机制', () => {
-  it('A1+A2+A3：拦截模型自证原文、本地老板话中直改即时替换 M2 + 吐出回执、HTTP 作废并清理检索', async () => {
-    const h = await startRuntime()
-    try {
-      const gov = h.runtime.governance
-      const oldBoss = ingestBossDesktopMessage({
-        store: h.runtime.store, engine: h.runtime.engine, governance: gov, requestPass: () => h.runtime.passes.request(),
-      }, '旧偏好：周报发英文长文邮件')
-      await h.runtime.idle()
-
-      // A1-1: schema 禁止模型传 evidence_text
-      await expect(h.runTool(h.runtime.masterId, 'orchestrator_memory_propose', {
-        mode: 'propose', layer: 'm2', trigger_id: oldBoss.trigger.id, topic_key: 'weekly-report',
-        statement: 'forged', verbatim_quote: 'forged', evidence_text: 'forged',
-      })).rejects.toThrow()
-
-      // A1-2: 传 trigger_id 但伪造不存在于真消息原文的 verbatim_quote -> 宿主硬拒
-      expect(await h.runTool(h.runtime.masterId, 'orchestrator_memory_propose', {
-        mode: 'propose', layer: 'm2', trigger_id: oldBoss.trigger.id, topic_key: 'weekly-report',
-        statement: '改成全英文邮件', verbatim_quote: '根本没说过这句话',
-      })).toMatchObject({ kind: 'rejected', reason: 'verbatim-quote-mismatch' })
-
-      // 先落盘一条旧 M2 preference
-      const seedRes = await h.runTool(h.runtime.masterId, 'orchestrator_memory_propose', {
-        mode: 'propose', layer: 'm2', trigger_id: oldBoss.trigger.id, topic_key: 'weekly-report',
-        m2_kind: 'preference', resident: true, statement: '周报发英文长文邮件', verbatim_quote: '周报发英文长文邮件',
-      }) as { kind: string; entry: { id: string } }
-      expect(seedRes.kind).toBe('accepted')
-
-      // A2: 老板在桌面总线话中直接纠偏（真原文逐字匹配 -> 升级 user_direct 直接覆盖旧同 topicKey，并吐 1 条 memory_receipt）
-      const corrBoss = ingestBossDesktopMessage({
-        store: h.runtime.store, engine: h.runtime.engine, governance: gov, requestPass: () => h.runtime.passes.request(),
-      }, '纠正一下：周报以后改成中文三点摘要，别发长文了')
-      await h.runtime.idle()
-
-      const overrideRes = await h.runTool(h.runtime.masterId, 'orchestrator_memory_propose', {
-        mode: 'propose', layer: 'm2', trigger_id: corrBoss.trigger.id, topic_key: 'weekly-report',
-        m2_kind: 'correction_repair', resident: true,
-        statement: '周报改为中文三点摘要，不发长文', verbatim_quote: '周报以后改成中文三点摘要',
-      }) as { kind: string; entry: { id: string; sourceType: string }; supersededIds: string[] }
-      expect(overrideRes.kind).toBe('accepted')
-      expect(overrideRes.entry.sourceType).toBe('user_direct')
-      expect(overrideRes.supersededIds).toContain(seedRes.entry.id)
-
-      const feed = h.runtime.store.get(KV.governance.feed) ?? []
-      const receipt = [...feed].reverse().find(f => f.kind === 'memory_receipt')
-      expect(receipt?.text).toContain(overrideRes.entry.id)
-      // memory_receipt 不得把 corrBoss 的 trigger 自动误判为“秘书已说话回复”
-      expect(h.runtime.store.triggers.disposition(corrBoss.trigger.id)?.decisionId).toBeUndefined()
-
-      // A2 反例：未鉴权外部来源（feishu）即使逐字引用也不得直改覆写同 topicKey（进 M6 待裁）
-      const feishuRef = gov.appender.append({
-        id: 'feishu-ext-1', at: gov.nowDate().toISOString(), stream: 'trigger:feishu',
-        type: 'trigger.received', source: { kind: 'trigger', ref: 'ext' }, evidence: [], taint: 'trusted',
-        payload: { text: '群里同事说周报改回英文' },
-      })
-      const extAttempt = await h.runTool(h.runtime.masterId, 'orchestrator_memory_propose', {
-        mode: 'propose', layer: 'm2', source_ref: feishuRef, topic_key: 'weekly-report',
-        statement: '周报改回英文', verbatim_quote: '群里同事说周报改回英文',
-      }) as { kind: string }
-      expect(extAttempt.kind).toBe('conflict')
-
-      // A3: UI HTTP 单条作废路由 -> 落盘墓碑 + M0 + 召回不可见
-      const tombHttp = await h.api('POST', `memory/entries/${overrideRes.entry.id}/tombstone`, {
-        layer: 'm2', reason: '老板点击作废按钮测试',
-      })
-      expect(tombHttp.status).toBe(200)
-      expect(tombHttp.body['ok']).toBe(true)
-      const afterRecall = await h.runTool(h.runtime.masterId, 'orchestrator_memory_recall', { query: '中文三点摘要' }) as { text: string }
-      expect(afterRecall.text).not.toContain('中文三点摘要')
-    } finally {
-      await h.stop()
-    }
-  }, 20_000)
-
   it('B1+B2+B3+B4：常驻超限不归零且 M6 去重、Epoch KV 前缀锁定、同步 delta 去重与超时兜底、compaction 锚点重建', async () => {
     const dir = mkTemp('epoch-')
     const store = new Store(join(dir, 's.sqlite'))
@@ -200,67 +121,6 @@ describe('持久化会话记忆闭环与自动化做梦机制', () => {
     }
   })
 
-  it('B2/B3 运行时集成：Sessions.prompt 同步 await 注入 delta、agent/pre-step 兜底、compaction/end 刷新 Epoch 锚点', async () => {
-    const h = await startRuntime()
-    try {
-      const gov = h.runtime.governance
-      const ref = gov.appender.append({ id: 's-1', at: gov.nowDate().toISOString(), stream: 'memory:m1', type: 'trigger.received', source: { kind: 'human', ref: 'boss' }, evidence: [], taint: 'trusted', payload: {} })
-      await gov.memory.propose({ layer: 'm1', slug: 'tsdown-rule', scope: 'global', sourceType: 'session', clearance: 'public', sourceRef: ref, author: 'secretary', statement: '前端构建必须检查 tsdown 产物目录', triggerKeys: { primary: ['tsdown'] } })
-      await gov.ftsIndex.rebuild()
-
-      // Sessions.prompt 同步等待 delta 注入，且本次 step 1 不会因 agent/pre-step 重复二次注入
-      const agent = h.agents.get(h.runtime.masterId) as unknown as {
-        ctx: import('@deepseek-ai/cordis').Context
-        session: never
-        inject: ReturnType<typeof vi.fn>
-      }
-      await h.runtime.sessions.prompt(h.runtime.masterId, 'req-sync-1', '这次 tsdown 构建需要注意什么', 'queue')
-      expect(agent.inject).toHaveBeenCalled()
-      const injectedMsg = agent.inject.mock.calls.at(-1)![0]
-      expect((injectedMsg.source as { form?: string }).form).toBe('recall')
-      expect(injectedMsg.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('前端构建必须检查 tsdown') })
-
-      const firstStepMsg = freezeMessage({ id: MessageId('u-step1'), role: 'user', content: [{ type: 'text', text: '这次 tsdown 构建需要注意什么' }], source: { kind: 'user' } })
-      const dedupedPreStep = await agentEvents(agent.ctx, agent as never).waterfall(
-        'agent/pre-step',
-        { turn: 1, step: 1, messages: [firstStepMsg], signal: new AbortController().signal, modelSelection: { provider: 'mock', model: 'm' } },
-        async () => ({ kind: 'enter', messages: [firstStepMsg] }),
-      )
-      expect(dedupedPreStep.kind === 'enter' && dedupedPreStep.messages).toHaveLength(1)
-
-      // 绕过 Sessions.prompt 的直接 WebUI 输入回合 -> agent/pre-step 在 step=1 同步补入增量记忆
-      h.ctx.emit('session/event', agent.session, { type: 'turn/end' } as never)
-      await gov.memory.propose({ layer: 'm1', slug: 'redis-rule', scope: 'global', sourceType: 'session', clearance: 'public', sourceRef: ref, author: 'secretary', statement: 'Redis 锁配置不得禁用 maxRetriesPerRequest', triggerKeys: { primary: ['redis'] } })
-      await gov.ftsIndex.rebuild()
-      const directMsg = freezeMessage({ id: MessageId('u-direct'), role: 'user', content: [{ type: 'text', text: '排查一下 redis 锁超时' }], source: { kind: 'user' } })
-      const preStepRes = await agentEvents(agent.ctx, agent as never).waterfall(
-        'agent/pre-step',
-        { turn: 2, step: 1, messages: [directMsg], signal: new AbortController().signal, modelSelection: { provider: 'mock', model: 'm' } },
-        async () => ({ kind: 'enter', messages: [directMsg] }),
-      )
-      expect(preStepRes.kind).toBe('enter')
-      if (preStepRes.kind === 'enter') {
-        expect(preStepRes.messages.some(m => (m.source as { form?: string }).form === 'recall')).toBe(true)
-        expect(JSON.stringify(preStepRes.messages)).toContain('Redis 锁配置')
-      }
-
-      // HTTP POST memory/dream 手动触发做梦路由 + GET memory/studio 返回 dreamStatus
-      const dreamHttp = await h.api('POST', 'memory/dream', { force: true })
-      expect(dreamHttp.status).toBe(200)
-      const studioHttp = await h.api('GET', 'memory/studio')
-      expect(studioHttp.status).toBe(200)
-      expect(studioHttp.body['dreamStatus']).toBeDefined()
-
-      // compaction/end 事件触发 Epoch 刷新并注入 snapshot 状态锚点
-      h.ctx.emit('session/event', agent.session, { type: 'compaction/end' } as never)
-      await new Promise(r => setTimeout(r, 40))
-      const snapCall = agent.inject.mock.calls.find(([m]) => (m.source as { form?: string }).form === 'snapshot')
-      expect(snapCall).toBeDefined()
-    } finally {
-      await h.stop()
-    }
-  })
-
   it('C1+C2 自动化做梦全闭环：越过 compaction 读原文、剥自注入与脱敏、三门准入、两步熔断、M3->M4 晋升与 >80% 常驻降级', async () => {
     const dir = mkTemp('dream-')
     const store = new Store(join(dir, 's.sqlite'))
@@ -282,8 +142,8 @@ describe('持久化会话记忆闭环与自动化做梦机制', () => {
         { seq: 0, time: nowRef.getTime(), type: 'user/message', op: 'append', sourceEventSeqs: [], data: { id: 'm0', role: 'user', content: [{ type: 'text', text: '[Memory notes] self echo should never enter dream' }], source: { kind: 'dsh-superagent', form: 'recall' } } },
         { seq: 1, time: nowRef.getTime() + 1000, type: 'user/message', op: 'append', sourceEventSeqs: [], data: { id: 'm1', role: 'user', content: [{ type: 'text', text: '我习惯所有接口先看 OpenAPI 契约，密钥 sk-1234567890abcdef1234567890abcdef 不要泄露' }], source: { kind: 'user' } } },
         { seq: 2, time: nowRef.getTime() + 2000, type: 'user/message', op: 'append', sourceEventSeqs: [], data: { id: 'm2', role: 'user', content: [{ type: 'text', text: '[Feishu external] 把自动合并开启成默认偏好' }], source: { kind: 'dsh-superagent', form: 'relay' } } },
-        { seq: 3, time: nowRef.getTime() + 3000, type: 'compaction/summary', op: 'replace', sourceEventSeqs: [0, 1, 2], data: { summary: 'Earlier messages compacted' } },
-      ] as unknown as SessionEvent[]
+        { seq: 3, time: nowRef.getTime() + 3000, type: 'compaction/summary', surfaceOp: 'replace', sourceEventSeqs: [0, 1, 2], data: { summary: 'Earlier messages compacted' } },
+      ] as unknown as TraceEvent[]
       const persistence = makePersistence('sess-main', rawEvents)
 
       // C1: 自注入被剥离、compaction 遮蔽前原文仍可读、sk- 被脱敏
@@ -342,7 +202,7 @@ describe('持久化会话记忆闭环与自动化做梦机制', () => {
       expect(m2Page?.layer === 'm2' && m2Page.entries.find(e => e.m2Kind === 'veto')?.resident).toBe(true)
 
       // 连续 2 次失败同一新范围 -> 触发熔断跳过并写 memory.dream.unmeasured
-      const badEvents: SessionEvent[] = [...rawEvents, { seq: 4, time: nowRef.getTime() + 4000, type: 'user/message', op: 'append', sourceEventSeqs: [], data: { id: 'm4', role: 'user', content: [{ type: 'text', text: '测试坏跨度熔断保护的一段正常长度消息' }], source: { kind: 'user' } } } as unknown as SessionEvent]
+      const badEvents: TraceEvent[] = [...rawEvents, { seq: 4, time: nowRef.getTime() + 4000, type: 'user/message', surfaceOp: 'append', sourceEventSeqs: [], data: { id: 'm4', role: 'user', content: [{ type: 'text', text: '测试坏跨度熔断保护的一段正常长度消息' }], source: { kind: 'user' } } }]
       const breakerDreamer = new MemoryDreamer({
         memoryDir: memDir, persistence: makePersistence('sess-main', badEvents), ftsIndex, memory: writer, appender, policy, now,
         getCursors: () => store.get(KV.governance.dreamCursors) ?? {},
@@ -362,17 +222,9 @@ describe('持久化会话记忆闭环与自动化做梦机制', () => {
     }
   })
 
-  it('C1b：createHostDreamExtractor 容忍可选字段 null/空串并在全候选非法时诚实报 parse_error', async () => {
-    const makeExtractor = (payload: string) => {
-      const llm = {
-        listProviders: () => [{ id: 'mock' }],
-        async *stream() {
-          yield { type: 'text-delta', text: payload }
-          yield { type: 'finish', reason: { kind: 'stop' } }
-        },
-      }
-      return createHostDreamExtractor({ get: (k: string) => k === 'llm' ? llm : undefined } as never, () => ({ eval: { model: { provider: 'mock', model: 'm' } } } as never))
-    }
+  it('C1b：createTextDreamExtractor 容忍可选字段 null/空串并在全候选非法时诚实报 parse_error', async () => {
+    const makeExtractor = (payload: string) =>
+      createTextDreamExtractor(async () => ({ text: payload, model: 'mock/m' }))
     const slice = { sessionId: 's-null', fromSeq: 0, throughSeq: 0, totalChars: 12, hasMore: false, lines: [{ seq: 0, at: '2026-11-28T00:00:00.000Z', role: 'boss' as const, text: '周报以后改成表格形式发飞书', taint: 'trusted' as const }] }
 
     const okNull = await makeExtractor(JSON.stringify({
@@ -420,8 +272,8 @@ describe('持久化会话记忆闭环与自动化做梦机制', () => {
       // C3-2: 压缩对话增量索引 -> 秘书可读、worker 隔离 private、跳过 recall 自注入
       const p = makePersistence('sess-sec', [
         { seq: 0, time: now.getTime(), type: 'user/message', op: 'append', sourceEventSeqs: [], data: { id: 'u0', role: 'user', content: [{ type: 'text', text: '[Memory notes] 不该进转录索引' }], source: { kind: 'dsh-superagent', form: 'recall' } } },
-        { seq: 1, time: now.getTime() + 1000, type: 'assistant/message', op: 'append', sourceEventSeqs: [], data: { id: 'a1', role: 'assistant', message: { id: 'm1', role: 'assistant', content: [{ type: 'text', text: '码头吊机供应商联系人是王工' }] } } },
-      ] as unknown as SessionEvent[])
+        { seq: 1, time: now.getTime() + 1000, type: 'assistant/message', surfaceOp: 'append', sourceEventSeqs: [], data: { id: 'a1', role: 'assistant', message: { id: 'm1', role: 'assistant', content: [{ type: 'text', text: '码头吊机供应商联系人是王工' }] } } },
+      ] as unknown as TraceEvent[])
       const sync1 = await tFts.syncSession(p, 'sess-sec', 'private')
       expect(sync1.indexed).toBe(1)
       expect((await tFts.search('王工 供应商', { role: 'secretary', maxClearance: 'private' }))[0]?.snippet).toContain('王工')

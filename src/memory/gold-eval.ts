@@ -2,10 +2,9 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { SessionEvent } from '@deepseek-ai/dsh-session'
-import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
+import type { TraceEvent, TracePersistenceLike } from '../trace/types.ts'
 import { GitRepoLock, createGitShardSink, createSpineAppender, createSpineFlusher, ensureSpineSchema } from '../spine/index.ts'
-import { Store } from '../app/store.ts'
+import { StateStore } from '../storage/state-store.ts'
 import { MemoryFtsIndex } from './fts-index.ts'
 import { assembleMemoryPrompt } from './recall.ts'
 import { TranscriptFtsIndex } from './transcript-fts.ts'
@@ -56,20 +55,20 @@ export interface GoldEvalReport {
   readonly passed: boolean
 }
 
-function makeFakePersistence(sessionId: string, lines: readonly { role: 'user' | 'assistant'; text: string }[]): Pick<SessionPersistence, 'flush' | 'open'> {
-  const events: SessionEvent[] = lines.map((l, idx) => (l.role === 'user'
-    ? { seq: idx, time: 1_760_000_000_000 + idx * 1000, type: 'user/message', op: 'append', sourceEventSeqs: [], data: { id: `u-${idx}`, role: 'user', content: [{ type: 'text', text: l.text }], source: { kind: 'user' } } }
-    : { seq: idx, time: 1_760_000_000_000 + idx * 1000, type: 'assistant/message', op: 'append', sourceEventSeqs: [], data: { id: `a-${idx}`, role: 'assistant', message: { id: `m-${idx}`, role: 'assistant', content: [{ type: 'text', text: l.text }] } } }) as unknown as SessionEvent)
+function makeFakePersistence(sessionId: string, lines: readonly { role: 'user' | 'assistant'; text: string }[]): TracePersistenceLike {
+  const events: TraceEvent[] = lines.map((l, idx) => (l.role === 'user'
+    ? { seq: idx, time: 1_760_000_000_000 + idx * 1000, type: 'user/message', surfaceOp: 'append', sourceEventSeqs: [], data: { id: `u-${idx}`, role: 'user', content: [{ type: 'text', text: l.text }], source: { kind: 'user' } } }
+    : { seq: idx, time: 1_760_000_000_000 + idx * 1000, type: 'assistant/message', surfaceOp: 'append', sourceEventSeqs: [], data: { id: `a-${idx}`, role: 'assistant', message: { id: `m-${idx}`, role: 'assistant', content: [{ type: 'text', text: l.text }] } } }))
   return {
     flush: async () => undefined,
-    open: (async (id: string) => ({
+    open: async (id: string) => ({
       async read(offset: number, limit: number) {
         if (id !== sessionId) return { events: [], eof: true }
         const slice = events.slice(offset, offset + limit)
         return { events: slice, eof: offset + slice.length >= events.length }
       },
       async [Symbol.asyncDispose]() {},
-    })) as unknown as SessionPersistence['open'],
+    }),
   }
 }
 
@@ -83,7 +82,7 @@ export async function evaluateMemoryGoldSet(cases: readonly GoldEvalCase[]): Pro
 
   for (const c of cases) {
     const dir = mkdtempSync(join(tmpdir(), `gold-eval-${c.id}-`))
-    const store = new Store(join(dir, 's.sqlite'))
+    const store = new StateStore(join(dir, 's.sqlite'))
     try {
       ensureSpineSchema(store.db)
       const lock = new GitRepoLock(), memDir = join(dir, 'mem')

@@ -1,6 +1,5 @@
 /** 事件脊薄账本与 DSH 原生会话轨迹按指针关联的事实提取桥。 */
-import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
-import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
+import type { TraceEvent, TracePersistenceLike } from '../trace/types.ts'
 import { isoTime, type DomainEvent } from '../core/index.ts'
 import type { EvidenceRef, SpineDraft, SpineEnvelope, StreamId } from '../spine/types.ts'
 import { extractSessionStepSequence, unwrapToolCall, unwrapToolResult } from './sop-miner.ts'
@@ -14,7 +13,7 @@ import type {
 
 export type SessionEventsReader = (
   sessionId: string,
-) => Promise<readonly SessionEvent[] | undefined> | readonly SessionEvent[] | undefined
+) => Promise<readonly TraceEvent[] | undefined> | readonly TraceEvent[] | undefined
 
 const SHELL_TOOLS = new Set(['bash', 'pwsh', 'shell', 'bash_persistent', 'pwsh_persistent'])
 const MAX_REASON_CHARS = 200
@@ -156,7 +155,7 @@ function numToken(u: Record<string, unknown>, camel: string, snake: string): num
   return typeof v === 'number' && Number.isFinite(v) ? v : 0
 }
 
-function extractMetricsFromEvents(events: readonly SessionEvent[]) {
+function extractMetricsFromEvents(events: readonly TraceEvent[]) {
   const callNames = new Map<string, string>()
   const commandExitCodes: CommandOutcome[] = []
   let toolCallCount = 0, toolResultCount = 0, usageCount = 0
@@ -219,16 +218,16 @@ const unmeasuredRow = (
 
 /** 构造基于宿主 SessionPersistence.open 只读通道的会话事件读取器（缺失返回 undefined）。 */
 export function createPersistenceSessionReader(
-  persistence: Pick<SessionPersistence, 'flush' | 'open'>,
+  persistence: TracePersistenceLike,
   signal?: AbortSignal,
 ): SessionEventsReader {
   return async (sessionId: string) => {
     try {
       await persistence.flush()
-      await using handle = await persistence.open(SessionId(sessionId), 'read', { signal })
-      const events: SessionEvent[] = []
+      await using handle = await persistence.open(sessionId, 'read', { ...(signal ? { signal } : {}) })
+      const events: TraceEvent[] = []
       for (let offset = 0; ;) {
-        const page = await handle.read(offset, 512, { signal })
+        const page = await handle.read(offset, 512, { ...(signal ? { signal } : {}) })
         if (!page.events.length) break
         events.push(...page.events)
         offset += page.events.length
@@ -243,7 +242,7 @@ export async function joinNativeSessionMetrics(
   envelopes: readonly Pick<SpineEnvelope, 'seq' | 'id' | 'at' | 'stream' | 'type' | 'causationId' | 'correlationId' | 'evidence' | 'payload'>[],
   readSessionEvents: SessionEventsReader,
 ): Promise<JoinedSessionMetricRow[]> {
-  const cache = new Map<string, Promise<readonly SessionEvent[] | undefined>>()
+  const cache = new Map<string, Promise<readonly TraceEvent[] | undefined>>()
   const load = (id: string) => {
     let p = cache.get(id)
     if (!p) { p = Promise.resolve().then(() => readSessionEvents(id)).catch(() => undefined); cache.set(id, p) }
