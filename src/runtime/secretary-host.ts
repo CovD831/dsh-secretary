@@ -1,0 +1,274 @@
+/** v3 自研秘书主进程核心组合根：物理零执行秘书主会话 + 双轨 Worker + 7 层 Git 记忆 + 无损轨迹 + M0 事件脊。 */
+import { randomUUID } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { lockSync } from 'proper-lockfile'
+import {
+  createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager,
+  type AgentSession, type InlineExtension,
+} from '@earendil-works/pi-coding-agent'
+import { createJudgementRegistry, type ExtendedJudgementRegistry } from '../judgement/registry.ts'
+import { KV } from '../kv.ts'
+import {
+  createSecretaryMemoryPolicy, createTextDreamExtractor,
+  EpochMemoryInjector, MemoryDreamer, MemoryFtsIndex, MemoryWriter, TranscriptFtsIndex,
+} from '../memory/index.ts'
+import { SettingsSchema, type Settings } from '../policy.ts'
+import {
+  createGitShardSink, createSpineAppender, createSpineFlusher, ensureSpineSchema, GitRepoLock,
+  type SpineAppender, type SpineFlusher,
+} from '../spine/index.ts'
+import { StateStore } from '../storage/state-store.ts'
+import { createTraceRecorderExtension, PiSessionTraceStore } from '../trace/index.ts'
+import { RuntimeEventBus } from './event-bus.ts'
+import { ProviderManager } from './providers.ts'
+import { RulingManager } from './rulings.ts'
+import { buildSecretaryTools } from './secretary-tools.ts'
+import { TaskRunner, type TaskMode, type ToolRiskOracle } from './workers.ts'
+
+export interface FeedEntry {
+  readonly id: string
+  readonly at: string
+  readonly role: 'boss' | 'secretary' | 'system'
+  readonly kind: 'message' | 'delivery' | 'ruling' | 'memory'
+  readonly text: string
+  readonly taskId?: string
+  readonly rulingId?: string
+  readonly meta?: Record<string, unknown>
+}
+
+export interface SecretaryHostOptions {
+  readonly stateDir: string
+  readonly initialSettings?: Partial<Settings>
+  readonly now?: () => Date
+  readonly getExtraExtensions?: (ctx: { readonly mode: 'secretary' | TaskMode; readonly taskId?: string; readonly workDir: string }) => readonly InlineExtension[]
+  readonly getExtraExtensionPaths?: () => readonly string[]
+  readonly getExtraSkillPaths?: () => readonly string[]
+  readonly getRiskOracle?: () => ToolRiskOracle | undefined
+}
+
+const KV_SETTINGS = 'v3-settings'
+const KV_FEED = 'v3-feed'
+const SECRETARY_SYSTEM = `你是老板唯一的中文私人秘书与总控入口。
+1. 绝不亲手改文件或跑命令；你没有本地执行工具。
+2. 普通问答、讨论方案、查记忆直接简明中文流式作答（结论先行）。
+3. 查代码/查文件/只读诊断调 run_readonly（免 Worktree 秒启）；改代码/跑命令调 run_task；查状态调 task_status；需拍板调 ask_boss（≤3项）；记忆读写调 memory_recall / memory_write。`
+
+export class SecretaryHost {
+  readonly stateDir: string
+  readonly memoryDir: string
+  readonly sessionsDir: string
+  readonly store: StateStore
+  readonly bus: RuntimeEventBus
+  readonly gitLock: GitRepoLock
+  readonly appender: SpineAppender
+  readonly flusher: SpineFlusher
+  readonly memory: MemoryWriter
+  readonly ftsIndex: MemoryFtsIndex
+  readonly transcriptFts: TranscriptFtsIndex
+  readonly epochInjector: EpochMemoryInjector
+  readonly dreamer: MemoryDreamer
+  readonly traceStore: PiSessionTraceStore
+  readonly providers: ProviderManager
+  readonly rulings: RulingManager
+  readonly tasks: TaskRunner
+  readonly registry: ExtendedJudgementRegistry
+
+  private readonly now: () => Date
+  private readonly releaseLock: () => void
+  private readonly opts: SecretaryHostOptions
+  private secretarySession?: AgentSession
+  private secretarySessionManager?: SessionManager
+  private lastBossText = ''
+  private closed = false
+
+  private constructor(stateDir: string, releaseLock: () => void, providers: ProviderManager, opts: SecretaryHostOptions) {
+    this.opts = opts
+    this.stateDir = stateDir
+    this.releaseLock = releaseLock
+    this.now = opts.now ?? (() => new Date())
+    this.memoryDir = join(stateDir, 'memory')
+    this.sessionsDir = join(stateDir, 'sessions')
+    mkdirSync(this.memoryDir, { recursive: true })
+    mkdirSync(this.sessionsDir, { recursive: true })
+
+    this.store = new StateStore(join(stateDir, 'state.sqlite'))
+    if (!this.store.getRaw(KV_SETTINGS)) this.store.setRaw(KV_SETTINGS, SettingsSchema.parse(opts.initialSettings ?? {}))
+    ensureSpineSchema(this.store.db)
+
+    this.bus = new RuntimeEventBus()
+    this.gitLock = new GitRepoLock()
+    const sink = createGitShardSink({ dir: this.memoryDir, lock: this.gitLock })
+    this.flusher = createSpineFlusher(this.store.db, sink)
+    this.appender = createSpineAppender(this.store, this.flusher)
+    this.memory = new MemoryWriter({ dir: this.memoryDir, lock: this.gitLock, now: this.now })
+    this.ftsIndex = new MemoryFtsIndex({ memoryDir: this.memoryDir, dbPath: join(stateDir, 'derived', 'memory-fts.sqlite'), now: this.now })
+    this.transcriptFts = new TranscriptFtsIndex({ dbPath: join(stateDir, 'derived', 'transcript-fts.sqlite'), now: this.now })
+    this.traceStore = new PiSessionTraceStore(this.sessionsDir)
+    this.providers = providers
+    this.registry = createJudgementRegistry()
+
+    const masterPolicy = createSecretaryMemoryPolicy('secretary-main')
+    this.epochInjector = new EpochMemoryInjector({
+      memoryDir: this.memoryDir, memoryRepoLock: this.gitLock, policy: masterPolicy,
+      ftsIndex: this.ftsIndex, memory: this.memory, appender: this.appender, now: this.now,
+    })
+    this.dreamer = new MemoryDreamer({
+      memoryDir: this.memoryDir, persistence: this.traceStore, ftsIndex: this.ftsIndex, transcriptFts: this.transcriptFts,
+      memory: this.memory, appender: this.appender, policy: masterPolicy,
+      extractFn: createTextDreamExtractor(this.providers.createTextCompletionFn(() => this.getSettings(), 'dreamer')),
+      getCursors: () => this.store.get(KV.governance.dreamCursors) ?? {},
+      saveCursors: c => this.store.set(KV.governance.dreamCursors, c),
+      now: this.now,
+    })
+
+    this.rulings = new RulingManager(this.store, this.appender, this.bus, this.now)
+    this.tasks = new TaskRunner({
+      stateDir: this.stateDir, sessionsDir: this.sessionsDir, store: this.store, appender: this.appender,
+      bus: this.bus, providers: this.providers, rulings: this.rulings, getSettings: () => this.getSettings(),
+      ...(opts.getExtraExtensions ? { getExtraExtensions: ctx => opts.getExtraExtensions!({ mode: ctx.mode, taskId: ctx.taskId, workDir: ctx.workDir }) } : {}),
+      ...(opts.getExtraExtensionPaths ? { getExtraExtensionPaths: opts.getExtraExtensionPaths } : {}),
+      ...(opts.getExtraSkillPaths ? { getExtraSkillPaths: opts.getExtraSkillPaths } : {}),
+      ...(opts.getRiskOracle ? { getRiskOracle: opts.getRiskOracle } : {}),
+      now: this.now,
+    })
+
+    this.bus.subscribe(ev => {
+      if (ev.type === 'task.completed' || ev.type === 'task.failed') {
+        const rec = ev.data as { id?: string; title?: string; error?: string; delivery?: { summary?: string; changedFiles?: string[] } }
+        const text = ev.type === 'task.completed'
+          ? `【交付】${rec.title ?? rec.id}：${rec.delivery?.summary ?? '已完成'}${rec.delivery?.changedFiles?.length ? `（改动 ${rec.delivery.changedFiles.length} 个文件）` : ''}`
+          : `【失败】${rec.title ?? rec.id}：${rec.error ?? '未知错误'}`
+        this.appendFeed({ id: `deliv-${rec.id}-${ev.seq}`, at: ev.at, role: 'system', kind: 'delivery', text, ...(rec.id ? { taskId: rec.id } : {}), meta: rec as Record<string, unknown> })
+      }
+    })
+  }
+
+  static async create(options: SecretaryHostOptions): Promise<SecretaryHost> {
+    const stateDir = resolve(options.stateDir)
+    mkdirSync(stateDir, { recursive: true, mode: 0o700 })
+    const release = lockSync(stateDir, { stale: 30_000 })
+    try {
+      const providers = await ProviderManager.create(stateDir)
+      const host = new SecretaryHost(stateDir, release, providers, options)
+      await host.memory.init()
+      await host.ftsIndex.open()
+      await host.transcriptFts.open()
+      await host.epochInjector.refreshResidentCache().catch(() => undefined)
+      return host
+    } catch (err) {
+      try { release() } catch { /* ignore */ }
+      throw err
+    }
+  }
+
+  getSettings(): Settings { return SettingsSchema.parse(this.store.getRaw(KV_SETTINGS) ?? {}) }
+
+  updateSettings(patch: Partial<Settings>): Settings {
+    const merged = SettingsSchema.parse({ ...this.getSettings(), ...patch })
+    this.store.setRaw(KV_SETTINGS, merged)
+    this.bus.emit('settings.updated', merged)
+    return merged
+  }
+
+  getFeed(limit = 100): FeedEntry[] {
+    const list = this.store.getRaw<FeedEntry[]>(KV_FEED) ?? []
+    return limit > 0 ? list.slice(-limit) : list
+  }
+
+  appendFeed(entry: FeedEntry): FeedEntry {
+    const list = this.store.getRaw<FeedEntry[]>(KV_FEED) ?? []
+    if (list.some(i => i.id === entry.id)) return entry
+    this.store.setRaw(KV_FEED, [...list, entry].slice(-300))
+    this.bus.emit('feed.appended', entry, entry.at)
+    return entry
+  }
+
+  private async ensureSecretarySession(): Promise<AgentSession> {
+    if (this.secretarySession) return this.secretarySession
+    const resolved = this.providers.resolveRoleModel('secretary', this.getSettings())
+    if (!resolved) throw new Error('尚未配置可用模型，请先通过 PUT /api/providers/:id 添加 BYOK 模型接口')
+
+    const agentDir = join(this.stateDir, 'agent')
+    mkdirSync(agentDir, { recursive: true })
+    const piSettings = SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: true, maxRetries: 2 } })
+    const memoryHook: InlineExtension = {
+      name: 'v3-secretary-memory', hidden: true,
+      factory: pi => {
+        pi.on('before_agent_start', async ev => {
+          const resident = this.epochInjector.residentSection()
+          const userText = ev.messageType === 'user' ? ev.prompt : ''
+          const delta = userText ? await this.epochInjector.prepareTurnDelta(userText) : { text: '' }
+          const extra = [resident, delta.text].filter(Boolean).join('\n\n')
+          return { systemPrompt: extra ? `${SECRETARY_SYSTEM}\n\n${extra}` : SECRETARY_SYSTEM }
+        })
+      },
+    }
+
+    const extraExts = this.opts.getExtraExtensions?.({ mode: 'secretary', workDir: this.stateDir }) ?? []
+    const loader = new DefaultResourceLoader({
+      cwd: this.stateDir, agentDir, settingsManager: piSettings,
+      noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+      systemPrompt: SECRETARY_SYSTEM,
+      extensionFactories: [memoryHook, createTraceRecorderExtension({ appender: this.appender, streamId: 'session:secretary' }), ...extraExts],
+    })
+    await loader.reload()
+
+    const tools = buildSecretaryTools({
+      memoryDir: this.memoryDir, tasks: this.tasks, rulings: this.rulings, memory: this.memory,
+      ftsIndex: this.ftsIndex, transcriptFts: this.transcriptFts, epochInjector: this.epochInjector,
+      appender: this.appender, now: this.now,
+      getSessionFile: () => this.secretarySessionManager?.getSessionFile(),
+      getLastBossText: () => this.lastBossText,
+      appendFeed: e => this.appendFeed(e),
+    })
+
+    const sm = SessionManager.create(this.stateDir, this.sessionsDir)
+    const { session } = await createAgentSession({
+      cwd: this.stateDir, agentDir, modelRuntime: this.providers.runtime, model: resolved.model,
+      ...(resolved.roleConfig?.thinkingLevel ? { thinkingLevel: resolved.roleConfig.thinkingLevel } : {}),
+      noTools: 'builtin', customTools: tools, resourceLoader: loader, sessionManager: sm, settingsManager: piSettings,
+    })
+    this.secretarySession = session
+    this.secretarySessionManager = sm
+    return session
+  }
+
+  getSecretaryActiveTools(): string[] { return this.secretarySession?.getActiveToolNames() ?? [] }
+
+  async chat(text: string): Promise<{ readonly bossEntry: FeedEntry; readonly replyEntry: FeedEntry; readonly sessionId: string }> {
+    const clean = text.trim()
+    if (!clean) throw new Error('消息不能为空')
+    this.lastBossText = clean
+    const bossEntry = this.appendFeed({ id: `boss-${randomUUID().slice(0, 10)}`, at: this.now().toISOString(), role: 'boss', kind: 'message', text: clean })
+    const session = await this.ensureSecretarySession()
+    const attemptId = `att-${randomUUID().slice(0, 8)}`
+    let reply = ''
+    const unsub = session.subscribe(ev => {
+      if (ev.type === 'message_update' && ev.assistantMessageEvent?.type === 'text_delta') {
+        const delta = ev.assistantMessageEvent.delta
+        reply += delta
+        this.bus.emit('chat.delta', { attemptId, delta })
+      }
+    })
+    try { await session.prompt(clean) } finally { unsub() }
+    const sessionId = this.secretarySessionManager?.getSessionId() ?? 'secretary'
+    const replyEntry = this.appendFeed({
+      id: `sec-${randomUUID().slice(0, 10)}`, at: this.now().toISOString(), role: 'secretary', kind: 'message',
+      text: reply.trim() || '（无回复内容）', meta: { attemptId, sessionId },
+    })
+    return { bossEntry, replyEntry, sessionId }
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return
+    this.closed = true
+    this.rulings.dispose()
+    this.secretarySession?.dispose()
+    await this.flusher.flush().catch(() => undefined)
+    this.ftsIndex.close()
+    this.transcriptFts.close()
+    this.store.close()
+    try { this.releaseLock() } catch { /* ignore */ }
+  }
+}

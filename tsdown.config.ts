@@ -4,6 +4,7 @@ export default defineConfig([
   {
     entry: {
       index: 'src/index.ts',
+      cli: 'src/cli.ts',
     },
     outDir: 'lib',
     format: 'esm',
@@ -13,7 +14,7 @@ export default defineConfig([
     dts: true,
     clean: true,
     deps: {
-      neverBundle: [/^@earendil-works\//, 'zod', 'proper-lockfile'],
+      neverBundle: [/^@earendil-works\//, 'zod', 'proper-lockfile', 'typebox'],
     },
   },
 ])

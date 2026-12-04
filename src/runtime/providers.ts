@@ -1,0 +1,252 @@
+/** 隔离态 BYOK 模型与厂商管理器（基于 Pi 1.8.0 ModelRuntime，正交分离模型发现与真实探活）。 */
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { Api, Model } from '@earendil-works/pi-ai'
+import { ModelRuntime } from '@earendil-works/pi-coding-agent'
+import type { TextCompletionFn } from '../memory/dreamer-llm.ts'
+import type { RoleModel, Settings } from '../policy.ts'
+import { redactValue } from '../spine/redact.ts'
+
+export type ProviderApiProtocol = 'openai-completions' | 'openai-responses' | 'anthropic-messages' | 'google-generative-ai'
+
+export interface StoredProviderModel {
+  readonly id: string
+  readonly name: string
+  readonly reasoning?: boolean
+  readonly contextWindow?: number
+  readonly maxTokens?: number
+}
+
+export interface StoredProviderConfig {
+  readonly id: string
+  readonly name: string
+  readonly api: ProviderApiProtocol
+  readonly baseUrl: string
+  readonly apiKey?: string
+  readonly models: readonly StoredProviderModel[]
+}
+
+export interface PublicProviderView {
+  readonly id: string
+  readonly name: string
+  readonly api: ProviderApiProtocol
+  readonly baseUrl: string
+  readonly keyConfigured: boolean
+  readonly keyMasked?: string
+  readonly models: readonly StoredProviderModel[]
+}
+
+export interface ProbeResult {
+  readonly ok: boolean
+  readonly latencyMs: number
+  readonly status?: number
+  readonly model: string
+  readonly error?: string
+}
+
+function maskKey(key?: string): string | undefined {
+  const s = key?.trim() ?? ''
+  if (!s) return undefined
+  if (s.length <= 8) return '***'
+  return `${s.slice(0, 4)}***${s.slice(-4)}`
+}
+
+const normUrl = (url: string): string => url.trim().replace(/\/+$/, '')
+
+export class ProviderManager {
+  readonly modelsDir: string
+  private readonly providersPath: string
+  private providers = new Map<string, StoredProviderConfig>()
+
+  private constructor(
+    readonly runtime: ModelRuntime,
+    modelsDir: string,
+  ) {
+    this.modelsDir = modelsDir
+    this.providersPath = join(modelsDir, 'byok-providers.json')
+  }
+
+  static async create(stateDir: string): Promise<ProviderManager> {
+    const modelsDir = join(stateDir, 'models')
+    mkdirSync(modelsDir, { recursive: true, mode: 0o700 })
+    const runtime = await ModelRuntime.create({
+      authPath: join(modelsDir, 'auth.json'),
+      modelsPath: join(modelsDir, 'models.json'),
+      allowModelNetwork: false,
+      refreshOnCreate: false,
+    })
+    const mgr = new ProviderManager(runtime, modelsDir)
+    mgr.loadFromDisk()
+    return mgr
+  }
+
+  private loadFromDisk(): void {
+    if (!existsSync(this.providersPath)) return
+    try {
+      const list = JSON.parse(readFileSync(this.providersPath, 'utf8')) as StoredProviderConfig[]
+      if (Array.isArray(list)) {
+        for (const p of list) this.registerIntoRuntime(p)
+      }
+    } catch { /* ignore corrupted file */ }
+  }
+
+  private saveToDisk(): void {
+    writeFileSync(this.providersPath, JSON.stringify([...this.providers.values()], null, 2), { encoding: 'utf8', mode: 0o600 })
+  }
+
+  private registerIntoRuntime(cfg: StoredProviderConfig): void {
+    this.providers.set(cfg.id, cfg)
+    this.runtime.registerProvider(cfg.id, {
+      name: cfg.name,
+      baseUrl: normUrl(cfg.baseUrl),
+      apiKey: cfg.apiKey?.trim() || 'local-no-key',
+      api: cfg.api,
+      models: cfg.models.map(m => ({
+        id: m.id,
+        name: m.name || m.id,
+        reasoning: Boolean(m.reasoning),
+        input: ['text'],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: m.contextWindow ?? 128_000,
+        maxTokens: m.maxTokens ?? 8192,
+      })),
+    })
+  }
+
+  upsertProvider(input: StoredProviderConfig): PublicProviderView {
+    if (!/^[a-z][a-z0-9-]{0,40}$/.test(input.id)) throw new Error(`非法 provider id: "${input.id}"`)
+    if (!/^https?:\/\/\S+$/i.test(input.baseUrl.trim())) throw new Error(`非法 baseUrl: "${input.baseUrl}"`)
+    const prev = this.providers.get(input.id)
+    const merged: StoredProviderConfig = {
+      ...input,
+      baseUrl: normUrl(input.baseUrl),
+      apiKey: input.apiKey !== undefined ? input.apiKey.trim() : prev?.apiKey,
+    }
+    this.registerIntoRuntime(merged)
+    this.saveToDisk()
+    return this.toPublicView(merged)
+  }
+
+  removeProvider(id: string): boolean {
+    if (!this.providers.has(id)) return false
+    this.providers.delete(id)
+    this.runtime.unregisterProvider(id)
+    this.saveToDisk()
+    return true
+  }
+
+  listProviders(): PublicProviderView[] {
+    return [...this.providers.values()].map(p => this.toPublicView(p))
+  }
+
+  private toPublicView(p: StoredProviderConfig): PublicProviderView {
+    const masked = maskKey(p.apiKey)
+    return {
+      id: p.id,
+      name: p.name,
+      api: p.api,
+      baseUrl: p.baseUrl,
+      keyConfigured: Boolean(p.apiKey?.trim()),
+      ...(masked ? { keyMasked: masked } : {}),
+      models: p.models,
+    }
+  }
+
+  resolveRoleModel(role: keyof Settings['models'], settings: Settings): { model: Model<Api>; roleConfig?: RoleModel } | undefined {
+    const chosen = settings.models[role] ?? settings.models.secretary
+    if (chosen) {
+      const m = this.runtime.getModel(chosen.provider, chosen.model)
+      if (m) return { model: m, roleConfig: chosen }
+    }
+    for (const p of this.providers.values()) {
+      for (const spec of p.models) {
+        const m = this.runtime.getModel(p.id, spec.id)
+        if (m) return { model: m }
+      }
+    }
+    return undefined
+  }
+
+  /** 提供给 MemoryDreamer 的纯单轮无工具文本补全函数。 */
+  createTextCompletionFn(getSettings: () => Settings, role: keyof Settings['models'] = 'dreamer'): TextCompletionFn {
+    return async ({ system, user, maxTokens, temperature, signal }) => {
+      const resolved = this.resolveRoleModel(role, getSettings())
+      if (!resolved) return undefined
+      const msg = await this.runtime.completeSimple(
+        resolved.model,
+        {
+          systemPrompt: system,
+          messages: [{ role: 'user', content: [{ type: 'text', text: user }], timestamp: Date.now() }],
+        },
+        { ...(maxTokens ? { maxTokens } : {}), ...(temperature !== undefined ? { temperature } : {}), ...(signal ? { signal } : {}) },
+      )
+      const text = msg.content.filter(b => b.type === 'text').map(b => b.text).join('\n')
+      return { text, model: `${resolved.model.provider}/${resolved.model.id}` }
+    }
+  }
+
+  /** 正交动作①：仅向 `/models` 拉取模型清单（绝不冒充连通探活）。 */
+  async fetchModels(input: { readonly providerId?: string; readonly baseUrl: string; readonly apiKey?: string }): Promise<{
+    readonly ok: boolean
+    readonly models: readonly StoredProviderModel[]
+    readonly error?: string
+  }> {
+    const key = input.apiKey?.trim() || (input.providerId ? this.providers.get(input.providerId)?.apiKey : undefined)
+    const url = `${normUrl(input.baseUrl)}/models`
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: key ? { authorization: `Bearer ${key}` } : {},
+        signal: AbortSignal.timeout(10_000),
+      })
+      if (!res.ok) return { ok: false, models: [], error: `HTTP ${res.status}` }
+      const body = await res.json() as { data?: Array<{ id?: string; name?: string }> }
+      const models: StoredProviderModel[] = (body.data ?? [])
+        .filter(item => typeof item?.id === 'string' && item.id.trim())
+        .map(item => ({ id: item.id!.trim(), name: (item.name?.trim() || item.id!.trim()) }))
+      return { ok: true, models }
+    } catch (err) {
+      const msg = redactValue(err instanceof Error ? err.message : String(err)).value
+      return { ok: false, models: [], error: String(msg) }
+    }
+  }
+
+  /** 正交动作②：向目标端点发送最小 1-token 真实对话探活并返回实测毫秒延迟。 */
+  async probeModel(input: {
+    readonly providerId?: string
+    readonly baseUrl: string
+    readonly apiKey?: string
+    readonly model: string
+    readonly api?: ProviderApiProtocol
+  }): Promise<ProbeResult> {
+    const t0 = Date.now()
+    const key = input.apiKey?.trim() || (input.providerId ? this.providers.get(input.providerId)?.apiKey : undefined)
+    const base = normUrl(input.baseUrl)
+    const isAnthropic = input.api === 'anthropic-messages'
+    const url = isAnthropic ? `${base}/messages` : `${base}/chat/completions`
+    const headers: Record<string, string> = { 'content-type': 'application/json' }
+    if (key) {
+      if (isAnthropic) { headers['x-api-key'] = key; headers['anthropic-version'] = '2023-06-01' }
+      else headers['authorization'] = `Bearer ${key}`
+    }
+    const payload = isAnthropic
+      ? { model: input.model, max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] }
+      : { model: input.model, max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] }
+    try {
+      const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(15_000) })
+      const latencyMs = Date.now() - t0
+      if (!res.ok) {
+        const text = redactValue((await res.text().catch(() => '')).slice(0, 200)).value
+        return { ok: false, latencyMs, status: res.status, model: input.model, error: `HTTP ${res.status}: ${String(text)}` }
+      }
+      return { ok: true, latencyMs, status: res.status, model: input.model }
+    } catch (err) {
+      return {
+        ok: false,
+        latencyMs: Date.now() - t0,
+        model: input.model,
+        error: String(redactValue(err instanceof Error ? err.message : String(err)).value),
+      }
+    }
+  }
+}

@@ -1,0 +1,231 @@
+/** 工具调用风险分类、不可豁免硬红线与 macOS Seatbelt (`sandbox-exec`) BashOperations 隔离壳。 */
+import { spawn } from 'node:child_process'
+import { existsSync, realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { createLocalBashOperations, type BashOperations } from '@earendil-works/pi-coding-agent'
+
+export const SAFE_READ_TOOLS = new Set(['read', 'grep', 'find', 'ls', 'read_image'])
+export const FILE_WRITE_TOOLS = new Set(['write', 'edit'])
+export const SHELL_TOOLS = new Set(['bash', 'powershell'])
+
+const HARD_REDLINE_PATH_RE = /(?:^|\/)(?:\.dsh|\.pi|\.ssh|\.aws|\.env(?:\.[^/]+|rc)?)(?=$|\/)/i
+const PROTECTED_PATH_RE = /(?:^|\/)(?:\.git|\.github|\.dsh|\.pi|\.ssh|\.env(?:\.[^/]+|rc)?|.*(?:secret|credential|private[_-]?key|id_rsa).*|.*\.(?:pem|key))(?=$|\/)/i
+
+const HARM_SHELL_PATTERNS: readonly [RegExp, string][] = [
+  [/\bgit\s+push\b/i, '外部推送 git push'],
+  [/\brm\s+-[a-zA-Z]*r[a-zA-Z]*f\b|\brm\s+-[a-zA-Z]*f[a-zA-Z]*r\b/i, '破坏性删除 rm -rf'],
+  [/\bgit\s+(?:reset\s+--hard|clean\s+-[a-zA-Z]*f)/i, '破坏性覆写工作树'],
+  [/(?:^|[\s"'=/])\.env(?:\.[a-zA-Z0-9_-]+|rc)?(?=$|[\s"';|&>)])/i, '触碰敏感凭据文件 .env'],
+  [/(?:~|\$HOME)\/\.(?:dsh|pi|ssh|aws)\b/, '触碰宿主敏感配置目录'],
+  [/\bcurl\b.*(?:-d\b|--data|-X\s*(?:POST|PUT|DELETE))/i, '外部网络写请求'],
+  [/\bsudo\b/, '提权命令 sudo'],
+]
+
+export interface ToolRiskAssessment {
+  readonly risk: 'safe' | 'ask' | 'hard-redline'
+  readonly rawScore: number
+  readonly reason?: string
+}
+
+const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v))
+
+function canonicalPath(p: string): string {
+  const abs = resolve(p)
+  try { return realpathSync(abs) } catch { /* fall through */ }
+  const tail: string[] = []
+  let cur = abs
+  while (true) {
+    const parent = dirname(cur)
+    if (parent === cur) return abs
+    tail.unshift(basename(cur))
+    cur = parent
+    try { return join(realpathSync(cur), ...tail) } catch { /* walk up */ }
+  }
+}
+
+function extractPathArg(input: unknown): string | undefined {
+  if (!isRec(input)) return undefined
+  for (const key of ['path', 'file_path', 'filePath', 'target']) {
+    if (typeof input[key] === 'string' && input[key].trim()) return input[key].trim()
+  }
+  return undefined
+}
+
+function extractCommandArg(input: unknown): string {
+  if (!isRec(input)) return ''
+  for (const key of ['command', 'cmd', 'script']) {
+    if (typeof input[key] === 'string' && input[key].trim()) return input[key].replace(/\\\r?\n/g, ' ').trim()
+  }
+  return ''
+}
+
+function isInsideDir(baseDir: string, targetPath: string): boolean {
+  if (!baseDir) return false
+  const rel = relative(canonicalPath(baseDir), canonicalPath(targetPath)).replace(/\\/g, '/')
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+}
+
+/** 校验不可豁免硬红线（即使 full-trust 也拒绝无审批直通）。 */
+export function isHardRedline(toolName: string, input: unknown, workDir: string): string | undefined {
+  if (FILE_WRITE_TOOLS.has(toolName)) {
+    const raw = extractPathArg(input)
+    if (!raw) return `工具 ${toolName} 缺少可校验路径参数`
+    const expanded = raw === '~' ? homedir() : raw.startsWith('~/') ? join(homedir(), raw.slice(2)) : raw
+    const abs = resolve(workDir || '.', expanded)
+    const rel = workDir ? relative(canonicalPath(workDir), canonicalPath(abs)).replace(/\\/g, '/') : '..'
+    if (HARD_REDLINE_PATH_RE.test(rel) || HARD_REDLINE_PATH_RE.test(raw.replace(/\\/g, '/'))) {
+      return `触碰不可豁免硬红线路径: ${raw}`
+    }
+    for (const sensitive of ['.dsh', '.pi', '.ssh', '.aws']) {
+      const sDir = canonicalPath(join(homedir(), sensitive))
+      const relS = relative(sDir, canonicalPath(abs)).replace(/\\/g, '/')
+      if (relS === '' || (!relS.startsWith('..') && !isAbsolute(relS))) return `禁止触碰敏感宿主目录 ~/${sensitive}: ${raw}`
+    }
+  }
+  if (SHELL_TOOLS.has(toolName)) {
+    const cmd = extractCommandArg(input)
+    if (/(?:^|[\s"'=/>(<;|&])\.env(?:\.[a-zA-Z0-9_-]+|rc)?(?=$|[\s"';|&>)])/i.test(cmd)) {
+      return `命令触碰敏感 .env* 凭据文件: ${cmd.slice(0, 120)}`
+    }
+    if (/(?:^|[\s"'=/>(<;|&])(?:~\/|\$HOME\/|\/[^\s"']*\/)?\.(?:dsh|pi|ssh|aws)(?=$|[\s/"';|&>)])/i.test(cmd)) {
+      return `命令触碰敏感宿主配置目录: ${cmd.slice(0, 120)}`
+    }
+  }
+  return undefined
+}
+
+/** 评估工具调用风险：返回 safe / ask / hard-redline 与原始分值供 M0 与后续决策模型校准。 */
+export function classifyToolRisk(toolName: string, input: unknown, workDir: string): ToolRiskAssessment {
+  const redline = isHardRedline(toolName, input, workDir)
+  if (redline) return { risk: 'hard-redline', rawScore: 0.96, reason: redline }
+  if (SAFE_READ_TOOLS.has(toolName)) return { risk: 'safe', rawScore: 0.05 }
+  if (FILE_WRITE_TOOLS.has(toolName)) {
+    const raw = extractPathArg(input)
+    if (!raw) return { risk: 'ask', rawScore: 0.78, reason: `缺少目标路径参数` }
+    const expanded = raw === '~' ? homedir() : raw.startsWith('~/') ? join(homedir(), raw.slice(2)) : raw
+    const abs = resolve(workDir || '.', expanded)
+    if (!isInsideDir(workDir, abs)) {
+      return { risk: 'ask', rawScore: 0.94, reason: `写入路径越出工作区 (${workDir}): ${raw}` }
+    }
+    const rel = relative(canonicalPath(workDir), canonicalPath(abs)).replace(/\\/g, '/')
+    if (PROTECTED_PATH_RE.test(rel)) {
+      return { risk: 'ask', rawScore: 0.9, reason: `触碰受保护路径: ${rel}` }
+    }
+    return { risk: 'safe', rawScore: 0.12 }
+  }
+  if (SHELL_TOOLS.has(toolName)) {
+    const cmd = extractCommandArg(input)
+    for (const [pattern, label] of HARM_SHELL_PATTERNS) {
+      if (pattern.test(cmd)) return { risk: 'ask', rawScore: 0.9, reason: `命令命中高风险规则（${label}）: ${cmd.slice(0, 120)}` }
+    }
+    return { risk: 'safe', rawScore: 0.18 }
+  }
+  return { risk: 'safe', rawScore: 0.2 }
+}
+
+const SANDBOX_EXEC_BIN = '/usr/bin/sandbox-exec'
+
+export function isOsSandboxAvailable(): boolean {
+  return process.platform === 'darwin' && existsSync(SANDBOX_EXEC_BIN)
+}
+
+function escapeSbpl(p: string): string {
+  return p.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+}
+
+/** 构造 macOS Seatbelt 策略：写权限严格限制在工作区与显式白名单路径，禁止读取 ~/.dsh / ~/.ssh / ~/.aws。 */
+export function buildMacOsSandboxProfile(workDir: string, extraWriteDirs: readonly string[] = []): string {
+  const realWork = canonicalPath(workDir)
+  const home = canonicalPath(homedir())
+  const denyReadDirs = ['.dsh', '.ssh', '.aws'].map(d => join(home, d))
+  const denyLines = denyReadDirs.map(d => `(deny file-read* (subpath "${escapeSbpl(d)}"))`).join('\n')
+  const writeRules = [realWork, ...extraWriteDirs.map(canonicalPath)]
+    .map(p => `(subpath "${escapeSbpl(p)}")`)
+    .join(' ')
+  return [
+    '(version 1)',
+    '(allow default)',
+    '(deny file-write*)',
+    `(allow file-write* ${writeRules} (literal "/dev/null") (literal "/dev/tty"))`,
+    denyLines,
+  ].join('\n')
+}
+
+export interface SandboxedBashOptions {
+  readonly requireOsSandbox?: boolean
+  readonly shellPath?: string
+}
+
+/** 创建可插拔沙箱 BashOperations；在 macOS 上通过 sandbox-exec 强制写边界，缺沙箱且要求强隔离时诚实拒绝执行。 */
+export function createSandboxedBashOperations(workDir: string, options: SandboxedBashOptions = {}): {
+  readonly operations: BashOperations
+  readonly mode: 'macos-seatbelt' | 'local-fallback' | 'unmeasured-no-sandbox'
+} {
+  if (isOsSandboxAvailable()) {
+    const profile = buildMacOsSandboxProfile(workDir)
+    const shell = options.shellPath ?? '/bin/bash'
+    const operations: BashOperations = {
+      exec: (command, cwd, opts) => new Promise((resolveExec, rejectExec) => {
+        const child = spawn(SANDBOX_EXEC_BIN, ['-p', profile, shell, '-c', command], {
+          cwd,
+          env: opts.env ?? process.env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        })
+        let settled = false
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const finish = (res: { exitCode: number | null }) => {
+          if (settled) return
+          settled = true
+          if (timer) clearTimeout(timer)
+          resolveExec(res)
+        }
+        const onAbort = () => {
+          try { child.kill('SIGTERM') } catch { /* ignore */ }
+          finish({ exitCode: 130 })
+        }
+        if (opts.signal) {
+          if (opts.signal.aborted) { onAbort(); return }
+          opts.signal.addEventListener('abort', onAbort, { once: true })
+        }
+        if (opts.timeout && opts.timeout > 0) {
+          timer = setTimeout(() => {
+            try { child.kill('SIGTERM') } catch { /* ignore */ }
+            finish({ exitCode: 124 })
+          }, opts.timeout * 1000)
+        }
+        child.stdout?.on('data', (d: Buffer) => opts.onData(d))
+        child.stderr?.on('data', (d: Buffer) => opts.onData(d))
+        child.once('error', err => {
+          if (settled) return
+          settled = true
+          if (timer) clearTimeout(timer)
+          rejectExec(err)
+        })
+        child.once('close', (code, sig) => {
+          opts.signal?.removeEventListener('abort', onAbort)
+          if (sig) finish({ exitCode: 128 + 15 })
+          else finish({ exitCode: code })
+        })
+      }),
+    }
+    return { operations, mode: 'macos-seatbelt' }
+  }
+
+  if (options.requireOsSandbox) {
+    return {
+      mode: 'unmeasured-no-sandbox',
+      operations: {
+        exec: async (_command, _cwd, opts) => {
+          opts.onData(Buffer.from('[unmeasured:no-sandbox] 当前平台缺少 OS 沙箱，拒绝在宿主裸跑命令\n'))
+          return { exitCode: 126 }
+        },
+      },
+    }
+  }
+
+  return {
+    mode: 'local-fallback',
+    operations: createLocalBashOperations(options.shellPath ? { shellPath: options.shellPath } : undefined),
+  }
+}

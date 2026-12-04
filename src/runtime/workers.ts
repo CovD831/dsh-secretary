@@ -1,0 +1,261 @@
+/** 快慢双轨任务调度器：只读轻轨免 Worktree 秒启，编码重轨按策略开 Worktree 或原地修改并生成持久化交付卡。 */
+import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import {
+  createAgentSession, createBashToolDefinition, DefaultResourceLoader, SessionManager, SettingsManager,
+  type InlineExtension, type ToolDefinition,
+} from '@earendil-works/pi-coding-agent'
+import type { ApprovalMode, Settings } from '../policy.ts'
+import type { SpineAppender } from '../spine/types.ts'
+import type { StateStore } from '../storage/state-store.ts'
+import { createTraceRecorderExtension } from '../trace/recorder.ts'
+import { checkMandateIsolation, provisionWorktree, type WorkspaceDef } from '../workspaces/index.ts'
+import type { RuntimeEventBus } from './event-bus.ts'
+import type { ProviderManager } from './providers.ts'
+import type { RulingManager } from './rulings.ts'
+import { createSandboxedBashOperations } from './sandbox.ts'
+import {
+  createWorkerGuardExtension,
+  type DeliveryCard, type TaskMode, type TaskRecord, type ToolRiskOracle, type VerifyCommandOutcome,
+} from './worker-guard.ts'
+
+export type { DeliveryCard, TaskMode, TaskRecord, TaskStatus, ToolRiskOracle, VerifyCommandOutcome } from './worker-guard.ts'
+
+const execFileAsync = promisify(execFile)
+const KV_TASKS = 'v3-tasks'
+
+export interface StartTaskInput {
+  readonly mode: TaskMode
+  readonly title: string
+  readonly prompt: string
+  readonly workspaceId?: string
+  readonly cwd?: string
+  readonly editMode?: 'worktree' | 'in-place'
+  readonly verifyCommands?: readonly string[]
+  readonly parentSessionFile?: string
+}
+
+export interface TaskRunnerDeps {
+  readonly stateDir: string
+  readonly sessionsDir: string
+  readonly store: StateStore
+  readonly appender: SpineAppender
+  readonly bus: RuntimeEventBus
+  readonly providers: ProviderManager
+  readonly rulings: RulingManager
+  readonly getSettings: () => Settings
+  readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string }) => readonly InlineExtension[]
+  readonly getExtraExtensionPaths?: () => readonly string[]
+  readonly getExtraSkillPaths?: () => readonly string[]
+  readonly getRiskOracle?: () => ToolRiskOracle | undefined
+  readonly now?: () => Date
+}
+
+async function gitChangedFiles(cwd: string): Promise<string[]> {
+  try {
+    const { stdout } = await execFileAsync('git', ['status', '--porcelain'], { cwd, encoding: 'utf8', timeout: 5000 })
+    return stdout.split(/\r?\n/).filter(Boolean).map(l => l.slice(3).trim()).filter(Boolean)
+  } catch {
+    return []
+  }
+}
+
+export class TaskRunner {
+  private readonly activeControllers = new Map<string, AbortController>()
+  private readonly activePromises = new Map<string, Promise<TaskRecord>>()
+  private readonly now: () => Date
+
+  constructor(private readonly deps: TaskRunnerDeps) {
+    this.now = deps.now ?? (() => new Date())
+  }
+
+  private load(): TaskRecord[] {
+    return this.deps.store.getRaw<TaskRecord[]>(KV_TASKS) ?? []
+  }
+
+  private save(items: readonly TaskRecord[]): void {
+    this.deps.store.setRaw(KV_TASKS, items.length > 200 ? items.slice(items.length - 200) : items)
+  }
+
+  private upsert(rec: TaskRecord): TaskRecord {
+    const items = this.load()
+    const idx = items.findIndex(t => t.id === rec.id)
+    if (idx >= 0) items[idx] = rec
+    else items.push(rec)
+    this.save(items)
+    return rec
+  }
+
+  list(): TaskRecord[] { return this.load() }
+  get(id: string): TaskRecord | undefined { return this.load().find(t => t.id === id) }
+  async waitFor(id: string): Promise<TaskRecord | undefined> { return this.activePromises.get(id) ?? this.get(id) }
+
+  cancel(id: string): boolean {
+    const ctrl = this.activeControllers.get(id)
+    if (!ctrl) return false
+    ctrl.abort()
+    return true
+  }
+
+  private resolveWorkspace(id?: string): WorkspaceDef | undefined {
+    const list = this.deps.getSettings().workspaces
+    return id ? list.find(w => w.id === id) : list[0]
+  }
+
+  async start(input: StartTaskInput): Promise<TaskRecord> {
+    const settings = this.deps.getSettings()
+    const ws = this.resolveWorkspace(input.workspaceId)
+    const baseWorkDir = input.cwd ?? ws?.repository
+    if (!baseWorkDir) throw new Error('未指定工作目录且未配置默认工作区')
+
+    if (input.mode === 'coding' && ws) {
+      const iso = checkMandateIsolation('local-write', ws)
+      if (iso.kind === 'deny') throw new Error(iso.blockers.join('; '))
+    }
+
+    const id = `tk-${randomUUID().slice(0, 10)}`
+    const createdAt = this.now().toISOString()
+    const resolvedEditMode: TaskRecord['editMode'] = input.mode === 'readonly'
+      ? 'readonly'
+      : (input.editMode ?? ws?.editMode ?? 'worktree')
+
+    let workDir = baseWorkDir
+    let branch: string | undefined
+    if (resolvedEditMode === 'worktree') {
+      if (!ws) throw new Error('worktree 模式需要已注册的 Git 工作区')
+      const wtDir = join(this.deps.stateDir, 'worktrees', id)
+      const prov = await provisionWorktree({ ticketId: id, workspace: ws, executionName: id, targetDir: wtDir, appender: this.deps.appender })
+      workDir = wtDir
+      branch = prov.branch
+    }
+
+    const initial: TaskRecord = {
+      id, mode: input.mode, title: input.title, prompt: input.prompt,
+      ...(ws ? { workspaceId: ws.id } : {}), workDir, editMode: resolvedEditMode,
+      ...(branch ? { branch } : {}), status: 'running', createdAt,
+    }
+    this.upsert(initial)
+    this.deps.appender.append({
+      id: `task:started:${id}`, at: createdAt, stream: `ticket:${id}`, type: 'ticket.created',
+      source: { kind: 'system', ref: 'task-runner' }, evidence: [], taint: 'trusted',
+      payload: { ticketId: id, mode: input.mode, editMode: resolvedEditMode, workspace: ws?.id },
+    })
+    this.deps.bus.emit('task.started', initial, createdAt)
+
+    const ctrl = new AbortController()
+    this.activeControllers.set(id, ctrl)
+    const verifyCommands = input.mode === 'coding' ? (input.verifyCommands?.length ? input.verifyCommands : (ws?.verifyCommands ?? [])) : []
+    const approvalMode: ApprovalMode = ws?.approvalMode ?? settings.approvalMode
+
+    const promise = this.execute(initial, { approvalMode, verifyCommands, signal: ctrl.signal, parentSessionFile: input.parentSessionFile })
+      .finally(() => { this.activeControllers.delete(id); this.activePromises.delete(id) })
+    this.activePromises.set(id, promise)
+    return initial
+  }
+
+  private async execute(
+    initial: TaskRecord,
+    opts: { readonly approvalMode: ApprovalMode; readonly verifyCommands: readonly string[]; readonly signal: AbortSignal; readonly parentSessionFile?: string },
+  ): Promise<TaskRecord> {
+    const t0 = Date.now()
+    const resolved = this.deps.providers.resolveRoleModel(initial.mode === 'readonly' ? 'fastWorker' : 'codingWorker', this.deps.getSettings())
+    if (!resolved) return this.finishFailed(initial, '未配置可用模型接口，请先通过 /api/providers 添加模型')
+
+    const patches: Array<{ path: string; patch: string }> = []
+    const verifyResults: VerifyCommandOutcome[] = []
+    const sandbox = initial.mode === 'coding' ? createSandboxedBashOperations(initial.workDir) : undefined
+    const sandboxedBash = sandbox ? createBashToolDefinition(initial.workDir, { operations: sandbox.operations }) : undefined
+
+    const guardExt = createWorkerGuardExtension({
+      task: initial, approvalMode: opts.approvalMode, verifyCommands: opts.verifyCommands,
+      ...(sandbox ? { sandboxOps: sandbox.operations } : {}), signal: opts.signal,
+      bus: this.deps.bus, rulings: this.deps.rulings, patches, verifyResults,
+      setStatus: status => { this.upsert({ ...this.get(initial.id)!, status }) },
+      ...(this.deps.getRiskOracle ? { getRiskOracle: this.deps.getRiskOracle } : {}),
+    })
+
+    const agentDir = join(this.deps.stateDir, 'agent')
+    mkdirSync(agentDir, { recursive: true })
+    mkdirSync(this.deps.sessionsDir, { recursive: true })
+    const piSettings = SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: true, maxRetries: 2 } })
+    const extraExts = this.deps.getExtraExtensions?.({ mode: initial.mode, taskId: initial.id, workDir: initial.workDir }) ?? []
+    const extraExtPaths = [...(this.deps.getExtraExtensionPaths?.() ?? [])]
+    const extraSkillPaths = [...(this.deps.getExtraSkillPaths?.() ?? [])]
+    const loader = new DefaultResourceLoader({
+      cwd: initial.workDir, agentDir, settingsManager: piSettings,
+      noExtensions: extraExtPaths.length === 0, ...(extraExtPaths.length ? { additionalExtensionPaths: extraExtPaths } : {}),
+      noSkills: extraSkillPaths.length === 0, ...(extraSkillPaths.length ? {
+        additionalSkillPaths: extraSkillPaths,
+        skillsOverride: base => ({ skills: base.skills.filter(s => extraSkillPaths.some(p => s.filePath.startsWith(p))), diagnostics: base.diagnostics }),
+      } : {}),
+      noPromptTemplates: true, noThemes: true, noContextFiles: true,
+      extensionFactories: [guardExt, createTraceRecorderExtension({ appender: this.deps.appender, streamId: `ticket:${initial.id}` }), ...extraExts],
+    })
+    await loader.reload()
+
+    const sm = SessionManager.create(initial.workDir, this.deps.sessionsDir)
+    sm.newSession({ ...(opts.parentSessionFile ? { parentSession: opts.parentSessionFile } : {}) })
+    const { session } = await createAgentSession({
+      cwd: initial.workDir, agentDir, modelRuntime: this.deps.providers.runtime, model: resolved.model,
+      ...(resolved.roleConfig?.thinkingLevel ? { thinkingLevel: resolved.roleConfig.thinkingLevel } : {}),
+      tools: initial.mode === 'readonly' ? ['read', 'grep', 'find', 'ls'] : ['read', 'edit', 'write', 'grep', 'find', 'ls', 'bash'],
+      ...(sandboxedBash ? { customTools: [sandboxedBash as unknown as ToolDefinition] } : {}),
+      resourceLoader: loader, sessionManager: sm, settingsManager: piSettings,
+    })
+
+    const onAbort = () => { void session.abort() }
+    opts.signal.addEventListener('abort', onAbort, { once: true })
+    let assistantText = ''
+    session.subscribe(ev => {
+      if (ev.type === 'message_update' && ev.assistantMessageEvent?.type === 'text_delta') assistantText += ev.assistantMessageEvent.delta
+      else if (ev.type === 'tool_execution_start') this.deps.bus.emit('task.tool', { id: initial.id, phase: 'start', toolName: ev.toolName, toolCallId: ev.toolCallId })
+      else if (ev.type === 'tool_execution_end') this.deps.bus.emit('task.tool', { id: initial.id, phase: 'end', toolName: ev.toolName, toolCallId: ev.toolCallId, isError: ev.isError, durationMs: ev.durationMs })
+    })
+
+    try {
+      await session.prompt(initial.prompt)
+      const sessionId = sm.getSessionId(), sessionFile = sm.getSessionFile(), stats = session.getSessionStats()
+      session.dispose()
+      opts.signal.removeEventListener('abort', onAbort)
+      if (opts.signal.aborted) {
+        const cancelled = this.upsert({ ...this.get(initial.id)!, status: 'cancelled', sessionId, ...(sessionFile ? { sessionFile } : {}), endedAt: this.now().toISOString() })
+        this.deps.bus.emit('task.cancelled', cancelled)
+        return cancelled
+      }
+      const changedFiles = initial.mode === 'coding' ? await gitChangedFiles(initial.workDir) : []
+      const delivery: DeliveryCard = {
+        summary: assistantText.trim() || '任务已完成', changedFiles, patches, verifyResults, durationMs: Date.now() - t0,
+        tokens: { input: stats.tokens.input, output: stats.tokens.output, total: stats.tokens.total }, costTotal: stats.cost,
+        ...(sandbox ? { sandboxMode: sandbox.mode } : {}), sessionId,
+      }
+      const endedAt = this.now().toISOString()
+      const done = this.upsert({ ...this.get(initial.id)!, status: 'completed', sessionId, ...(sessionFile ? { sessionFile } : {}), endedAt, delivery })
+      this.deps.appender.append({
+        id: `task:ended:${initial.id}`, at: endedAt, stream: `ticket:${initial.id}`, type: 'ticket.ended',
+        source: { kind: 'system', ref: 'task-runner' }, evidence: [{ kind: 'event', ref: `session:${sessionId}` }], taint: 'trusted',
+        payload: { ticketId: initial.id, outcome: 'completed', mode: initial.mode, changedFiles, sessionId },
+      })
+      this.deps.bus.emit('task.completed', done, endedAt)
+      return done
+    } catch (err) {
+      session.dispose()
+      opts.signal.removeEventListener('abort', onAbort)
+      return this.finishFailed(initial, err instanceof Error ? err.message : String(err), sm.getSessionId(), sm.getSessionFile())
+    }
+  }
+
+  private finishFailed(initial: TaskRecord, error: string, sessionId?: string, sessionFile?: string): TaskRecord {
+    const endedAt = this.now().toISOString()
+    const failed = this.upsert({ ...this.get(initial.id)!, status: 'failed', ...(sessionId ? { sessionId } : {}), ...(sessionFile ? { sessionFile } : {}), endedAt, error })
+    this.deps.appender.append({
+      id: `task:failed:${initial.id}`, at: endedAt, stream: `ticket:${initial.id}`, type: 'ticket.ended',
+      source: { kind: 'system', ref: 'task-runner' }, evidence: sessionId ? [{ kind: 'event', ref: `session:${sessionId}` }] : [], taint: 'trusted',
+      payload: { ticketId: initial.id, outcome: 'failed', error, ...(sessionId ? { sessionId } : {}) },
+    })
+    this.deps.bus.emit('task.failed', failed, endedAt)
+    return failed
+  }
+}
