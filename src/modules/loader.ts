@@ -1,0 +1,232 @@
+/** 三档零阻力模块热加载器：扫描 .md/SKILL.md、单文件 .ts、Sidecar 与严格 Deposit，带渐进式准入与 M0 遥测。 */
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { basename, join, resolve } from 'node:path'
+import { compileDeclarativeEntry } from '../judgement/declarative.ts'
+import { loadDepositPackage, runDepositCases } from '../judgement/deposit.ts'
+import { parseFrontmatterData } from '../judgement/yaml.ts'
+import type { SpineAppender } from '../spine/types.ts'
+import type { StateStore } from '../storage/state-store.ts'
+import { buildModuleBindings, type BindableModule } from './bindings.ts'
+import type {
+  LoadedModuleInfo, ModuleInvocationMetric, ModuleRuntimeBindings, ModuleStage, SidecarManifest,
+} from './types.ts'
+
+interface InternalModule extends BindableModule {
+  info: LoadedModuleInfo
+  depositDir?: string
+}
+
+export interface ModuleManagerOptions {
+  readonly moduleDirs: readonly string[]
+  readonly store: StateStore
+  readonly appender: SpineAppender
+  readonly now?: () => Date
+}
+
+const KV_MODULE_STAGES = 'v3-module-stages'
+
+function hasNonEmptyCaseDir(dirPath: string): boolean {
+  if (!existsSync(dirPath)) return false
+  try {
+    return readdirSync(dirPath).some(f => f.endsWith('.json'))
+  } catch {
+    return false
+  }
+}
+
+function parseMarkdownModule(filePath: string, defaultId: string): { id: string; name: string; description?: string; body: string; defaultStage: ModuleStage } {
+  const raw = readFileSync(filePath, 'utf8')
+  const fm = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n([\s\S]*))?$/.exec(raw.trimStart())
+  if (!fm) return { id: defaultId, name: defaultId, body: raw.trim(), defaultStage: 'active' }
+  try {
+    const meta = parseFrontmatterData(fm[1]!)
+    const id = typeof meta['id'] === 'string' && meta['id'].trim() ? meta['id'].trim()
+      : typeof meta['name'] === 'string' && meta['name'].trim() ? meta['name'].trim() : defaultId
+    const name = typeof meta['name'] === 'string' && meta['name'].trim() ? meta['name'].trim() : id
+    const description = typeof meta['description'] === 'string' ? meta['description'].trim() : undefined
+    const rawStage = typeof meta['stage'] === 'string' ? meta['stage'] : undefined
+    const defaultStage: ModuleStage = (rawStage === 'shadow' || rawStage === 'observe' || rawStage === 'active' || rawStage === 'disabled') ? rawStage : 'active'
+    return { id, name, ...(description ? { description } : {}), body: (fm[2] ?? '').trim(), defaultStage }
+  } catch {
+    return { id: defaultId, name: defaultId, body: raw.trim(), defaultStage: 'active' }
+  }
+}
+
+export class ModuleManager {
+  private readonly modules = new Map<string, InternalModule>()
+  private readonly now: () => Date
+  private invokeSeq = 0
+
+  constructor(private readonly opts: ModuleManagerOptions) {
+    this.now = opts.now ?? (() => new Date())
+  }
+
+  private stageOverrides(): Record<string, ModuleStage> {
+    return this.opts.store.getRaw<Record<string, ModuleStage>>(KV_MODULE_STAGES) ?? {}
+  }
+
+  private saveStageOverride(id: string, stage: ModuleStage): void {
+    const cur = this.stageOverrides()
+    cur[id] = stage
+    this.opts.store.setRaw(KV_MODULE_STAGES, cur)
+  }
+
+  private recordMetric(m: ModuleInvocationMetric): void {
+    this.opts.appender.append({
+      id: `mod:inv:${m.moduleId}:${++this.invokeSeq}`,
+      at: this.now().toISOString(),
+      stream: m.taskId ? `ticket:${m.taskId}` : `module:${m.moduleId}`,
+      type: 'module.invoked',
+      source: { kind: 'system', ref: `module:${m.moduleId}` },
+      evidence: [],
+      taint: 'trusted',
+      payload: { ...m },
+    })
+  }
+
+  /** 热扫描所有配置目录，容忍损坏模块并在状态中诚实报告 error，绝不拖垮主进程。 */
+  async reload(): Promise<LoadedModuleInfo[]> {
+    this.modules.clear()
+    const overrides = this.stageOverrides()
+
+    for (const rootRaw of this.opts.moduleDirs) {
+      const root = resolve(rootRaw)
+      if (!existsSync(root)) continue
+      for (const ent of readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        if (ent.name.startsWith('.')) continue
+        const full = join(root, ent.name)
+        if (ent.isFile() && ent.name.endsWith('.md')) {
+          const id = basename(ent.name, '.md')
+          const parsed = parseMarkdownModule(full, id)
+          const stage = overrides[parsed.id] ?? parsed.defaultStage
+          this.modules.set(parsed.id, {
+            info: {
+              id: parsed.id, name: parsed.name, kind: 'markdown', stage, path: full, hooks: ['before_agent_start'],
+              ...(parsed.description ? { description: parsed.description } : {}), hasCases: false,
+            },
+            markdownBody: parsed.body,
+          })
+          continue
+        }
+        if (ent.isFile() && ent.name.endsWith('.ts') && !ent.name.endsWith('.d.ts')) {
+          const id = basename(ent.name, '.ts')
+          const stage = overrides[id] ?? 'active'
+          const casesDir = join(root, `${id}.cases`)
+          this.modules.set(id, {
+            info: { id, name: id, kind: 'ts', stage, path: full, hooks: ['pi.extension'], hasCases: hasNonEmptyCaseDir(casesDir) },
+          })
+          continue
+        }
+        if (!ent.isDirectory()) continue
+
+        const sidecarJson = join(full, 'module.json')
+        if (existsSync(sidecarJson)) {
+          try {
+            const manifest = JSON.parse(readFileSync(sidecarJson, 'utf8')) as SidecarManifest
+            if (!manifest.id || !Array.isArray(manifest.hooks) || (!manifest.command?.length && !manifest.url)) {
+              throw new Error('module.json 必须包含 id、hooks 以及 command 或 url')
+            }
+            const hasCases = hasNonEmptyCaseDir(join(full, manifest.casesPath ?? 'cases'))
+            const stage = overrides[manifest.id] ?? manifest.stage ?? 'observe'
+            this.modules.set(manifest.id, {
+              info: {
+                id: manifest.id, name: manifest.name ?? manifest.id, kind: 'sidecar', stage, path: sidecarJson,
+                hooks: manifest.hooks, ...(manifest.description ? { description: manifest.description } : {}), hasCases,
+              },
+              sidecar: { manifest, dir: full },
+            })
+          } catch (err) {
+            this.modules.set(ent.name, {
+              info: {
+                id: ent.name, name: ent.name, kind: 'sidecar', stage: 'disabled', path: sidecarJson,
+                hooks: [], hasCases: false, error: err instanceof Error ? err.message : String(err),
+              },
+            })
+          }
+          continue
+        }
+
+        const skillMd = join(full, 'SKILL.md')
+        if (existsSync(skillMd)) {
+          const parsed = parseMarkdownModule(skillMd, ent.name)
+          const stage = overrides[parsed.id] ?? parsed.defaultStage
+          this.modules.set(parsed.id, {
+            info: {
+              id: parsed.id, name: parsed.name, kind: 'markdown', stage, path: skillMd, hooks: ['before_agent_start'],
+              ...(parsed.description ? { description: parsed.description } : {}), hasCases: false,
+            },
+            markdownBody: parsed.body,
+          })
+          continue
+        }
+
+        const depositMd = join(full, 'DEPOSIT.md')
+        if (existsSync(depositMd)) {
+          try {
+            const loaded = await loadDepositPackage(full)
+            const id = loaded.admission.admitted ? loaded.admission.manifest.id : ent.name
+            const rawDepStage = loaded.admission.admitted ? loaded.admission.manifest.stage : undefined
+            const mappedDepStage: ModuleStage = rawDepStage === 'retired' || !loaded.admission.admitted
+              ? 'disabled'
+              : (rawDepStage ?? 'shadow')
+            const stage: ModuleStage = overrides[id] ?? mappedDepStage
+            this.modules.set(id, {
+              info: {
+                id, name: id, kind: 'deposit', stage, path: depositMd,
+                hooks: loaded.admission.admitted && loaded.admission.manifest.point ? [loaded.admission.manifest.point] : [],
+                hasCases: loaded.cases.length > 0,
+                ...(!loaded.admission.admitted ? { error: loaded.admission.violations.map(v => v.reason).join('; ') } : {}),
+              },
+              depositDir: full,
+            })
+          } catch (err) {
+            this.modules.set(ent.name, {
+              info: { id: ent.name, name: ent.name, kind: 'deposit', stage: 'disabled', path: depositMd, hooks: [], hasCases: false, error: err instanceof Error ? err.message : String(err) },
+            })
+          }
+        }
+      }
+    }
+
+    return this.list()
+  }
+
+  list(): LoadedModuleInfo[] { return [...this.modules.values()].map(m => m.info) }
+  get(id: string): LoadedModuleInfo | undefined { return this.modules.get(id)?.info }
+
+  /** 渐进式阶段切换：进入 observe/shadow/active/disabled 零阻力；晋升 enforce 强制要求红绿 cases 通过。 */
+  async setStage(id: string, nextStage: ModuleStage): Promise<{ readonly ok: boolean; readonly module?: LoadedModuleInfo; readonly reason?: string }> {
+    const entry = this.modules.get(id)
+    if (!entry) return { ok: false, reason: `模块不存在: ${id}` }
+    if (entry.info.error && nextStage !== 'disabled') return { ok: false, reason: `模块存在加载错误，禁止启用: ${entry.info.error}` }
+
+    if (nextStage === 'enforce') {
+      if (entry.depositDir) {
+        const pkg = await loadDepositPackage(entry.depositDir)
+        if (!pkg.admission.admitted) return { ok: false, reason: '沉淀包未通过机器准入，禁止晋升 enforce' }
+        if (pkg.admission.manifest.rule || pkg.admission.manifest.kind === 'standing-order') {
+          const compiled = compileDeclarativeEntry(pkg.admission.manifest)
+          const report = await runDepositCases(compiled, pkg.cases)
+          if (!report.ok || !report.mutationPassed) return { ok: false, reason: `红绿用例或变异检查未通过 (${report.passed}/${report.total})` }
+        } else if (pkg.cases.length === 0) {
+          return { ok: false, reason: `沉淀包 "${id}" 缺少红绿用例，禁止晋升 enforce` }
+        }
+      } else if (!entry.info.hasCases) {
+        return { ok: false, reason: `模块 "${id}" 缺少红绿用例目录 (cases/)，仅允许 shadow / observe / active，禁止晋升为 enforce 硬门禁` }
+      }
+    }
+
+    this.saveStageOverride(id, nextStage)
+    entry.info = { ...entry.info, stage: nextStage }
+    return { ok: true, module: entry.info }
+  }
+
+  /** 为单次会话/任务组装热插拔运行时绑定（内联包装扩展 + .ts 扩展路径 + SKILL.md 路径）。 */
+  buildBindings(ctx: { readonly taskId?: string; readonly workDir?: string } = {}): ModuleRuntimeBindings {
+    return buildModuleBindings({
+      modules: this.modules.values(),
+      recordMetric: m => this.recordMetric(m),
+      ...ctx,
+    })
+  }
+}

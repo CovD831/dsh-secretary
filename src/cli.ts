@@ -2,8 +2,7 @@
 /** v3 极薄后端调试与验收 CLI：直接对接本地 HTTP+SSE 后台，验证对话、双轨任务、审批、模块与评估器。 */
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { SecretaryHost } from './runtime/secretary-host.ts'
-import { SecretaryHttpServer } from './server/http-server.ts'
+import { createBackendApp } from './server/app.ts'
 
 const DEFAULT_PORT = Number(process.env['SECRETARY_PORT'] ?? 4330)
 const DEFAULT_URL = process.env['SECRETARY_URL'] ?? `http://127.0.0.1:${DEFAULT_PORT}`
@@ -26,13 +25,13 @@ async function runCli(argv: readonly string[]): Promise<void> {
   if (cmd === 'serve') {
     const portArg = rest.find(a => a.startsWith('--port='))?.slice(7)
     const dirArg = rest.find(a => a.startsWith('--state-dir='))?.slice(12)
+    const modDirs = rest.filter(a => a.startsWith('--modules-dir=')).map(a => a.slice(14)).filter(Boolean)
     const port = portArg ? Number(portArg) : DEFAULT_PORT
     const stateDir = dirArg ?? DEFAULT_STATE_DIR
-    const host = await SecretaryHost.create({ stateDir })
-    const server = new SecretaryHttpServer({ host })
-    const bound = await server.start(port)
-    console.log(JSON.stringify({ ok: true, url: `http://127.0.0.1:${bound}`, stateDir }))
-    const stop = async () => { await server.close(); await host.close(); process.exit(0) }
+    const app = await createBackendApp({ stateDir, ...(modDirs.length ? { moduleDirs: modDirs } : {}) })
+    const bound = await app.start(port)
+    console.log(JSON.stringify({ ok: true, url: `http://127.0.0.1:${bound}`, stateDir, modules: app.modules.list().length }))
+    const stop = async () => { await app.close(); process.exit(0) }
     process.once('SIGINT', () => { void stop() })
     process.once('SIGTERM', () => { void stop() })
     return
@@ -59,16 +58,38 @@ async function runCli(argv: readonly string[]): Promise<void> {
     console.log(JSON.stringify(await api('POST', `/api/rulings/${encodeURIComponent(id)}`, { decision: cmd, ...(noteParts.length ? { note: noteParts.join(' ') } : {}) }), null, 2))
     return
   }
-  if (cmd === 'modules') { console.log(JSON.stringify(await api('GET', '/api/modules'), null, 2)); return }
-  if (cmd === 'eval') { console.log(JSON.stringify(await api('GET', '/api/eval/ledger'), null, 2)); return }
+  if (cmd === 'modules') {
+    if (rest[0] === 'reload') { console.log(JSON.stringify(await api('POST', '/api/modules/reload'), null, 2)); return }
+    if (rest[0] === 'stage' && rest[1] && rest[2]) {
+      console.log(JSON.stringify(await api('POST', `/api/modules/${encodeURIComponent(rest[1])}/stage`, { stage: rest[2] }), null, 2))
+      return
+    }
+    console.log(JSON.stringify(await api('GET', '/api/modules'), null, 2))
+    return
+  }
+  if (cmd === 'eval') {
+    if (rest[0] === 'cases') { console.log(JSON.stringify(await api('GET', '/api/eval/cases'), null, 2)); return }
+    if (rest[0] === 'replay' && rest[1]) {
+      console.log(JSON.stringify(await api('POST', '/api/eval/replay', { moduleId: rest[1] }), null, 2))
+      return
+    }
+    if (rest[0] === 'capture' && rest[1]) {
+      const expected = rest[2] === 'defect' ? 'defect' : 'clean'
+      console.log(JSON.stringify(await api('POST', '/api/eval/capture', { taskId: rest[1], expected }), null, 2))
+      return
+    }
+    console.log(JSON.stringify(await api('GET', '/api/eval/ledger'), null, 2))
+    return
+  }
 
   console.log([
     'secretary CLI (v3 backend)',
-    '  serve [--port=4330] [--state-dir=<dir>]   启动本地回环 HTTP+SSE 后端',
-    '  chat "<text>"                             向秘书发消息',
-    '  feed | tasks | trace <taskId>             查看对话流、任务与无损轨迹',
-    '  rulings | approve <id> | reject <id>      处理挂起审批与决策卡',
-    '  modules | eval                            查看已挂模块与在线评估账单',
+    '  serve [--port=4330] [--state-dir=<dir>] [--modules-dir=<dir>]  启动本地回环 HTTP+SSE 后端',
+    '  chat "<text>"                                                  向秘书发消息',
+    '  feed | tasks | trace <taskId>                                  查看对话流、任务与无损轨迹',
+    '  rulings | approve <id> | reject <id>                           处理挂起审批与决策卡',
+    '  modules [reload | stage <id> <stage>]                          管理三档热插拔模块',
+    '  eval [cases | capture <taskId> [clean|defect] | replay <id>]   查看在线账本、采集与配对回放',
   ].join('\n'))
 }
 

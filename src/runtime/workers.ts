@@ -186,11 +186,8 @@ export class TaskRunner {
     const extraSkillPaths = [...(this.deps.getExtraSkillPaths?.() ?? [])]
     const loader = new DefaultResourceLoader({
       cwd: initial.workDir, agentDir, settingsManager: piSettings,
-      noExtensions: extraExtPaths.length === 0, ...(extraExtPaths.length ? { additionalExtensionPaths: extraExtPaths } : {}),
-      noSkills: extraSkillPaths.length === 0, ...(extraSkillPaths.length ? {
-        additionalSkillPaths: extraSkillPaths,
-        skillsOverride: base => ({ skills: base.skills.filter(s => extraSkillPaths.some(p => s.filePath.startsWith(p))), diagnostics: base.diagnostics }),
-      } : {}),
+      noExtensions: true, ...(extraExtPaths.length ? { additionalExtensionPaths: extraExtPaths } : {}),
+      noSkills: true, ...(extraSkillPaths.length ? { additionalSkillPaths: extraSkillPaths } : {}),
       noPromptTemplates: true, noThemes: true, noContextFiles: true,
       extensionFactories: [guardExt, createTraceRecorderExtension({ appender: this.deps.appender, streamId: `ticket:${initial.id}` }), ...extraExts],
     })

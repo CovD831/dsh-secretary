@@ -47,6 +47,7 @@ export interface TaskRecord {
 export interface ToolRiskOracle {
   scoreToolCall(input: {
     readonly taskId: string
+    readonly callId?: string
     readonly toolName: string
     readonly args: unknown
     readonly workDir: string
@@ -83,6 +84,7 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
         const scored = oracle && !SAFE_READ_TOOLS.has(ev.toolName)
           ? await oracle.scoreToolCall({
               taskId: input.task.id,
+              callId: ev.toolCallId,
               toolName: ev.toolName,
               args: ev.input,
               workDir: input.task.workDir,

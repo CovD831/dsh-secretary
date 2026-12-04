@@ -1,4 +1,4 @@
-/** v3 后端总出口：暴露纯核真源、统一轨迹层、状态存储、运行时主进程、HTTP+SSE 服务与核心域模块。 */
+/** v3 后端总出口：暴露纯核真源、统一轨迹层、状态存储、运行时主进程、三档模块、评估器与 HTTP+SSE 服务。 */
 export * from './core/index.ts'
 export * from './storage/state-store.ts'
 export * from './trace/index.ts'
@@ -9,7 +9,10 @@ export * from './context/index.ts'
 export * from './projection/index.ts'
 export * as authoring from './authoring/index.ts'
 export * from './runtime/index.ts'
+export * from './modules/index.ts'
+export * from './eval/index.ts'
 export * from './server/http-server.ts'
+export * from './server/app.ts'
 export * as memory from './memory/index.ts'
 export * as rsi from './rsi/index.ts'
 export * from './policy.ts'
