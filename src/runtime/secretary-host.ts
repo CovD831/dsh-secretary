@@ -210,7 +210,7 @@ export class SecretaryHost {
       cwd: this.stateDir, agentDir, settingsManager: piSettings,
       noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
       systemPrompt: SECRETARY_SYSTEM,
-      extensionFactories: [memoryHook, createTraceRecorderExtension({ appender: this.appender, streamId: 'session:secretary' }), ...extraExts],
+      extensionFactories: [createTraceRecorderExtension({ appender: this.appender, streamId: 'session:secretary' }), memoryHook, ...extraExts],
     })
     await loader.reload()
 

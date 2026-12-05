@@ -215,10 +215,11 @@ describe('M3 + M4 后端闭环：开放热插拔模块、在线账本、配对�
         name: 'Mock', api: 'openai-completions', baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: 'sk-mock-1234',
         models: [{ id: 'mock-coder', name: 'Coder' }],
       })
-      await api('PATCH', '/api/settings', {
-        approvalMode: 'auto-all',
+      const s1 = await api('PATCH', '/api/settings', {
+        approvalMode: 'full-trust',
         models: { codingWorker: { provider: 'local', model: 'mock-coder' } },
       })
+      expect(s1.status).toBe(200)
 
       // 3) 阶段 A：observe 态 sidecar 只记 wouldBlock 不拦截；.ts 扩展真拦截；.md 注入系统提示；crash-mod 故障隔离不拖垮 Worker
       const tObs = await app.host.tasks.start({
@@ -236,17 +237,24 @@ describe('M3 + M4 后端闭环：开放热插拔模块、在线账本、配对�
       expect(blockedInObs.some(e => e.data['callId'] === 'c_ts1')).toBe(true)
       expect(blockedInObs.some(e => e.data['callId'] === 'c_sec1')).toBe(false)
 
-      // 4) 阶段 B：把 no-secret-echo 切为 active，立刻生效拦截 SECRET_TOKEN
+      // 4) 阶段 B：把 no-secret-echo 切为 active 且切到 always-ask，确定性模块先拦不弹出无效人工审批，且轨迹保留 input
       const actRes = await api('POST', '/api/modules/no-secret-echo/stage', { stage: 'active' })
       expect(actRes.status).toBe(200)
+      const s2 = await api('PATCH', '/api/settings', { approvalMode: 'always-ask' })
+      expect(s2.status).toBe(200)
 
       const tAct = await app.host.tasks.start({
         mode: 'coding', title: 'active 拦截实测', prompt: 'SCENARIO_ACTIVE_BLOCK', cwd: workDir, editMode: 'in-place',
       })
       const doneAct = await app.host.tasks.waitFor(tAct.id)
       expect(doneAct?.status).toBe('completed')
+      expect(app.host.rulings.list().filter(r => r.taskId === tAct.id)).toHaveLength(0)
       const actTrace = (await api('GET', `/api/tasks/${tAct.id}/trace`)).body['events'] as Array<{ type: string; data: Record<string, unknown> }>
-      expect(actTrace.some(e => e.type === 'trace/trace_tool_blocked' && e.data['callId'] === 'c_sec2')).toBe(true)
+      const sec2Blocked = actTrace.find(e => e.type === 'trace/trace_tool_blocked' && e.data['callId'] === 'c_sec2')
+      expect(sec2Blocked).toBeTruthy()
+      expect(sec2Blocked?.data['input']).toBeTruthy()
+      const s3 = await api('PATCH', '/api/settings', { approvalMode: 'full-trust' })
+      expect(s3.status).toBe(200)
 
       // 5) 在线 5 指标账本（GET /api/eval/ledger）
       const ledgerRes = await api('GET', '/api/eval/ledger')

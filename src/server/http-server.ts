@@ -69,7 +69,10 @@ export class SecretaryHttpServer {
     const server = createServer((req, res) => {
       void this.handle(req, res).catch(err => {
         this.opts.onError?.(err)
-        if (!res.headersSent) writeJson(res, 500, { error: err instanceof Error ? err.message : String(err) })
+        if (!res.headersSent) {
+          const status = err instanceof Error && err.name === 'ZodError' ? 400 : 500
+          writeJson(res, status, { error: err instanceof Error ? err.message : String(err) })
+        }
       })
     })
     await new Promise<void>((resolveStart, rejectStart) => {

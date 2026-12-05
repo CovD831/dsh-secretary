@@ -189,7 +189,8 @@ export class TaskRunner {
       noExtensions: true, ...(extraExtPaths.length ? { additionalExtensionPaths: extraExtPaths } : {}),
       noSkills: true, ...(extraSkillPaths.length ? { additionalSkillPaths: extraSkillPaths } : {}),
       noPromptTemplates: true, noThemes: true, noContextFiles: true,
-      extensionFactories: [guardExt, createTraceRecorderExtension({ appender: this.deps.appender, streamId: `ticket:${initial.id}` }), ...extraExts],
+      // 顺序：轨迹采集最先（确保被任何扩展拦截的 call 仍记录 input）→ 用户热插拔模块（确定性先拦省掉无效审批）→ 宿主硬红线与人工审批守卫兜底（同时防模块 patch 绕过红线）
+      extensionFactories: [createTraceRecorderExtension({ appender: this.deps.appender, streamId: `ticket:${initial.id}` }), ...extraExts, guardExt],
     })
     await loader.reload()
 

@@ -219,10 +219,12 @@ describe('M2 v3 后端核心：沙箱、双轨执行、审批上浮与 HTTP+SSE'
       expect(finishedCode?.delivery?.verifyResults[0]?.exitCode).toBe(0)
       expect(readFileSync(join(repoDir, 'app.txt'), 'utf8')).toBe('version=1\n') // 主仓库未脏
 
-      // 无损轨迹查询包含被拒工具拦截事件
+      // 无损轨迹查询包含被拒工具拦截事件且保留脱敏后的原始 input
       const traceRes = await api('GET', `/api/tasks/${codeTaskId}/trace`)
-      const traceEvents = traceRes.body['events'] as Array<{ type: string }>
-      expect(traceEvents.some(e => e.type === 'trace/trace_tool_blocked')).toBe(true)
+      const traceEvents = traceRes.body['events'] as Array<{ type: string; data?: Record<string, unknown> }>
+      const blocked = traceEvents.find(e => e.type === 'trace/trace_tool_blocked')
+      expect(blocked).toBeTruthy()
+      expect(blocked?.data?.['input']).toBeTruthy()
 
       // 4) 原地修改模式（editMode: 'in-place'）直接改主仓库不建 Worktree
       const startInPlace = await api('POST', '/api/tasks', {
