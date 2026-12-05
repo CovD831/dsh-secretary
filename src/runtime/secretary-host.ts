@@ -79,6 +79,9 @@ export class SecretaryHost {
   private readonly opts: SecretaryHostOptions
   private secretarySession?: AgentSession
   private secretarySessionManager?: SessionManager
+  private secretaryModelKey = ''
+  private chatInFlight = false
+  private chatAborted = false
   private lastBossText = ''
   private closed = false
 
@@ -185,9 +188,18 @@ export class SecretaryHost {
   }
 
   private async ensureSecretarySession(): Promise<AgentSession> {
-    if (this.secretarySession) return this.secretarySession
     const resolved = this.providers.resolveRoleModel('secretary', this.getSettings())
-    if (!resolved) throw new Error('尚未配置可用模型，请先通过 PUT /api/providers/:id 添加 BYOK 模型接口')
+    if (!resolved) {
+      throw Object.assign(new Error('尚未配置可用模型，请先通过「设置」或 PUT /api/providers/:id 添加 BYOK 模型接口'), { statusCode: 400 })
+    }
+    const modelKey = `${resolved.model.provider}/${resolved.model.id}@${resolved.model.baseUrl ?? ''}`
+    if (this.secretarySession) {
+      if (this.secretaryModelKey !== modelKey) {
+        await this.secretarySession.setModel(resolved.model)
+        this.secretaryModelKey = modelKey
+      }
+      return this.secretarySession
+    }
 
     const agentDir = join(this.stateDir, 'agent')
     mkdirSync(agentDir, { recursive: true })
@@ -231,33 +243,64 @@ export class SecretaryHost {
     })
     this.secretarySession = session
     this.secretarySessionManager = sm
+    this.secretaryModelKey = modelKey
     return session
   }
 
   getSecretaryActiveTools(): string[] { return this.secretarySession?.getActiveToolNames() ?? [] }
+  isChatInFlight(): boolean { return this.chatInFlight }
 
-  async chat(text: string): Promise<{ readonly bossEntry: FeedEntry; readonly replyEntry: FeedEntry; readonly sessionId: string }> {
+  async abortChat(): Promise<boolean> {
+    if (!this.chatInFlight) return false
+    this.chatAborted = true
+    await this.secretarySession?.abort().catch(() => undefined)
+    this.bus.emit('chat.aborted', { at: this.now().toISOString() })
+    return true
+  }
+
+  async chat(text: string): Promise<{ readonly bossEntry: FeedEntry; readonly replyEntry: FeedEntry; readonly sessionId: string; readonly aborted?: boolean }> {
     const clean = text.trim()
-    if (!clean) throw new Error('消息不能为空')
-    this.lastBossText = clean
-    const bossEntry = this.appendFeed({ id: `boss-${randomUUID().slice(0, 10)}`, at: this.now().toISOString(), role: 'boss', kind: 'message', text: clean })
-    const session = await this.ensureSecretarySession()
+    if (!clean) throw Object.assign(new Error('消息不能为空'), { statusCode: 400 })
+    if (this.chatInFlight) throw Object.assign(new Error('秘书正在回复中，请稍候或先停止当前回复'), { statusCode: 409 })
+    this.chatInFlight = true
+    this.chatAborted = false
     const attemptId = `att-${randomUUID().slice(0, 8)}`
-    let reply = ''
-    const unsub = session.subscribe(ev => {
-      if (ev.type === 'message_update' && ev.assistantMessageEvent?.type === 'text_delta') {
-        const delta = ev.assistantMessageEvent.delta
-        reply += delta
-        this.bus.emit('chat.delta', { attemptId, delta })
+    try {
+      const session = await this.ensureSecretarySession()
+      this.lastBossText = clean
+      const bossEntry = this.appendFeed({ id: `boss-${randomUUID().slice(0, 10)}`, at: this.now().toISOString(), role: 'boss', kind: 'message', text: clean })
+      this.bus.emit('chat.started', { attemptId, bossEntryId: bossEntry.id })
+      let reply = ''
+      const unsub = session.subscribe(ev => {
+        if (ev.type === 'message_update' && ev.assistantMessageEvent?.type === 'text_delta') {
+          const delta = ev.assistantMessageEvent.delta
+          reply += delta
+          this.bus.emit('chat.delta', { attemptId, delta })
+        }
+      })
+      try {
+        if (!this.chatAborted) await session.prompt(clean)
+      } catch (err) {
+        if (!this.chatAborted) {
+          this.bus.emit('chat.error', { attemptId, error: err instanceof Error ? err.message : String(err) })
+          throw err
+        }
+      } finally {
+        unsub()
       }
-    })
-    try { await session.prompt(clean) } finally { unsub() }
-    const sessionId = this.secretarySessionManager?.getSessionId() ?? 'secretary'
-    const replyEntry = this.appendFeed({
-      id: `sec-${randomUUID().slice(0, 10)}`, at: this.now().toISOString(), role: 'secretary', kind: 'message',
-      text: reply.trim() || '（无回复内容）', meta: { attemptId, sessionId },
-    })
-    return { bossEntry, replyEntry, sessionId }
+      const aborted = this.chatAborted
+      const sessionId = this.secretarySessionManager?.getSessionId() ?? 'secretary'
+      const trimmed = reply.trim()
+      const finalText = aborted ? (trimmed ? `${trimmed}\n\n（已中止）` : '（已中止）') : (trimmed || '（无回复内容）')
+      const replyEntry = this.appendFeed({
+        id: `sec-${randomUUID().slice(0, 10)}`, at: this.now().toISOString(), role: 'secretary', kind: 'message',
+        text: finalText, meta: { attemptId, sessionId, ...(aborted ? { aborted: true } : {}) },
+      })
+      return { bossEntry, replyEntry, sessionId, ...(aborted ? { aborted: true } : {}) }
+    } finally {
+      this.chatInFlight = false
+      this.chatAborted = false
+    }
   }
 
   async close(): Promise<void> {

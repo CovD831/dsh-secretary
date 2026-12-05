@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** v3 极薄后端调试与验收 CLI：直接对接本地 HTTP+SSE 后台，验证对话、双轨任务、审批、模块与评估器。 */
+import { spawn } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createBackendApp } from './server/app.ts'
@@ -26,11 +27,19 @@ async function runCli(argv: readonly string[]): Promise<void> {
     const portArg = rest.find(a => a.startsWith('--port='))?.slice(7)
     const dirArg = rest.find(a => a.startsWith('--state-dir='))?.slice(12)
     const modDirs = rest.filter(a => a.startsWith('--modules-dir=')).map(a => a.slice(14)).filter(Boolean)
+    const shouldOpen = rest.includes('--open')
     const port = portArg ? Number(portArg) : DEFAULT_PORT
     const stateDir = dirArg ?? DEFAULT_STATE_DIR
     const app = await createBackendApp({ stateDir, ...(modDirs.length ? { moduleDirs: modDirs } : {}) })
     const bound = await app.start(port)
-    console.log(JSON.stringify({ ok: true, url: `http://127.0.0.1:${bound}`, stateDir, modules: app.modules.list().length }))
+    const url = `http://127.0.0.1:${bound}`
+    console.log(JSON.stringify({ ok: true, url, stateDir, modules: app.modules.list().length }))
+    console.error(`dsh-secretary v3 已启动: ${url}`)
+    if (shouldOpen) {
+      const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open'
+      const args = process.platform === 'win32' ? ['/c', 'start', '', url] : [url]
+      spawn(opener, args, { stdio: 'ignore', detached: true }).unref()
+    }
     const stop = async () => { await app.close(); process.exit(0) }
     process.once('SIGINT', () => { void stop() })
     process.once('SIGTERM', () => { void stop() })
@@ -84,7 +93,7 @@ async function runCli(argv: readonly string[]): Promise<void> {
 
   console.log([
     'secretary CLI (v3 backend)',
-    '  serve [--port=4330] [--state-dir=<dir>] [--modules-dir=<dir>]  启动本地回环 HTTP+SSE 后端',
+    '  serve [--port=4330] [--state-dir=<dir>] [--modules-dir=<dir>] [--open]  启动本地回环 HTTP+SSE 与极简 Web 前端',
     '  chat "<text>"                                                  向秘书发消息',
     '  feed | tasks | trace <taskId>                                  查看对话流、任务与无损轨迹',
     '  rulings | approve <id> | reject <id>                           处理挂起审批与决策卡',

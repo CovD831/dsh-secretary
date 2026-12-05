@@ -6,10 +6,12 @@ import { createModuleRoutes, ModuleManager } from '../modules/index.ts'
 import type { Settings } from '../policy.ts'
 import { SecretaryHost } from '../runtime/secretary-host.ts'
 import { SecretaryHttpServer } from './http-server.ts'
+import { createWebStaticRoute } from './web-static.ts'
 
 export interface BackendAppOptions {
   readonly stateDir: string
   readonly moduleDirs?: readonly string[]
+  readonly webDir?: string
   readonly initialSettings?: Partial<Settings>
   readonly now?: () => Date
   readonly onError?: (err: unknown) => void
@@ -60,7 +62,11 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
 
   const server = new SecretaryHttpServer({
     host,
-    extraRoutes: [createModuleRoutes(modules), createEvalRoutes(host, modules)],
+    extraRoutes: [
+      createModuleRoutes(modules),
+      createEvalRoutes(host, modules),
+      createWebStaticRoute(options.webDir ? { webDir: options.webDir } : undefined),
+    ],
     ...(options.onError ? { onError: options.onError } : {}),
   })
 

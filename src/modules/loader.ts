@@ -193,6 +193,7 @@ export class ModuleManager {
 
   list(): LoadedModuleInfo[] { return [...this.modules.values()].map(m => m.info) }
   get(id: string): LoadedModuleInfo | undefined { return this.modules.get(id)?.info }
+  getModuleDirs(): string[] { return this.opts.moduleDirs.map(d => resolve(d)) }
 
   /** 渐进式阶段切换：进入 observe/shadow/active/disabled 零阻力；晋升 enforce 强制要求红绿 cases 通过。 */
   async setStage(id: string, nextStage: ModuleStage): Promise<{ readonly ok: boolean; readonly module?: LoadedModuleInfo; readonly reason?: string }> {

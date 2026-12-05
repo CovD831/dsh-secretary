@@ -26,6 +26,7 @@ export type { DeliveryCard, TaskMode, TaskRecord, TaskStatus, ToolRiskOracle, Ve
 
 const execFileAsync = promisify(execFile)
 const KV_TASKS = 'v3-tasks'
+const READONLY_SPEED_PROMPT = '只读快速侦察模式：请尽量减少工具往返次数，只返回核心结论与精确的文件路径和行号，禁止长篇铺陈与无关代码整段贴出，总回复控制在 200 字以内。'
 
 export interface StartTaskInput {
   readonly mode: TaskMode
@@ -189,6 +190,7 @@ export class TaskRunner {
       noExtensions: true, ...(extraExtPaths.length ? { additionalExtensionPaths: extraExtPaths } : {}),
       noSkills: true, ...(extraSkillPaths.length ? { additionalSkillPaths: extraSkillPaths } : {}),
       noPromptTemplates: true, noThemes: true, noContextFiles: true,
+      ...(initial.mode === 'readonly' ? { appendSystemPrompt: [READONLY_SPEED_PROMPT] } : {}),
       // 顺序：轨迹采集最先（确保被任何扩展拦截的 call 仍记录 input）→ 用户热插拔模块（确定性先拦省掉无效审批）→ 宿主硬红线与人工审批守卫兜底（同时防模块 patch 绕过红线）
       extensionFactories: [createTraceRecorderExtension({ appender: this.deps.appender, streamId: `ticket:${initial.id}` }), ...extraExts, guardExt],
     })

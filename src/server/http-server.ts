@@ -70,7 +70,10 @@ export class SecretaryHttpServer {
       void this.handle(req, res).catch(err => {
         this.opts.onError?.(err)
         if (!res.headersSent) {
-          const status = err instanceof Error && err.name === 'ZodError' ? 400 : 500
+          const explicit = err instanceof Error ? (err as { statusCode?: unknown }).statusCode : undefined
+          const status = typeof explicit === 'number' && explicit >= 400 && explicit < 600
+            ? explicit
+            : (err instanceof Error && err.name === 'ZodError' ? 400 : 500)
           writeJson(res, status, { error: err instanceof Error ? err.message : String(err) })
         }
       })
@@ -136,7 +139,11 @@ export class SecretaryHttpServer {
 
     if (method === 'GET' && p === '/api/events/stream') { this.handleSse(req, res, url); return }
     if (method === 'GET' && p === '/api/health') {
-      send(200, { ok: true, latestSeq: host.bus.latestSeq(), providers: host.providers.listProviders().length, tasks: host.tasks.list().length })
+      send(200, { ok: true, latestSeq: host.bus.latestSeq(), providers: host.providers.listProviders().length, tasks: host.tasks.list().length, chatInFlight: host.isChatInFlight() })
+      return
+    }
+    if (method === 'POST' && p === '/api/chat/abort') {
+      send(200, { ok: await host.abortChat() })
       return
     }
     if (method === 'POST' && p === '/api/chat') {

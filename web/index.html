@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>dsh-secretary v3</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span id="conn-dot" class="status-dot dot-warn" title="正在连接后端事件流"></span>
+        <span class="brand">dsh-secretary</span>
+        <span class="version-tag">v3</span>
+        <span id="conn-label" class="conn-label">连接中</span>
+        <button id="badge-rulings" class="pill pill-warn" type="button" hidden>待裁 0</button>
+        <button id="badge-tasks" class="pill pill-info" type="button" hidden>运行中 0</button>
+      </div>
+      <nav class="topbar-nav" aria-label="右侧工作抽屉">
+        <button class="nav-btn" type="button" data-drawer-tab="tasks">任务</button>
+        <button class="nav-btn" type="button" data-drawer-tab="modules">模块 / 评估</button>
+        <button class="nav-btn" type="button" data-drawer-tab="settings">设置</button>
+      </nav>
+    </header>
+
+    <div class="workspace">
+      <main class="main-col">
+        <div id="setup-banner" class="setup-banner" hidden>
+          <span>尚未配置模型接口，请先在「设置」中添加 BYOK 模型并验证连通。</span>
+          <button id="btn-open-setup" class="btn btn-primary btn-sm" type="button">前往设置</button>
+        </div>
+
+        <section id="feed-scroll" class="feed-scroll" aria-label="主对话时间线">
+          <div id="feed-list" class="feed-list"></div>
+        </section>
+
+        <footer class="composer-wrap">
+          <div class="composer-inner">
+            <div id="chat-error" class="inline-banner banner-error" role="alert" hidden></div>
+            <div class="composer-box">
+              <textarea id="chat-input" class="chat-input" rows="2" placeholder="向秘书发消息（Cmd/Ctrl + Enter 发送）…"></textarea>
+              <button id="chat-submit" class="btn btn-primary" type="button">发送</button>
+              <button id="chat-abort" class="btn btn-danger" type="button" hidden>停止</button>
+            </div>
+            <div id="footer-meta" class="footer-meta">正在加载运行状态…</div>
+          </div>
+        </footer>
+      </main>
+
+      <aside id="side-drawer" class="drawer" aria-label="详情抽屉" hidden>
+        <div class="drawer-head">
+          <div class="segmented" role="tablist">
+            <button class="seg-btn" type="button" role="tab" data-drawer-tab="tasks">任务与轨迹</button>
+            <button class="seg-btn" type="button" role="tab" data-drawer-tab="modules">模块与账本</button>
+            <button class="seg-btn" type="button" role="tab" data-drawer-tab="settings">设置</button>
+          </div>
+          <button id="drawer-close" class="btn btn-ghost btn-sm" type="button" aria-label="关闭抽屉">关闭</button>
+        </div>
+        <div id="drawer-body" class="drawer-body"></div>
+      </aside>
+    </div>
+  </div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
