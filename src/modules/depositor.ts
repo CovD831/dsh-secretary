@@ -116,21 +116,25 @@ function buildGuardRuleAndCases(input: CreateGuardInput): {
       ...(maxFiles ? { maxChangedFiles: maxFiles } : {}),
       rejectTraversal: true,
     }
-    const greenPaths = input.mustAllowSamples?.length
+    const rawGreen = input.mustAllowSamples?.length
       ? [...input.mustAllowSamples]
       : [allowedPrefixes[0] ? `${allowedPrefixes[0].replace(/\/?$/, '/')}ok.ts` : 'src/safe-sample.ts']
-    const redPaths = input.mustBlockSamples?.length
-      ? [...input.mustBlockSamples]
-      : forbiddenGlobs.length
-        ? [sampleFromGlob(forbiddenGlobs[0]!)]
-        : allowedPrefixes.length
-          ? ['outside-forbidden/bad.ts']
-          : Array.from({ length: (maxFiles ?? 1) + 1 }, (_, i) => `src/f${i}.ts`)
+    const greenPaths = maxFiles ? rawGreen.slice(0, Math.max(1, Math.min(rawGreen.length, maxFiles))) : rawGreen
     const cases: Array<{ name: string; expected: 'allow' | 'deny' | 'unmeasured'; ctx: unknown }> = [
       { name: 'allow-clean-path', expected: 'allow', ctx: { changedPaths: greenPaths } },
-      { name: 'deny-violating-path', expected: 'deny', ctx: { changedPaths: redPaths } },
-      { name: 'unmeasured-missing-paths', expected: 'unmeasured', ctx: {} },
     ]
+    if (input.mustBlockSamples?.length) {
+      cases.push({ name: 'deny-violating-path', expected: 'deny', ctx: { changedPaths: [input.mustBlockSamples[0]!] } })
+    } else if (forbiddenGlobs.length) {
+      cases.push({ name: 'deny-forbidden-glob', expected: 'deny', ctx: { changedPaths: [sampleFromGlob(forbiddenGlobs[0]!)] } })
+    } else if (allowedPrefixes.length) {
+      cases.push({ name: 'deny-outside-prefix', expected: 'deny', ctx: { changedPaths: ['outside-forbidden/bad.ts'] } })
+    }
+    if (maxFiles) {
+      const basePre = allowedPrefixes[0] ? allowedPrefixes[0].replace(/\/?$/, '/') : 'src/'
+      cases.push({ name: 'deny-exceeds-max-files', expected: 'deny', ctx: { changedPaths: Array.from({ length: maxFiles + 1 }, (_, i) => `${basePre}f${i}.ts`) } })
+    }
+    cases.push({ name: 'unmeasured-missing-paths', expected: 'unmeasured', ctx: {} })
     return { rule, requires: ['changedPaths'], cases }
   }
 
@@ -221,7 +225,10 @@ export async function createDeclarativeGuardModule(modules: ModuleManager, input
     const compiled = compileDeclarativeEntry(pkg.admission.manifest)
     const report = await runDepositCases(compiled, pkg.cases)
     if (!report.ok || !report.mutationPassed) {
-      const fails = report.results.filter(r => !r.passed).map(r => `${r.name}(期望 ${r.expected}，实得 ${r.actual.kind})`).join('；')
+      const fails = report.results.filter(r => !r.passed).map(r => {
+        const detail = r.actual.kind === 'deny' ? ` [${r.actual.blockers.join(', ')}]` : r.actual.kind === 'unmeasured' ? ` [${r.actual.detail}]` : ''
+        return `${r.name}(期望 ${r.expected}，实得 ${r.actual.kind}${detail})`
+      }).join('；')
       return {
         ok: false,
         error: `红绿自测或变异检查未通过（passed ${report.passed}/${report.total}，mutation=${report.mutationPassed}）：${fails || report.error || '请调整规则或正反例'}`,

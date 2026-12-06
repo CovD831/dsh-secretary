@@ -1,4 +1,4 @@
-/** 秘书专用工作流沉淀工具（module_list / module_deposit / module_set_stage）：对话即沉淀，硬约束必过红绿变异自测。 */
+/** 秘书专用工作流沉淀工具（module_list / module_inspect / module_deposit / module_set_stage / module_remove）。 */
 import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { createDeclarativeGuardModule, createPlaybookModule, normalizeModuleId } from './depositor.ts'
@@ -10,34 +10,50 @@ export function buildModuleSecretaryTools(getModules: () => ModuleManager | unde
     defineTool({
       name: 'module_list',
       label: 'List Workflow Modules',
-      description: '查看当前已挂载的全部工作流模块（含内置 deposits/ 与用户自建 Playbook/Guard），含阶段、钩子、可执行能力（executable/playbook/host_scope_only）与用途，避免重复建设。',
+      description: '查看当前已挂载的全部工作流模块（含内置 deposits/ 与用户自建 Playbook/Guard），含阶段、钩子、可执行能力与自建规则摘要，避免重复建设。',
       parameters: Type.Object({}),
       execute: async () => {
         const mods = getModules()
         if (!mods) return { content: [{ type: 'text', text: JSON.stringify({ items: [] }) }], details: { count: 0 } }
-        const items = mods.list().map(m => ({
-          id: m.id, name: m.name, kind: m.kind, stage: m.stage, builtin: Boolean(m.builtin),
-          capability: m.runtimeCapability, note: m.runtimeNote, hooks: m.hooks, hasCases: m.hasCases,
-          ...(m.description ? { description: m.description } : {}),
-          ...(m.error ? { error: m.error } : {}),
-        }))
+        const items = mods.list().map(m => {
+          const detail = !m.builtin ? mods.inspect(m.id) : undefined
+          return {
+            id: m.id, name: m.name, kind: m.kind, stage: m.stage, builtin: Boolean(m.builtin),
+            capability: m.runtimeCapability, note: m.runtimeNote, hooks: m.hooks, hasCases: m.hasCases,
+            ...(m.description ? { description: m.description } : {}),
+            ...(detail?.rule ? { rule: detail.rule } : {}),
+            ...(m.error ? { error: m.error } : {}),
+          }
+        })
         return { content: [{ type: 'text', text: JSON.stringify({ items, writableDir: mods.getModuleDirs()[0] }) }], details: { count: items.length } }
+      },
+    }),
+    defineTool({
+      name: 'module_inspect',
+      label: 'Inspect Workflow Module',
+      description: '直接查看指定工作流模块的完整配置（含声明式 rule 的 forbiddenGlobs / allowedPrefixes / maxChangedFiles / forbidPatterns / requiredCommands、Playbook 正文与用例数），无需派发只读任务去翻磁盘文件。',
+      parameters: Type.Object({ moduleId: Type.String({ description: '目标模块 ID（如 verify.no-pkg-edit）' }) }),
+      execute: async (_id, params) => {
+        const mods = getModules()
+        const found = mods?.inspect(params.moduleId.trim())
+        if (!found) return { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: `模块不存在: ${params.moduleId}` }) }], details: { id: '' } }
+        return { content: [{ type: 'text', text: JSON.stringify({ ok: true, ...found }) }], details: { id: found.info.id } }
       },
     }),
     defineTool({
       name: 'module_deposit',
       label: 'Deposit Workflow Module',
       description: [
-        '将老板口述的工作流需求一键沉淀为可热加载模块：',
+        '将老板口述的工作流需求一键沉淀或更新为可热加载模块（同 id 会原地覆盖更新，不会重复建新模块）：',
         '- kind="guard"：用于确定性硬约束，自动生成零代码 DEPOSIT.md + 红绿测试集并通过变异自测后热挂载，不靠大模型自觉：',
         '  * ruleType="path_rules"：禁改文件/通配符（forbiddenGlobs）、允许目录前缀（allowedPrefixes）、改动文件数上限（maxChangedFiles）。',
         '  * ruleType="command_check"：禁跑命令正则（forbidPatterns）、改代码结单前必跑命令子串（requiredCommands）。',
         '- kind="playbook"：用于软性工作习惯、检查清单、汇报格式或评审步骤（生成 .md Playbook，自动注入 Worker 与秘书提示词）。',
-        '复合需求若同时包含路径限制、命令限制和汇报习惯，请分别调用多次 module_deposit 组合挂载（path_rules guard + command_check guard + playbook），默认设 stage="active"（如需最严防篡改可设 "enforce"）。',
+        '复合需求若同时包含路径限制、命令限制和汇报习惯，请分别调用多次 module_deposit 组合挂载，默认设 stage="active"。',
       ].join('\n'),
       parameters: Type.Object({
         kind: Type.Union([Type.Literal('guard'), Type.Literal('playbook')]),
-        id: Type.String({ description: '英文短标识（如 no-pkg-edit、bugfix-checklist），可自动规范化' }),
+        id: Type.String({ description: '英文短标识（如 no-pkg-edit、bugfix-checklist；更新已有 guard 时传相同短标识或去掉 verify. 前缀）' }),
         name: Type.String({ description: '简明中文名称' }),
         intent: Type.String({ description: '一句话说明这条工作流规则的目标与适用场景' }),
         stage: Type.Optional(Type.Union([Type.Literal('shadow'), Type.Literal('observe'), Type.Literal('active'), Type.Literal('enforce'), Type.Literal('disabled')])),
@@ -60,19 +76,13 @@ export function buildModuleSecretaryTools(getModules: () => ModuleManager | unde
           if (params.kind === 'playbook') {
             const id = normalizeModuleId(params.id, 'pb')
             const stage = (params.stage === 'enforce' ? 'active' : (params.stage ?? 'active')) as ModuleStage
-            const res = await createPlaybookModule(mods, {
-              id, name: params.name, description: params.intent, stage, content: params.content || params.intent,
-            })
-            return {
-              content: [{ type: 'text', text: JSON.stringify({ ok: true, kind: 'playbook', moduleId: res.module.id, stage: res.module.stage, hooks: res.module.hooks, path: res.path }) }],
-              details: res,
-            }
+            const res = await createPlaybookModule(mods, { id, name: params.name, description: params.intent, stage, content: params.content || params.intent })
+            return { content: [{ type: 'text', text: JSON.stringify({ ok: true, kind: 'playbook', moduleId: res.module.id, stage: res.module.stage, hooks: res.module.hooks, path: res.path }) }], details: res }
           }
+          const cleanId = params.id.trim().replace(/^verify\./i, '')
           const ruleType = params.ruleType ?? ((params.forbidPatterns?.length || params.requiredCommands?.length) ? 'command_check' : 'path_rules')
           const res = await createDeclarativeGuardModule(mods, {
-            id: params.id, name: params.name, intent: params.intent,
-            stage: (params.stage ?? 'active') as ModuleStage,
-            ruleType,
+            id: cleanId, name: params.name, intent: params.intent, stage: (params.stage ?? 'active') as ModuleStage, ruleType,
             ...(params.forbiddenGlobs ? { forbiddenGlobs: params.forbiddenGlobs } : {}),
             ...(params.allowedPrefixes ? { allowedPrefixes: params.allowedPrefixes } : {}),
             ...(params.maxChangedFiles ? { maxChangedFiles: params.maxChangedFiles } : {}),
@@ -84,16 +94,7 @@ export function buildModuleSecretaryTools(getModules: () => ModuleManager | unde
             ...(params.repairHint ? { repairHint: params.repairHint } : {}),
           })
           return {
-            content: [{
-              type: 'text',
-              text: JSON.stringify({
-                ok: res.ok,
-                ...(res.module ? { moduleId: res.module.id, stage: res.module.stage, hooks: res.module.hooks, capability: res.module.runtimeCapability } : {}),
-                ...(res.path ? { path: res.path } : {}),
-                ...(res.selfTest ? { selfTest: res.selfTest } : {}),
-                ...(res.error ? { error: res.error } : {}),
-              }),
-            }],
+            content: [{ type: 'text', text: JSON.stringify({ ok: res.ok, ...(res.module ? { moduleId: res.module.id, stage: res.module.stage, hooks: res.module.hooks, capability: res.module.runtimeCapability } : {}), ...(res.path ? { path: res.path } : {}), ...(res.selfTest ? { selfTest: res.selfTest } : {}), ...(res.error ? { error: res.error } : {}) }) }],
             details: res,
           }
         } catch (err) {
@@ -114,6 +115,18 @@ export function buildModuleSecretaryTools(getModules: () => ModuleManager | unde
         if (!mods) return { content: [{ type: 'text', text: JSON.stringify({ ok: false, reason: '模块管理器未就绪' }) }], details: {} }
         const res = await mods.setStage(params.moduleId, params.stage)
         return { content: [{ type: 'text', text: JSON.stringify(res) }], details: res }
+      },
+    }),
+    defineTool({
+      name: 'module_remove',
+      label: 'Remove Custom Workflow Module',
+      description: '删除不再需要的用户自建工作流模块（内置沉淀包不可删除，只能用 module_set_stage 设为 disabled）。',
+      parameters: Type.Object({ moduleId: Type.String() }),
+      execute: async (_id, params) => {
+        const mods = getModules()
+        if (!mods) return { content: [{ type: 'text', text: JSON.stringify({ ok: false, reason: '模块管理器未就绪' }) }], details: {} }
+        const res = await mods.remove(params.moduleId.trim())
+        return { content: [{ type: 'text', text: JSON.stringify({ ok: res.ok, ...(res.reason ? { reason: res.reason } : {}) }) }], details: res }
       },
     }),
   ]

@@ -28,11 +28,17 @@ export type { DeliveryCard, TaskMode, TaskRecord, TaskStatus, ToolRiskOracle, Ve
 const execFileAsync = promisify(execFile)
 const KV_TASKS = 'v3-tasks'
 const READONLY_SPEED_PROMPT = [
-  '只读快速侦察模式（必须严控轮次与 Token）：',
-  '1. 总工具调用控制在 3–5 轮内快速收束，先用 1 轮 ls/find 掌握目录结构，再用 grep 定位或 read 查看关键文件前 80–120 行，严禁整文件通读超过 300 行的大文件。',
+  '只读快速侦察模式（严控轮次与 Token）：',
+  '1. 总工具调用控制在 3–5 轮内：先 1 轮 ls/find 掌握目录，再并行批量 read 关键文件（单文件超过 180 行只读关键片段，勿逐行全读或反复重跑空 grep）。',
   '2. 严禁访问工作区之外的上级目录（如 ..）或敏感凭据文件。',
-  '3. 按 80% ASD-STE100 规范输出客观事实清单（核心结论、模块职责与精确文件路径/行号、关键依赖与风险），禁止客套废话与整段源码粘贴。',
+  '3. 按 80% ASD-STE100 输出客观事实清单（核心结论、模块职责与精确文件路径/行号、关键风险），禁止客套与整段源码粘贴。',
 ].join('\n')
+const buildCodingEnvPrompt = (workDir: string) => [
+  `编码沙箱纪律：当前工作目录已锁定为隔离目录 ${workDir}，直接用相对路径执行 read/edit/write/bash，无需反复 cd。`,
+  '严禁访问工作区外宿主路径或尝试绕过沙箱；若工具连续报错请立即停手汇报根因，禁止死循环重试。',
+].join('\n')
+const DEFAULT_MAX_TURNS = { readonly: 10, coding: 35 } as const
+const MAX_CONSECUTIVE_TOOL_ERRORS = 5
 
 export interface StartTaskInput {
   readonly mode: TaskMode
@@ -43,6 +49,7 @@ export interface StartTaskInput {
   readonly editMode?: 'worktree' | 'in-place'
   readonly verifyCommands?: readonly string[]
   readonly maxTokens?: number
+  readonly maxTurns?: number
   readonly parentSessionFile?: string
 }
 
@@ -66,40 +73,38 @@ async function gitChangedFiles(cwd: string): Promise<string[]> {
   try {
     const { stdout } = await execFileAsync('git', ['status', '--porcelain'], { cwd, encoding: 'utf8', timeout: 5000 })
     return stdout.split(/\r?\n/).filter(Boolean).map(l => l.slice(3).trim()).filter(Boolean)
-  } catch {
-    return []
-  }
+  } catch { return [] }
 }
 
 export class TaskRunner {
   private readonly activeControllers = new Map<string, AbortController>()
   private readonly activePromises = new Map<string, Promise<TaskRecord>>()
   private readonly now: () => Date
+  private closed = false
 
-  constructor(private readonly deps: TaskRunnerDeps) {
-    this.now = deps.now ?? (() => new Date())
-  }
+  constructor(private readonly deps: TaskRunnerDeps) { this.now = deps.now ?? (() => new Date()) }
 
-  private load(): TaskRecord[] {
-    return this.deps.store.getRaw<TaskRecord[]>(KV_TASKS) ?? []
-  }
-
-  private save(items: readonly TaskRecord[]): void {
-    this.deps.store.setRaw(KV_TASKS, items.length > 200 ? items.slice(items.length - 200) : items)
-  }
-
+  private load(): TaskRecord[] { return this.closed ? [] : (this.deps.store.getRaw<TaskRecord[]>(KV_TASKS) ?? []) }
+  private save(items: readonly TaskRecord[]): void { if (!this.closed) this.deps.store.setRaw(KV_TASKS, items.length > 200 ? items.slice(items.length - 200) : items) }
   private upsert(rec: TaskRecord): TaskRecord {
-    const items = this.load()
-    const idx = items.findIndex(t => t.id === rec.id)
-    if (idx >= 0) items[idx] = rec
-    else items.push(rec)
-    this.save(items)
-    return rec
+    if (this.closed) return rec
+    const items = this.load(), idx = items.findIndex(t => t.id === rec.id)
+    if (idx >= 0) items[idx] = rec; else items.push(rec)
+    this.save(items); return rec
+  }
+
+  async shutdown(timeoutMs = 3000): Promise<void> {
+    this.closed = true
+    for (const ctrl of this.activeControllers.values()) ctrl.abort()
+    const pending = [...this.activePromises.values()]
+    if (pending.length) await Promise.race([Promise.allSettled(pending), new Promise<void>(r => setTimeout(r, timeoutMs))])
   }
 
   list(): TaskRecord[] { return this.load() }
   get(id: string): TaskRecord | undefined { return this.load().find(t => t.id === id) }
   async waitFor(id: string): Promise<TaskRecord | undefined> { return this.activePromises.get(id) ?? this.get(id) }
+  cancel(id: string): boolean { const c = this.activeControllers.get(id); if (!c) return false; c.abort(); return true }
+  private resolveWorkspace(id?: string): WorkspaceDef | undefined { const list = this.deps.getSettings().workspaces; return id ? list.find(w => w.id === id) : list[0] }
 
   /** 服务重启后将上一进程遗留的孤儿运行中/挂起任务标记为已取消，防止前端顶部徽章永久卡死。 */
   reconcileStaleOnBoot(): number {
@@ -123,18 +128,6 @@ export class TaskRunner {
     const updated = this.upsert({ ...cur, ...patch })
     this.deps.bus.emit('task.updated', updated)
     return updated
-  }
-
-  cancel(id: string): boolean {
-    const ctrl = this.activeControllers.get(id)
-    if (!ctrl) return false
-    ctrl.abort()
-    return true
-  }
-
-  private resolveWorkspace(id?: string): WorkspaceDef | undefined {
-    const list = this.deps.getSettings().workspaces
-    return id ? list.find(w => w.id === id) : list[0]
   }
 
   async start(input: StartTaskInput): Promise<TaskRecord> {
@@ -186,8 +179,9 @@ export class TaskRunner {
     const verifyCommands = input.mode === 'coding' ? (input.verifyCommands?.length ? input.verifyCommands : (ws?.verifyCommands ?? [])) : []
     const approvalMode: ApprovalMode = ws?.approvalMode ?? settings.approvalMode
     const maxTokens = input.maxTokens ?? settings.maxTaskTokens
+    const maxTurns = input.maxTurns ?? DEFAULT_MAX_TURNS[input.mode]
 
-    const promise = this.execute(initial, { approvalMode, verifyCommands, signal: ctrl.signal, parentSessionFile: input.parentSessionFile, ...(maxTokens ? { maxTokens } : {}) })
+    const promise = this.execute(initial, { approvalMode, verifyCommands, signal: ctrl.signal, parentSessionFile: input.parentSessionFile, maxTurns, ...(maxTokens ? { maxTokens } : {}) })
       .finally(() => { this.activeControllers.delete(id); this.activePromises.delete(id) })
     this.activePromises.set(id, promise)
     return initial
@@ -195,7 +189,7 @@ export class TaskRunner {
 
   private async execute(
     initial: TaskRecord,
-    opts: { readonly approvalMode: ApprovalMode; readonly verifyCommands: readonly string[]; readonly signal: AbortSignal; readonly parentSessionFile?: string; readonly maxTokens?: number },
+    opts: { readonly approvalMode: ApprovalMode; readonly verifyCommands: readonly string[]; readonly signal: AbortSignal; readonly parentSessionFile?: string; readonly maxTokens?: number; readonly maxTurns: number },
   ): Promise<TaskRecord> {
     const t0 = Date.now()
     const resolved = this.deps.providers.resolveRoleModel(initial.mode === 'readonly' ? 'fastWorker' : 'codingWorker', this.deps.getSettings())
@@ -227,7 +221,7 @@ export class TaskRunner {
       noExtensions: true, ...(extraExtPaths.length ? { additionalExtensionPaths: extraExtPaths } : {}),
       noSkills: true, ...(extraSkillPaths.length ? { additionalSkillPaths: extraSkillPaths } : {}),
       noPromptTemplates: true, noThemes: true, noContextFiles: true,
-      ...(initial.mode === 'readonly' ? { appendSystemPrompt: [READONLY_SPEED_PROMPT] } : {}),
+      appendSystemPrompt: [initial.mode === 'readonly' ? READONLY_SPEED_PROMPT : buildCodingEnvPrompt(initial.workDir)],
       // 顺序：轨迹采集最先（确保被任何扩展拦截的 call 仍记录 input）→ 用户热插拔模块（确定性先拦省掉无效审批）→ 宿主硬红线与人工审批守卫兜底（同时防模块 patch 绕过红线）
       extensionFactories: [createTraceRecorderExtension({ appender: this.deps.appender, streamId: `ticket:${initial.id}` }), ...extraExts, guardExt],
     })
@@ -246,18 +240,23 @@ export class TaskRunner {
 
     const onAbort = () => { void session.abort() }
     opts.signal.addEventListener('abort', onAbort, { once: true })
-    let assistantText = ''
-    let budgetExceeded: { total: number; limit: number } | undefined
+    let assistantText = '', turns = 0, consecutiveErrors = 0, breakerReason: string | undefined
     session.subscribe(ev => {
       if (ev.type === 'message_update' && ev.assistantMessageEvent?.type === 'text_delta') assistantText += ev.assistantMessageEvent.delta
       else if (ev.type === 'tool_execution_start') this.deps.bus.emit('task.tool', { id: initial.id, phase: 'start', toolName: ev.toolName, toolCallId: ev.toolCallId })
-      else if (ev.type === 'tool_execution_end') this.deps.bus.emit('task.tool', { id: initial.id, phase: 'end', toolName: ev.toolName, toolCallId: ev.toolCallId, isError: ev.isError, durationMs: ev.durationMs })
-      else if (ev.type === 'turn_end' && opts.maxTokens && !budgetExceeded) {
-        const total = session.getSessionStats().tokens.total
-        if (total > opts.maxTokens) {
-          budgetExceeded = { total, limit: opts.maxTokens }
+      else if (ev.type === 'tool_execution_end') {
+        this.deps.bus.emit('task.tool', { id: initial.id, phase: 'end', toolName: ev.toolName, toolCallId: ev.toolCallId, isError: ev.isError, durationMs: ev.durationMs })
+        consecutiveErrors = ev.isError ? consecutiveErrors + 1 : 0
+        if (!breakerReason && consecutiveErrors >= MAX_CONSECUTIVE_TOOL_ERRORS) {
+          breakerReason = `连续 ${consecutiveErrors} 次工具调用报错或被拦截，已自动熔断防止死循环`
           void session.abort()
         }
+      } else if (ev.type === 'turn_end' && !breakerReason) {
+        turns += 1
+        const total = session.getSessionStats().tokens.total
+        if (opts.maxTokens && total > opts.maxTokens) breakerReason = `任务 Token 消耗 (${total}) 超过预算上限 (${opts.maxTokens})，已自动熔断止损`
+        else if (turns >= opts.maxTurns) breakerReason = `任务执行已达轮次上限 (${opts.maxTurns} 轮)，已自动熔断止损`
+        if (breakerReason) void session.abort()
       }
     })
 
@@ -266,9 +265,8 @@ export class TaskRunner {
       const sessionId = sm.getSessionId(), sessionFile = sm.getSessionFile(), stats = session.getSessionStats()
       session.dispose()
       opts.signal.removeEventListener('abort', onAbort)
-      if (budgetExceeded) {
-        return this.finishFailed(initial, `任务 Token 消耗 (${budgetExceeded.total}) 超过预算上限 (${budgetExceeded.limit})，已自动熔断止损`, sessionId, sessionFile)
-      }
+      if (this.closed) return { ...initial, status: 'cancelled', sessionId, ...(sessionFile ? { sessionFile } : {}), endedAt: this.now().toISOString() }
+      if (breakerReason) return this.finishFailed(initial, breakerReason, sessionId, sessionFile)
       if (opts.signal.aborted) {
         const cancelled = this.upsert({ ...this.get(initial.id)!, status: 'cancelled', sessionId, ...(sessionFile ? { sessionFile } : {}), endedAt: this.now().toISOString() })
         this.deps.bus.emit('task.cancelled', cancelled)
@@ -303,7 +301,8 @@ export class TaskRunner {
 
   private finishFailed(initial: TaskRecord, error: string, sessionId?: string, sessionFile?: string): TaskRecord {
     const endedAt = this.now().toISOString()
-    const failed = this.upsert({ ...this.get(initial.id)!, status: 'failed', ...(sessionId ? { sessionId } : {}), ...(sessionFile ? { sessionFile } : {}), endedAt, error })
+    if (this.closed) return { ...initial, status: 'failed', ...(sessionId ? { sessionId } : {}), ...(sessionFile ? { sessionFile } : {}), endedAt, error }
+    const failed = this.upsert({ ...(this.get(initial.id) ?? initial), status: 'failed', ...(sessionId ? { sessionId } : {}), ...(sessionFile ? { sessionFile } : {}), endedAt, error })
     this.deps.appender.append({
       id: `task:failed:${initial.id}`, at: endedAt, stream: `ticket:${initial.id}`, type: 'ticket.ended',
       source: { kind: 'system', ref: 'task-runner' }, evidence: sessionId ? [{ kind: 'event', ref: `session:${sessionId}` }] : [], taint: 'trusted',

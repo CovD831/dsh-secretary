@@ -1,6 +1,6 @@
 /** 三档零阻力模块热加载器：扫描 .md/SKILL.md、单文件 .ts、Sidecar 与严格 Deposit，带渐进式准入与 M0 遥测。 */
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { basename, join, resolve } from 'node:path'
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import { compileDeclarativeEntry } from '../judgement/declarative.ts'
 import { loadDepositPackage, runDepositCases } from '../judgement/deposit.ts'
 import { parseFrontmatterData } from '../judgement/yaml.ts'
@@ -217,6 +217,52 @@ export class ModuleManager {
   list(): LoadedModuleInfo[] { return [...this.modules.values()].map(m => m.info) }
   get(id: string): LoadedModuleInfo | undefined { return this.modules.get(id)?.info }
   getModuleDirs(): string[] { return this.opts.moduleDirs.map(d => resolve(d)) }
+
+  /** 只读检查单个模块的完整配置（声明式 rule、playbook、用例数与摘要），供秘书与控制面直接读取而无需派发子任务。 */
+  inspect(id: string): {
+    readonly info: LoadedModuleInfo
+    readonly rule?: unknown
+    readonly playbook?: unknown
+    readonly casesCount?: number
+    readonly markdownBody?: string
+    readonly sidecar?: unknown
+  } | undefined {
+    const entry = this.modules.get(id)
+    if (!entry) return undefined
+    const manifest = entry.depositPkg?.admission.admitted ? entry.depositPkg.admission.manifest : undefined
+    return {
+      info: entry.info,
+      ...(manifest?.rule ? { rule: manifest.rule } : {}),
+      ...(manifest?.playbook ? { playbook: manifest.playbook } : {}),
+      ...(entry.depositPkg ? { casesCount: entry.depositPkg.cases.length } : {}),
+      ...(entry.markdownBody ? { markdownBody: entry.markdownBody } : {}),
+      ...(entry.sidecar ? { sidecar: entry.sidecar.manifest } : {}),
+    }
+  }
+
+  getDepositManifest(id: string) {
+    const pkg = this.modules.get(id)?.depositPkg
+    return pkg?.admission.admitted ? pkg.admission.manifest : undefined
+  }
+
+  /** 安全删除用户自建模块（严禁删除内置沉淀包或可写目录之外的文件）。 */
+  async remove(id: string): Promise<{ readonly ok: boolean; readonly reason?: string; readonly items?: LoadedModuleInfo[] }> {
+    const entry = this.modules.get(id)
+    if (!entry) return { ok: false, reason: `模块不存在: ${id}` }
+    if (entry.info.builtin) return { ok: false, reason: `内置沉淀包 "${id}" 禁止删除，请改为设置 stage="disabled"` }
+    const writableRoot = this.getModuleDirs()[0]
+    if (!writableRoot) return { ok: false, reason: '未配置可写模块目录' }
+    const target = entry.depositDir ?? (basename(entry.info.path) === 'SKILL.md' || basename(entry.info.path) === 'module.json' ? dirname(entry.info.path) : entry.info.path)
+    const rel = relative(resolve(writableRoot), resolve(target))
+    if (!rel || rel.startsWith('..') || rel.includes('..')) {
+      return { ok: false, reason: `模块 "${id}" 不在用户可写目录内，禁止删除` }
+    }
+    rmSync(target, { recursive: true, force: true })
+    const overrides = this.stageOverrides()
+    if (id in overrides) { delete overrides[id]; this.opts.store.setRaw(KV_MODULE_STAGES, overrides) }
+    const items = await this.reload()
+    return { ok: true, items }
+  }
 
   /** 渐进式阶段切换：进入 observe/shadow/active/disabled 零阻力；晋升 enforce 强制要求红绿 cases 通过。 */
   async setStage(id: string, nextStage: ModuleStage): Promise<{ readonly ok: boolean; readonly module?: LoadedModuleInfo; readonly reason?: string }> {

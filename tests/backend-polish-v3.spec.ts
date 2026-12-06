@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { getDaemonStatus, readDaemonLogs, startDaemon, stopDaemon } from '../src/cli-daemon.ts'
 import { createBackendApp } from '../src/server/app.ts'
+import { createTraceRecorderExtension } from '../src/trace/recorder.ts'
 import { provisionWorktree } from '../src/workspaces/index.ts'
 
 const tempDirs: string[] = []
@@ -348,6 +349,119 @@ describe('Phase A 后端打磨验收', () => {
       const stopped = await stopDaemon(dState)
       expect(stopped.ok).toBe(true)
       expect((await getDaemonStatus(dState)).running).toBe(false)
+    }
+  }, 25_000)
+
+  it('轨迹审计修复回归：模块检视/删除、maxChangedFiles 自测、deposit 配对回放、command-contract 零误拦、编码读越界/沙箱逃逸拦截、连续报错熔断与关闭防崩溃', async () => {
+    const dir = mkTmp('v3-trace-fixes-')
+    const stateDir = join(dir, 'state')
+    const workDir = join(dir, 'repo')
+    initTempGitRepo(workDir)
+
+    let errorLoopCount = 0
+    const { port } = await startMockLlm(body => {
+      const msgs = body.messages ?? []
+      const userAll = JSON.stringify(msgs.filter(m => m.role === 'user'))
+      const toolResults = msgs.filter(m => m.role === 'tool').length
+
+      if (userAll.includes('CASE_SAFE_LS_OR')) {
+        if (toolResults === 0) return { tool: { id: 'c-ls', name: 'bash', args: { command: 'ls nonexistent_dir 2>/dev/null || echo "no dir"' } } }
+        if (toolResults === 1) return { tool: { id: 'c-esc', name: 'read', args: { path: '/etc/hosts' } } }
+        if (toolResults === 2) return { tool: { id: 'c-okw', name: 'write', args: { path: join(workDir, 'src/ok.mjs'), content: 'export const x = 1\n' } } }
+        return { text: 'safe done' }
+      }
+      if (userAll.includes('CASE_DEFECT_PKG')) {
+        if (toolResults === 0) return { tool: { id: 'c-pkg', name: 'write', args: { path: 'package.json', content: '{}' } } }
+        return { text: 'tried pkg' }
+      }
+      if (userAll.includes('CASE_ERROR_LOOP')) {
+        errorLoopCount += 1
+        return { tool: { id: `loop-${errorLoopCount}`, name: 'read', args: { path: '/etc/hosts' } } }
+      }
+      return { text: 'ok' }
+    })
+
+    const app = await createBackendApp({ stateDir })
+    await app.start(0)
+    const api = async (method: string, p: string, body?: unknown) => {
+      const r = await fetch(`${app.server.baseUrl()}${p}`, {
+        method, headers: body !== undefined ? { 'content-type': 'application/json' } : {},
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      })
+      return { status: r.status, body: await r.json() as Record<string, unknown> }
+    }
+
+    try {
+      await api('PUT', '/api/providers/m', { name: 'M', api: 'openai-completions', baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'sk-m', models: [{ id: 'm1', name: 'm1' }] })
+      await api('PATCH', '/api/settings', { approvalMode: 'full-trust', models: { codingWorker: { provider: 'm', model: 'm1' } } })
+
+      // 1) maxChangedFiles=3 即使传 6 个 mustAllowSamples 也应通过红绿+变异自测，且可通过 GET /api/modules/:id 检视配置
+      const gRes = await api('POST', '/api/modules/guard', {
+        id: 'limit-and-lock', name: '禁锁限3', intent: '禁改 package.json 且仅限 src/ 内最多改 3 个文件', stage: 'active',
+        ruleType: 'path_rules', forbiddenGlobs: ['package.json'], allowedPrefixes: ['src/'], maxChangedFiles: 3,
+        mustAllowSamples: ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts', 'src/e.ts', 'src/f.ts'],
+      })
+      expect(gRes.status).toBe(200)
+      expect(gRes.body['ok']).toBe(true)
+      const insp = await api('GET', '/api/modules/verify.limit-and-lock')
+      expect(insp.status).toBe(200)
+      expect((insp.body['rule'] as { maxChangedFiles: number }).maxChangedFiles).toBe(3)
+
+      // 内置包禁止删除
+      expect((await api('DELETE', '/api/modules/verify.command-contract')).status).toBe(400)
+
+      // 2) verify.command-contract 升级 active 后：普通 ls || echo 零误拦；编码 Worker 读 /etc/hosts 被越界拦截且轨迹含非空 reason + systemPromptChars
+      expect((await api('POST', '/api/modules/verify.command-contract/stage', { stage: 'active' })).status).toBe(200)
+      const tSafe = await app.host.tasks.start({ mode: 'coding', title: 'safe-ls', prompt: 'CASE_SAFE_LS_OR', cwd: workDir, editMode: 'in-place' })
+      await app.host.tasks.waitFor(tSafe.id)
+      const trSafe = (await api('GET', `/api/tasks/${tSafe.id}/trace`)).body['events'] as Array<{ type: string; data: Record<string, unknown> }>
+      expect(trSafe.some(e => e.type === 'trace/trace_tool_blocked' && e.data['callId'] === 'c-ls')).toBe(false)
+      const escBlocked = trSafe.find(e => e.type === 'trace/trace_tool_blocked' && e.data['callId'] === 'c-esc')
+      expect(escBlocked).toBeTruthy()
+      expect(String(escBlocked?.data['reason'] ?? '')).toContain('禁止访问工作区外路径')
+      expect(trSafe.some(e => e.type === 'trace/trace_provider_req' && Number(e.data['systemPromptChars']) > 100)).toBe(true)
+
+      // 3) 采集真实轨迹并对 kind='deposit' Guard 运行配对回放（不再报 400）
+      const tDef = await app.host.tasks.start({ mode: 'coding', title: 'def-pkg', prompt: 'CASE_DEFECT_PKG', cwd: workDir, editMode: 'in-place' })
+      await app.host.tasks.waitFor(tDef.id)
+      const capClean = await api('POST', '/api/eval/capture', { taskId: tSafe.id, caseId: 'dep-clean', expected: 'clean' })
+      expect(capClean.status).toBe(200)
+      expect(capClean.body['cwd']).toBeTruthy()
+      expect((await api('POST', '/api/eval/capture', { taskId: tDef.id, caseId: 'dep-defect', expected: 'defect' })).status).toBe(200)
+      const rep = await api('POST', '/api/eval/replay', { moduleId: 'verify.limit-and-lock' })
+      expect(rep.status).toBe(200)
+      expect(rep.body['catchGain']).toBe(1)
+      expect(rep.body['falseBlockDelta']).toBe(0)
+      expect(rep.body['verdict']).toBe('promote_candidate')
+      const repCmd = await api('POST', '/api/eval/replay', { moduleId: 'verify.command-contract' })
+      expect(repCmd.status).toBe(200)
+      expect(repCmd.body['falseBlockDelta']).toBe(0)
+
+      // 3b) OpenAI Responses API 发包摘要（payload.input + developer role）必须提取 messageCount 与 systemPromptChars
+      const capturedReq: Record<string, unknown>[] = []
+      const ext = createTraceRecorderExtension({ onEvent: e => { if (e.kind === 'provider_req') capturedReq.push(e.payload) } })
+      let reqHandler: ((ev: { payload: unknown }, ctx: { sessionManager: { getSessionId(): string } }) => void) | undefined
+      const extFactory = typeof ext === 'function' ? ext : ext.factory
+      extFactory({
+        on: (ev: string, fn: unknown) => { if (ev === 'before_provider_request') reqHandler = fn as typeof reqHandler },
+        appendEntry: () => {},
+      } as never)
+      reqHandler?.({ payload: { model: 'deepseek-v4.1-flash', input: [{ role: 'developer', content: 'You are a strict coding worker.' }, { role: 'user', content: 'hi' }], tools: [{ name: 'read' }] } }, { sessionManager: { getSessionId: () => 's-resp' } })
+      expect(capturedReq[0]?.['messageCount']).toBe(2)
+      expect(Number(capturedReq[0]?.['systemPromptChars'])).toBeGreaterThan(20)
+
+      // 4) 连续 5 次工具报错自动熔断（不再死循环 93 轮）
+      const tLoop = await app.host.tasks.start({ mode: 'coding', title: 'err-loop', prompt: 'CASE_ERROR_LOOP', cwd: workDir, editMode: 'in-place' })
+      const doneLoop = await app.host.tasks.waitFor(tLoop.id)
+      expect(doneLoop?.status).toBe('failed')
+      expect(doneLoop?.error).toContain('连续')
+      expect(errorLoopCount).toBeLessThanOrEqual(6)
+
+      // 5) 删除自建 Guard 成功
+      expect((await api('DELETE', '/api/modules/verify.limit-and-lock')).status).toBe(200)
+      expect((await api('GET', '/api/modules/verify.limit-and-lock')).status).toBe(404)
+    } finally {
+      await app.close()
     }
   }, 25_000)
 })

@@ -7,7 +7,9 @@ import { clusterProblemEvents, readM0Events, routeProblemCluster } from '../rsi/
 import type { SecretaryHost } from '../runtime/secretary-host.ts'
 import type { ExtraRouteHandler } from '../server/http-server.ts'
 import { computeModuleLedger } from './ledger.ts'
-import { captureTraceToReplayCase, createSidecarReplayEvaluator, loadReplayCases, runPairedModuleReplay } from './replay.ts'
+import {
+  captureTraceToReplayCase, createDepositReplayEvaluator, createSidecarReplayEvaluator, loadReplayCases, runPairedModuleReplay,
+} from './replay.ts'
 
 export function createEvalRoutes(host: SecretaryHost, modules: ModuleManager): ExtraRouteHandler {
   const evalDir = join(host.stateDir, 'eval')
@@ -98,13 +100,21 @@ export function createEvalRoutes(host: SecretaryHost, modules: ModuleManager): E
       const mod = modules.get(body.moduleId)
       if (!mod) { sendJson(404, { error: `模块不存在: ${body.moduleId}` }); return true }
       if (mod.error) { sendJson(400, { error: `模块加载失败，无法回放: ${mod.error}` }); return true }
-      if (mod.kind !== 'sidecar') { sendJson(400, { error: `当前接口支持 sidecar 模块配对回放，收到 kind=${mod.kind}` }); return true }
-      const manifest = JSON.parse(readFileSync(mod.path, 'utf8')) as SidecarManifest
       const cases = loadReplayCases(evalDir)
-      const report = await runPairedModuleReplay({
-        moduleId: mod.id, cases,
-        candidate: createSidecarReplayEvaluator(manifest, dirname(mod.path)),
-      })
+      let candidate
+      if (mod.kind === 'sidecar') {
+        const manifest = JSON.parse(readFileSync(mod.path, 'utf8')) as SidecarManifest
+        candidate = createSidecarReplayEvaluator(manifest, dirname(mod.path))
+      } else if (mod.kind === 'deposit') {
+        const depManifest = modules.getDepositManifest(mod.id)
+        if (!depManifest || mod.runtimeCapability !== 'executable') {
+          sendJson(400, { error: `沉淀包 ${mod.id} 属于宿主/外部作用域，不支持单次轨迹配对回放` }); return true
+        }
+        candidate = createDepositReplayEvaluator(depManifest)
+      } else {
+        sendJson(400, { error: `当前接口支持 sidecar 与可执行 deposit 模块配对回放，收到 kind=${mod.kind}` }); return true
+      }
+      const report = await runPairedModuleReplay({ moduleId: mod.id, cases, candidate })
       sendJson(200, report)
       return true
     }

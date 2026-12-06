@@ -39,7 +39,8 @@ function renderModuleRow(mod, state, onApplyStage, rerender) {
     onClick: async () => { await onApplyStage(mod.id, ui.stageDrafts.get(mod.id) ?? stageSel.value); rerender() },
   }, '应用阶段')
 
-  const replayBtn = mod.kind === 'sidecar' && !mod.error ? el('button', {
+  const canReplay = !mod.error && (mod.kind === 'sidecar' || (mod.kind === 'deposit' && mod.runtimeCapability === 'executable'))
+  const replayBtn = canReplay ? el('button', {
     className: 'btn btn-sm btn-primary', type: 'button', dataset: { replayModule: mod.id },
     onClick: async () => {
       ui.replayBanner = { kind: 'info', text: `正在对 ${mod.id} 运行配对回放…` }

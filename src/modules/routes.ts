@@ -47,6 +47,18 @@ export function createModuleRoutes(modules: ModuleManager): ExtraRouteHandler {
       sendJson(res.ok ? 200 : 400, res)
       return true
     }
+    const modMatch = /^\/api\/modules\/([^/]+)$/.exec(p)
+    if (method === 'GET' && modMatch) {
+      const found = modules.inspect(decodeURIComponent(modMatch[1]!))
+      if (!found) { sendJson(404, { error: '模块不存在' }); return true }
+      sendJson(200, found)
+      return true
+    }
+    if (method === 'DELETE' && modMatch) {
+      const res = await modules.remove(decodeURIComponent(modMatch[1]!))
+      sendJson(res.ok ? 200 : 400, res)
+      return true
+    }
     return false
   }
 }

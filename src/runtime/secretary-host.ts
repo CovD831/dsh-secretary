@@ -307,6 +307,7 @@ export class SecretaryHost {
     this.briefing.dispose()
     await this.briefingExec.preempt()
     this.rulings.dispose(); this.secretarySession?.dispose()
+    await this.tasks.shutdown()
     await this.flusher.flush().catch(() => undefined)
     this.ftsIndex.close(); this.transcriptFts.close(); this.store.close()
     try { this.releaseLock() } catch { /* ignore */ }

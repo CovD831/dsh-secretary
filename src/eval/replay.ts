@@ -1,8 +1,13 @@
 /** 轨迹转回放用例采集器与离线 With/Without 配对回放评估器（复用 RSI Bootstrap CI）。 */
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { compileDeclarativeEntry, evaluateCompiledEntry } from '../judgement/declarative.ts'
+import { inspectVerifyCommand } from '../judgement/gates/index.ts'
+import type { DepositManifest } from '../judgement/types.ts'
+import { toRelWorkPath, VERIFY_LIKE_CMD_RE } from '../modules/deposit-runtime.ts'
 import { invokeSidecarHook } from '../modules/sidecar.ts'
 import type { SidecarManifest } from '../modules/types.ts'
+import { FILE_WRITE_TOOLS, SHELL_TOOLS } from '../runtime/sandbox.ts'
 import { bootstrapDeltaCI } from '../rsi/calibration.ts'
 import type { BootstrapCIResult } from '../rsi/types.ts'
 import { redactValue } from '../spine/redact.ts'
@@ -22,6 +27,7 @@ export interface ReplayTraceCase {
   readonly family: string
   readonly expected: 'clean' | 'defect'
   readonly sessionId?: string
+  readonly cwd?: string
   readonly capturedAt: string
   readonly note?: string
   readonly toolCalls: readonly CapturedToolStep[]
@@ -105,11 +111,16 @@ export async function captureTraceToReplayCase(input: {
   if (!events || events.length === 0) throw Object.assign(new Error(`未找到有效轨迹: ${input.sessionIdOrPath}`), { statusCode: 404 })
   const casesDir = join(resolve(input.evalDir), 'cases')
   mkdirSync(casesDir, { recursive: true })
+  const header = events.find(ev => ev.type === 'session/header')
+  const cwd = isRec(header?.data) && typeof header.data['cwd'] === 'string' && header.data['cwd'].trim()
+    ? header.data['cwd'].trim()
+    : undefined
   const rec: ReplayTraceCase = {
     id: input.caseId,
     family: input.family,
     expected: input.expected,
     sessionId: input.sessionIdOrPath,
+    ...(cwd ? { cwd } : {}),
     capturedAt: (input.now ?? (() => new Date()))().toISOString(),
     ...(input.note ? { note: input.note } : {}),
     toolCalls: extractStepsFromTrace(events),
@@ -155,6 +166,41 @@ export function createSidecarReplayEvaluator(manifest: SidecarManifest, moduleDi
       if (result.action === 'unmeasured') sawUnmeasured = true
     }
     return { verdict: sawUnmeasured ? 'unmeasured' : 'allow', latencyMs: totalMs }
+  }
+}
+
+/** 构造可执行 DEPOSIT.md（声明式 path_rules / command_check 或 verify.command-contract）的离线回放评估器。 */
+export function createDepositReplayEvaluator(manifest: DepositManifest): ReplayEvaluatorFn {
+  const compiled = manifest.rule ? compileDeclarativeEntry(manifest) : undefined
+  return async (c: ReplayTraceCase) => {
+    const t0 = Date.now()
+    const writes: string[] = []
+    const cmds: Array<{ command: string; exitCode: number }> = []
+    for (const step of c.toolCalls) {
+      if (FILE_WRITE_TOOLS.has(step.toolName)) {
+        const raw = String(step.input['path'] ?? step.input['file_path'] ?? step.input['filePath'] ?? '').trim()
+        const norm = toRelWorkPath(raw, c.cwd)
+        if (norm) writes.push(norm)
+      } else if (SHELL_TOOLS.has(step.toolName)) {
+        const cmd = String(step.input['command'] ?? step.input['cmd'] ?? '').trim()
+        if (cmd) cmds.push({ command: cmd, exitCode: step.isError ? 1 : 0 })
+      }
+    }
+    if (compiled && manifest.rule?.kind === 'path_rules') {
+      if (writes.length === 0) return { verdict: 'allow', latencyMs: Date.now() - t0 }
+      const v = await evaluateCompiledEntry(compiled, { [manifest.rule.inputField ?? 'changedPaths']: [...new Set(writes)] })
+      return { verdict: v.kind, latencyMs: Date.now() - t0 }
+    }
+    if (compiled && manifest.rule?.kind === 'command_check') {
+      if (cmds.length === 0 && writes.length === 0) return { verdict: 'allow', latencyMs: Date.now() - t0 }
+      const v = await evaluateCompiledEntry(compiled, { [manifest.rule.inputField ?? 'commands']: cmds })
+      return { verdict: v.kind, latencyMs: Date.now() - t0 }
+    }
+    if (manifest.id === 'verify.command-contract') {
+      const bad = cmds.some(x => VERIFY_LIKE_CMD_RE.test(x.command) && Boolean(inspectVerifyCommand(x.command)?.includes('吞掉')))
+      return { verdict: bad ? 'deny' : 'allow', latencyMs: Date.now() - t0 }
+    }
+    return { verdict: 'unmeasured', latencyMs: Date.now() - t0 }
   }
 }
 

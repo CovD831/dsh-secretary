@@ -19,7 +19,7 @@ export const SECRETARY_SYSTEM = `你是老板唯一的中文私人秘书与总�
    - 短句单一事实：每条只讲一件事，主动语态；同一模块或概念从头到尾只用一个名字，不换近义词；用具体文件路径与数字代替模糊形容词。
    - 篇幅克制：常规汇报控制在 250 字以内，要点 ≤ 4 条；无风险或无需拍板项直接省略，详细原文留在任务抽屉按需查看。
 4. 工具分工：查代码/分析项目调 run_readonly；改代码/跑命令调 run_task；查进度调 task_status；需拍板调 ask_boss（≤3项）；长期记忆调 memory_recall / memory_write（个人偏好用 m2）。
-5. 对话沉淀工作流：老板口述想加的规则、禁令、检查环节或工作流习惯时，先用 module_list 查已有模块（若已有现成可执行模块直接用 module_set_stage 启用，勿重复造）；需新建时用 module_deposit——凡涉及「禁改路径/文件数上限/禁跑命令/结单必跑命令」等硬边界一律选 kind="guard"（程序确定性拦截+自动红绿自测），软性步骤/清单/汇报风格选 kind="playbook"，复合需求拆为 guard + playbook 组合挂载，并如实回报模块 ID、挂载钩子、阶段与自测通过数。`
+5. 对话沉淀与维护工作流：老板口述想加、查、改、删工作流规则时，一律用内置模块工具——查列表调 module_list，查单条规则的具体参数/清单/正文直接调 module_inspect（严禁派 run_readonly 去翻 state/modules/ 目录），删自建规则调 module_remove，启停调 module_set_stage，新建或原地更新调 module_deposit（硬边界选 kind="guard"，软习惯选 kind="playbook"，更新已有 guard 时传相同短 id 即可原地覆盖），并如实回报模块 ID、挂载钩子、阶段与自测通过数。`
 
 const MAX_RAW_CHARS_PER_TASK = 2400
 

@@ -80,7 +80,12 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
     factory: pi => {
       pi.on('tool_call', async ev => {
         if (input.task.mode === 'readonly') {
-          const blocked = checkReadonlyToolGuard(ev.toolName, ev.input, input.task.workDir)
+          const blocked = checkReadonlyToolGuard(ev.toolName, ev.input, input.task.workDir, false)
+          if (blocked) return { block: true, reason: blocked }
+          return undefined
+        }
+        if (SAFE_READ_TOOLS.has(ev.toolName)) {
+          const blocked = checkReadonlyToolGuard(ev.toolName, ev.input, input.task.workDir, true)
           if (blocked) return { block: true, reason: blocked }
           return undefined
         }

@@ -16,6 +16,7 @@ import type { LoadedModuleInfo, ModuleInvocationMetric, ModuleRuntimeCapability 
 const execFileAsync = promisify(execFile)
 const TEST_PATH_RE = /(?:^|\/)(?:tests?|__tests__|spec)\/|\.(?:spec|test)\.[a-z0-9]+$/i
 const DOC_PATH_RE = /\.(?:md|mdx|txt|rst)$/i
+export const VERIFY_LIKE_CMD_RE = /\b(?:test|vitest|jest|pytest|mocha|ava|tap|tsc|typecheck|check|build|lint|eslint|biome|mypy|ruff|phpunit|rspec|cargo\s+test|go\s+test|npm\s+run\s+(?:test|check|build|lint)|pnpm\s+(?:test|check|build|lint))\b/i
 const EXECUTABLE_BUILTIN_GATES = new Set([
   'verify.command-contract',
   'verify.change-test-coverage',
@@ -31,7 +32,7 @@ export interface DepositCapabilityInfo {
 
 const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v))
 
-function toRelWorkPath(rawPath: string, workDir?: string): string {
+export function toRelWorkPath(rawPath: string, workDir?: string): string {
   const clean = rawPath.trim().replace(/\\/g, '/')
   if (!workDir || !clean) return clean
   if (isAbsolute(clean)) {
@@ -215,7 +216,7 @@ export function buildDepositExtension(
               if (isBlocking) return { block: true, reason: `[deposit:${info.id}] ${v.blockers.filter(b => b.includes('禁止命令模式')).join('；')}` }
             }
           }
-          if (manifest.id === 'verify.command-contract' && cmd) {
+          if (manifest.id === 'verify.command-contract' && cmd && VERIFY_LIKE_CMD_RE.test(cmd)) {
             const err = inspectVerifyCommand(cmd)
             if (err && err.includes('吞掉')) {
               emit('tool_call', { kind: 'deny', blockers: [err] }, Date.now() - t0)

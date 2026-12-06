@@ -1,5 +1,5 @@
 /** 工具调用风险分类、不可豁免硬红线与 macOS Seatbelt (`sandbox-exec`) BashOperations 隔离壳。 */
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -20,6 +20,7 @@ const HARM_SHELL_PATTERNS: readonly [RegExp, string][] = [
   [/(?:~|\$HOME)\/\.(?:dsh|pi|ssh|aws)\b/, '触碰宿主敏感配置目录'],
   [/\bcurl\b.*(?:-d\b|--data|-X\s*(?:POST|PUT|DELETE))/i, '外部网络写请求'],
   [/\bsudo\b/, '提权命令 sudo'],
+  [/\b(?:osascript|sandbox-exec)\b/i, '疑似绕过沙箱执行'],
 ]
 
 export interface ToolRiskAssessment {
@@ -106,22 +107,28 @@ export function isHardRedline(toolName: string, input: unknown, workDir: string)
     if (/(?:^|[\s"'=/>(<;|&])(?:~\/|\$HOME\/|\/[^\s"']*\/)?\.(?:dsh|pi|ssh|aws)(?=$|[\s/"';|&>)])/i.test(cmd)) {
       return `命令触碰敏感宿主配置目录: ${cmd.slice(0, 120)}`
     }
+    if (/\bosascript\b.*\bdo\s+shell\s+script\b|\bsandbox-exec\b/i.test(cmd)) {
+      return `禁止尝试通过 osascript / sandbox-exec 绕过沙箱: ${cmd.slice(0, 120)}`
+    }
   }
   return undefined
 }
 
-/** 只读轻轨守卫：严格限制在工作区目录内，并阻断 .env / SSH 私钥 / 宿主敏感目录读取。 */
-export function checkReadonlyToolGuard(toolName: string, input: unknown, workDir: string): string | undefined {
+/** 编码/只读 Worker 路径边界守卫：限制 read/ls/find/grep 在工作区内（编码态允许随依赖软链读取 node_modules）。 */
+export function checkReadonlyToolGuard(toolName: string, input: unknown, workDir: string, allowLinkedNodeModules = false): string | undefined {
   const redline = isHardRedline(toolName, input, workDir)
   if (redline) return redline
   const raw = extractPathArg(input)
   if (!raw || !workDir) return undefined
   const expanded = raw === '~' ? homedir() : raw.startsWith('~/') ? join(homedir(), raw.slice(2)) : raw
   const abs = resolve(workDir, expanded)
-  if (!isSameOrInsideDir(workDir, abs)) {
-    return `只读任务禁止访问工作区外路径 (${workDir}): ${raw}`
+  if (isSameOrInsideDir(workDir, abs)) return undefined
+  if (allowLinkedNodeModules) {
+    for (const nm of [join(workDir, 'node_modules'), join(dirname(workDir), 'node_modules')]) {
+      if (existsSync(nm) && isSameOrInsideDir(nm, abs)) return undefined
+    }
   }
-  return undefined
+  return `${allowLinkedNodeModules ? '编码' : '只读'}任务禁止访问工作区外路径 (${workDir}): ${raw}`
 }
 
 /** 评估工具调用风险：返回 safe / ask / hard-redline 与原始分值供 M0 与后续决策模型校准。 */
@@ -154,9 +161,21 @@ export function classifyToolRisk(toolName: string, input: unknown, workDir: stri
 }
 
 const SANDBOX_EXEC_BIN = '/usr/bin/sandbox-exec'
+let cachedSandboxAvailable: boolean | undefined
 
 export function isOsSandboxAvailable(): boolean {
-  return process.platform === 'darwin' && existsSync(SANDBOX_EXEC_BIN)
+  if (cachedSandboxAvailable !== undefined) return cachedSandboxAvailable
+  if (process.platform !== 'darwin' || !existsSync(SANDBOX_EXEC_BIN)) {
+    cachedSandboxAvailable = false
+    return false
+  }
+  try {
+    execFileSync(SANDBOX_EXEC_BIN, ['-p', '(version 1)(allow default)', '/usr/bin/true'], { stdio: 'ignore', timeout: 2000 })
+    cachedSandboxAvailable = true
+  } catch {
+    cachedSandboxAvailable = false
+  }
+  return cachedSandboxAvailable
 }
 
 function escapeSbpl(p: string): string {
