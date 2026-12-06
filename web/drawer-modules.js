@@ -1,235 +1,247 @@
-/** 抽屉 Tab 2：四类热插拔模块阶段控制、零阻力新建 .md Playbook、在线 5 指标账本与 With/Without 配对回放。 */
+/** 抽屉 Tab 2：工作流模块（自建/可执行内置/宿主作用域分组展示）、快速新建声明式 Guard 或 Playbook、RSI 提案与在线账本。 */
 import { api, el } from './api.js'
+import { loadEvalBundle, renderLedgerAndReplaySection, renderProposalsSection } from './drawer-eval.js'
 
 const STAGES = ['shadow', 'observe', 'active', 'enforce', 'disabled']
-const REC_BADGE = {
-  keep: ['建议保留', 'badge-ok'],
-  watch: ['需观察', 'badge-warn'],
-  prune_candidate: ['建议清理', 'badge-err'],
-}
-const VERDICT_BADGE = {
-  promote_candidate: ['建议晋升', 'badge-ok'],
-  reject_regression: ['回归驳回', 'badge-err'],
-  unmeasured: ['不可测 / 待补样本', 'badge-warn'],
+const CAP_LABEL = {
+  executable: ['可执行拦截', 'status-ok'],
+  playbook: ['提示词 Playbook', 'status-accent'],
+  host_scope_only: ['仅宿主/外部作用域', 'status-muted'],
 }
 
 const ui = {
   lastEvalFetch: 0,
+  capFilter: 'usable',
+  createKind: 'guard',
   moduleErrors: new Map(),
   stageDrafts: new Map(),
+  gId: '', gName: '', gIntent: '', gRuleType: 'path_rules', gStage: 'active',
+  gForbidden: '', gRequired: '', gForbidCmd: '',
   pbId: '', pbName: '', pbDesc: '', pbStage: 'active', pbContent: '',
-  pbBanner: null,
+  createBanner: null,
   replayReport: null,
   replayBanner: null,
 }
 
-async function refreshEval(state, rerender) {
-  ui.lastEvalFetch = Date.now()
-  try {
-    const [ledger, cases] = await Promise.all([api.evalLedger(), api.evalCases()])
-    state.ledger = ledger
-    state.evalCases = cases.items ?? []
-  } catch (err) {
-    ui.replayBanner = { kind: 'error', text: `读取评估数据失败：${err.message}` }
-  }
-  rerender()
+const field = (label, ctrl) => el('label', { className: 'field' }, label, ctrl)
+const splitLinesOrComma = (raw) => raw.split(/[\n,]+/).map(s => s.trim()).filter(Boolean)
+
+function renderModuleRow(mod, state, onApplyStage, rerender) {
+  const selectedStage = ui.stageDrafts.get(mod.id) ?? mod.stage
+  const [capText, capCls] = CAP_LABEL[mod.runtimeCapability] ?? [mod.kind, 'status-muted']
+  const stageSel = el('select', {
+    className: 'select mono', dataset: { stageSelect: mod.id },
+    onChange: e => { ui.stageDrafts.set(mod.id, e.target.value) },
+  }, ...STAGES.map(st => el('option', { value: st, selected: selectedStage === st }, st)))
+
+  const applyBtn = el('button', {
+    className: 'btn btn-sm', type: 'button', dataset: { applyStage: mod.id },
+    onClick: async () => { await onApplyStage(mod.id, ui.stageDrafts.get(mod.id) ?? stageSel.value); rerender() },
+  }, '应用阶段')
+
+  const replayBtn = mod.kind === 'sidecar' && !mod.error ? el('button', {
+    className: 'btn btn-sm btn-primary', type: 'button', dataset: { replayModule: mod.id },
+    onClick: async () => {
+      ui.replayBanner = { kind: 'info', text: `正在对 ${mod.id} 运行配对回放…` }
+      rerender()
+      try { ui.replayReport = await api.evalReplay(mod.id); ui.replayBanner = null }
+      catch (err) { ui.replayBanner = { kind: 'error', text: `配对回放失败：${err.message}` } }
+      rerender()
+    },
+  }, '配对回放') : null
+
+  const errMsg = ui.moduleErrors.get(mod.id)
+  const metaParts = [
+    mod.builtin ? '内置' : '用户沉淀',
+    mod.kind,
+    `阶段 ${mod.stage}`,
+    mod.hasCases ? '含红绿用例' : '无用例',
+  ]
+  return el('article', { className: 'list-row', dataset: { moduleCard: mod.id } },
+    el('div', { className: 'row-between' },
+      el('div', { className: 'meta-line' },
+        el('strong', null, mod.name || mod.id),
+        el('span', { className: `status-text ${capCls}` }, capText),
+      ),
+      replayBtn,
+    ),
+    el('div', { className: 'meta-line' }, metaParts.join(' · ')),
+    mod.description ? el('div', { className: 'muted' }, mod.description) : null,
+    mod.runtimeNote ? el('div', { className: 'muted' }, mod.runtimeNote) : null,
+    mod.hooks?.length ? el('div', { className: 'muted mono' }, `hooks: ${mod.hooks.join(', ')}`) : null,
+    mod.error ? el('div', { className: 'inline-banner banner-error' }, `加载错误：${mod.error}`) : null,
+    el('div', { className: 'inline-action-row' }, stageSel, applyBtn),
+    errMsg ? el('div', { className: 'inline-banner banner-error', dataset: { moduleError: mod.id } }, errMsg) : null,
+  )
 }
 
-function renderModulesSection(state, actions, rerender) {
-  const sec = el('section', { className: 'section-card' },
+function renderModulesSection(state, onApplyStage, rerender) {
+  const customCount = state.modules.filter(m => !m.builtin).length
+  const usableCount = state.modules.filter(m => !m.builtin || m.runtimeCapability !== 'host_scope_only').length
+  const hostCount = state.modules.filter(m => m.runtimeCapability === 'host_scope_only').length
+
+  const filtered = state.modules.filter(m => {
+    if (ui.capFilter === 'usable') return !m.builtin || m.runtimeCapability !== 'host_scope_only'
+    if (ui.capFilter === 'custom') return !m.builtin
+    if (ui.capFilter === 'host_scope_only') return m.runtimeCapability === 'host_scope_only'
+    return true
+  })
+
+  const sorted = [...filtered].sort((a, b) => Number(Boolean(a.builtin)) - Number(Boolean(b.builtin)) || a.id.localeCompare(b.id))
+  const filterTabs = el('div', { className: 'segmented', role: 'tablist' }, ...[
+    ['usable', `可用 ${usableCount}`],
+    ['custom', `自建 ${customCount}`],
+    ['host_scope_only', `宿主域 ${hostCount}`],
+    ['all', `全部 ${state.modules.length}`],
+  ].map(([k, label]) => el('button', {
+    className: `seg-btn${ui.capFilter === k ? ' active' : ''}`, type: 'button', role: 'tab',
+    onClick: () => { ui.capFilter = k; rerender() },
+  }, label)))
+
+  const sec = el('section', { className: 'drawer-section' },
     el('div', { className: 'section-head' },
-      el('h3', null, `已加载模块（${state.modules.length}）`),
+      el('h2', null, '已挂载工作流模块'),
       el('button', {
         className: 'btn btn-sm', id: 'btn-reload-modules', type: 'button',
         onClick: async () => {
           const res = await api.reloadModules()
           state.modules = res.items ?? []
           state.moduleDirs = res.moduleDirs ?? []
-          ui.moduleErrors.clear()
-          ui.stageDrafts.clear()
+          ui.moduleErrors.clear(); ui.stageDrafts.clear()
           rerender()
         },
-      }, '热重载模块'),
+      }, '热重载'),
     ),
-    state.moduleDirs.length ? el('div', { className: 'muted mono' }, `扫描目录：${state.moduleDirs.join(' ; ')}`) : null,
+    el('div', { className: 'muted' }, '提示：除了在下方手动表单创建，你也可以直接在主对话里口述规则，由秘书自动拆分并完成红绿自测挂载。'),
+    filterTabs,
   )
 
-  if (state.modules.length === 0) {
-    sec.append(el('div', { className: 'muted' }, '当前目录暂无热插拔模块，可在下方直接创建 .md Playbook 或向目录放入 .ts / Sidecar。'))
-  }
-
-  for (const mod of state.modules) {
-    const selectedStage = ui.stageDrafts.get(mod.id) ?? mod.stage
-    const stageSel = el('select', {
-      className: 'select mono', dataset: { stageSelect: mod.id },
-      onChange: e => { ui.stageDrafts.set(mod.id, e.target.value) },
-    },
-      ...STAGES.map(st => el('option', { value: st, selected: selectedStage === st }, st)),
-    )
-    const applyBtn = el('button', {
-      className: 'btn btn-sm', type: 'button', dataset: { applyStage: mod.id },
-      onClick: async () => {
-        const targetStage = ui.stageDrafts.get(mod.id) ?? stageSel.value
-        ui.moduleErrors.delete(mod.id)
-        try {
-          const res = await api.setModuleStage(mod.id, targetStage)
-          if (res.ok && res.module) {
-            state.modules = state.modules.map(m => m.id === mod.id ? res.module : m)
-            ui.stageDrafts.delete(mod.id)
-          } else {
-            ui.moduleErrors.set(mod.id, res.reason || '切换阶段失败')
-          }
-        } catch (err) {
-          ui.moduleErrors.set(mod.id, err.body?.reason || err.message)
-        }
-        rerender()
-      },
-    }, '应用阶段')
-
-    const replayBtn = mod.kind === 'sidecar' && !mod.error ? el('button', {
-      className: 'btn btn-sm btn-primary', type: 'button', dataset: { replayModule: mod.id },
-      onClick: async () => {
-        ui.replayBanner = { kind: 'info', text: `正在对 ${mod.id} 运行 With vs Without 配对回放…` }
-        rerender()
-        try {
-          ui.replayReport = await api.evalReplay(mod.id)
-          ui.replayBanner = null
-        } catch (err) {
-          ui.replayBanner = { kind: 'error', text: `配对回放失败：${err.message}` }
-        }
-        rerender()
-      },
-    }, '配对回放') : null
-
-    const errMsg = ui.moduleErrors.get(mod.id)
-    sec.append(el('article', { className: 'card', dataset: { moduleCard: mod.id } },
-      el('div', { className: 'row-between' },
-        el('div', { className: 'tag-row' },
-          el('strong', null, mod.name || mod.id),
-          el('span', { className: 'badge mono' }, mod.kind),
-          el('span', { className: `badge ${mod.stage === 'disabled' ? '' : 'badge-info'}` }, mod.stage),
-          el('span', { className: `badge ${mod.hasCases ? 'badge-ok' : ''}` }, mod.hasCases ? '含 cases/' : '无 cases/'),
-        ),
-        replayBtn,
-      ),
-      mod.description ? el('div', { className: 'muted' }, mod.description) : null,
-      mod.hooks?.length ? el('div', { className: 'muted mono' }, `hooks: ${mod.hooks.join(', ')}`) : null,
-      mod.error ? el('div', { className: 'inline-banner banner-error' }, `加载错误：${mod.error}`) : null,
-      el('div', { className: 'field-row' }, stageSel, applyBtn),
-      errMsg ? el('div', { className: 'inline-banner banner-error', dataset: { moduleError: mod.id } }, errMsg) : null,
-    ))
+  if (sorted.length === 0) {
+    sec.append(el('div', { className: 'muted' }, '当前分组暂无模块。'))
+  } else {
+    sec.append(el('div', { className: 'row-list' }, ...sorted.map(m => renderModuleRow(m, state, onApplyStage, rerender))))
   }
   return sec
 }
 
-function renderPlaybookSection(state, rerender) {
-  const idIn = el('input', { className: 'input mono', id: 'pb-id', placeholder: '如 code-review-checklist', value: ui.pbId, onInput: e => { ui.pbId = e.target.value } })
+function renderCreateSection(state, actions, rerender) {
+  const modeTabs = el('div', { className: 'segmented', role: 'tablist' },
+    el('button', { className: `seg-btn${ui.createKind === 'guard' ? ' active' : ''}`, type: 'button', role: 'tab', onClick: () => { ui.createKind = 'guard'; ui.createBanner = null; rerender() } }, '新建硬约束 Guard'),
+    el('button', { className: `seg-btn${ui.createKind === 'playbook' ? ' active' : ''}`, type: 'button', role: 'tab', onClick: () => { ui.createKind = 'playbook'; ui.createBanner = null; rerender() } }, '新建软习惯 Playbook'),
+  )
+
+  const sec = el('section', { className: 'drawer-section' },
+    el('div', { className: 'section-head' }, el('h2', null, '手动沉淀工作流模块')),
+    modeTabs,
+  )
+
+  if (ui.createKind === 'guard') {
+    const idIn = el('input', { className: 'input mono', id: 'guard-id', placeholder: '如 no-pkg-edit', value: ui.gId, onInput: e => { ui.gId = e.target.value } })
+    const nameIn = el('input', { className: 'input', id: 'guard-name', placeholder: '简明中文名', value: ui.gName, onInput: e => { ui.gName = e.target.value } })
+    const intentIn = el('input', { className: 'input', id: 'guard-intent', placeholder: '一句话说明要拦截什么风险', value: ui.gIntent, onInput: e => { ui.gIntent = e.target.value } })
+    const typeSel = el('select', { className: 'select mono', id: 'guard-rule-type', onChange: e => { ui.gRuleType = e.target.value; rerender() } },
+      el('option', { value: 'path_rules', selected: ui.gRuleType === 'path_rules' }, 'path_rules（禁改文件/通配符）'),
+      el('option', { value: 'command_check', selected: ui.gRuleType === 'command_check' }, 'command_check（禁跑命令/必跑测试）'),
+    )
+    const stageSel = el('select', { className: 'select mono', id: 'guard-stage', onChange: e => { ui.gStage = e.target.value } },
+      ...['active', 'enforce', 'observe'].map(s => el('option', { value: s, selected: ui.gStage === s }, s)),
+    )
+    const extraFields = ui.gRuleType === 'path_rules'
+      ? [field('禁止修改的路径/通配符（逗号分隔）', el('input', { className: 'input mono', id: 'guard-forbidden', placeholder: 'package.json, *.lock', value: ui.gForbidden, onInput: e => { ui.gForbidden = e.target.value } }))]
+      : [
+          field('结单必跑命令子串（逗号分隔）', el('input', { className: 'input mono', id: 'guard-required', placeholder: 'node --test, pnpm test', value: ui.gRequired, onInput: e => { ui.gRequired = e.target.value } })),
+          field('禁止执行的命令正则（可选）', el('input', { className: 'input mono', id: 'guard-forbid-cmd', placeholder: '\\|\\|\\s*true', value: ui.gForbidCmd, onInput: e => { ui.gForbidCmd = e.target.value } })),
+        ]
+    const submitBtn = el('button', {
+      className: 'btn btn-primary btn-sm', id: 'btn-create-guard', type: 'button',
+      onClick: async () => {
+        try {
+          const payload = {
+            id: ui.gId.trim(), name: ui.gName.trim(), intent: ui.gIntent.trim() || ui.gName.trim(),
+            ruleType: ui.gRuleType, stage: ui.gStage,
+            ...(ui.gRuleType === 'path_rules'
+              ? { forbiddenGlobs: splitLinesOrComma(ui.gForbidden) }
+              : { requiredCommands: splitLinesOrComma(ui.gRequired), forbidPatterns: splitLinesOrComma(ui.gForbidCmd) }),
+          }
+          const res = await api.createGuard(payload)
+          if (!res.ok) { ui.createBanner = { kind: 'error', text: res.error || '自测未通过' } }
+          else {
+            state.modules = res.items ?? state.modules
+            ui.createBanner = { kind: 'ok', text: `已沉淀 ${res.module?.id}（红绿自测 ${res.selfTest?.passed}/${res.selfTest?.total}，变异通过）` }
+            Object.assign(ui, { gId: '', gName: '', gIntent: '', gForbidden: '', gRequired: '', gForbidCmd: '' })
+            actions.renderAll({ onlyTab: 'modules', preserveFocus: true })
+          }
+        } catch (err) { ui.createBanner = { kind: 'error', text: `创建失败：${err.message}` } }
+        rerender()
+      },
+    }, '自测并热挂载 Guard')
+
+    sec.append(
+      el('div', { className: 'field-row' }, field('规则 ID', idIn), field('中文名称', nameIn)),
+      el('div', { className: 'field-row' }, field('规则类型', typeSel), field('生效阶段', stageSel)),
+      field('规则意图', intentIn),
+      ...extraFields,
+      el('div', { className: 'card-actions' }, submitBtn),
+      ui.createBanner ? el('div', { className: `inline-banner banner-${ui.createBanner.kind}` }, ui.createBanner.text) : null,
+    )
+    return sec
+  }
+
+  const idIn = el('input', { className: 'input mono', id: 'pb-id', placeholder: '如 report-impact', value: ui.pbId, onInput: e => { ui.pbId = e.target.value } })
   const nameIn = el('input', { className: 'input', id: 'pb-name', placeholder: '显示名称（可选）', value: ui.pbName, onInput: e => { ui.pbName = e.target.value } })
   const descIn = el('input', { className: 'input', id: 'pb-desc', placeholder: '一句话用途说明（可选）', value: ui.pbDesc, onInput: e => { ui.pbDesc = e.target.value } })
   const stageSel = el('select', { className: 'select mono', id: 'pb-stage', onChange: e => { ui.pbStage = e.target.value } },
     ...['active', 'observe', 'shadow', 'disabled'].map(s => el('option', { value: s, selected: ui.pbStage === s }, s)),
   )
-  const bodyIn = el('textarea', { className: 'textarea', id: 'pb-content', placeholder: '输入要注入到 Worker 的行为约定 / Playbook 规则正文…', value: ui.pbContent, onInput: e => { ui.pbContent = e.target.value } })
+  const bodyIn = el('textarea', { className: 'textarea', id: 'pb-content', placeholder: '输入要注入到 Worker 与秘书的行为约定或汇报格式', value: ui.pbContent, onInput: e => { ui.pbContent = e.target.value } })
   const createBtn = el('button', {
     className: 'btn btn-primary btn-sm', id: 'btn-create-playbook', type: 'button',
     onClick: async () => {
       try {
-        const res = await api.createPlaybook({
-          id: ui.pbId.trim(), name: ui.pbName.trim(), description: ui.pbDesc.trim(),
-          stage: ui.pbStage, content: ui.pbContent.trim(),
-        })
+        const res = await api.createPlaybook({ id: ui.pbId.trim(), name: ui.pbName.trim(), description: ui.pbDesc.trim(), stage: ui.pbStage, content: ui.pbContent.trim() })
         state.modules = res.items ?? state.modules
         state.moduleDirs = res.moduleDirs ?? state.moduleDirs
-        ui.pbBanner = { kind: 'ok', text: `已创建并热加载 Playbook：${res.module?.id || ui.pbId.trim()}` }
+        ui.createBanner = { kind: 'ok', text: `已创建并热加载 Playbook：${res.module?.id || ui.pbId.trim()}` }
         Object.assign(ui, { pbId: '', pbName: '', pbDesc: '', pbContent: '' })
-      } catch (err) {
-        ui.pbBanner = { kind: 'error', text: `创建失败：${err.message}` }
-      }
+        actions.renderAll({ onlyTab: 'modules', preserveFocus: true })
+      } catch (err) { ui.createBanner = { kind: 'error', text: `创建失败：${err.message}` } }
       rerender()
     },
-  }, '创建并热加载')
+  }, '创建并热加载 Playbook')
 
-  return el('section', { className: 'section-card' },
-    el('div', { className: 'section-head' }, el('h3', null, '新建 .md Playbook')),
-    el('div', { className: 'field-row' }, el('label', { className: 'field' }, 'Playbook ID', idIn), el('label', { className: 'field' }, '初始阶段', stageSel)),
-    el('div', { className: 'field-row' }, el('label', { className: 'field' }, '名称', nameIn), el('label', { className: 'field' }, '简介', descIn)),
-    el('label', { className: 'field' }, '规则正文', bodyIn),
+  sec.append(
+    el('div', { className: 'field-row' }, field('Playbook ID', idIn), field('初始阶段', stageSel)),
+    el('div', { className: 'field-row' }, field('名称', nameIn), field('简介', descIn)),
+    field('规则正文', bodyIn),
     el('div', { className: 'card-actions' }, createBtn),
-    ui.pbBanner ? el('div', { className: `inline-banner banner-${ui.pbBanner.kind}` }, ui.pbBanner.text) : null,
+    ui.createBanner ? el('div', { className: `inline-banner banner-${ui.createBanner.kind}` }, ui.createBanner.text) : null,
   )
-}
-
-function renderLedgerAndReplaySection(state, rerender) {
-  const sec = el('section', { className: 'section-card' },
-    el('div', { className: 'section-head' },
-      el('h3', null, '在线 5 指标账本与配对回放'),
-      el('button', { className: 'btn btn-sm', id: 'btn-refresh-eval', type: 'button', onClick: () => { void refreshEval(state, rerender) } }, '刷新账本'),
-    ),
-  )
-
-  const ledger = state.ledger
-  if (!ledger) {
-    sec.append(el('div', { className: 'muted' }, '正在从 M0 事件脊聚合在线账本…'))
-  } else if (!ledger.items?.length) {
-    sec.append(el('div', { className: 'muted' }, `已扫描 ${ledger.totalEventsScanned} 条 M0 事件，尚无模块触发记录。`))
-  } else {
-    const tbl = el('table', { className: 'ledger-table' },
-      el('thead', null, el('tr', null,
-        el('th', null, '模块'), el('th', null, '触发'), el('th', null, '拦截/观测'),
-        el('th', null, '驳回'), el('th', null, '不可测'), el('th', null, '均耗'), el('th', null, '建议'),
-      )),
-      el('tbody', null, ...ledger.items.map(row => {
-        const [rLabel, rCls] = REC_BADGE[row.recommendation] ?? [row.recommendation, '']
-        return el('tr', { title: (row.reasons ?? []).join('；') },
-          el('td', { className: 'mono' }, row.moduleId),
-          el('td', null, String(row.triggers)),
-          el('td', null, `${row.denyCount}/${row.wouldBlockCount}`),
-          el('td', null, String(row.bossRejectCount)),
-          el('td', null, String(row.unmeasuredCount)),
-          el('td', { className: 'mono' }, `${row.avgDurationMs}ms`),
-          el('td', null, el('span', { className: `badge ${rCls}` }, rLabel)),
-        )
-      })),
-    )
-    sec.append(el('div', { className: 'muted' }, `已扫描 ${ledger.totalEventsScanned} 条 M0 事件`), tbl)
-  }
-
-  const cases = state.evalCases ?? []
-  const cleanCount = cases.filter(c => c.expected === 'clean').length
-  const defectCount = cases.filter(c => c.expected === 'defect').length
-  sec.append(el('div', { className: 'muted mono' }, `黄金回放用例：共 ${cases.length} 条（clean ${cleanCount} / defect ${defectCount}）`))
-  if (ui.replayBanner) sec.append(el('div', { className: `inline-banner banner-${ui.replayBanner.kind}` }, ui.replayBanner.text))
-
-  if (ui.replayReport) {
-    const rep = ui.replayReport
-    const [vLabel, vCls] = VERDICT_BADGE[rep.verdict] ?? [rep.verdict, '']
-    sec.append(el('article', { className: 'card', dataset: { replayReport: rep.moduleId } },
-      el('div', { className: 'row-between' },
-        el('strong', { className: 'mono' }, `回放报告 · ${rep.moduleId}`),
-        el('span', { className: `badge ${vCls}` }, vLabel),
-      ),
-      el('div', { className: 'muted' }, rep.reason),
-      el('div', { className: 'muted mono' }, `用例 ${rep.totalCases} · 真拦截增益 ${rep.catchGain >= 0 ? '+' : ''}${rep.catchGain} · 误拦变化 ${rep.falseBlockDelta >= 0 ? '+' : ''}${rep.falseBlockDelta} · 不可测变化 ${rep.unmeasuredDelta >= 0 ? '+' : ''}${rep.unmeasuredDelta} · 耗时增量 ${rep.latencyDeltaMs}ms`),
-      rep.cases?.length ? el('details', { className: 'details-box' },
-        el('summary', null, `逐条对比（${rep.cases.length} 条）`),
-        ...rep.cases.map(c => el('div', { className: 'verify-row mono' },
-          el('span', null, `${c.caseId} (${c.expected})`),
-          el('span', null, `${c.baselineVerdict} → ${c.candidateVerdict} (Δ${c.scoreDelta})`),
-        )),
-      ) : null,
-    ))
-  }
   return sec
 }
 
 export function renderModulesDrawer(container, state, actions) {
   const rerender = () => renderModulesDrawer(container, state, actions)
-  if (Date.now() - ui.lastEvalFetch > 1500) {
-    void refreshEval(state, rerender)
+  const onApplyStage = async (modId, targetStage) => {
+    ui.moduleErrors.delete(modId)
+    try {
+      const res = await api.setModuleStage(modId, targetStage)
+      if (res.ok && res.module) {
+        state.modules = state.modules.map(m => m.id === modId ? res.module : m)
+        ui.stageDrafts.delete(modId)
+        actions.renderAll({ onlyTab: 'modules', preserveFocus: true })
+      } else {
+        ui.moduleErrors.set(modId, res.reason || '切换阶段失败')
+      }
+    } catch (err) {
+      ui.moduleErrors.set(modId, err.body?.reason || err.message)
+    }
   }
+
+  if (Date.now() - ui.lastEvalFetch > 1500) void loadEvalBundle(state, ui, rerender)
   container.replaceChildren(
-    renderModulesSection(state, actions, rerender),
-    renderPlaybookSection(state, rerender),
-    renderLedgerAndReplaySection(state, rerender),
+    renderModulesSection(state, onApplyStage, rerender),
+    renderCreateSection(state, actions, rerender),
+    renderProposalsSection(state, ui, onApplyStage, rerender),
+    renderLedgerAndReplaySection(state, ui, () => loadEvalBundle(state, ui, rerender)),
   )
 }

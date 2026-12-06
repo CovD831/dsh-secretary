@@ -38,6 +38,7 @@ export const api = {
   feed: (limit = 120) => apiRequest('GET', `/api/feed?limit=${limit}`),
   chat: (text) => apiRequest('POST', '/api/chat', { text }),
   abortChat: () => apiRequest('POST', '/api/chat/abort'),
+  resetChat: () => apiRequest('POST', '/api/chat/reset'),
   tasks: () => apiRequest('GET', '/api/tasks'),
   startTask: (body) => apiRequest('POST', '/api/tasks', body),
   taskTrace: (id) => apiRequest('GET', `/api/tasks/${encodeURIComponent(id)}/trace`),
@@ -51,7 +52,11 @@ export const api = {
   putWorkspaces: (workspaces) => apiRequest('PUT', '/api/workspaces', { workspaces }),
   pickWorkspaceDir: () => apiRequest('POST', '/api/workspaces/pick'),
   inspectWorkspaceDir: (path) => apiRequest('POST', '/api/workspaces/inspect', { path }),
+  discoverWorkspaces: (path, maxDepth = 3) => apiRequest('POST', '/api/workspaces/discover', { path, maxDepth }),
+  initGitWorkspace: (path, initialCommit = true) => apiRequest('POST', '/api/workspaces/init-git', { path, initialCommit }),
+  gcWorkspaces: () => apiRequest('POST', '/api/workspaces/gc'),
   providers: () => apiRequest('GET', '/api/providers'),
+  providerPresets: () => apiRequest('GET', '/api/providers/presets'),
   upsertProvider: (id, body) => apiRequest('PUT', `/api/providers/${encodeURIComponent(id)}`, body),
   removeProvider: (id) => apiRequest('DELETE', `/api/providers/${encodeURIComponent(id)}`),
   fetchModels: (body) => apiRequest('POST', '/api/providers/models', body),
@@ -60,10 +65,17 @@ export const api = {
   reloadModules: () => apiRequest('POST', '/api/modules/reload'),
   setModuleStage: (id, stage) => apiRequest('POST', `/api/modules/${encodeURIComponent(id)}/stage`, { stage }),
   createPlaybook: (body) => apiRequest('POST', '/api/modules/playbook', body),
+  createGuard: (body) => apiRequest('POST', '/api/modules/guard', body),
   evalLedger: () => apiRequest('GET', '/api/eval/ledger'),
+  evalProposals: (minSeen = 1) => apiRequest('GET', `/api/eval/proposals?minSeen=${minSeen}`),
   evalCases: () => apiRequest('GET', '/api/eval/cases'),
   evalCapture: (body) => apiRequest('POST', '/api/eval/capture', body),
   evalReplay: (moduleId) => apiRequest('POST', '/api/eval/replay', { moduleId }),
+  memoryList: (includeInvalidated = false) => apiRequest('GET', `/api/memory${includeInvalidated ? '?includeInvalidated=true' : ''}`),
+  memoryRecall: (q) => apiRequest('GET', `/api/memory/recall?q=${encodeURIComponent(q)}`),
+  memoryTombstone: (body) => apiRequest('POST', '/api/memory/tombstone', body),
+  memoryDream: (body = { force: true }) => apiRequest('POST', '/api/memory/dream', body),
+  memoryAttention: (id, action) => apiRequest('POST', `/api/memory/attention/${encodeURIComponent(id)}`, { action }),
 }
 
 export function el(tag, props, ...children) {
@@ -110,10 +122,7 @@ export class EventStreamClient {
     this.hadConnected = false
   }
 
-  start() {
-    this.closed = false
-    this.connect()
-  }
+  start() { this.closed = false; this.connect() }
 
   stop() {
     this.closed = true
@@ -125,8 +134,7 @@ export class EventStreamClient {
     if (this.closed) return
     if (this.es) { this.es.close(); this.es = null }
     this.onStatus(this.hadConnected ? 'reconnecting' : 'connecting')
-    const url = `/api/events/stream?sinceSeq=${encodeURIComponent(this.lastSeq)}`
-    const es = new EventSource(url)
+    const es = new EventSource(`/api/events/stream?sinceSeq=${encodeURIComponent(this.lastSeq)}`)
     this.es = es
 
     es.onopen = () => {
@@ -161,9 +169,7 @@ export class EventStreamClient {
     if (this.closed) return
     try {
       const h = await api.health()
-      if (typeof h.latestSeq === 'number' && h.latestSeq < this.lastSeq) {
-        this.lastSeq = h.latestSeq
-      }
+      if (typeof h.latestSeq === 'number' && h.latestSeq < this.lastSeq) this.lastSeq = h.latestSeq
       if (this.onReconnect) await this.onReconnect()
     } catch { /* retry will continue */ }
     this.connect()

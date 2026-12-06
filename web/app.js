@@ -1,12 +1,14 @@
-/** 极简 Web 单入口前端状态协调根：初始化全量快照，接入 SSE 增量事件流并驱动主对话流与右侧抽屉。 */
+/** 极简 Web 单入口前端状态协调根：初始化全量快照、接入 SSE 增量流并驱动主对话流与四类工作抽屉。 */
 import { api, EventStreamClient } from './api.js'
 import { renderChatFeed } from './chat-feed.js'
+import { renderMemoryDrawer } from './drawer-memory.js'
 import { renderModulesDrawer } from './drawer-modules.js'
 import { renderSettingsDrawer } from './drawer-settings.js'
 import { renderTasksDrawer } from './drawer-tasks.js'
 
 const APPROVAL_LABELS = { 'always-ask': '每次审批', 'smart-auto': '智能自动', 'full-trust': '完全信任' }
 const CONN_LABELS = { connecting: '连接中', live: '已连接', reconnecting: '重连中', offline: '已断开' }
+const DRAWER_TITLES = { tasks: '任务与无损轨迹', modules: '工作流与评估', memory: '长期记忆治理', settings: '模型与工作区设置' }
 
 const dom = {
   connDot: document.getElementById('conn-dot'),
@@ -20,8 +22,10 @@ const dom = {
   chatInput: document.getElementById('chat-input'),
   chatSubmit: document.getElementById('chat-submit'),
   chatAbort: document.getElementById('chat-abort'),
+  btnResetChat: document.getElementById('btn-reset-chat'),
   footerMeta: document.getElementById('footer-meta'),
   drawer: document.getElementById('side-drawer'),
+  drawerTitle: document.getElementById('drawer-title'),
   drawerBody: document.getElementById('drawer-body'),
   drawerClose: document.getElementById('drawer-close'),
   tabButtons: [...document.querySelectorAll('[data-drawer-tab]')],
@@ -37,10 +41,13 @@ const state = {
   rulings: [],
   settings: { approvalMode: 'smart-auto', models: {}, workspaces: [] },
   providers: [],
+  providerPresets: [],
   modules: [],
   moduleDirs: [],
   ledger: null,
+  proposals: null,
   evalCases: [],
+  memoryData: null,
   drawerTab: null,
   selectedTaskId: null,
 }
@@ -48,17 +55,15 @@ const state = {
 const drawerRenderers = {
   tasks: renderTasksDrawer,
   modules: renderModulesDrawer,
+  memory: renderMemoryDrawer,
   settings: renderSettingsDrawer,
 }
 
-function getActiveTasks() {
-  return state.tasks.filter(t => t.status === 'running' || t.status === 'queued' || t.status === 'waiting_approval')
-}
+const getActiveTasks = () => state.tasks.filter(t => t.status === 'running' || t.status === 'queued' || t.status === 'waiting_approval')
 
 function showChatError(msg) {
-  if (!msg) { dom.chatError.hidden = true; dom.chatError.textContent = ''; return }
-  dom.chatError.textContent = msg
-  dom.chatError.hidden = false
+  dom.chatError.textContent = msg || ''
+  dom.chatError.hidden = !msg
 }
 
 function renderTopbarAndFooter() {
@@ -76,17 +81,21 @@ function renderTopbarAndFooter() {
   dom.setupBanner.hidden = state.providers.length > 0
   dom.chatSubmit.hidden = state.chatInFlight
   dom.chatAbort.hidden = !state.chatInFlight
+  dom.btnResetChat.disabled = state.chatInFlight
 
   const secModel = state.settings.models?.secretary
-  const fallbackProvider = state.providers[0]
+  const fallback = state.providers[0]
   const modelLabel = secModel
     ? `${secModel.provider}/${secModel.model}`
-    : (fallbackProvider?.models?.[0] ? `${fallbackProvider.id}/${fallbackProvider.models[0].id}（默认）` : '未配置模型')
+    : (fallback?.models?.[0] ? `${fallback.id}/${fallback.models[0].id}` : '未配置模型')
   const approvalLabel = APPROVAL_LABELS[state.settings.approvalMode] ?? state.settings.approvalMode
-  dom.footerMeta.textContent = `当前模型：${modelLabel} · 审批档位：${approvalLabel} · 工作区：${state.settings.workspaces?.length ?? 0} 个`
+  const activeMods = state.modules.filter(m => m.stage === 'active' || m.stage === 'enforce').length
+  dom.footerMeta.textContent = `模型 ${modelLabel} · 审批 ${approvalLabel} · 工作区 ${state.settings.workspaces?.length ?? 0} · 生效规则 ${activeMods}`
 
   for (const btn of dom.tabButtons) {
-    btn.classList.toggle('active', state.drawerTab === btn.dataset.drawerTab)
+    const active = state.drawerTab === btn.dataset.drawerTab
+    btn.classList.toggle('active', active)
+    btn.setAttribute('aria-selected', active ? 'true' : 'false')
   }
 }
 
@@ -99,16 +108,15 @@ function renderDrawer() {
   dom.drawer.hidden = !state.drawerTab
   renderTopbarAndFooter()
   if (!state.drawerTab) return
-  const fn = drawerRenderers[state.drawerTab]
-  if (fn) fn(dom.drawerBody, state, appActions)
+  if (dom.drawerTitle) dom.drawerTitle.textContent = DRAWER_TITLES[state.drawerTab] ?? '工作台'
+  drawerRenderers[state.drawerTab]?.(dom.drawerBody, state, appActions)
 }
 
 function renderAll(opts = {}) {
   renderFeedOnly()
   if (!state.drawerTab) return
   if (opts.onlyTab && state.drawerTab !== opts.onlyTab) return
-  const activeInDrawer = document.activeElement && dom.drawerBody.contains(document.activeElement)
-  if (opts.preserveFocus && activeInDrawer) return
+  if (opts.preserveFocus && document.activeElement && dom.drawerBody.contains(document.activeElement)) return
   renderDrawer()
 }
 
@@ -130,9 +138,7 @@ function handleStreamEvent(ev) {
   } else if (type === 'chat.delta') {
     const src = data.source === 'briefing' ? 'briefing' : 'boss'
     if (src === 'boss') state.chatInFlight = true
-    if (!state.streaming || state.streaming.attemptId !== data.attemptId) {
-      state.streaming = { attemptId: data.attemptId, text: '', source: src }
-    }
+    if (!state.streaming || state.streaming.attemptId !== data.attemptId) state.streaming = { attemptId: data.attemptId, text: '', source: src }
     state.streaming.text += String(data.delta ?? '')
     renderFeedOnly()
   } else if (type === 'chat.aborted' || type === 'chat.error') {
@@ -145,6 +151,7 @@ function handleStreamEvent(ev) {
     if (data.kind === 'message' && (data.role === 'secretary' || data.role === 'system')) {
       if (!data.meta?.briefing && !data.meta?.rulingFollowup) state.chatInFlight = false
       if (!state.streaming || !data.meta?.attemptId || state.streaming.attemptId === data.meta.attemptId) state.streaming = null
+      if (data.role === 'secretary') void syncModulesQuietly()
     }
     renderFeedOnly()
   } else if (type === 'task.started' || type === 'task.completed' || type === 'task.failed' || type === 'task.cancelled') {
@@ -166,9 +173,20 @@ function handleStreamEvent(ev) {
   }
 }
 
+async function syncModulesQuietly() {
+  try {
+    const mods = await api.modules()
+    state.modules = mods.items ?? state.modules
+    state.moduleDirs = mods.moduleDirs ?? state.moduleDirs
+    renderTopbarAndFooter()
+    if (state.drawerTab === 'modules') renderAll({ onlyTab: 'modules', preserveFocus: true })
+  } catch { /* ignore background sync error */ }
+}
+
 async function refreshSnapshot() {
-  const [health, feed, tasks, rulings, settings, providers, mods] = await Promise.all([
+  const [health, feed, tasks, rulings, settings, providers, mods, presets] = await Promise.all([
     api.health(), api.feed(120), api.tasks(), api.rulings(), api.settings(), api.providers(), api.modules(),
+    api.providerPresets().catch(() => ({ items: [] })),
   ])
   state.chatInFlight = Boolean(health.chatInFlight)
   state.feed = feed.items ?? []
@@ -176,6 +194,7 @@ async function refreshSnapshot() {
   state.rulings = rulings.items ?? []
   state.settings = settings
   state.providers = providers.items ?? []
+  state.providerPresets = presets.items ?? []
   state.modules = mods.items ?? []
   state.moduleDirs = mods.moduleDirs ?? []
   return Number(feed.latestSeq ?? health.latestSeq ?? 0)
@@ -201,6 +220,10 @@ async function sendChat() {
 }
 
 const feedActions = {
+  fillPrompt: (text) => {
+    dom.chatInput.value = text
+    dom.chatInput.focus()
+  },
   openTaskTrace: (taskId) => {
     state.selectedTaskId = taskId
     state.drawerTab = 'tasks'
@@ -245,7 +268,7 @@ dom.btnOpenSetup.addEventListener('click', () => appActions.openDrawer('settings
 dom.drawerClose.addEventListener('click', () => appActions.closeDrawer())
 dom.badgeTasks.addEventListener('click', () => appActions.openDrawer('tasks'))
 dom.badgeRulings.addEventListener('click', () => {
-  const target = dom.feedList.querySelector('.card-ruling:not(.resolved)') || dom.feedList.querySelector('[data-ruling-id]')
+  const target = dom.feedList.querySelector('.sheet-ruling:not(.resolved)') || dom.feedList.querySelector('[data-ruling-id]')
   target?.scrollIntoView({ behavior: 'smooth', block: 'center' })
 })
 for (const btn of dom.tabButtons) {
@@ -257,6 +280,16 @@ for (const btn of dom.tabButtons) {
 }
 dom.chatSubmit.addEventListener('click', () => { void sendChat() })
 dom.chatAbort.addEventListener('click', () => { void api.abortChat().catch(e => showChatError(e.message)) })
+dom.btnResetChat.addEventListener('click', async () => {
+  showChatError('')
+  try {
+    await api.resetChat()
+    await refreshSnapshot()
+    renderAll()
+  } catch (err) {
+    showChatError(err instanceof Error ? err.message : String(err))
+  }
+})
 dom.chatInput.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); void sendChat() }
 })

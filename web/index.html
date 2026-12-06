@@ -3,31 +3,42 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>dsh-secretary v3</title>
+  <title>dsh-secretary</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <div id="app" class="app-shell">
     <header class="topbar">
       <div class="topbar-left">
-        <span id="conn-dot" class="status-dot dot-warn" title="正在连接后端事件流"></span>
-        <span class="brand">dsh-secretary</span>
-        <span class="version-tag">v3</span>
-        <span id="conn-label" class="conn-label">连接中</span>
-        <button id="badge-rulings" class="pill pill-warn" type="button" hidden>待裁 0</button>
-        <button id="badge-tasks" class="pill pill-info" type="button" hidden>运行中 0</button>
+        <a class="brand-lockup" href="/" aria-label="dsh-secretary 首页">
+          <svg class="brand-mark" width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <rect x="2" y="2" width="16" height="16" rx="4" stroke="currentColor" stroke-width="1.75"/>
+            <path d="M6.5 7.25H13.5M6.5 10.25H11.5M6.5 13.25H9.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
+            <circle cx="13.5" cy="13" r="1.5" fill="var(--accent)"/>
+          </svg>
+          <span class="brand">dsh-secretary</span>
+        </a>
+        <span class="conn-state" title="后端实时事件流状态">
+          <span id="conn-dot" class="status-dot dot-warn"></span>
+          <span id="conn-label" class="conn-label">连接中</span>
+        </span>
+        <button id="badge-rulings" class="live-counter counter-warn" type="button" hidden>待裁 0</button>
+        <button id="badge-tasks" class="live-counter counter-accent" type="button" hidden>运行中 0</button>
       </div>
-      <nav class="topbar-nav" aria-label="右侧工作抽屉">
-        <button class="nav-btn" type="button" data-drawer-tab="tasks">任务</button>
-        <button class="nav-btn" type="button" data-drawer-tab="modules">模块 / 评估</button>
-        <button class="nav-btn" type="button" data-drawer-tab="settings">设置</button>
+      <nav class="topbar-nav" aria-label="工作台面板">
+        <div class="segmented nav-tabs" role="tablist">
+          <button class="seg-btn nav-btn" type="button" role="tab" data-drawer-tab="tasks">任务</button>
+          <button class="seg-btn nav-btn" type="button" role="tab" data-drawer-tab="modules">工作流</button>
+          <button class="seg-btn nav-btn" type="button" role="tab" data-drawer-tab="memory">记忆</button>
+          <button class="seg-btn nav-btn" type="button" role="tab" data-drawer-tab="settings">设置</button>
+        </div>
       </nav>
     </header>
 
     <div class="workspace">
       <main class="main-col">
         <div id="setup-banner" class="setup-banner" hidden>
-          <span>尚未配置模型接口，请先在「设置」中添加 BYOK 模型并验证连通。</span>
+          <span>尚未配置可用模型接口，请先在设置中添加 BYOK 模型并验证连通。</span>
           <button id="btn-open-setup" class="btn btn-primary btn-sm" type="button">前往设置</button>
         </div>
 
@@ -39,22 +50,21 @@
           <div class="composer-inner">
             <div id="chat-error" class="inline-banner banner-error" role="alert" hidden></div>
             <div class="composer-box">
-              <textarea id="chat-input" class="chat-input" rows="2" placeholder="向秘书发消息（Enter 发送，Shift + Enter 换行）…"></textarea>
+              <textarea id="chat-input" class="chat-input" rows="2" placeholder="输入问题、代码任务，或口述一条工作流规则（Enter 发送，Shift + Enter 换行）"></textarea>
               <button id="chat-submit" class="btn btn-primary" type="button">发送</button>
               <button id="chat-abort" class="btn btn-danger" type="button" hidden>停止</button>
             </div>
-            <div id="footer-meta" class="footer-meta">正在加载运行状态…</div>
+            <div class="composer-foot">
+              <div id="footer-meta" class="footer-meta">正在加载运行状态…</div>
+              <button id="btn-reset-chat" class="btn btn-ghost btn-sm" type="button" title="归档当前会话并开启新上下文，长期记忆保持生效">新会话</button>
+            </div>
           </div>
         </footer>
       </main>
 
-      <aside id="side-drawer" class="drawer" aria-label="详情抽屉" hidden>
+      <aside id="side-drawer" class="drawer" aria-label="详情工作抽屉" hidden>
         <div class="drawer-head">
-          <div class="segmented" role="tablist">
-            <button class="seg-btn" type="button" role="tab" data-drawer-tab="tasks">任务与轨迹</button>
-            <button class="seg-btn" type="button" role="tab" data-drawer-tab="modules">模块与账本</button>
-            <button class="seg-btn" type="button" role="tab" data-drawer-tab="settings">设置</button>
-          </div>
+          <h2 id="drawer-title" class="drawer-title">工作台</h2>
           <button id="drawer-close" class="btn btn-ghost btn-sm" type="button" aria-label="关闭抽屉">关闭</button>
         </div>
         <div id="drawer-body" class="drawer-body"></div>

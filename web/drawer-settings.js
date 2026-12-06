@@ -1,4 +1,4 @@
-/** 抽屉 Tab 3：BYOK 模型接口（正交获取模型/连通探活、密钥脱敏、就地二次确认）、4 角色路由与工作区管理。 */
+/** 抽屉 Tab 4：BYOK 模型接口（含常用预设一键填入、正交拉取与 1-token 探活）、角色路由、预算上限与工作区管理。 */
 import { api, el } from './api.js'
 import { renderWorkspacesSection } from './drawer-workspaces.js'
 
@@ -15,7 +15,7 @@ const emptyDraft = () => ({
   models: [], discovered: [], probeModel: '', fetchBanner: null, probeBanner: null, saveBanner: null,
 })
 
-const draft = { ...emptyDraft(), roleBanner: null, confirmProv: null, roleDirty: false, approvalMode: '', roleModels: {} }
+const draft = { ...emptyDraft(), roleBanner: null, confirmProv: null, roleDirty: false, approvalMode: '', maxTaskTokens: '', roleModels: {} }
 
 const banner = (info) => info ? el('div', { className: `inline-banner banner-${info.kind}` }, info.text) : null
 const field = (label, ctrl) => el('label', { className: 'field' }, label, ctrl)
@@ -29,46 +29,61 @@ function confirmDelete(isConfirming, label, onAsk, onCancel, onConfirm) {
 }
 
 function renderProviderSection(state, actions, rerender) {
-  const sec = el('section', { className: 'section-card' },
+  const sec = el('section', { className: 'drawer-section' },
     el('div', { className: 'section-head' },
-      el('h3', null, 'BYOK 模型接口'),
+      el('h2', null, 'BYOK 模型接口'),
       draft.editingId ? el('button', { className: 'btn btn-ghost btn-sm', type: 'button', onClick: () => { Object.assign(draft, emptyDraft()); rerender() } }, '新建接口') : null,
     ),
   )
 
-  for (const p of state.providers) {
-    sec.append(el('div', { className: 'card', dataset: { providerCard: p.id } },
-      el('div', { className: 'row-between' },
-        el('div', { className: 'tag-row' },
-          el('strong', null, p.name || p.id),
-          el('span', { className: 'badge mono' }, p.id),
-          el('span', { className: 'badge' }, p.api),
-          el('span', { className: 'badge mono' }, p.keyConfigured ? (p.keyMasked || '已配密钥') : '无密钥'),
-        ),
-        el('div', { className: 'card-actions' },
-          el('button', {
-            className: 'btn btn-sm', type: 'button',
-            onClick: () => {
-              Object.assign(draft, emptyDraft(), {
-                editingId: p.id, id: p.id, name: p.name, api: p.api, baseUrl: p.baseUrl,
-                models: (p.models ?? []).map(m => m.id), probeModel: p.models?.[0]?.id ?? '',
-              })
-              rerender()
-            },
-          }, '编辑'),
-          ...confirmDelete(
-            draft.confirmProv === p.id, '删除',
-            () => { draft.confirmProv = p.id; rerender() },
-            () => { draft.confirmProv = null; rerender() },
-            async () => { draft.confirmProv = null; await api.removeProvider(p.id); await actions.refreshAll(); rerender() },
+  if (state.providers.length > 0) {
+    const list = el('div', { className: 'row-list' })
+    for (const p of state.providers) {
+      list.append(el('div', { className: 'list-row', dataset: { providerCard: p.id } },
+        el('div', { className: 'row-between' },
+          el('div', { className: 'meta-line' },
+            el('strong', null, p.name || p.id),
+            el('span', { className: 'mono' }, p.id),
+            el('span', null, p.api),
+            el('span', { className: 'mono' }, p.keyConfigured ? (p.keyMasked || '已配密钥') : '无密钥'),
+          ),
+          el('div', { className: 'card-actions' },
+            el('button', {
+              className: 'btn btn-sm', type: 'button',
+              onClick: () => {
+                Object.assign(draft, emptyDraft(), {
+                  editingId: p.id, id: p.id, name: p.name, api: p.api, baseUrl: p.baseUrl,
+                  models: (p.models ?? []).map(m => m.id), probeModel: p.models?.[0]?.id ?? '',
+                })
+                rerender()
+              },
+            }, '编辑'),
+            ...confirmDelete(
+              draft.confirmProv === p.id, '删除',
+              () => { draft.confirmProv = p.id; rerender() },
+              () => { draft.confirmProv = null; rerender() },
+              async () => { draft.confirmProv = null; await api.removeProvider(p.id); await actions.refreshAll(); rerender() },
+            ),
           ),
         ),
-      ),
-      el('div', { className: 'muted mono' }, `${p.baseUrl} · ${(p.models ?? []).length} 个模型`),
-    ))
+        el('div', { className: 'muted mono' }, `${p.baseUrl} · ${(p.models ?? []).length} 个模型`),
+      ))
+    }
+    sec.append(list)
   }
 
-  const idIn = el('input', { className: 'input mono', id: 'prov-id', placeholder: '如 local / openai', value: draft.id, disabled: Boolean(draft.editingId), onInput: e => { draft.id = e.target.value } })
+  const presets = state.providerPresets ?? []
+  const presetSel = presets.length && !draft.editingId ? el('select', {
+    className: 'select', id: 'prov-preset',
+    onChange: e => {
+      const hit = presets.find(p => p.id === e.target.value)
+      if (!hit) return
+      Object.assign(draft, emptyDraft(), { id: hit.id, name: hit.name, api: hit.api, baseUrl: hit.baseUrl })
+      rerender()
+    },
+  }, el('option', { value: '' }, '选择常用厂商预设快速填入…'), ...presets.map(p => el('option', { value: p.id }, `${p.name}（${p.api}）`))) : null
+
+  const idIn = el('input', { className: 'input mono', id: 'prov-id', placeholder: '如 deepseek / openai', value: draft.id, disabled: Boolean(draft.editingId), onInput: e => { draft.id = e.target.value } })
   const nameIn = el('input', { className: 'input', id: 'prov-name', placeholder: '显示名称', value: draft.name, onInput: e => { draft.name = e.target.value } })
   const apiSel = el('select', { className: 'select mono', id: 'prov-api', onChange: e => { draft.api = e.target.value } }, ...PROTOCOLS.map(p => el('option', { value: p, selected: draft.api === p }, p)))
   const urlIn = el('input', { className: 'input mono', id: 'prov-url', placeholder: 'https://api.example.com/v1', value: draft.baseUrl, onInput: e => { draft.baseUrl = e.target.value } })
@@ -86,7 +101,7 @@ function renderProviderSection(state, actions, rerender) {
       rerender()
       try {
         const res = await api.fetchModels(credPayload())
-        if (!res.ok) { draft.fetchBanner = { kind: 'error', text: `获取模型失败：${res.error || '未知错误'}` } }
+        if (!res.ok) draft.fetchBanner = { kind: 'error', text: `获取模型失败：${res.error || '未知错误'}` }
         else {
           draft.discovered = (res.models ?? []).map(m => m.id)
           if (!draft.models.length && draft.discovered.length) draft.models = [...draft.discovered]
@@ -132,16 +147,17 @@ function renderProviderSection(state, actions, rerender) {
   }, draft.editingId ? '更新接口' : '保存接口')
 
   sec.append(...[
+    presetSel ? field('快速预设', presetSel) : null,
     el('div', { className: 'field-row' }, field('接口 ID', idIn), field('名称', nameIn)),
     el('div', { className: 'field-row' }, field('协议', apiSel), field('API Key（脱敏存储）', keyIn)),
     field('Base URL', urlIn),
     field('已选模型（逗号分隔）', modelsIn),
     el('div', { className: 'card-actions' }, fetchBtn, saveBtn),
     banner(draft.fetchBanner),
-    draft.discovered.length ? el('div', { className: 'chip-wrap' }, ...draft.discovered.map(mid => {
+    draft.discovered.length ? el('div', { className: 'model-list' }, ...draft.discovered.map(mid => {
       const active = draft.models.includes(mid)
       return el('button', {
-        className: `chip mono${active ? ' selected' : ''}`, type: 'button',
+        className: `model-toggle mono${active ? ' selected' : ''}`, type: 'button',
         onClick: () => {
           draft.models = active ? draft.models.filter(x => x !== mid) : [...draft.models, mid]
           if (!draft.probeModel) draft.probeModel = mid
@@ -160,26 +176,25 @@ function renderRolesSection(state, actions, rerender) {
   const opts = state.providers.flatMap(p => (p.models ?? []).map(m => ({ value: `${p.id}::${m.id}`, label: `${p.id} / ${m.id}` })))
   if (!draft.roleDirty) {
     draft.approvalMode = state.settings.approvalMode || 'smart-auto'
+    draft.maxTaskTokens = state.settings.maxTaskTokens ? String(state.settings.maxTaskTokens) : ''
     draft.roleModels = {}
     for (const [k] of ROLES) {
       const cur = state.settings.models?.[k]
       draft.roleModels[k] = cur ? `${cur.provider}::${cur.model}` : ''
     }
   }
-  const approvalSel = el('select', {
-    className: 'select', id: 'setting-approval',
-    onChange: e => { draft.roleDirty = true; draft.approvalMode = e.target.value },
-  },
+  const approvalSel = el('select', { className: 'select', id: 'setting-approval', onChange: e => { draft.roleDirty = true; draft.approvalMode = e.target.value } },
     el('option', { value: 'always-ask', selected: draft.approvalMode === 'always-ask' }, 'always-ask（写/命令每次审批）'),
     el('option', { value: 'smart-auto', selected: draft.approvalMode === 'smart-auto' }, 'smart-auto（风险动作触发审批）'),
     el('option', { value: 'full-trust', selected: draft.approvalMode === 'full-trust' }, 'full-trust（仅硬红线拦截）'),
   )
+  const budgetIn = el('input', {
+    className: 'input mono', id: 'setting-max-tokens', type: 'number', placeholder: '留空不限，如 120000',
+    value: draft.maxTaskTokens, onInput: e => { draft.roleDirty = true; draft.maxTaskTokens = e.target.value },
+  })
   const grid = el('div', { className: 'field-row' }, ...ROLES.map(([key, label]) => {
     const val = draft.roleModels[key] ?? ''
-    const sel = el('select', {
-      className: 'select mono', id: `role-${key}`,
-      onChange: e => { draft.roleDirty = true; draft.roleModels[key] = e.target.value },
-    },
+    const sel = el('select', { className: 'select mono', id: `role-${key}`, onChange: e => { draft.roleDirty = true; draft.roleModels[key] = e.target.value } },
       el('option', { value: '', selected: !val }, '自动回退'),
       ...opts.map(o => el('option', { value: o.value, selected: val === o.value }, o.label)),
     )
@@ -193,19 +208,24 @@ function renderRolesSection(state, actions, rerender) {
       for (const [k] of ROLES) {
         if (draft.roleModels[k]) { const [provider, model] = draft.roleModels[k].split('::'); models[k] = { provider, model } }
       }
+      const parsedMax = Number(draft.maxTaskTokens)
       try {
-        await api.patchSettings({ approvalMode: draft.approvalMode, models })
+        await api.patchSettings({
+          approvalMode: draft.approvalMode, models,
+          ...(parsedMax > 0 ? { maxTaskTokens: Math.floor(parsedMax) } : {}),
+        })
         draft.roleDirty = false
-        draft.roleBanner = { kind: 'ok', text: '已保存角色模型路由与审批档位' }
+        draft.roleBanner = { kind: 'ok', text: '已保存角色模型路由、审批档位与预算配置' }
         await actions.refreshAll()
       } catch (err) { draft.roleBanner = { kind: 'error', text: `保存失败：${err.message}` } }
       rerender()
     },
   }, '保存路由与档位')
 
-  return el('section', { className: 'section-card' },
-    el('div', { className: 'section-head' }, el('h3', null, '角色模型路由与审批档位')),
-    field('全局审批档位', approvalSel), grid, el('div', { className: 'card-actions' }, saveBtn), banner(draft.roleBanner),
+  return el('section', { className: 'drawer-section' },
+    el('div', { className: 'section-head' }, el('h2', null, '角色路由、审批档位与预算')),
+    el('div', { className: 'field-row' }, field('全局审批档位', approvalSel), field('单任务 Token 熔断上限', budgetIn)),
+    grid, el('div', { className: 'card-actions' }, saveBtn), banner(draft.roleBanner),
   )
 }
 
