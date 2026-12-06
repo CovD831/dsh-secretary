@@ -7,6 +7,7 @@ import { parseFrontmatterData } from '../judgement/yaml.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import type { StateStore } from '../storage/state-store.ts'
 import { buildModuleBindings, type BindableModule } from './bindings.ts'
+import { classifyDepositCapability, type LoadedDepositPackage } from './deposit-runtime.ts'
 import type {
   LoadedModuleInfo, ModuleInvocationMetric, ModuleRuntimeBindings, ModuleStage, SidecarManifest,
 } from './types.ts'
@@ -14,10 +15,12 @@ import type {
 interface InternalModule extends BindableModule {
   info: LoadedModuleInfo
   depositDir?: string
+  depositPkg?: LoadedDepositPackage
 }
 
 export interface ModuleManagerOptions {
   readonly moduleDirs: readonly string[]
+  readonly builtinModuleDirs?: readonly string[]
   readonly store: StateStore
   readonly appender: SpineAppender
   readonly now?: () => Date
@@ -84,12 +87,16 @@ export class ModuleManager {
     })
   }
 
-  /** 热扫描所有配置目录，容忍损坏模块并在状态中诚实报告 error，绝不拖垮主进程。 */
+  /** 热扫描所有配置目录（先内置只读沉淀目录默认 observe，再用户目录覆盖），容忍损坏模块并在状态中诚实报告 error。 */
   async reload(): Promise<LoadedModuleInfo[]> {
     this.modules.clear()
     const overrides = this.stageOverrides()
+    const scanDirs: Array<{ dir: string; builtin: boolean }> = [
+      ...(this.opts.builtinModuleDirs ?? []).map(dir => ({ dir, builtin: true })),
+      ...this.opts.moduleDirs.map(dir => ({ dir, builtin: false })),
+    ]
 
-    for (const rootRaw of this.opts.moduleDirs) {
+    for (const { dir: rootRaw, builtin } of scanDirs) {
       const root = resolve(rootRaw)
       if (!existsSync(root)) continue
       for (const ent of readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -98,11 +105,12 @@ export class ModuleManager {
         if (ent.isFile() && ent.name.endsWith('.md')) {
           const id = basename(ent.name, '.md')
           const parsed = parseMarkdownModule(full, id)
-          const stage = overrides[parsed.id] ?? parsed.defaultStage
+          const stage = overrides[parsed.id] ?? (builtin ? 'observe' : parsed.defaultStage)
           this.modules.set(parsed.id, {
             info: {
               id: parsed.id, name: parsed.name, kind: 'markdown', stage, path: full, hooks: ['before_agent_start'],
               ...(parsed.description ? { description: parsed.description } : {}), hasCases: false,
+              ...(builtin ? { builtin: true } : {}), runtimeCapability: 'playbook',
             },
             markdownBody: parsed.body,
           })
@@ -110,10 +118,13 @@ export class ModuleManager {
         }
         if (ent.isFile() && ent.name.endsWith('.ts') && !ent.name.endsWith('.d.ts')) {
           const id = basename(ent.name, '.ts')
-          const stage = overrides[id] ?? 'active'
+          const stage = overrides[id] ?? (builtin ? 'observe' : 'active')
           const casesDir = join(root, `${id}.cases`)
           this.modules.set(id, {
-            info: { id, name: id, kind: 'ts', stage, path: full, hooks: ['pi.extension'], hasCases: hasNonEmptyCaseDir(casesDir) },
+            info: {
+              id, name: id, kind: 'ts', stage, path: full, hooks: ['pi.extension'], hasCases: hasNonEmptyCaseDir(casesDir),
+              ...(builtin ? { builtin: true } : {}), runtimeCapability: 'executable',
+            },
           })
           continue
         }
@@ -127,11 +138,12 @@ export class ModuleManager {
               throw new Error('module.json 必须包含 id、hooks 以及 command 或 url')
             }
             const hasCases = hasNonEmptyCaseDir(join(full, manifest.casesPath ?? 'cases'))
-            const stage = overrides[manifest.id] ?? manifest.stage ?? 'observe'
+            const stage = overrides[manifest.id] ?? (builtin ? 'observe' : (manifest.stage ?? 'observe'))
             this.modules.set(manifest.id, {
               info: {
                 id: manifest.id, name: manifest.name ?? manifest.id, kind: 'sidecar', stage, path: sidecarJson,
                 hooks: manifest.hooks, ...(manifest.description ? { description: manifest.description } : {}), hasCases,
+                ...(builtin ? { builtin: true } : {}), runtimeCapability: 'executable',
               },
               sidecar: { manifest, dir: full },
             })
@@ -149,11 +161,12 @@ export class ModuleManager {
         const skillMd = join(full, 'SKILL.md')
         if (existsSync(skillMd)) {
           const parsed = parseMarkdownModule(skillMd, ent.name)
-          const stage = overrides[parsed.id] ?? parsed.defaultStage
+          const stage = overrides[parsed.id] ?? (builtin ? 'observe' : parsed.defaultStage)
           this.modules.set(parsed.id, {
             info: {
               id: parsed.id, name: parsed.name, kind: 'markdown', stage, path: skillMd, hooks: ['before_agent_start'],
               ...(parsed.description ? { description: parsed.description } : {}), hasCases: false,
+              ...(builtin ? { builtin: true } : {}), runtimeCapability: 'playbook',
             },
             markdownBody: parsed.body,
           })
@@ -168,16 +181,26 @@ export class ModuleManager {
             const rawDepStage = loaded.admission.admitted ? loaded.admission.manifest.stage : undefined
             const mappedDepStage: ModuleStage = rawDepStage === 'retired' || !loaded.admission.admitted
               ? 'disabled'
-              : (rawDepStage ?? 'shadow')
+              : (builtin ? 'observe' : (rawDepStage ?? 'shadow'))
             const stage: ModuleStage = overrides[id] ?? mappedDepStage
+            const cap = loaded.admission.admitted
+              ? classifyDepositCapability(loaded.admission.manifest, Boolean(loaded.admission.manifest.playbook?.steps?.length))
+              : undefined
+            const desc = loaded.admission.admitted
+              ? (loaded.admission.manifest.playbook?.summary || loaded.admission.sections?.intent?.split('\n')[0]?.slice(0, 120))
+              : undefined
             this.modules.set(id, {
               info: {
                 id, name: id, kind: 'deposit', stage, path: depositMd,
-                hooks: loaded.admission.admitted && loaded.admission.manifest.point ? [loaded.admission.manifest.point] : [],
+                hooks: cap ? cap.hooks : [],
+                ...(desc ? { description: desc } : {}),
                 hasCases: loaded.cases.length > 0,
+                ...(builtin ? { builtin: true } : {}),
+                ...(cap ? { runtimeCapability: cap.capability, runtimeNote: cap.note } : {}),
                 ...(!loaded.admission.admitted ? { error: loaded.admission.violations.map(v => v.reason).join('; ') } : {}),
               },
               depositDir: full,
+              depositPkg: loaded,
             })
           } catch (err) {
             this.modules.set(ent.name, {
@@ -223,7 +246,7 @@ export class ModuleManager {
   }
 
   /** 为单次会话/任务组装热插拔运行时绑定（内联包装扩展 + .ts 扩展路径 + SKILL.md 路径）。 */
-  buildBindings(ctx: { readonly taskId?: string; readonly workDir?: string } = {}): ModuleRuntimeBindings {
+  buildBindings(ctx: { readonly mode?: 'secretary' | 'readonly' | 'coding'; readonly taskId?: string; readonly workDir?: string } = {}): ModuleRuntimeBindings {
     return buildModuleBindings({
       modules: this.modules.values(),
       recordMetric: m => this.recordMetric(m),

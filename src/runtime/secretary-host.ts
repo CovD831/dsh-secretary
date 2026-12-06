@@ -1,11 +1,11 @@
 /** v3 自研秘书主进程核心组合根：物理零执行秘书主会话 + 双轨 Worker + 7 层 Git 记忆 + 无损轨迹 + M0 事件脊。 */
 import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { lockSync } from 'proper-lockfile'
 import {
   createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager,
-  type AgentSession, type InlineExtension,
+  type AgentSession, type InlineExtension, type ToolDefinition,
 } from '@earendil-works/pi-coding-agent'
 import { createJudgementRegistry, type ExtendedJudgementRegistry } from '../judgement/registry.ts'
 import { KV } from '../kv.ts'
@@ -20,6 +20,7 @@ import {
 } from '../spine/index.ts'
 import { StateStore } from '../storage/state-store.ts'
 import { createTraceRecorderExtension, PiSessionTraceStore } from '../trace/index.ts'
+import { registerWorkspaceGcGate } from '../workspaces/gc.ts'
 import { RuntimeEventBus } from './event-bus.ts'
 import { ProviderManager } from './providers.ts'
 import { RulingManager, type RulingRecord } from './rulings.ts'
@@ -28,13 +29,10 @@ import { BriefingExecutor, promptSessionStreaming, SECRETARY_SYSTEM, TaskBriefin
 import { TaskRunner, type TaskMode, type TaskRecord, type ToolRiskOracle } from './workers.ts'
 
 export interface FeedEntry {
-  readonly id: string
-  readonly at: string
+  readonly id: string; readonly at: string
   readonly role: 'boss' | 'secretary' | 'system'
   readonly kind: 'message' | 'delivery' | 'ruling' | 'memory'
-  readonly text: string
-  readonly taskId?: string
-  readonly rulingId?: string
+  readonly text: string; readonly taskId?: string; readonly rulingId?: string
   readonly meta?: Record<string, unknown>
 }
 
@@ -45,55 +43,34 @@ export interface SecretaryHostOptions {
   readonly getExtraExtensions?: (ctx: { readonly mode: 'secretary' | TaskMode; readonly taskId?: string; readonly workDir: string }) => readonly InlineExtension[]
   readonly getExtraExtensionPaths?: () => readonly string[]
   readonly getExtraSkillPaths?: () => readonly string[]
+  readonly getExtraSecretaryTools?: () => readonly ToolDefinition[]
   readonly getRiskOracle?: () => ToolRiskOracle | undefined
 }
 
 const KV_SETTINGS = 'v3-settings'
 const KV_FEED = 'v3-feed'
+const KV_SECRETARY_SESSION = 'v3-secretary-session'
 
 export class SecretaryHost {
-  readonly stateDir: string
-  readonly memoryDir: string
-  readonly sessionsDir: string
-  readonly store: StateStore
-  readonly bus: RuntimeEventBus
-  readonly gitLock: GitRepoLock
-  readonly appender: SpineAppender
-  readonly flusher: SpineFlusher
-  readonly memory: MemoryWriter
-  readonly ftsIndex: MemoryFtsIndex
-  readonly transcriptFts: TranscriptFtsIndex
-  readonly epochInjector: EpochMemoryInjector
-  readonly dreamer: MemoryDreamer
-  readonly traceStore: PiSessionTraceStore
-  readonly providers: ProviderManager
-  readonly rulings: RulingManager
-  readonly tasks: TaskRunner
-  readonly registry: ExtendedJudgementRegistry
+  readonly stateDir: string; readonly memoryDir: string; readonly sessionsDir: string
+  readonly store: StateStore; readonly bus: RuntimeEventBus; readonly gitLock: GitRepoLock
+  readonly appender: SpineAppender; readonly flusher: SpineFlusher
+  readonly memory: MemoryWriter; readonly ftsIndex: MemoryFtsIndex; readonly transcriptFts: TranscriptFtsIndex
+  readonly epochInjector: EpochMemoryInjector; readonly dreamer: MemoryDreamer
+  readonly traceStore: PiSessionTraceStore; readonly providers: ProviderManager
+  readonly rulings: RulingManager; readonly tasks: TaskRunner; readonly registry: ExtendedJudgementRegistry
 
-  private readonly now: () => Date
-  private readonly releaseLock: () => void
-  private readonly opts: SecretaryHostOptions
-  private readonly briefingExec: BriefingExecutor
-  private readonly briefing: TaskBriefingScheduler
-  private secretarySession?: AgentSession
-  private secretarySessionManager?: SessionManager
-  private secretaryModelKey = ''
-  private bossChatInFlight = false
-  private bossChatAborted = false
-  private activeTurnId?: string
-  private lastBossText = ''
-  private closed = false
+  private readonly now: () => Date; private readonly releaseLock: () => void; private readonly opts: SecretaryHostOptions
+  private readonly briefingExec: BriefingExecutor; private readonly briefing: TaskBriefingScheduler
+  private secretarySession?: AgentSession; private secretarySessionManager?: SessionManager
+  private secretaryModelKey = ''; private bossChatInFlight = false; private bossChatAborted = false
+  private activeTurnId?: string; private lastBossText = ''; private closed = false
 
   private constructor(stateDir: string, releaseLock: () => void, providers: ProviderManager, opts: SecretaryHostOptions) {
-    this.opts = opts
-    this.stateDir = stateDir
-    this.releaseLock = releaseLock
+    this.opts = opts; this.stateDir = stateDir; this.releaseLock = releaseLock
     this.now = opts.now ?? (() => new Date())
-    this.memoryDir = join(stateDir, 'memory')
-    this.sessionsDir = join(stateDir, 'sessions')
-    mkdirSync(this.memoryDir, { recursive: true })
-    mkdirSync(this.sessionsDir, { recursive: true })
+    this.memoryDir = join(stateDir, 'memory'); this.sessionsDir = join(stateDir, 'sessions')
+    mkdirSync(this.memoryDir, { recursive: true }); mkdirSync(this.sessionsDir, { recursive: true })
 
     this.store = new StateStore(join(stateDir, 'state.sqlite'))
     if (!this.store.getRaw(KV_SETTINGS)) this.store.setRaw(KV_SETTINGS, SettingsSchema.parse(opts.initialSettings ?? {}))
@@ -101,8 +78,7 @@ export class SecretaryHost {
 
     this.bus = new RuntimeEventBus()
     this.gitLock = new GitRepoLock()
-    const sink = createGitShardSink({ dir: this.memoryDir, lock: this.gitLock })
-    this.flusher = createSpineFlusher(this.store.db, sink)
+    this.flusher = createSpineFlusher(this.store.db, createGitShardSink({ dir: this.memoryDir, lock: this.gitLock }))
     this.appender = createSpineAppender(this.store, this.flusher)
     this.memory = new MemoryWriter({ dir: this.memoryDir, lock: this.gitLock, now: this.now })
     this.ftsIndex = new MemoryFtsIndex({ memoryDir: this.memoryDir, dbPath: join(stateDir, 'derived', 'memory-fts.sqlite'), now: this.now })
@@ -110,6 +86,7 @@ export class SecretaryHost {
     this.traceStore = new PiSessionTraceStore(this.sessionsDir)
     this.providers = providers
     this.registry = createJudgementRegistry()
+    registerWorkspaceGcGate(this.registry, 'enforce')
 
     const masterPolicy = createSecretaryMemoryPolicy('secretary-main')
     this.epochInjector = new EpochMemoryInjector({
@@ -122,6 +99,7 @@ export class SecretaryHost {
       extractFn: createTextDreamExtractor(this.providers.createTextCompletionFn(() => this.getSettings(), 'dreamer')),
       getCursors: () => this.store.get(KV.governance.dreamCursors) ?? {},
       saveCursors: c => this.store.set(KV.governance.dreamCursors, c), now: this.now,
+      onUpdated: () => { void this.epochInjector.refreshResidentCache().catch(() => undefined) },
     })
     this.rulings = new RulingManager(this.store, this.appender, this.bus, this.now)
     this.tasks = new TaskRunner({
@@ -197,6 +175,13 @@ export class SecretaryHost {
     return entry
   }
 
+  getActiveSecretarySessionId(): string | undefined {
+    const live = this.secretarySessionManager?.getSessionId()
+    if (live) return live
+    const saved = this.store.getRaw<{ sessionFile?: string }>(KV_SECRETARY_SESSION)?.sessionFile
+    return saved ? this.traceStore.listSessions().find(s => s.filePath === saved)?.sessionId : undefined
+  }
+
   private async rollbackSessionToLeaf(prevLeafId: string | null): Promise<void> {
     if (!this.secretarySession) return
     if (prevLeafId) { await this.secretarySession.navigateTree(prevLeafId, { summarize: false }).catch(() => undefined); return }
@@ -224,8 +209,7 @@ export class SecretaryHost {
           const delta = userText ? await this.epochInjector.prepareTurnDelta(userText) : { text: '' }
           const wsList = this.getSettings().workspaces
           const wsNote = wsList.length ? `已配置工作区：${wsList.map(w => `${w.id}(${w.editMode ?? 'worktree'}@${w.baseBranch}:${w.repository})`).join('；')}` : '当前尚未配置工作区。'
-          const extra = [wsNote, resident, delta.text].filter(Boolean).join('\n\n')
-          return { systemPrompt: `${SECRETARY_SYSTEM}\n\n${extra}` }
+          return { systemPrompt: [SECRETARY_SYSTEM, wsNote, resident, delta.text].filter(Boolean).join('\n\n') }
         })
       },
     }
@@ -239,7 +223,7 @@ export class SecretaryHost {
     })
     await loader.reload()
 
-    const tools = buildSecretaryTools({
+    const tools = [...buildSecretaryTools({
       memoryDir: this.memoryDir, tasks: this.tasks, rulings: this.rulings, memory: this.memory,
       ftsIndex: this.ftsIndex, transcriptFts: this.transcriptFts, epochInjector: this.epochInjector,
       appender: this.appender, now: this.now,
@@ -247,9 +231,12 @@ export class SecretaryHost {
       getLastBossText: () => this.lastBossText,
       onTaskDispatched: taskId => { if (this.activeTurnId) this.briefing.registerBatchTask(this.activeTurnId, taskId) },
       appendFeed: e => this.appendFeed(e),
-    })
+    }), ...(this.opts.getExtraSecretaryTools?.() ?? [])]
 
-    const sm = SessionManager.create(this.stateDir, this.sessionsDir)
+    const savedSession = this.store.getRaw<{ sessionFile?: string }>(KV_SECRETARY_SESSION)?.sessionFile
+    const sm = savedSession && existsSync(savedSession) ? SessionManager.open(savedSession, this.sessionsDir) : SessionManager.create(this.stateDir, this.sessionsDir)
+    const activeFile = sm.getSessionFile()
+    if (activeFile) this.store.setRaw(KV_SECRETARY_SESSION, { sessionFile: activeFile })
     const { session } = await createAgentSession({
       cwd: this.stateDir, agentDir, modelRuntime: this.providers.runtime, model: resolved.model,
       ...(resolved.roleConfig?.thinkingLevel ? { thinkingLevel: resolved.roleConfig.thinkingLevel } : {}),
@@ -259,19 +246,26 @@ export class SecretaryHost {
     return session
   }
 
+  async resetSecretarySession(): Promise<{ readonly ok: true; readonly previousSessionFile?: string }> {
+    if (this.bossChatInFlight) throw Object.assign(new Error('秘书正在回复中，请先停止当前回复再新建会话'), { statusCode: 409 })
+    await this.briefingExec.preempt()
+    const prev = this.secretarySessionManager?.getSessionFile() ?? this.store.getRaw<{ sessionFile?: string }>(KV_SECRETARY_SESSION)?.sessionFile
+    this.secretarySession?.dispose(); this.secretarySession = undefined; this.secretarySessionManager = undefined; this.secretaryModelKey = ''
+    this.store.setRaw(KV_SECRETARY_SESSION, {})
+    this.appendFeed({ id: `sys-reset-${randomUUID().slice(0, 8)}`, at: this.now().toISOString(), role: 'system', kind: 'message', text: '已开启新对话上下文（历史会话已无损归档，长期记忆 M1–M6 保持生效）。' })
+    return { ok: true, ...(prev ? { previousSessionFile: prev } : {}) }
+  }
+
   getSecretaryActiveTools(): string[] { return this.secretarySession?.getActiveToolNames() ?? [] }
   isChatInFlight(): boolean { return this.bossChatInFlight }
 
   async abortChat(): Promise<boolean> {
     if (!this.bossChatInFlight && !this.briefingExec.isInFlight()) return false
     if (this.bossChatInFlight) {
-      this.bossChatAborted = true
-      await this.secretarySession?.abort().catch(() => undefined)
-      this.bus.emit('chat.aborted', { at: this.now().toISOString() })
-      return true
+      this.bossChatAborted = true; await this.secretarySession?.abort().catch(() => undefined)
+      this.bus.emit('chat.aborted', { at: this.now().toISOString() }); return true
     }
-    await this.briefingExec.preempt()
-    return true
+    await this.briefingExec.preempt(); return true
   }
 
   async chat(text: string): Promise<{ readonly bossEntry: FeedEntry; readonly replyEntry: FeedEntry; readonly sessionId: string; readonly aborted?: boolean }> {
@@ -301,12 +295,15 @@ export class SecretaryHost {
     } finally {
       this.activeTurnId = undefined; this.bossChatInFlight = false; this.bossChatAborted = false
       this.briefing.onBossTurnFinished()
+      const sid = this.getActiveSecretarySessionId()
+      if (!this.closed && sid && this.providers.resolveRoleModel('dreamer', this.getSettings())) void this.dreamer.onSessionIdle(sid).catch(() => undefined)
     }
   }
 
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
+    this.dreamer.shutdown()
     this.briefing.dispose()
     await this.briefingExec.preempt()
     this.rulings.dispose(); this.secretarySession?.dispose()

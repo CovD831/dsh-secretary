@@ -96,6 +96,7 @@ function invokeCommandSidecar(
       }
       done(parseSidecarResult(stdout))
     })
+    child.stdin?.on('error', () => undefined)
     try {
       child.stdin?.end(JSON.stringify(redactValue(payload).value))
     } catch { /* ignore broken pipe */ }

@@ -34,6 +34,7 @@ export const WorkspaceDefSchema = z.object({
 export const SettingsSchema = z.object({
   paused: z.boolean().default(false),
   approvalMode: ApprovalModeSchema.default('smart-auto'),
+  maxTaskTokens: z.number().int().positive().optional(),
   models: z.object({
     secretary: RoleModelSchema.optional(),
     fastWorker: RoleModelSchema.optional(),

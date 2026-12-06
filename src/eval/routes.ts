@@ -1,8 +1,9 @@
-/** 模块评估器与在线账本 HTTP 路由（/api/eval/ledger、/api/eval/cases、/api/eval/capture、/api/eval/replay）。 */
-import { dirname, join } from 'node:path'
+/** 模块评估器、在线账本与 RSI 摩擦提案 HTTP 路由（/api/eval/ledger、/cases、/capture、/replay、/proposals）。 */
 import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import type { ModuleManager } from '../modules/loader.ts'
 import type { SidecarManifest } from '../modules/types.ts'
+import { clusterProblemEvents, readM0Events, routeProblemCluster } from '../rsi/index.ts'
 import type { SecretaryHost } from '../runtime/secretary-host.ts'
 import type { ExtraRouteHandler } from '../server/http-server.ts'
 import { computeModuleLedger } from './ledger.ts'
@@ -21,6 +22,55 @@ export function createEvalRoutes(host: SecretaryHost, modules: ModuleManager): E
       return true
     }
 
+    if (method === 'GET' && p === '/api/eval/proposals') {
+      const minSeen = Math.max(1, Number(url.searchParams.get('minSeen') ?? 2) || 2)
+      const events = await readM0Events({ db: host.store.db, memoryDir: host.memoryDir })
+      const clusters = clusterProblemEvents(events, { mode: 'e2e', minSeen, minDistinctDays: 1 })
+      const routedClusters = clusters.map(c => ({
+        key: c.key, rootKind: c.rootKind, category: c.category, seen: c.refs.length,
+        ticketIds: c.ticketIds, qualifiesForRung1: c.qualifiesForRung1,
+        tier: routeProblemCluster(c.features),
+        ...(c.draft ? { draft: c.draft } : {}),
+      }))
+
+      const modMap = new Map<string, { moduleId: string; stage: string; wouldBlock: number; denies: number; unmeasured: number; reasons: Set<string> }>()
+      for (const ev of events) {
+        if (ev.type !== 'module.invoked') continue
+        const pay = (ev.payload ?? {}) as Record<string, unknown>
+        const moduleId = typeof pay['moduleId'] === 'string' ? pay['moduleId'] : ''
+        if (!moduleId) continue
+        const row = modMap.get(moduleId) ?? { moduleId, stage: String(pay['stage'] ?? ''), wouldBlock: 0, denies: 0, unmeasured: 0, reasons: new Set<string>() }
+        if (pay['wouldBlock'] === true) row.wouldBlock += 1
+        if (pay['outcome'] === 'deny') row.denies += 1
+        if (pay['outcome'] === 'unmeasured') row.unmeasured += 1
+        if (typeof pay['reason'] === 'string' && pay['reason'].trim() && row.reasons.size < 3) row.reasons.add(pay['reason'].trim())
+        modMap.set(moduleId, row)
+      }
+      const proposals: Array<Record<string, unknown>> = []
+      for (const row of modMap.values()) {
+        const loaded = modules.get(row.moduleId)
+        if (loaded && (loaded.stage === 'observe' || loaded.stage === 'shadow') && row.wouldBlock >= minSeen) {
+          proposals.push({
+            kind: 'promote_module', autoInstall: false, moduleId: row.moduleId, currentStage: loaded.stage,
+            suggestedStage: loaded.hasCases ? 'enforce' : 'active',
+            evidenceCount: row.wouldBlock, sampleReasons: [...row.reasons],
+            summary: `模块 ${row.moduleId} 在观察期已命中 ${row.wouldBlock} 次可拦截风险，建议人工审核后切至 ${loaded.hasCases ? 'enforce' : 'active'}`,
+          })
+        }
+      }
+      for (const rc of routedClusters) {
+        if (rc.seen >= minSeen) {
+          proposals.push({
+            kind: 'deposit_candidate', autoInstall: false, key: rc.key, rootKind: rc.rootKind,
+            evidenceCount: rc.seen, tier: rc.tier.tier,
+            summary: `高频摩擦 [${rc.category}] 已出现 ${rc.seen} 次，建议沉淀为声明式规则（Rung 1 提案，严禁自动安装）`,
+          })
+        }
+      }
+      sendJson(200, { totalM0Events: events.length, clusters: routedClusters, proposals })
+      return true
+    }
+
     if (method === 'GET' && p === '/api/eval/cases') {
       sendJson(200, { items: loadReplayCases(evalDir) })
       return true
@@ -35,12 +85,7 @@ export function createEvalRoutes(host: SecretaryHost, modules: ModuleManager): E
       const caseId = body.caseId?.trim() || `case-${(body.taskId ?? 'sess').replace(/[^a-zA-Z0-9._-]/g, '-')}`
       const family = body.family?.trim() || 'general'
       const rec = await captureTraceToReplayCase({
-        evalDir,
-        traceStore: host.traceStore,
-        sessionIdOrPath: target,
-        caseId,
-        family,
-        expected,
+        evalDir, traceStore: host.traceStore, sessionIdOrPath: target, caseId, family, expected,
         ...(body.note ? { note: body.note } : {}),
       })
       sendJson(200, rec)
@@ -57,8 +102,7 @@ export function createEvalRoutes(host: SecretaryHost, modules: ModuleManager): E
       const manifest = JSON.parse(readFileSync(mod.path, 'utf8')) as SidecarManifest
       const cases = loadReplayCases(evalDir)
       const report = await runPairedModuleReplay({
-        moduleId: mod.id,
-        cases,
+        moduleId: mod.id, cases,
         candidate: createSidecarReplayEvaluator(manifest, dirname(mod.path)),
       })
       sendJson(200, report)

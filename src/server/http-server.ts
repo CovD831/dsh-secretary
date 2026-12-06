@@ -145,6 +145,10 @@ export class SecretaryHttpServer {
       send(200, { ok: await host.abortChat() })
       return
     }
+    if (method === 'POST' && p === '/api/chat/reset') {
+      send(200, await host.resetSecretarySession())
+      return
+    }
     if (method === 'POST' && p === '/api/chat') {
       const body = await read<{ text?: string }>()
       if (!body.text?.trim()) { send(400, { error: 'text 不能为空' }); return }

@@ -52,6 +52,8 @@ export interface SidecarHookResult {
   readonly continueMessage?: string
 }
 
+export type ModuleRuntimeCapability = 'executable' | 'playbook' | 'host_scope_only'
+
 export interface LoadedModuleInfo {
   readonly id: string
   readonly name: string
@@ -61,6 +63,9 @@ export interface LoadedModuleInfo {
   readonly hooks: readonly string[]
   readonly description?: string
   readonly hasCases: boolean
+  readonly builtin?: boolean
+  readonly runtimeCapability?: ModuleRuntimeCapability
+  readonly runtimeNote?: string
   readonly error?: string
 }
 

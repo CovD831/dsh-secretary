@@ -42,6 +42,7 @@ export interface StartTaskInput {
   readonly cwd?: string
   readonly editMode?: 'worktree' | 'in-place'
   readonly verifyCommands?: readonly string[]
+  readonly maxTokens?: number
   readonly parentSessionFile?: string
 }
 
@@ -184,8 +185,9 @@ export class TaskRunner {
     this.activeControllers.set(id, ctrl)
     const verifyCommands = input.mode === 'coding' ? (input.verifyCommands?.length ? input.verifyCommands : (ws?.verifyCommands ?? [])) : []
     const approvalMode: ApprovalMode = ws?.approvalMode ?? settings.approvalMode
+    const maxTokens = input.maxTokens ?? settings.maxTaskTokens
 
-    const promise = this.execute(initial, { approvalMode, verifyCommands, signal: ctrl.signal, parentSessionFile: input.parentSessionFile })
+    const promise = this.execute(initial, { approvalMode, verifyCommands, signal: ctrl.signal, parentSessionFile: input.parentSessionFile, ...(maxTokens ? { maxTokens } : {}) })
       .finally(() => { this.activeControllers.delete(id); this.activePromises.delete(id) })
     this.activePromises.set(id, promise)
     return initial
@@ -193,7 +195,7 @@ export class TaskRunner {
 
   private async execute(
     initial: TaskRecord,
-    opts: { readonly approvalMode: ApprovalMode; readonly verifyCommands: readonly string[]; readonly signal: AbortSignal; readonly parentSessionFile?: string },
+    opts: { readonly approvalMode: ApprovalMode; readonly verifyCommands: readonly string[]; readonly signal: AbortSignal; readonly parentSessionFile?: string; readonly maxTokens?: number },
   ): Promise<TaskRecord> {
     const t0 = Date.now()
     const resolved = this.deps.providers.resolveRoleModel(initial.mode === 'readonly' ? 'fastWorker' : 'codingWorker', this.deps.getSettings())
@@ -245,10 +247,18 @@ export class TaskRunner {
     const onAbort = () => { void session.abort() }
     opts.signal.addEventListener('abort', onAbort, { once: true })
     let assistantText = ''
+    let budgetExceeded: { total: number; limit: number } | undefined
     session.subscribe(ev => {
       if (ev.type === 'message_update' && ev.assistantMessageEvent?.type === 'text_delta') assistantText += ev.assistantMessageEvent.delta
       else if (ev.type === 'tool_execution_start') this.deps.bus.emit('task.tool', { id: initial.id, phase: 'start', toolName: ev.toolName, toolCallId: ev.toolCallId })
       else if (ev.type === 'tool_execution_end') this.deps.bus.emit('task.tool', { id: initial.id, phase: 'end', toolName: ev.toolName, toolCallId: ev.toolCallId, isError: ev.isError, durationMs: ev.durationMs })
+      else if (ev.type === 'turn_end' && opts.maxTokens && !budgetExceeded) {
+        const total = session.getSessionStats().tokens.total
+        if (total > opts.maxTokens) {
+          budgetExceeded = { total, limit: opts.maxTokens }
+          void session.abort()
+        }
+      }
     })
 
     try {
@@ -256,6 +266,9 @@ export class TaskRunner {
       const sessionId = sm.getSessionId(), sessionFile = sm.getSessionFile(), stats = session.getSessionStats()
       session.dispose()
       opts.signal.removeEventListener('abort', onAbort)
+      if (budgetExceeded) {
+        return this.finishFailed(initial, `任务 Token 消耗 (${budgetExceeded.total}) 超过预算上限 (${budgetExceeded.limit})，已自动熔断止损`, sessionId, sessionFile)
+      }
       if (opts.signal.aborted) {
         const cancelled = this.upsert({ ...this.get(initial.id)!, status: 'cancelled', sessionId, ...(sessionFile ? { sessionFile } : {}), endedAt: this.now().toISOString() })
         this.deps.bus.emit('task.cancelled', cancelled)

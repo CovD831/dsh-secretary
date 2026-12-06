@@ -2,6 +2,7 @@
 import { statSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
 import type { InlineExtension } from '@earendil-works/pi-coding-agent'
+import { buildDepositExtension, type LoadedDepositPackage } from './deposit-runtime.ts'
 import { invokeSidecarHook } from './sidecar.ts'
 import type {
   LoadedModuleInfo, ModuleInvocationMetric, ModuleRuntimeBindings, SidecarManifest,
@@ -11,11 +12,13 @@ export interface BindableModule {
   readonly info: LoadedModuleInfo
   readonly markdownBody?: string
   readonly sidecar?: { readonly manifest: SidecarManifest; readonly dir: string }
+  readonly depositPkg?: LoadedDepositPackage
 }
 
 export interface BuildBindingsInput {
   readonly modules: Iterable<BindableModule>
   readonly recordMetric: (metric: ModuleInvocationMetric) => void
+  readonly mode?: 'secretary' | 'readonly' | 'coding'
   readonly taskId?: string
   readonly workDir?: string
 }
@@ -120,11 +123,13 @@ function buildSidecarExtension(
   }
 }
 
-/** 根据当前各模块阶段组装单次会话运行时绑定（shadow/observe 绝不阻断或改写主流程）。 */
+/** 根据当前各模块阶段组装单次会话运行时绑定（shadow/observe 绝不阻断或改写主流程；秘书仅注入纯 .md Playbook）。 */
 export function buildModuleBindings(input: BuildBindingsInput): ModuleRuntimeBindings {
   const inlineExtensions: InlineExtension[] = []
   const tsExtensionPaths: string[] = []
   const skillPaths: string[] = []
+  const isSecretary = input.mode === 'secretary'
+  const isReadonly = input.mode === 'readonly'
 
   const activePlaybooks: Array<{ id: string; stage: LoadedModuleInfo['stage']; body: string }> = []
   const observedPlaybooks: Array<{ id: string; stage: LoadedModuleInfo['stage'] }> = []
@@ -137,6 +142,7 @@ export function buildModuleBindings(input: BuildBindingsInput): ModuleRuntimeBin
 
     if (info.kind === 'markdown') {
       if (basename(info.path) === 'SKILL.md') {
+        if (isSecretary) continue
         if (isActive) {
           skillPaths.push(dirname(info.path))
           activeSkills.push({ id: info.id, stage: info.stage })
@@ -150,6 +156,8 @@ export function buildModuleBindings(input: BuildBindingsInput): ModuleRuntimeBin
       continue
     }
 
+    if (isSecretary) continue
+
     if (info.kind === 'ts' && isActive && statSync(info.path).isFile()) {
       tsExtensionPaths.push(info.path)
       continue
@@ -160,6 +168,15 @@ export function buildModuleBindings(input: BuildBindingsInput): ModuleRuntimeBin
         ...(input.taskId ? { taskId: input.taskId } : {}),
         ...(input.workDir ? { workDir: input.workDir } : {}),
       }))
+      continue
+    }
+
+    if (info.kind === 'deposit' && mod.depositPkg && !isReadonly) {
+      const ext = buildDepositExtension(info, mod.depositPkg, input.recordMetric, {
+        ...(input.taskId ? { taskId: input.taskId } : {}),
+        ...(input.workDir ? { workDir: input.workDir } : {}),
+      })
+      if (ext) inlineExtensions.push(ext)
     }
   }
 
