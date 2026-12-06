@@ -98,9 +98,11 @@ export async function captureTraceToReplayCase(input: {
   readonly note?: string
   readonly now?: () => Date
 }): Promise<ReplayTraceCase> {
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}$/.test(input.caseId)) throw new Error(`非法 caseId: "${input.caseId}"`)
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}$/.test(input.caseId)) {
+    throw Object.assign(new Error(`非法用例 ID "${input.caseId}"（仅允许字母/数字开头，含字母、数字、._-）`), { statusCode: 400 })
+  }
   const events = await input.traceStore.readAll(input.sessionIdOrPath)
-  if (!events || events.length === 0) throw new Error(`未找到有效轨迹: ${input.sessionIdOrPath}`)
+  if (!events || events.length === 0) throw Object.assign(new Error(`未找到有效轨迹: ${input.sessionIdOrPath}`), { statusCode: 404 })
   const casesDir = join(resolve(input.evalDir), 'cases')
   mkdirSync(casesDir, { recursive: true })
   const rec: ReplayTraceCase = {

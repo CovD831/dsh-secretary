@@ -22,9 +22,10 @@ import { StateStore } from '../storage/state-store.ts'
 import { createTraceRecorderExtension, PiSessionTraceStore } from '../trace/index.ts'
 import { RuntimeEventBus } from './event-bus.ts'
 import { ProviderManager } from './providers.ts'
-import { RulingManager } from './rulings.ts'
+import { RulingManager, type RulingRecord } from './rulings.ts'
 import { buildSecretaryTools } from './secretary-tools.ts'
-import { TaskRunner, type TaskMode, type ToolRiskOracle } from './workers.ts'
+import { BriefingExecutor, promptSessionStreaming, SECRETARY_SYSTEM, TaskBriefingScheduler } from './task-briefing.ts'
+import { TaskRunner, type TaskMode, type TaskRecord, type ToolRiskOracle } from './workers.ts'
 
 export interface FeedEntry {
   readonly id: string
@@ -49,10 +50,6 @@ export interface SecretaryHostOptions {
 
 const KV_SETTINGS = 'v3-settings'
 const KV_FEED = 'v3-feed'
-const SECRETARY_SYSTEM = `你是老板唯一的中文私人秘书与总控入口。
-1. 绝不亲手改文件或跑命令；你没有本地执行工具。
-2. 普通问答、讨论方案、查记忆直接简明中文流式作答（结论先行）。
-3. 查代码/查文件/只读诊断调 run_readonly（免 Worktree 秒启）；改代码/跑命令调 run_task；查状态调 task_status；需拍板调 ask_boss（≤3项）；记忆读写调 memory_recall / memory_write。`
 
 export class SecretaryHost {
   readonly stateDir: string
@@ -77,11 +74,14 @@ export class SecretaryHost {
   private readonly now: () => Date
   private readonly releaseLock: () => void
   private readonly opts: SecretaryHostOptions
+  private readonly briefingExec: BriefingExecutor
+  private readonly briefing: TaskBriefingScheduler
   private secretarySession?: AgentSession
   private secretarySessionManager?: SessionManager
   private secretaryModelKey = ''
-  private chatInFlight = false
-  private chatAborted = false
+  private bossChatInFlight = false
+  private bossChatAborted = false
+  private activeTurnId?: string
   private lastBossText = ''
   private closed = false
 
@@ -121,10 +121,8 @@ export class SecretaryHost {
       memory: this.memory, appender: this.appender, policy: masterPolicy,
       extractFn: createTextDreamExtractor(this.providers.createTextCompletionFn(() => this.getSettings(), 'dreamer')),
       getCursors: () => this.store.get(KV.governance.dreamCursors) ?? {},
-      saveCursors: c => this.store.set(KV.governance.dreamCursors, c),
-      now: this.now,
+      saveCursors: c => this.store.set(KV.governance.dreamCursors, c), now: this.now,
     })
-
     this.rulings = new RulingManager(this.store, this.appender, this.bus, this.now)
     this.tasks = new TaskRunner({
       stateDir: this.stateDir, sessionsDir: this.sessionsDir, store: this.store, appender: this.appender,
@@ -132,18 +130,33 @@ export class SecretaryHost {
       ...(opts.getExtraExtensions ? { getExtraExtensions: ctx => opts.getExtraExtensions!({ mode: ctx.mode, taskId: ctx.taskId, workDir: ctx.workDir }) } : {}),
       ...(opts.getExtraExtensionPaths ? { getExtraExtensionPaths: opts.getExtraExtensionPaths } : {}),
       ...(opts.getExtraSkillPaths ? { getExtraSkillPaths: opts.getExtraSkillPaths } : {}),
-      ...(opts.getRiskOracle ? { getRiskOracle: opts.getRiskOracle } : {}),
-      now: this.now,
+      ...(opts.getRiskOracle ? { getRiskOracle: opts.getRiskOracle } : {}), now: this.now,
     })
-
+    this.briefingExec = new BriefingExecutor({
+      bus: this.bus, now: this.now, isClosed: () => this.closed,
+      hasSecretaryModel: () => Boolean(this.providers.resolveRoleModel('secretary', this.getSettings())),
+      ensureSession: () => this.ensureSecretarySession(),
+      getLeafId: () => this.secretarySessionManager?.getLeafId() ?? null,
+      rollbackPreempted: prevLeafId => this.rollbackSessionToLeaf(prevLeafId),
+      abortSession: async () => { await this.secretarySession?.abort() },
+      appendFeed: e => this.appendFeed(e),
+    })
+    this.briefing = new TaskBriefingScheduler({
+      getTask: id => this.tasks.get(id), isBossChatBusy: () => this.bossChatInFlight,
+      runBriefing: records => this.briefingExec.run(records),
+      runRulingFollowup: ruling => this.briefingExec.runRulingFollowup(ruling),
+    })
     this.bus.subscribe(ev => {
-      if (ev.type === 'task.completed' || ev.type === 'task.failed') {
-        const rec = ev.data as { id?: string; title?: string; error?: string; delivery?: { summary?: string; changedFiles?: string[] } }
+      if (ev.type === 'ruling.decided') { this.briefing.onRulingDecided(ev.data as RulingRecord); return }
+      if (ev.type !== 'task.completed' && ev.type !== 'task.failed') return
+      const rec = ev.data as TaskRecord
+      if (rec.mode === 'coding') {
         const text = ev.type === 'task.completed'
-          ? `【交付】${rec.title ?? rec.id}：${rec.delivery?.summary ?? '已完成'}${rec.delivery?.changedFiles?.length ? `（改动 ${rec.delivery.changedFiles.length} 个文件）` : ''}`
-          : `【失败】${rec.title ?? rec.id}：${rec.error ?? '未知错误'}`
-        this.appendFeed({ id: `deliv-${rec.id}-${ev.seq}`, at: ev.at, role: 'system', kind: 'delivery', text, ...(rec.id ? { taskId: rec.id } : {}), meta: rec as Record<string, unknown> })
+          ? `【交付】${rec.title || rec.id}：${rec.delivery?.summary ?? '已完成'}${rec.delivery?.changedFiles?.length ? `（改动 ${rec.delivery.changedFiles.length} 个文件）` : ''}`
+          : `【失败】${rec.title || rec.id}：${rec.error ?? '未知错误'}`
+        this.appendFeed({ id: `deliv-${rec.id}-${ev.seq}`, at: ev.at, role: 'system', kind: 'delivery', text, taskId: rec.id, meta: rec as unknown as Record<string, unknown> })
       }
+      this.briefing.onTaskFinished(rec)
     })
   }
 
@@ -154,15 +167,12 @@ export class SecretaryHost {
     try {
       const providers = await ProviderManager.create(stateDir)
       const host = new SecretaryHost(stateDir, release, providers, options)
-      await host.memory.init()
-      await host.ftsIndex.open()
-      await host.transcriptFts.open()
+      host.tasks.reconcileStaleOnBoot()
+      host.rulings.reconcileStaleOnBoot()
+      await host.memory.init(); await host.ftsIndex.open(); await host.transcriptFts.open()
       await host.epochInjector.refreshResidentCache().catch(() => undefined)
       return host
-    } catch (err) {
-      try { release() } catch { /* ignore */ }
-      throw err
-    }
+    } catch (err) { try { release() } catch { /* ignore */ } throw err }
   }
 
   getSettings(): Settings { return SettingsSchema.parse(this.store.getRaw(KV_SETTINGS) ?? {}) }
@@ -187,17 +197,18 @@ export class SecretaryHost {
     return entry
   }
 
+  private async rollbackSessionToLeaf(prevLeafId: string | null): Promise<void> {
+    if (!this.secretarySession) return
+    if (prevLeafId) { await this.secretarySession.navigateTree(prevLeafId, { summarize: false }).catch(() => undefined); return }
+    this.secretarySession.dispose(); this.secretarySession = undefined; this.secretarySessionManager = undefined; this.secretaryModelKey = ''
+  }
+
   private async ensureSecretarySession(): Promise<AgentSession> {
     const resolved = this.providers.resolveRoleModel('secretary', this.getSettings())
-    if (!resolved) {
-      throw Object.assign(new Error('尚未配置可用模型，请先通过「设置」或 PUT /api/providers/:id 添加 BYOK 模型接口'), { statusCode: 400 })
-    }
-    const modelKey = `${resolved.model.provider}/${resolved.model.id}@${resolved.model.baseUrl ?? ''}`
+    if (!resolved) throw Object.assign(new Error('尚未配置可用模型，请先通过「设置」或 PUT /api/providers/:id 添加 BYOK 模型接口'), { statusCode: 400 })
+    const modelKey = `${resolved.model.provider}/${resolved.model.id}@${resolved.model.api}:${resolved.model.baseUrl ?? ''}#${this.providers.getRevision()}`
     if (this.secretarySession) {
-      if (this.secretaryModelKey !== modelKey) {
-        await this.secretarySession.setModel(resolved.model)
-        this.secretaryModelKey = modelKey
-      }
+      if (this.secretaryModelKey !== modelKey) { await this.secretarySession.setModel(resolved.model); this.secretaryModelKey = modelKey }
       return this.secretarySession
     }
 
@@ -211,8 +222,10 @@ export class SecretaryHost {
           const resident = this.epochInjector.residentSection()
           const userText = ev.messageType === 'user' ? ev.prompt : ''
           const delta = userText ? await this.epochInjector.prepareTurnDelta(userText) : { text: '' }
-          const extra = [resident, delta.text].filter(Boolean).join('\n\n')
-          return { systemPrompt: extra ? `${SECRETARY_SYSTEM}\n\n${extra}` : SECRETARY_SYSTEM }
+          const wsList = this.getSettings().workspaces
+          const wsNote = wsList.length ? `已配置工作区：${wsList.map(w => `${w.id}(${w.editMode ?? 'worktree'}@${w.baseBranch}:${w.repository})`).join('；')}` : '当前尚未配置工作区。'
+          const extra = [wsNote, resident, delta.text].filter(Boolean).join('\n\n')
+          return { systemPrompt: `${SECRETARY_SYSTEM}\n\n${extra}` }
         })
       },
     }
@@ -232,6 +245,7 @@ export class SecretaryHost {
       appender: this.appender, now: this.now,
       getSessionFile: () => this.secretarySessionManager?.getSessionFile(),
       getLastBossText: () => this.lastBossText,
+      onTaskDispatched: taskId => { if (this.activeTurnId) this.briefing.registerBatchTask(this.activeTurnId, taskId) },
       appendFeed: e => this.appendFeed(e),
     })
 
@@ -241,56 +255,43 @@ export class SecretaryHost {
       ...(resolved.roleConfig?.thinkingLevel ? { thinkingLevel: resolved.roleConfig.thinkingLevel } : {}),
       noTools: 'builtin', customTools: tools, resourceLoader: loader, sessionManager: sm, settingsManager: piSettings,
     })
-    this.secretarySession = session
-    this.secretarySessionManager = sm
-    this.secretaryModelKey = modelKey
+    this.secretarySession = session; this.secretarySessionManager = sm; this.secretaryModelKey = modelKey
     return session
   }
 
   getSecretaryActiveTools(): string[] { return this.secretarySession?.getActiveToolNames() ?? [] }
-  isChatInFlight(): boolean { return this.chatInFlight }
+  isChatInFlight(): boolean { return this.bossChatInFlight }
 
   async abortChat(): Promise<boolean> {
-    if (!this.chatInFlight) return false
-    this.chatAborted = true
-    await this.secretarySession?.abort().catch(() => undefined)
-    this.bus.emit('chat.aborted', { at: this.now().toISOString() })
+    if (!this.bossChatInFlight && !this.briefingExec.isInFlight()) return false
+    if (this.bossChatInFlight) {
+      this.bossChatAborted = true
+      await this.secretarySession?.abort().catch(() => undefined)
+      this.bus.emit('chat.aborted', { at: this.now().toISOString() })
+      return true
+    }
+    await this.briefingExec.preempt()
     return true
   }
 
   async chat(text: string): Promise<{ readonly bossEntry: FeedEntry; readonly replyEntry: FeedEntry; readonly sessionId: string; readonly aborted?: boolean }> {
     const clean = text.trim()
     if (!clean) throw Object.assign(new Error('消息不能为空'), { statusCode: 400 })
-    if (this.chatInFlight) throw Object.assign(new Error('秘书正在回复中，请稍候或先停止当前回复'), { statusCode: 409 })
-    this.chatInFlight = true
-    this.chatAborted = false
+    if (this.bossChatInFlight) throw Object.assign(new Error('秘书正在回复中，请稍候或先停止当前回复'), { statusCode: 409 })
+    this.bossChatInFlight = true; this.bossChatAborted = false
     const attemptId = `att-${randomUUID().slice(0, 8)}`
+    this.activeTurnId = `turn-${randomUUID().slice(0, 8)}`
     try {
+      await this.briefingExec.preempt()
       const session = await this.ensureSecretarySession()
       this.lastBossText = clean
       const bossEntry = this.appendFeed({ id: `boss-${randomUUID().slice(0, 10)}`, at: this.now().toISOString(), role: 'boss', kind: 'message', text: clean })
-      this.bus.emit('chat.started', { attemptId, bossEntryId: bossEntry.id })
+      this.bus.emit('chat.started', { attemptId, bossEntryId: bossEntry.id, source: 'boss' })
       let reply = ''
-      const unsub = session.subscribe(ev => {
-        if (ev.type === 'message_update' && ev.assistantMessageEvent?.type === 'text_delta') {
-          const delta = ev.assistantMessageEvent.delta
-          reply += delta
-          this.bus.emit('chat.delta', { attemptId, delta })
-        }
-      })
-      try {
-        if (!this.chatAborted) await session.prompt(clean)
-      } catch (err) {
-        if (!this.chatAborted) {
-          this.bus.emit('chat.error', { attemptId, error: err instanceof Error ? err.message : String(err) })
-          throw err
-        }
-      } finally {
-        unsub()
+      try { reply = await promptSessionStreaming(session, clean, this.bus, attemptId, 'boss', () => this.bossChatAborted) } catch (err) {
+        if (!this.bossChatAborted) { this.bus.emit('chat.error', { attemptId, error: err instanceof Error ? err.message : String(err) }); throw err }
       }
-      const aborted = this.chatAborted
-      const sessionId = this.secretarySessionManager?.getSessionId() ?? 'secretary'
-      const trimmed = reply.trim()
+      const aborted = this.bossChatAborted, sessionId = this.secretarySessionManager?.getSessionId() ?? 'secretary', trimmed = reply.trim()
       const finalText = aborted ? (trimmed ? `${trimmed}\n\n（已中止）` : '（已中止）') : (trimmed || '（无回复内容）')
       const replyEntry = this.appendFeed({
         id: `sec-${randomUUID().slice(0, 10)}`, at: this.now().toISOString(), role: 'secretary', kind: 'message',
@@ -298,20 +299,19 @@ export class SecretaryHost {
       })
       return { bossEntry, replyEntry, sessionId, ...(aborted ? { aborted: true } : {}) }
     } finally {
-      this.chatInFlight = false
-      this.chatAborted = false
+      this.activeTurnId = undefined; this.bossChatInFlight = false; this.bossChatAborted = false
+      this.briefing.onBossTurnFinished()
     }
   }
 
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
-    this.rulings.dispose()
-    this.secretarySession?.dispose()
+    this.briefing.dispose()
+    await this.briefingExec.preempt()
+    this.rulings.dispose(); this.secretarySession?.dispose()
     await this.flusher.flush().catch(() => undefined)
-    this.ftsIndex.close()
-    this.transcriptFts.close()
-    this.store.close()
+    this.ftsIndex.close(); this.transcriptFts.close(); this.store.close()
     try { this.releaseLock() } catch { /* ignore */ }
   }
 }

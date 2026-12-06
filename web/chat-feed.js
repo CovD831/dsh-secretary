@@ -8,8 +8,29 @@ const STATUS_LABELS = {
   queued: '排队中', running: '执行中', waiting_approval: '等待审批',
   completed: '已完成', failed: '失败', cancelled: '已取消',
 }
+const rulingNotes = new Map()
+const wtBanners = new Map()
 
-function renderDeliveryCard(entry, actions) {
+function renderWorktreeActions(taskId, liveTask, actions) {
+  if (!taskId || liveTask?.editMode !== 'worktree' || !liveTask?.branch) return null
+  const note = wtBanners.get(taskId)
+  if (liveTask.worktreeMergedAt) {
+    return el('div', { className: 'tag-row' }, el('span', { className: 'badge badge-ok' }, '已合并回主分支'), note ? el('span', { className: 'muted' }, note.text) : null)
+  }
+  if (liveTask.worktreeCleanedAt) return el('span', { className: 'badge' }, 'Worktree 已清理')
+  const run = async (fn, fmt) => {
+    try { wtBanners.set(taskId, { kind: 'ok', text: fmt(await fn()) }) }
+    catch (err) { wtBanners.set(taskId, { kind: 'error', text: err instanceof Error ? err.message : String(err) }) }
+    actions.rerender?.()
+  }
+  return el('div', { className: 'card-actions', dataset: { worktreeActions: taskId } },
+    el('button', { className: 'btn btn-sm btn-primary', type: 'button', dataset: { mergeTask: taskId }, onClick: () => { void run(() => actions.mergeWorktree(taskId), r => `已合并 ${r.branch} → ${r.baseBranch} (${r.mergedCommit})`) } }, '合并回主分支'),
+    el('button', { className: 'btn btn-sm', type: 'button', dataset: { cleanupTask: taskId }, onClick: () => { void run(() => actions.cleanupWorktree(taskId, true), () => '已清理 Worktree 与临时分支') } }, '丢弃并清理'),
+    note ? el('div', { className: `inline-banner banner-${note.kind}` }, note.text) : null,
+  )
+}
+
+function renderDeliveryCard(entry, liveTask, actions) {
   const rec = (entry.meta && typeof entry.meta === 'object') ? entry.meta : {}
   const delivery = rec.delivery && typeof rec.delivery === 'object' ? rec.delivery : null
   const isFailed = rec.status === 'failed' || (!delivery && entry.text.startsWith('【失败】'))
@@ -82,6 +103,8 @@ function renderDeliveryCard(entry, actions) {
     }
     card.append(vBox)
   }
+  const wtBar = renderWorktreeActions(entry.taskId, liveTask ?? rec, actions)
+  if (wtBar) card.append(wtBar)
   return card
 }
 
@@ -120,7 +143,9 @@ function renderRulingCard(ruling, actions) {
 
   const noteInput = el('input', {
     className: 'input', type: 'text', placeholder: '可选附言（如拒绝理由或补充指示）…',
+    value: rulingNotes.get(ruling.id) ?? '',
     dataset: { rulingNote: ruling.id },
+    onInput: e => { rulingNotes.set(ruling.id, e.target.value) },
   })
   const errSlot = el('div', { className: 'inline-banner banner-error', hidden: true })
 
@@ -128,11 +153,13 @@ function renderRulingCard(ruling, actions) {
     for (const b of btns) b.disabled = true
     errSlot.hidden = true
     try {
+      const note = (rulingNotes.get(ruling.id) ?? noteInput.value).trim()
       await actions.resolveRuling(ruling.id, {
         decision,
         ...(selectedOptionId ? { selectedOptionId } : {}),
-        ...(noteInput.value.trim() ? { note: noteInput.value.trim() } : {}),
+        ...(note ? { note } : {}),
       })
+      rulingNotes.delete(ruling.id)
     } catch (err) {
       errSlot.textContent = err instanceof Error ? err.message : String(err)
       errSlot.hidden = false
@@ -144,31 +171,15 @@ function renderRulingCard(ruling, actions) {
   const allBtns = []
   if (ruling.kind === 'secretary_ask' && ruling.options?.length) {
     for (const opt of ruling.options) {
-      const btn = el('button', {
-        className: `btn btn-sm ${opt.recommended ? 'btn-primary' : ''}`, type: 'button',
-        title: opt.consequence || '',
-        onClick: () => { void submit('approve', opt.id, allBtns) },
-      }, opt.recommended ? `${opt.label}（推荐）` : opt.label)
-      allBtns.push(btn)
-      actionRow.append(btn)
+      const btn = el('button', { className: `btn btn-sm ${opt.recommended ? 'btn-primary' : ''}`, type: 'button', title: opt.consequence || '', onClick: () => { void submit('approve', opt.id, allBtns) } }, opt.recommended ? `${opt.label}（推荐）` : opt.label)
+      allBtns.push(btn); actionRow.append(btn)
     }
-    const rejectBtn = el('button', {
-      className: 'btn btn-sm btn-danger', type: 'button',
-      onClick: () => { void submit('reject', undefined, allBtns) },
-    }, '暂不采纳')
-    allBtns.push(rejectBtn)
-    actionRow.append(rejectBtn)
+    const rejectBtn = el('button', { className: 'btn btn-sm btn-danger', type: 'button', onClick: () => { void submit('reject', undefined, allBtns) } }, '暂不采纳')
+    allBtns.push(rejectBtn); actionRow.append(rejectBtn)
   } else {
-    const approveBtn = el('button', {
-      className: 'btn btn-sm btn-ok', type: 'button', dataset: { action: 'approve' },
-      onClick: () => { void submit('approve', 'approve', allBtns) },
-    }, '允许本次')
-    const rejectBtn = el('button', {
-      className: 'btn btn-sm btn-danger', type: 'button', dataset: { action: 'reject' },
-      onClick: () => { void submit('reject', 'reject', allBtns) },
-    }, '拒绝拦截')
-    allBtns.push(approveBtn, rejectBtn)
-    actionRow.append(approveBtn, rejectBtn)
+    const approveBtn = el('button', { className: 'btn btn-sm btn-ok', type: 'button', dataset: { action: 'approve' }, onClick: () => { void submit('approve', 'approve', allBtns) } }, '允许本次')
+    const rejectBtn = el('button', { className: 'btn btn-sm btn-danger', type: 'button', dataset: { action: 'reject' }, onClick: () => { void submit('reject', 'reject', allBtns) } }, '拒绝拦截')
+    allBtns.push(approveBtn, rejectBtn); actionRow.append(approveBtn, rejectBtn)
   }
 
   card.append(noteInput, actionRow, errSlot)
@@ -201,9 +212,14 @@ function renderActiveTaskCapsule(task, liveTool, actions) {
 export function renderChatFeed(container, state, actions) {
   const scrollEl = container.parentElement
   const nearBottom = scrollEl ? (scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 90) : true
+  const activeEl = document.activeElement
+  const focusedRuling = activeEl && container.contains(activeEl) && activeEl.dataset?.rulingNote
+    ? { id: activeEl.dataset.rulingNote, start: activeEl.selectionStart, end: activeEl.selectionEnd }
+    : null
   container.replaceChildren()
 
   const rulingById = new Map(state.rulings.map(r => [r.id, r]))
+  const taskById = new Map((state.tasks ?? []).map(t => [t.id, t]))
   const renderedRulings = new Set()
 
   const items = state.feed
@@ -229,7 +245,7 @@ export function renderChatFeed(container, state, actions) {
     }
     const entry = row.item
     if (entry.kind === 'delivery') {
-      container.append(renderDeliveryCard(entry, actions))
+      container.append(renderDeliveryCard(entry, entry.taskId ? taskById.get(entry.taskId) : null, actions))
       continue
     }
     if (entry.kind === 'ruling' && entry.rulingId) {
@@ -241,12 +257,25 @@ export function renderChatFeed(container, state, actions) {
       }
     }
     const isBoss = entry.role === 'boss'
+    const isBriefing = Boolean(entry.meta?.briefing)
+    const sourceTasks = Array.isArray(entry.meta?.sourceTasks) ? entry.meta.sourceTasks : []
     const bubble = el('div', { className: 'msg-bubble' })
     if (isBoss) bubble.textContent = entry.text
     else bubble.append(renderMarkdown(entry.text))
-    container.append(el('article', { className: `msg-row ${isBoss ? 'msg-boss' : 'msg-secretary'}`, dataset: { feedId: entry.id } },
+    if (sourceTasks.length > 0) {
+      bubble.append(el('div', { className: 'card-actions', dataset: { briefingLinks: entry.id } },
+        ...sourceTasks.map(t => el('button', {
+          className: 'btn btn-sm', type: 'button', dataset: { jumpTask: t.id },
+          onClick: () => actions.openTaskTrace(t.id),
+        }, `${t.mode === 'readonly' ? '查看原始分析' : '查看任务详情'} · ${t.title || t.id}`)),
+      ))
+    }
+    container.append(el('article', {
+      className: `msg-row ${isBoss ? 'msg-boss' : 'msg-secretary'}`,
+      dataset: { feedId: entry.id, ...(isBriefing ? { briefing: 'true' } : {}) },
+    },
       el('div', { className: 'msg-meta' },
-        el('span', null, isBoss ? '老板' : (entry.role === 'system' ? '系统' : '秘书')),
+        el('span', null, isBoss ? '老板' : (entry.role === 'system' ? '系统' : (isBriefing ? '秘书 · 任务简报' : '秘书'))),
         el('span', null, formatTime(entry.at)),
       ),
       bubble,
@@ -260,13 +289,20 @@ export function renderChatFeed(container, state, actions) {
   if (state.streaming) {
     const bubble = el('div', { className: 'msg-bubble' })
     if (state.streaming.text) bubble.append(renderMarkdown(state.streaming.text))
-    else bubble.append(el('span', { className: 'muted' }, '秘书正在思考'))
+    else bubble.append(el('span', { className: 'muted' }, state.streaming.source === 'briefing' ? '秘书正在整理任务简报' : '秘书正在思考'))
     bubble.append(el('span', { className: 'stream-cursor', 'aria-hidden': 'true' }))
     container.append(el('article', { className: 'msg-row msg-secretary msg-streaming', dataset: { streaming: 'true' } },
-      el('div', { className: 'msg-meta' }, el('span', null, '秘书 · 实时回复中')),
+      el('div', { className: 'msg-meta' }, el('span', null, state.streaming.source === 'briefing' ? '秘书 · 整理简报中' : '秘书 · 实时回复中')),
       bubble,
     ))
   }
 
+  if (focusedRuling) {
+    const restored = container.querySelector(`[data-ruling-note="${CSS.escape(focusedRuling.id)}"]`)
+    if (restored) {
+      restored.focus({ preventScroll: true })
+      if (typeof focusedRuling.start === 'number') restored.setSelectionRange(focusedRuling.start, focusedRuling.end ?? focusedRuling.start)
+    }
+  }
   if (scrollEl && nearBottom) scrollEl.scrollTop = scrollEl.scrollHeight
 }

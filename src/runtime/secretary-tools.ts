@@ -1,5 +1,5 @@
 /** 物理零执行秘书主会话的六项专用工具（派发只读/编码任务、查询状态、提问裁决与记忆读写）。 */
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { assembleMemoryPrompt, type EpochMemoryInjector, type MemoryFtsIndex, type MemoryWriter, type TranscriptFtsIndex } from '../memory/index.ts'
@@ -19,6 +19,7 @@ export interface SecretaryToolsHost {
   readonly now: () => Date
   getSessionFile(): string | undefined
   getLastBossText(): string
+  onTaskDispatched?: (taskId: string) => void
   appendFeed(entry: {
     readonly id: string
     readonly at: string
@@ -35,12 +36,11 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
     defineTool({
       name: 'run_readonly',
       label: 'Run Read-Only Worker',
-      description: '派轻量只读子代理查文件/搜代码/看状态（免 Worktree 秒启），默认等待其完成并返回摘要。',
+      description: '在后台异步派发只读子代理查文件/搜代码/分析项目（免 Worktree 秒启，立即返回 taskId，完成后系统自动通知你汇报）。宽泛调研优先收束为 1 个任务，避免拆成多个并发任务。',
       parameters: Type.Object({
         title: Type.String(),
         prompt: Type.String(),
         workspace: Type.Optional(Type.String()),
-        wait: Type.Optional(Type.Boolean()),
       }),
       execute: async (_id, params) => {
         const parentFile = host.getSessionFile()
@@ -51,24 +51,29 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
           ...(params.workspace ? { workspaceId: params.workspace } : {}),
           ...(parentFile ? { parentSessionFile: parentFile } : {}),
         })
-        const final = params.wait === false ? rec : (await host.tasks.waitFor(rec.id)) ?? rec
+        host.onTaskDispatched?.(rec.id)
         return {
-          content: [{ type: 'text', text: JSON.stringify({ taskId: final.id, status: final.status, summary: final.delivery?.summary ?? final.error ?? 'running' }) }],
-          details: final,
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              taskId: rec.id, status: rec.status, mode: 'readonly', workDir: rec.workDir, dispatched: true,
+              hint: '已在后台启动，请立即用 1–2 句简短告知老板即可结束本轮；完成后系统会自动通知你做精炼简报。',
+            }),
+          }],
+          details: rec,
         }
       },
     }),
     defineTool({
       name: 'run_task',
       label: 'Run Coding Task',
-      description: '派重轨编码子代理修改代码或执行命令（自动按工作区策略开 Worktree 或原地修改并启用沙箱）。',
+      description: '在后台异步派发编码子代理修改代码或执行命令（按工作区策略开 Worktree 或原地修改并启用沙箱，立即返回 taskId）。',
       parameters: Type.Object({
         title: Type.String(),
         prompt: Type.String(),
         workspace: Type.Optional(Type.String()),
         editMode: Type.Optional(Type.Union([Type.Literal('worktree'), Type.Literal('in-place')])),
         verifyCommands: Type.Optional(Type.Array(Type.String())),
-        wait: Type.Optional(Type.Boolean()),
       }),
       execute: async (_id, params) => {
         const parentFile = host.getSessionFile()
@@ -81,10 +86,16 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
           ...(params.verifyCommands ? { verifyCommands: params.verifyCommands } : {}),
           ...(parentFile ? { parentSessionFile: parentFile } : {}),
         })
-        const final = params.wait === true ? ((await host.tasks.waitFor(rec.id)) ?? rec) : rec
+        host.onTaskDispatched?.(rec.id)
         return {
-          content: [{ type: 'text', text: JSON.stringify({ taskId: final.id, status: final.status, workDir: final.workDir, branch: final.branch, summary: final.delivery?.summary }) }],
-          details: final,
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              taskId: rec.id, status: rec.status, mode: 'coding', workDir: rec.workDir, branch: rec.branch, dispatched: true,
+              hint: '已在后台启动，请立即简短告知老板即可结束本轮；完成后系统会自动通知你汇报。',
+            }),
+          }],
+          details: rec,
         }
       },
     }),
@@ -133,20 +144,28 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
     defineTool({
       name: 'memory_write',
       label: 'Memory Write',
-      description: '写入一条长期偏好/事实记忆（必须附带老板原话中的逐字引证）。',
+      description: '写入一条长期偏好/事实记忆（必须附带老板原话中的逐字引证）。layer 说明：m2=老板个人长期偏好/汇报规范/禁忌红线（最常用）；m1=通用事实/人物背景；m3=指定工作区知识（须填 workspaceKey）。',
       parameters: Type.Object({
         layer: Type.Union([Type.Literal('m1'), Type.Literal('m2'), Type.Literal('m3')]),
         statement: Type.String(),
         verbatimQuote: Type.String(),
+        slug: Type.Optional(Type.String()),
         topicKey: Type.Optional(Type.String()),
         workspaceKey: Type.Optional(Type.String()),
         resident: Type.Optional(Type.Boolean()),
       }),
       execute: async (_id, params) => {
         const bossText = host.getLastBossText()
-        if (!bossText.includes(params.verbatimQuote)) {
-          return { content: [{ type: 'text', text: JSON.stringify({ ok: false, reason: 'verbatim-quote-mismatch' }) }], details: {} }
+        const quote = params.verbatimQuote.trim().replace(/^[「“"'`]+|[」”"'`]+$/g, '').trim()
+        if (!quote || !bossText.includes(quote)) {
+          return { content: [{ type: 'text', text: JSON.stringify({ ok: false, reason: 'verbatim-quote-mismatch', hint: 'verbatimQuote 必须是老板本轮原话的连续子串' }) }], details: {} }
         }
+        if (params.layer === 'm3' && !params.workspaceKey?.trim()) {
+          return { content: [{ type: 'text', text: JSON.stringify({ ok: false, reason: 'missing-workspace-key', hint: '写入 m3 必须提供 workspaceKey；若为老板个人偏好请改用 layer="m2"' }) }], details: {} }
+        }
+        const rawSlug = (params.slug || params.topicKey || '').trim()
+        const asciiSlug = rawSlug.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64)
+        const safeSlug = asciiSlug || (rawSlug ? `topic-${createHash('sha1').update(rawSlug).digest('hex').slice(0, 10)}` : 'general')
         const ref = host.appender.append({
           id: `mem:boss:${randomUUID().slice(0, 10)}`,
           at: host.now().toISOString(),
@@ -159,15 +178,16 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
         })
         const res = await host.memory.propose({
           layer: params.layer,
-          scope: params.layer === 'm3' && params.workspaceKey ? `workspace:${params.workspaceKey}` : 'global',
+          scope: params.layer === 'm3' && params.workspaceKey ? `workspace:${params.workspaceKey.trim()}` : 'global',
           sourceType: 'user_direct',
           sourceRef: ref,
           author: 'user',
           statement: params.statement,
-          verbatimQuote: params.verbatimQuote,
+          verbatimQuote: quote,
           evidenceText: bossText,
+          ...(params.layer === 'm1' || params.layer === 'm3' ? { slug: safeSlug } : {}),
           ...(params.topicKey ? { topicKey: params.topicKey } : {}),
-          ...(params.workspaceKey ? { workspaceKey: params.workspaceKey } : {}),
+          ...(params.workspaceKey ? { workspaceKey: params.workspaceKey.trim() } : {}),
           ...(params.resident !== undefined ? { resident: params.resident } : {}),
         })
         if (res.kind === 'accepted') {

@@ -76,7 +76,11 @@ function startMockProviderServer(): Promise<{ port: number }> {
         ]
 
         if (body.model === 'mock-sec') {
-          if (last?.role === 'tool') return send(textChunks('s2', `只读核查结果：${String(last.content).slice(0, 120)}`))
+          const lastUser = JSON.stringify(messages.filter(m => m.role === 'user').at(-1)?.content ?? '')
+          if (lastUser.includes('后台任务已完成')) {
+            return send(textChunks('s3', `简报：${lastUser.includes('version=1') ? 'app.txt 内容为 version=1' : '后台任务已完成'}`))
+          }
+          if (last?.role === 'tool') return send(textChunks('s2', `已派只读分析任务，稍后简报。`))
           return send(toolChunks('s1', 'c_ro', 'run_readonly', { title: '查看 app.txt', prompt: '读取 app.txt', workspace: 'demo' }))
         }
         if (body.model === 'mock-fast') {
@@ -179,14 +183,22 @@ describe('M2 v3 后端核心：沙箱、双轨执行、审批上浮与 HTTP+SSE'
         workspaces: [{ id: 'demo', repository: repoDir, baseBranch: 'main', branchPrefix: 'sec/', isolation: 'I2', editMode: 'worktree' }],
       })
 
-      // 2) 零执行秘书主会话 + 轻轨只读子代理（免 Worktree）+ SSE delta 流
+      // 2) 零执行秘书主会话 + 非阻塞只读子代理（免 Worktree）+ 异步精炼简报（主时间线不铺 readonly 原始卡片）
       const chatRes = await api('POST', '/api/chat', { text: '帮我查一下 demo 仓库里的 app.txt' })
       expect(chatRes.status).toBe(200)
       expect(host.getSecretaryActiveTools().sort()).toEqual(['ask_boss', 'memory_recall', 'memory_write', 'run_readonly', 'run_task', 'task_status'])
-      expect(JSON.stringify(chatRes.body)).toContain('version=1')
       const roTask = host.tasks.list().find(t => t.mode === 'readonly')
       expect(roTask?.editMode).toBe('readonly')
       expect(roTask?.workDir).toBe(repoDir)
+      await host.tasks.waitFor(roTask!.id)
+      let feedAfterRo: Array<{ kind: string; text: string; meta?: { briefing?: boolean; sourceTasks?: Array<{ id: string }> } }> = []
+      for (let i = 0; i < 40; i++) {
+        feedAfterRo = (await api('GET', '/api/feed')).body['items'] as typeof feedAfterRo
+        if (feedAfterRo.some(f => f.meta?.briefing && f.text.includes('version=1'))) break
+        await new Promise(r => setTimeout(r, 50))
+      }
+      expect(feedAfterRo.filter(f => f.kind === 'delivery')).toHaveLength(0)
+      expect(feedAfterRo.some(f => f.meta?.briefing && f.text.includes('version=1') && f.meta?.sourceTasks?.some(t => t.id === roTask!.id))).toBe(true)
 
       // 3) 重轨编码任务（Worktree + 审批挂起唤醒 + agent_before_settle 验证重试 + 持久化交付卡 + 轨迹查询）
       const startCode = await api('POST', '/api/tasks', {

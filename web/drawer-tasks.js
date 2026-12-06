@@ -1,5 +1,6 @@
 /** 抽屉 Tab 1：任务列表过滤/取消/手动派发、Pi 无损轨迹查看器与一键脱敏采集为黄金回放用例。 */
 import { api, el, formatDuration, formatTime } from './api.js'
+import { renderMarkdown } from './markdown.js'
 
 const STATUS_BADGE = {
   queued: ['排队中', 'badge-info'],
@@ -15,7 +16,14 @@ const ui = {
   traces: new Map(),
   loadingTrace: null,
   captureBanners: new Map(),
+  captureDrafts: new Map(),
   startBanner: null,
+  dispatchOpen: false,
+  newMode: 'coding',
+  newWs: '',
+  newTitle: '',
+  newPrompt: '',
+  newVerify: '',
 }
 
 function summarizeTraceEvent(ev) {
@@ -45,33 +53,40 @@ async function loadTrace(taskId, rerender) {
 }
 
 function renderManualDispatch(state, actions, rerender) {
-  const details = el('details', { className: 'details-box' }, el('summary', null, '直接派发后台任务（可选）'))
-  const modeSel = el('select', { className: 'select', id: 'task-new-mode' },
-    el('option', { value: 'coding' }, 'coding（编码重轨）'),
-    el('option', { value: 'readonly' }, 'readonly（只读轻轨）'),
+  const details = el('details', { className: 'details-box', open: ui.dispatchOpen, onToggle: e => { ui.dispatchOpen = Boolean(e.currentTarget.open) } },
+    el('summary', null, '直接派发后台任务（可选）'),
   )
-  const wsSel = el('select', { className: 'select mono', id: 'task-new-ws' },
-    ...(state.settings.workspaces?.length
-      ? state.settings.workspaces.map(w => el('option', { value: w.id }, `${w.id} (${w.editMode || 'worktree'})`))
-      : [el('option', { value: '' }, '未配置工作区')]),
+  const wsList = state.settings.workspaces ?? []
+  if (!ui.newWs && wsList[0]) ui.newWs = wsList[0].id
+  if (ui.newWs && !wsList.some(w => w.id === ui.newWs)) ui.newWs = wsList[0]?.id ?? ''
+  const modeSel = el('select', { className: 'select', id: 'task-new-mode', onChange: e => { ui.newMode = e.target.value } },
+    el('option', { value: 'coding', selected: ui.newMode === 'coding' }, 'coding（编码重轨）'),
+    el('option', { value: 'readonly', selected: ui.newMode === 'readonly' }, 'readonly（只读轻轨）'),
   )
-  const titleIn = el('input', { className: 'input', id: 'task-new-title', placeholder: '任务标题' })
-  const promptIn = el('textarea', { className: 'textarea', id: 'task-new-prompt', placeholder: '任务目标说明…' })
-  const verifyIn = el('input', { className: 'input mono', id: 'task-new-verify', placeholder: '可选结单验证命令（如 pnpm test）' })
+  const wsSel = el('select', { className: 'select mono', id: 'task-new-ws', onChange: e => { ui.newWs = e.target.value } },
+    ...(wsList.length
+      ? wsList.map(w => el('option', { value: w.id, selected: ui.newWs === w.id }, `${w.id} (${w.editMode || 'worktree'})`))
+      : [el('option', { value: '', selected: true }, '未配置工作区')]),
+  )
+  const titleIn = el('input', { className: 'input', id: 'task-new-title', placeholder: '任务标题', value: ui.newTitle, onInput: e => { ui.newTitle = e.target.value } })
+  const promptIn = el('textarea', { className: 'textarea', id: 'task-new-prompt', placeholder: '任务目标说明…', value: ui.newPrompt, onInput: e => { ui.newPrompt = e.target.value } })
+  const verifyIn = el('input', { className: 'input mono', id: 'task-new-verify', placeholder: '可选结单验证命令（如 pnpm test）', value: ui.newVerify, onInput: e => { ui.newVerify = e.target.value } })
 
   const submitBtn = el('button', {
     className: 'btn btn-primary btn-sm', id: 'btn-start-task', type: 'button',
     onClick: async () => {
+      const prompt = ui.newPrompt.trim()
+      if (!prompt) { ui.startBanner = { kind: 'error', text: '请先填写任务目标说明' }; rerender(); return }
       try {
-        const verifyCommands = verifyIn.value.trim() ? [verifyIn.value.trim()] : undefined
+        const verifyCommands = ui.newVerify.trim() ? [ui.newVerify.trim()] : undefined
         const rec = await api.startTask({
-          mode: modeSel.value,
-          title: titleIn.value.trim() || promptIn.value.trim().slice(0, 32) || '后台任务',
-          prompt: promptIn.value.trim(),
-          ...(wsSel.value ? { workspaceId: wsSel.value } : {}),
+          mode: ui.newMode,
+          title: ui.newTitle.trim() || prompt.slice(0, 32) || '后台任务',
+          prompt,
+          ...(ui.newWs ? { workspaceId: ui.newWs } : {}),
           ...(verifyCommands ? { verifyCommands } : {}),
         })
-        ui.startBanner = { kind: 'ok', text: `已启动任务 ${rec.id}` }
+        Object.assign(ui, { newTitle: '', newPrompt: '', newVerify: '', startBanner: { kind: 'ok', text: `已启动任务 ${rec.id}` } })
         await actions.refreshAll()
       } catch (err) {
         ui.startBanner = { kind: 'error', text: `启动失败：${err.message}` }
@@ -104,11 +119,13 @@ function renderTracePanel(task, rerender) {
   if (cached?.error) return el('div', { className: 'inline-banner banner-error' }, `读取轨迹失败：${cached.error}`)
 
   const events = cached?.events ?? []
-  const expectedSel = el('select', { className: 'select', dataset: { captureExpected: task.id } },
-    el('option', { value: 'clean' }, 'clean（正常放行样本）'),
-    el('option', { value: 'defect' }, 'defect（应拦截缺陷样本）'),
+  const capDraft = ui.captureDrafts.get(task.id) ?? { caseId: `case-${task.id}`, expected: 'clean' }
+  ui.captureDrafts.set(task.id, capDraft)
+  const expectedSel = el('select', { className: 'select', dataset: { captureExpected: task.id }, onChange: e => { capDraft.expected = e.target.value } },
+    el('option', { value: 'clean', selected: capDraft.expected === 'clean' }, 'clean（正常放行样本）'),
+    el('option', { value: 'defect', selected: capDraft.expected === 'defect' }, 'defect（应拦截缺陷样本）'),
   )
-  const caseIdIn = el('input', { className: 'input mono', value: `case-${task.id}`, dataset: { captureCaseId: task.id } })
+  const caseIdIn = el('input', { className: 'input mono', value: capDraft.caseId, dataset: { captureCaseId: task.id }, onInput: e => { capDraft.caseId = e.target.value } })
   const capBtn = el('button', {
     className: 'btn btn-primary btn-sm', type: 'button', dataset: { captureBtn: task.id },
     onClick: async () => {
@@ -144,12 +161,20 @@ function renderTracePanel(task, rerender) {
     }
   }
 
-  box.append(
+  const rawOutput = task.delivery?.summary
+    ? el('details', { className: 'details-box', open: true, dataset: { rawOutput: task.id } },
+        el('summary', null, '原始任务输出（完整分析）'),
+        renderMarkdown(task.delivery.summary),
+      )
+    : (task.error ? el('div', { className: 'inline-banner banner-error' }, `任务错误：${task.error}`) : null)
+
+  box.append(...[
+    rawOutput,
     el('div', { className: 'row-between' },
       el('strong', null, `无损轨迹（${events.length} 条）`),
       el('button', { className: 'btn btn-sm', type: 'button', onClick: () => { void loadTrace(task.id, rerender) } }, '刷新轨迹'),
     ),
-    el('div', { className: 'muted mono' }, `工作目录：${task.workDir}`),
+    el('div', { className: 'muted' }, '工作目录：', el('span', { className: 'mono' }, task.workDir)),
     el('div', { className: 'field-row' },
       el('label', { className: 'field' }, '用例 ID', caseIdIn),
       el('label', { className: 'field' }, '标签期望', expectedSel),
@@ -157,7 +182,7 @@ function renderTracePanel(task, rerender) {
     el('div', { className: 'card-actions' }, capBtn),
     capBanner ? el('div', { className: `inline-banner banner-${capBanner.kind}` }, capBanner.text) : null,
     list,
-  )
+  ].filter(Boolean))
   return box
 }
 

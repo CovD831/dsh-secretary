@@ -1,0 +1,94 @@
+/** 秘书主提示词（BLUF + 80% ASD-STE100）、后台任务简报与老板拍板跟进提示词构造及流式输出辅助。 */
+import type { AgentSession } from '@earendil-works/pi-coding-agent'
+import type { RuntimeEventBus } from './event-bus.ts'
+import type { RulingRecord } from './rulings.ts'
+import type { TaskMode, TaskRecord } from './worker-guard.ts'
+
+export interface BriefingSourceTask {
+  readonly id: string
+  readonly title: string
+  readonly mode: TaskMode
+  readonly status: TaskRecord['status']
+}
+
+export const SECRETARY_SYSTEM = `你是老板唯一的中文私人秘书与总控入口。
+1. 绝不亲手改文件或跑命令；你没有本地执行工具。
+2. 随时响应纪律：run_readonly 与 run_task 均在后台异步执行。派发后立刻用 1–2 句简短告知老板已启动任务并结束本轮，绝不空等或轮询；能用 1 个任务查清的问题绝不拆成多个并发任务。
+3. 汇报规范（BLUF + 80% ASD-STE100）：
+   - 结论先行：第一句直接给核心结论，禁止“好的/当然/以下是/综上所述”等寒暄与废话。
+   - 短句单一事实：每条只讲一件事，主动语态；同一模块或概念从头到尾只用一个名字，不换近义词；用具体文件路径与数字代替模糊形容词。
+   - 篇幅克制：常规汇报控制在 250 字以内，要点 ≤ 4 条；无风险或无需拍板项直接省略，详细原文留在任务抽屉按需查看。
+4. 工具分工：查代码/分析项目调 run_readonly；改代码/跑命令调 run_task；查进度调 task_status；需拍板调 ask_boss（≤3项）；长期记忆调 memory_recall / memory_write（个人偏好用 m2）。`
+
+const MAX_RAW_CHARS_PER_TASK = 2400
+
+export function toSourceTasks(records: readonly TaskRecord[]): BriefingSourceTask[] {
+  return records.map(r => ({ id: r.id, title: r.title, mode: r.mode, status: r.status }))
+}
+
+export function buildTaskBriefingPrompt(records: readonly TaskRecord[]): string {
+  const blocks = records.map((rec, i) => {
+    const dur = rec.delivery?.durationMs !== undefined ? `，耗时=${Math.round(rec.delivery.durationMs)}ms` : ''
+    const lines = [`[${i + 1}] 标题：${rec.title}（mode=${rec.mode}，status=${rec.status}${dur}）`]
+    if (rec.error) lines.push(`错误：${rec.error}`)
+    if (rec.delivery?.changedFiles.length) lines.push(`改动文件：${rec.delivery.changedFiles.join(', ')}`)
+    if (rec.delivery?.verifyResults.length) {
+      lines.push(`验证结果：${rec.delivery.verifyResults.map(v => `${v.command} => exit ${String(v.exitCode)}`).join('；')}`)
+    }
+    const raw = (rec.delivery?.summary ?? '').trim()
+    if (raw) {
+      const clipped = raw.length > MAX_RAW_CHARS_PER_TASK ? `${raw.slice(0, MAX_RAW_CHARS_PER_TASK)}\n…(已截断，完整版见任务抽屉)` : raw
+      lines.push(`后台原始输出：\n${clipped}`)
+    }
+    return lines.join('\n')
+  })
+
+  return [
+    '[系统通知：后台任务已完成，请向老板输出一条精炼中文简报]',
+    '硬规则（BLUF + 80% ASD-STE100）：',
+    '1. 第一句直接给核心结论，禁止寒暄、过渡句或照抄后台原文。',
+    '2. 合并提炼为最多 4 条短句要点（每条 1 件事，主动语态，同一术语前后一致，带精确文件路径或数字）。',
+    '3. 如有失败、风险或需老板拍板，单列 1 条；没有则省略。',
+    '4. 总篇幅压在 250 字以内；不要再重复列任务 ID，也不要调用 run_readonly / run_task（界面已自动附带原始任务跳转按钮）。',
+    '',
+    blocks.join('\n\n---\n\n'),
+  ].join('\n')
+}
+
+export function buildRulingFollowupPrompt(ruling: RulingRecord): string {
+  const opt = ruling.selectedOptionId ? ruling.options?.find(o => o.id === ruling.selectedOptionId) : undefined
+  const choice = ruling.decision === 'reject'
+    ? '暂不采纳/拒绝'
+    : (opt ? `${opt.label}（${opt.id}）` : (ruling.selectedOptionId || '同意'))
+  return [
+    '[系统通知：老板已就你的提问卡片作出拍板决定，请立即响应并按决定推进]',
+    `原问题：${ruling.question}`,
+    `老板决定：${choice}`,
+    ...(ruling.note ? [`老板附言：${ruling.note}`] : []),
+    '要求：结论先行，直接确认收到决定并说明下一步动作（如需执行可立刻调用 run_readonly / run_task；篇幅简短）。',
+  ].join('\n')
+}
+
+export async function promptSessionStreaming(
+  session: AgentSession,
+  promptText: string,
+  bus: RuntimeEventBus,
+  attemptId: string,
+  source: 'boss' | 'briefing',
+  isAborted: () => boolean,
+): Promise<string> {
+  let reply = ''
+  const unsub = session.subscribe(ev => {
+    if (ev.type === 'message_update' && ev.assistantMessageEvent?.type === 'text_delta') {
+      const delta = ev.assistantMessageEvent.delta
+      reply += delta
+      bus.emit('chat.delta', { attemptId, delta, source })
+    }
+  })
+  try {
+    if (!isAborted()) await session.prompt(promptText)
+  } finally {
+    unsub()
+  }
+  return reply
+}

@@ -1,5 +1,6 @@
 /** 抽屉 Tab 3：BYOK 模型接口（正交获取模型/连通探活、密钥脱敏、就地二次确认）、4 角色路由与工作区管理。 */
 import { api, el } from './api.js'
+import { renderWorkspacesSection } from './drawer-workspaces.js'
 
 const PROTOCOLS = ['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai']
 const ROLES = [
@@ -14,7 +15,7 @@ const emptyDraft = () => ({
   models: [], discovered: [], probeModel: '', fetchBanner: null, probeBanner: null, saveBanner: null,
 })
 
-const draft = { ...emptyDraft(), roleBanner: null, wsBanner: null, confirmProv: null, confirmWs: null }
+const draft = { ...emptyDraft(), roleBanner: null, confirmProv: null, roleDirty: false, approvalMode: '', roleModels: {} }
 
 const banner = (info) => info ? el('div', { className: `inline-banner banner-${info.kind}` }, info.text) : null
 const field = (label, ctrl) => el('label', { className: 'field' }, label, ctrl)
@@ -130,7 +131,7 @@ function renderProviderSection(state, actions, rerender) {
     },
   }, draft.editingId ? '更新接口' : '保存接口')
 
-  sec.append(
+  sec.append(...[
     el('div', { className: 'field-row' }, field('接口 ID', idIn), field('名称', nameIn)),
     el('div', { className: 'field-row' }, field('协议', apiSel), field('API Key（脱敏存储）', keyIn)),
     field('Base URL', urlIn),
@@ -151,26 +152,37 @@ function renderProviderSection(state, actions, rerender) {
     el('div', { className: 'field-row' }, field('探活目标模型', probeIn), field('真实 1-token 对话探活', probeBtn)),
     banner(draft.probeBanner),
     banner(draft.saveBanner),
-  )
+  ].filter(Boolean))
   return sec
 }
 
 function renderRolesSection(state, actions, rerender) {
   const opts = state.providers.flatMap(p => (p.models ?? []).map(m => ({ value: `${p.id}::${m.id}`, label: `${p.id} / ${m.id}` })))
-  const approvalSel = el('select', { className: 'select', id: 'setting-approval' },
-    el('option', { value: 'always-ask', selected: state.settings.approvalMode === 'always-ask' }, 'always-ask（写/命令每次审批）'),
-    el('option', { value: 'smart-auto', selected: state.settings.approvalMode === 'smart-auto' }, 'smart-auto（风险动作触发审批）'),
-    el('option', { value: 'full-trust', selected: state.settings.approvalMode === 'full-trust' }, 'full-trust（仅硬红线拦截）'),
+  if (!draft.roleDirty) {
+    draft.approvalMode = state.settings.approvalMode || 'smart-auto'
+    draft.roleModels = {}
+    for (const [k] of ROLES) {
+      const cur = state.settings.models?.[k]
+      draft.roleModels[k] = cur ? `${cur.provider}::${cur.model}` : ''
+    }
+  }
+  const approvalSel = el('select', {
+    className: 'select', id: 'setting-approval',
+    onChange: e => { draft.roleDirty = true; draft.approvalMode = e.target.value },
+  },
+    el('option', { value: 'always-ask', selected: draft.approvalMode === 'always-ask' }, 'always-ask（写/命令每次审批）'),
+    el('option', { value: 'smart-auto', selected: draft.approvalMode === 'smart-auto' }, 'smart-auto（风险动作触发审批）'),
+    el('option', { value: 'full-trust', selected: draft.approvalMode === 'full-trust' }, 'full-trust（仅硬红线拦截）'),
   )
-  const selects = {}
   const grid = el('div', { className: 'field-row' }, ...ROLES.map(([key, label]) => {
-    const cur = state.settings.models?.[key]
-    const val = cur ? `${cur.provider}::${cur.model}` : ''
-    const sel = el('select', { className: 'select mono', id: `role-${key}` },
+    const val = draft.roleModels[key] ?? ''
+    const sel = el('select', {
+      className: 'select mono', id: `role-${key}`,
+      onChange: e => { draft.roleDirty = true; draft.roleModels[key] = e.target.value },
+    },
       el('option', { value: '', selected: !val }, '自动回退'),
       ...opts.map(o => el('option', { value: o.value, selected: val === o.value }, o.label)),
     )
-    selects[key] = sel
     return field(label, sel)
   }))
 
@@ -179,10 +191,11 @@ function renderRolesSection(state, actions, rerender) {
     onClick: async () => {
       const models = {}
       for (const [k] of ROLES) {
-        if (selects[k].value) { const [provider, model] = selects[k].value.split('::'); models[k] = { provider, model } }
+        if (draft.roleModels[k]) { const [provider, model] = draft.roleModels[k].split('::'); models[k] = { provider, model } }
       }
       try {
-        await api.patchSettings({ approvalMode: approvalSel.value, models })
+        await api.patchSettings({ approvalMode: draft.approvalMode, models })
+        draft.roleDirty = false
         draft.roleBanner = { kind: 'ok', text: '已保存角色模型路由与审批档位' }
         await actions.refreshAll()
       } catch (err) { draft.roleBanner = { kind: 'error', text: `保存失败：${err.message}` } }
@@ -194,63 +207,6 @@ function renderRolesSection(state, actions, rerender) {
     el('div', { className: 'section-head' }, el('h3', null, '角色模型路由与审批档位')),
     field('全局审批档位', approvalSel), grid, el('div', { className: 'card-actions' }, saveBtn), banner(draft.roleBanner),
   )
-}
-
-function renderWorkspacesSection(state, actions, rerender) {
-  const list = state.settings.workspaces ?? []
-  const sec = el('section', { className: 'section-card' }, el('div', { className: 'section-head' }, el('h3', null, '工作区管理')))
-  for (const ws of list) {
-    const mode = ws.editMode ?? 'worktree'
-    sec.append(el('div', { className: 'card', dataset: { wsCard: ws.id } },
-      el('div', { className: 'row-between' },
-        el('div', { className: 'tag-row' }, el('strong', { className: 'mono' }, ws.id), el('span', { className: 'badge' }, mode), el('span', { className: 'badge mono' }, ws.baseBranch || 'main')),
-        el('div', { className: 'card-actions' },
-          el('button', {
-            className: 'btn btn-sm', type: 'button',
-            onClick: async () => {
-              const nextMode = mode === 'worktree' ? 'in-place' : 'worktree'
-              await api.putWorkspaces(list.map(w => w.id === ws.id ? { ...w, editMode: nextMode } : w))
-              draft.wsBanner = { kind: 'ok', text: `工作区 ${ws.id} 已切换为 ${nextMode}` }
-              await actions.refreshAll(); rerender()
-            },
-          }, mode === 'worktree' ? '改原地修改' : '改 Worktree'),
-          ...confirmDelete(
-            draft.confirmWs === ws.id, '移除',
-            () => { draft.confirmWs = ws.id; rerender() },
-            () => { draft.confirmWs = null; rerender() },
-            async () => { draft.confirmWs = null; await api.putWorkspaces(list.filter(w => w.id !== ws.id)); await actions.refreshAll(); rerender() },
-          ),
-        ),
-      ),
-      el('div', { className: 'muted mono' }, ws.repository),
-    ))
-  }
-
-  const wsId = el('input', { className: 'input mono', id: 'ws-id', placeholder: '如 demo（小写字母开头）' })
-  const wsRepo = el('input', { className: 'input mono', id: 'ws-repo', placeholder: '本地绝对路径，如 /Users/you/repo' })
-  const wsBranch = el('input', { className: 'input mono', id: 'ws-branch', value: 'main' })
-  const wsMode = el('select', { className: 'select', id: 'ws-edit-mode' },
-    el('option', { value: 'worktree', selected: true }, 'worktree（隔离分支，默认安全）'),
-    el('option', { value: 'in-place' }, 'in-place（原地直接修改）'),
-  )
-  const addBtn = el('button', {
-    className: 'btn btn-primary btn-sm', id: 'btn-add-workspace', type: 'button',
-    onClick: async () => {
-      try {
-        await api.putWorkspaces([...list, { id: wsId.value.trim(), repository: wsRepo.value.trim(), baseBranch: wsBranch.value.trim() || 'main', editMode: wsMode.value }])
-        draft.wsBanner = { kind: 'ok', text: `已添加工作区 ${wsId.value.trim()}` }
-        await actions.refreshAll()
-      } catch (err) { draft.wsBanner = { kind: 'error', text: `添加失败：${err.message}` } }
-      rerender()
-    },
-  }, '添加工作区')
-
-  sec.append(
-    el('div', { className: 'field-row' }, field('工作区 ID', wsId), field('基线分支', wsBranch)),
-    field('本地绝对路径', wsRepo), field('默认编辑模式', wsMode),
-    el('div', { className: 'card-actions' }, addBtn), banner(draft.wsBanner),
-  )
-  return sec
 }
 
 export function renderSettingsDrawer(container, state, actions) {

@@ -1,7 +1,7 @@
 /** 快慢双轨任务调度器：只读轻轨免 Worktree 秒启，编码重轨按策略开 Worktree 或原地修改并生成持久化交付卡。 */
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import {
@@ -21,12 +21,18 @@ import {
   createWorkerGuardExtension,
   type DeliveryCard, type TaskMode, type TaskRecord, type ToolRiskOracle, type VerifyCommandOutcome,
 } from './worker-guard.ts'
+import { collectGitDeliveryPatches } from './worktree-delivery.ts'
 
 export type { DeliveryCard, TaskMode, TaskRecord, TaskStatus, ToolRiskOracle, VerifyCommandOutcome } from './worker-guard.ts'
 
 const execFileAsync = promisify(execFile)
 const KV_TASKS = 'v3-tasks'
-const READONLY_SPEED_PROMPT = '只读快速侦察模式：请尽量减少工具往返次数，只返回核心结论与精确的文件路径和行号，禁止长篇铺陈与无关代码整段贴出，总回复控制在 200 字以内。'
+const READONLY_SPEED_PROMPT = [
+  '只读快速侦察模式（必须严控轮次与 Token）：',
+  '1. 总工具调用控制在 3–5 轮内快速收束，先用 1 轮 ls/find 掌握目录结构，再用 grep 定位或 read 查看关键文件前 80–120 行，严禁整文件通读超过 300 行的大文件。',
+  '2. 严禁访问工作区之外的上级目录（如 ..）或敏感凭据文件。',
+  '3. 按 80% ASD-STE100 规范输出客观事实清单（核心结论、模块职责与精确文件路径/行号、关键依赖与风险），禁止客套废话与整段源码粘贴。',
+].join('\n')
 
 export interface StartTaskInput {
   readonly mode: TaskMode
@@ -94,6 +100,30 @@ export class TaskRunner {
   get(id: string): TaskRecord | undefined { return this.load().find(t => t.id === id) }
   async waitFor(id: string): Promise<TaskRecord | undefined> { return this.activePromises.get(id) ?? this.get(id) }
 
+  /** 服务重启后将上一进程遗留的孤儿运行中/挂起任务标记为已取消，防止前端顶部徽章永久卡死。 */
+  reconcileStaleOnBoot(): number {
+    const items = this.load()
+    const endedAt = this.now().toISOString()
+    let changed = 0
+    const next = items.map(t => {
+      if ((t.status === 'running' || t.status === 'queued' || t.status === 'waiting_approval') && !this.activeControllers.has(t.id)) {
+        changed += 1
+        return { ...t, status: 'cancelled' as const, endedAt, error: t.error ?? '服务重启，原后台任务已中断' }
+      }
+      return t
+    })
+    if (changed > 0) this.save(next)
+    return changed
+  }
+
+  patchRecord(id: string, patch: Partial<TaskRecord>): TaskRecord | undefined {
+    const cur = this.get(id)
+    if (!cur) return undefined
+    const updated = this.upsert({ ...cur, ...patch })
+    this.deps.bus.emit('task.updated', updated)
+    return updated
+  }
+
   cancel(id: string): boolean {
     const ctrl = this.activeControllers.get(id)
     if (!ctrl) return false
@@ -108,13 +138,17 @@ export class TaskRunner {
 
   async start(input: StartTaskInput): Promise<TaskRecord> {
     const settings = this.deps.getSettings()
+    if (input.workspaceId && !this.resolveWorkspace(input.workspaceId)) {
+      const avail = settings.workspaces.map(w => w.id).join(', ')
+      throw Object.assign(new Error(`找不到工作区 "${input.workspaceId}"${avail ? `（当前可用：${avail}）` : '（尚未配置任何工作区）'}`), { statusCode: 400 })
+    }
     const ws = this.resolveWorkspace(input.workspaceId)
     const baseWorkDir = input.cwd ?? ws?.repository
-    if (!baseWorkDir) throw new Error('未指定工作目录且未配置默认工作区')
+    if (!baseWorkDir) throw Object.assign(new Error('未指定工作目录且尚未在「设置」中配置工作区'), { statusCode: 400 })
 
     if (input.mode === 'coding' && ws) {
       const iso = checkMandateIsolation('local-write', ws)
-      if (iso.kind === 'deny') throw new Error(iso.blockers.join('; '))
+      if (iso.kind === 'deny') throw Object.assign(new Error(iso.blockers.join('; ')), { statusCode: 403 })
     }
 
     const id = `tk-${randomUUID().slice(0, 10)}`
@@ -126,7 +160,7 @@ export class TaskRunner {
     let workDir = baseWorkDir
     let branch: string | undefined
     if (resolvedEditMode === 'worktree') {
-      if (!ws) throw new Error('worktree 模式需要已注册的 Git 工作区')
+      if (!ws) throw Object.assign(new Error('worktree 模式需要已注册的 Git 工作区'), { statusCode: 400 })
       const wtDir = join(this.deps.stateDir, 'worktrees', id)
       const prov = await provisionWorktree({ ticketId: id, workspace: ws, executionName: id, targetDir: wtDir, appender: this.deps.appender })
       workDir = wtDir
@@ -167,7 +201,8 @@ export class TaskRunner {
 
     const patches: Array<{ path: string; patch: string }> = []
     const verifyResults: VerifyCommandOutcome[] = []
-    const sandbox = initial.mode === 'coding' ? createSandboxedBashOperations(initial.workDir) : undefined
+    const taskTempDir = initial.mode === 'coding' ? join(this.deps.stateDir, 'task-tmp', initial.id) : undefined
+    const sandbox = initial.mode === 'coding' ? createSandboxedBashOperations(initial.workDir, { ...(taskTempDir ? { tempDir: taskTempDir } : {}) }) : undefined
     const sandboxedBash = sandbox ? createBashToolDefinition(initial.workDir, { operations: sandbox.operations }) : undefined
 
     const guardExt = createWorkerGuardExtension({
@@ -198,9 +233,10 @@ export class TaskRunner {
 
     const sm = SessionManager.create(initial.workDir, this.deps.sessionsDir)
     sm.newSession({ ...(opts.parentSessionFile ? { parentSession: opts.parentSessionFile } : {}) })
+    const thinkingLevel = resolved.roleConfig?.thinkingLevel ?? (initial.mode === 'readonly' ? 'low' : undefined)
     const { session } = await createAgentSession({
       cwd: initial.workDir, agentDir, modelRuntime: this.deps.providers.runtime, model: resolved.model,
-      ...(resolved.roleConfig?.thinkingLevel ? { thinkingLevel: resolved.roleConfig.thinkingLevel } : {}),
+      ...(thinkingLevel ? { thinkingLevel } : {}),
       tools: initial.mode === 'readonly' ? ['read', 'grep', 'find', 'ls'] : ['read', 'edit', 'write', 'grep', 'find', 'ls', 'bash'],
       ...(sandboxedBash ? { customTools: [sandboxedBash as unknown as ToolDefinition] } : {}),
       resourceLoader: loader, sessionManager: sm, settingsManager: piSettings,
@@ -226,8 +262,11 @@ export class TaskRunner {
         return cancelled
       }
       const changedFiles = initial.mode === 'coding' ? await gitChangedFiles(initial.workDir) : []
+      const finalPatches = initial.mode === 'coding' && patches.length === 0
+        ? await collectGitDeliveryPatches(initial.workDir)
+        : patches
       const delivery: DeliveryCard = {
-        summary: assistantText.trim() || '任务已完成', changedFiles, patches, verifyResults, durationMs: Date.now() - t0,
+        summary: assistantText.trim() || '任务已完成', changedFiles, patches: finalPatches, verifyResults, durationMs: Date.now() - t0,
         tokens: { input: stats.tokens.input, output: stats.tokens.output, total: stats.tokens.total }, costTotal: stats.cost,
         ...(sandbox ? { sandboxMode: sandbox.mode } : {}), sessionId,
       }
@@ -244,6 +283,8 @@ export class TaskRunner {
       session.dispose()
       opts.signal.removeEventListener('abort', onAbort)
       return this.finishFailed(initial, err instanceof Error ? err.message : String(err), sm.getSessionId(), sm.getSessionFile())
+    } finally {
+      if (taskTempDir) { try { rmSync(taskTempDir, { recursive: true, force: true }) } catch { /* ignore */ } }
     }
   }
 

@@ -25,6 +25,15 @@ function appendInline(parent, text) {
   if (cursor < text.length) parent.append(document.createTextNode(text.slice(cursor)))
 }
 
+const TABLE_SEP_RE = /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/
+
+function parseTableRow(line) {
+  let s = line.trim()
+  if (s.startsWith('|')) s = s.slice(1)
+  if (s.endsWith('|')) s = s.slice(0, -1)
+  return s.split('|').map(c => c.trim())
+}
+
 function makeParagraph(lines) {
   const p = el('p')
   lines.forEach((line, i) => {
@@ -97,6 +106,28 @@ export function renderMarkdown(source) {
       continue
     }
 
+    if (line.includes('|') && i + 1 < lines.length && TABLE_SEP_RE.test(lines[i + 1])) {
+      const headers = parseTableRow(line)
+      const thead = el('thead', null, el('tr', null, ...headers.map(h => {
+        const th = el('th')
+        appendInline(th, h)
+        return th
+      })))
+      const tbody = el('tbody')
+      i += 2
+      while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+        const cells = parseTableRow(lines[i])
+        tbody.append(el('tr', null, ...headers.map((_, idx) => {
+          const td = el('td')
+          appendInline(td, cells[idx] ?? '')
+          return td
+        })))
+        i += 1
+      }
+      wrap.append(el('div', { className: 'md-table-wrap' }, el('table', { className: 'md-table' }, thead, tbody)))
+      continue
+    }
+
     const para = []
     while (
       i < lines.length && lines[i].trim()
@@ -105,6 +136,7 @@ export function renderMarkdown(source) {
       && !lines[i].startsWith('> ')
       && !/^\s*[-*]\s+/.test(lines[i])
       && !/^\s*\d+\.\s+/.test(lines[i])
+      && !(lines[i].includes('|') && i + 1 < lines.length && TABLE_SEP_RE.test(lines[i + 1]))
     ) {
       para.push(lines[i])
       i += 1

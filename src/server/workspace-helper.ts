@@ -1,0 +1,191 @@
+/** 工作区路径规范化、Git 分支探测、macOS 选目录弹窗与 HTTP/Zod 友好中文错误格式化。 */
+import { execFile } from 'node:child_process'
+import { existsSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, isAbsolute, join, resolve } from 'node:path'
+import { promisify } from 'node:util'
+import { WORKSPACE_ID_PATTERN } from '../workspaces/registry.ts'
+
+const execFileAsync = promisify(execFile)
+let pickerBusy = false
+
+export interface DirectoryInspectResult {
+  readonly path: string
+  readonly exists: boolean
+  readonly isDirectory: boolean
+  readonly suggestedId: string
+  readonly isGitRepo: boolean
+  readonly hasCommits: boolean
+  readonly currentBranch?: string
+  readonly suggestedEditMode: 'worktree' | 'in-place'
+  readonly error?: string
+}
+
+export interface PickDirectoryOutcome {
+  readonly supported: boolean
+  readonly cancelled: boolean
+  readonly busy?: boolean
+  readonly reason?: string
+  readonly probe?: DirectoryInspectResult
+}
+
+function badRequest(message: string): Error & { statusCode: number } {
+  return Object.assign(new Error(message), { statusCode: 400 })
+}
+
+export function expandLocalPath(raw: string): string {
+  let s = raw.trim()
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) s = s.slice(1, -1).trim()
+  if (!s) return ''
+  if (s === '~') return homedir()
+  if (s.startsWith('~/')) s = join(homedir(), s.slice(2))
+  return isAbsolute(s) ? resolve(s) : s
+}
+
+export function suggestWorkspaceId(dirPath: string): string {
+  const base = basename(dirPath).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '')
+  if (!base) return 'ws-project'
+  return /^[a-z]/.test(base) ? base : `ws-${base}`
+}
+
+async function runGitQuiet(args: readonly string[], cwd: string): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileAsync('git', [...args], { cwd, encoding: 'utf8', timeout: 4000 })
+    return stdout.trim()
+  } catch {
+    return undefined
+  }
+}
+
+export async function inspectDirectory(rawPath: string): Promise<DirectoryInspectResult> {
+  const path = expandLocalPath(rawPath)
+  if (!path || !isAbsolute(path)) {
+    return {
+      path, exists: false, isDirectory: false, suggestedId: '', isGitRepo: false, hasCommits: false,
+      suggestedEditMode: 'in-place', error: '请填写本地绝对路径（如 /Users/you/repo 或 ~/repo）',
+    }
+  }
+  const exists = existsSync(path)
+  const isDirectory = exists && statSync(path).isDirectory()
+  const suggestedId = suggestWorkspaceId(path)
+  if (!isDirectory) {
+    return {
+      path, exists, isDirectory: false, suggestedId, isGitRepo: false, hasCommits: false,
+      suggestedEditMode: 'in-place', error: exists ? `路径不是文件夹：${path}` : `文件夹不存在：${path}`,
+    }
+  }
+  const inside = await runGitQuiet(['rev-parse', '--is-inside-work-tree'], path)
+  const isGitRepo = inside === 'true'
+  if (!isGitRepo) {
+    return { path, exists: true, isDirectory: true, suggestedId, isGitRepo: false, hasCommits: false, suggestedEditMode: 'in-place' }
+  }
+  const head = await runGitQuiet(['rev-parse', '--verify', 'HEAD'], path)
+  const hasCommits = Boolean(head)
+  const currentBranch = await runGitQuiet(['symbolic-ref', '--short', 'HEAD'], path)
+  return {
+    path, exists: true, isDirectory: true, suggestedId, isGitRepo: true, hasCommits,
+    ...(currentBranch ? { currentBranch } : {}),
+    suggestedEditMode: hasCommits ? 'worktree' : 'in-place',
+  }
+}
+
+export async function normalizeAndValidateWorkspaces(rawList: unknown): Promise<Record<string, unknown>[]> {
+  if (!Array.isArray(rawList)) throw badRequest('workspaces 必须是数组')
+  const usedIds = new Set<string>()
+  const out: Record<string, unknown>[] = []
+
+  for (let i = 0; i < rawList.length; i++) {
+    const raw = rawList[i]
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw badRequest(`第 ${i + 1} 个工作区配置格式无效`)
+    const item = raw as Record<string, unknown>
+    const repo = expandLocalPath(String(item['repository'] ?? ''))
+    if (!repo) throw badRequest('工作区本地路径不能为空（请填写绝对路径，如 /Users/you/repo 或 ~/repo）')
+    if (!isAbsolute(repo)) throw badRequest(`工作区路径必须是绝对路径：${repo}`)
+    if (!existsSync(repo) || !statSync(repo).isDirectory()) throw badRequest(`工作区路径不存在或不是目录：${repo}`)
+
+    let id = String(item['id'] ?? '').trim()
+    if (!id) {
+      const baseId = suggestWorkspaceId(repo)
+      id = baseId
+      for (let n = 2; usedIds.has(id); n++) id = `${baseId}-${n}`
+    } else if (!WORKSPACE_ID_PATTERN.test(id)) {
+      throw badRequest(`工作区 ID "${id}" 格式非法：仅允许小写字母开头，后接小写字母、数字或连字符（例如 demo-app）`)
+    }
+    if (usedIds.has(id)) throw badRequest(`工作区 ID "${id}" 重复`)
+    usedIds.add(id)
+
+    const editMode = item['editMode'] === 'in-place' ? 'in-place' : 'worktree'
+    let baseBranch = String(item['baseBranch'] ?? '').trim()
+    if (editMode === 'worktree') {
+      const probe = await inspectDirectory(repo)
+      if (!probe.isGitRepo || !probe.hasCommits) {
+        throw badRequest(`工作区 "${id}" 不是有效 Git 仓库（或尚无提交），无法开启 worktree 隔离；可改用 in-place 原地修改`)
+      }
+      if (!baseBranch) {
+        baseBranch = probe.currentBranch || 'main'
+      } else {
+        const refOk = await runGitQuiet(['rev-parse', '--verify', `${baseBranch}^{commit}`], repo)
+        if (!refOk) {
+          if (baseBranch === 'main' && probe.currentBranch) {
+            baseBranch = probe.currentBranch
+          } else {
+            throw badRequest(`工作区 "${id}" 不存在基线分支 "${baseBranch}"${probe.currentBranch ? `（当前分支：${probe.currentBranch}）` : ''}`)
+          }
+        }
+      }
+    } else if (!baseBranch) {
+      baseBranch = 'main'
+    }
+
+    out.push({ ...item, id, repository: repo, baseBranch, editMode })
+  }
+  return out
+}
+
+const MACOS_PICK_SCRIPT = 'on run argv\n  activate\n  return POSIX path of (choose folder with prompt (item 1 of argv))\nend run'
+
+export async function pickDirectoryDialog(): Promise<PickDirectoryOutcome> {
+  if (process.platform !== 'darwin') {
+    return { supported: false, cancelled: false, reason: '当前系统不支持原生弹窗，请直接粘贴本地绝对路径' }
+  }
+  if (pickerBusy) return { supported: true, cancelled: false, busy: true, reason: '目录选择窗口已打开，请先完成选择' }
+  pickerBusy = true
+  try {
+    const { stdout } = await execFileAsync('osascript', ['-e', MACOS_PICK_SCRIPT, '--', '选择工作区本地目录'], {
+      encoding: 'utf8', timeout: 120_000,
+    })
+    const chosen = stdout.trim().replace(/\/+$/, '') || '/'
+    return { supported: true, cancelled: false, probe: await inspectDirectory(chosen) }
+  } catch (err) {
+    const text = `${(err as { stderr?: string })?.stderr ?? ''} ${err instanceof Error ? err.message : String(err)}`
+    if (/-128|user cancel/i.test(text)) return { supported: true, cancelled: true }
+    return { supported: true, cancelled: false, reason: `打开系统选目录弹窗失败：${text.trim().slice(0, 140)}` }
+  } finally {
+    pickerBusy = false
+  }
+}
+
+export function formatHttpError(err: unknown): { readonly status: number; readonly message: string } {
+  if (err instanceof Error) {
+    const explicit = (err as { statusCode?: unknown }).statusCode
+    if (typeof explicit === 'number' && explicit >= 400 && explicit < 600) {
+      return { status: explicit, message: err.message }
+    }
+    if (err.name === 'ZodError' && Array.isArray((err as { issues?: unknown[] }).issues)) {
+      const issues = (err as unknown as { issues: Array<{ path?: readonly unknown[]; message?: string }> }).issues
+      const lines = new Set<string>()
+      for (const iss of issues) {
+        const path = (iss.path ?? []).map(String)
+        const leaf = path.at(-1) ?? ''
+        if (path[0] === 'workspaces' && leaf === 'id') lines.add('工作区 ID 格式非法（需小写字母开头，仅含小写字母、数字或连字符）')
+        else if (path[0] === 'workspaces' && leaf === 'repository') lines.add('工作区路径不能为空且必须是本地绝对路径')
+        else if (path[0] === 'workspaces' && leaf === 'baseBranch') lines.add('工作区基线分支不能为空')
+        else if (iss.message?.startsWith('Duplicate workspace IDs:')) lines.add(`工作区 ID 重复：${iss.message.slice(22).trim()}`)
+        else lines.add(path.length ? `${path.join('.')}: ${iss.message ?? '参数无效'}` : (iss.message ?? '参数无效'))
+      }
+      return { status: 400, message: [...lines].join('；') || '请求参数校验失败' }
+    }
+    return { status: 500, message: err.message }
+  }
+  return { status: 500, message: String(err) }
+}

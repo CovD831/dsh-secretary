@@ -70,6 +70,22 @@ export class RulingManager {
     return this.load().find(i => i.id === id)
   }
 
+  /** 服务重启后清理孤儿挂起的工具审批（原 Worker 已退出），保留秘书提问卡待老板继续答复。 */
+  reconcileStaleOnBoot(): number {
+    const items = this.load()
+    const decidedAt = this.now().toISOString()
+    let changed = 0
+    const next = items.map(r => {
+      if (r.status === 'pending' && r.kind === 'tool_approval' && !this.waiters.has(r.id)) {
+        changed += 1
+        return { ...r, status: 'cancelled' as const, decidedAt, note: r.note ?? '服务重启，原审批已失效' }
+      }
+      return r
+    })
+    if (changed > 0) this.save(next)
+    return changed
+  }
+
   /** 挂起式工具审批：推入队列并等待老板通过 API/CLI 拍板，支持 AbortSignal 取消。 */
   async requestApproval(input: {
     readonly question: string

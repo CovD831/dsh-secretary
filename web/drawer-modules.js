@@ -16,6 +16,7 @@ const VERDICT_BADGE = {
 const ui = {
   lastEvalFetch: 0,
   moduleErrors: new Map(),
+  stageDrafts: new Map(),
   pbId: '', pbName: '', pbDesc: '', pbStage: 'active', pbContent: '',
   pbBanner: null,
   replayReport: null,
@@ -45,6 +46,7 @@ function renderModulesSection(state, actions, rerender) {
           state.modules = res.items ?? []
           state.moduleDirs = res.moduleDirs ?? []
           ui.moduleErrors.clear()
+          ui.stageDrafts.clear()
           rerender()
         },
       }, '热重载模块'),
@@ -57,17 +59,23 @@ function renderModulesSection(state, actions, rerender) {
   }
 
   for (const mod of state.modules) {
-    const stageSel = el('select', { className: 'select mono', dataset: { stageSelect: mod.id } },
-      ...STAGES.map(st => el('option', { value: st, selected: mod.stage === st }, st)),
+    const selectedStage = ui.stageDrafts.get(mod.id) ?? mod.stage
+    const stageSel = el('select', {
+      className: 'select mono', dataset: { stageSelect: mod.id },
+      onChange: e => { ui.stageDrafts.set(mod.id, e.target.value) },
+    },
+      ...STAGES.map(st => el('option', { value: st, selected: selectedStage === st }, st)),
     )
     const applyBtn = el('button', {
       className: 'btn btn-sm', type: 'button', dataset: { applyStage: mod.id },
       onClick: async () => {
+        const targetStage = ui.stageDrafts.get(mod.id) ?? stageSel.value
         ui.moduleErrors.delete(mod.id)
         try {
-          const res = await api.setModuleStage(mod.id, stageSel.value)
+          const res = await api.setModuleStage(mod.id, targetStage)
           if (res.ok && res.module) {
             state.modules = state.modules.map(m => m.id === mod.id ? res.module : m)
+            ui.stageDrafts.delete(mod.id)
           } else {
             ui.moduleErrors.set(mod.id, res.reason || '切换阶段失败')
           }

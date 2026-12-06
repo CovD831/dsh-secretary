@@ -3,7 +3,7 @@ import type { BashOperations, InlineExtension } from '@earendil-works/pi-coding-
 import type { ApprovalMode } from '../policy.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import type { RulingManager } from './rulings.ts'
-import { classifyToolRisk, isHardRedline, SAFE_READ_TOOLS } from './sandbox.ts'
+import { checkReadonlyToolGuard, classifyToolRisk, isHardRedline, SAFE_READ_TOOLS } from './sandbox.ts'
 
 export type TaskMode = 'readonly' | 'coding'
 export type TaskStatus = 'queued' | 'running' | 'waiting_approval' | 'completed' | 'failed' | 'cancelled'
@@ -42,6 +42,8 @@ export interface TaskRecord {
   readonly endedAt?: string
   readonly error?: string
   readonly delivery?: DeliveryCard
+  readonly worktreeMergedAt?: string
+  readonly worktreeCleanedAt?: string
 }
 
 export interface ToolRiskOracle {
@@ -77,7 +79,11 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
     hidden: true,
     factory: pi => {
       pi.on('tool_call', async ev => {
-        if (input.task.mode === 'readonly') return undefined
+        if (input.task.mode === 'readonly') {
+          const blocked = checkReadonlyToolGuard(ev.toolName, ev.input, input.task.workDir)
+          if (blocked) return { block: true, reason: blocked }
+          return undefined
+        }
         const risk = classifyToolRisk(ev.toolName, ev.input, input.task.workDir)
         const hard = isHardRedline(ev.toolName, ev.input, input.task.workDir)
         const oracle = input.getRiskOracle?.()
@@ -125,6 +131,13 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
           const p = String((ev.details as { patch?: unknown }).patch ?? '')
           const targetPath = String((ev.input as { path?: unknown }).path ?? '')
           if (p) input.patches.push({ path: targetPath, patch: p })
+        } else if (ev.toolName === 'write' && !ev.isError) {
+          const targetPath = String((ev.input as { path?: unknown }).path ?? '')
+          const content = String((ev.input as { content?: unknown }).content ?? '')
+          if (targetPath && content) {
+            const preview = content.split(/\r?\n/).slice(0, 60).map(l => `+${l}`).join('\n')
+            input.patches.push({ path: targetPath, patch: `--- /dev/null\n+++ b/${targetPath}\n@@ -0,0 +1,${Math.min(60, content.split(/\r?\n/).length)} @@\n${preview}` })
+          }
         }
       })
 

@@ -1,6 +1,6 @@
 /** 工具调用风险分类、不可豁免硬红线与 macOS Seatbelt (`sandbox-exec`) BashOperations 隔离壳。 */
 import { spawn } from 'node:child_process'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { createLocalBashOperations, type BashOperations } from '@earendil-works/pi-coding-agent'
@@ -9,8 +9,8 @@ export const SAFE_READ_TOOLS = new Set(['read', 'grep', 'find', 'ls', 'read_imag
 export const FILE_WRITE_TOOLS = new Set(['write', 'edit'])
 export const SHELL_TOOLS = new Set(['bash', 'powershell'])
 
-const HARD_REDLINE_PATH_RE = /(?:^|\/)(?:\.dsh|\.pi|\.ssh|\.aws|\.env(?:\.[^/]+|rc)?)(?=$|\/)/i
-const PROTECTED_PATH_RE = /(?:^|\/)(?:\.git|\.github|\.dsh|\.pi|\.ssh|\.env(?:\.[^/]+|rc)?|.*(?:secret|credential|private[_-]?key|id_rsa).*|.*\.(?:pem|key))(?=$|\/)/i
+const HARD_REDLINE_PATH_RE = /(?:^|\/)(?:\.dsh|\.pi|\.ssh|\.aws|\.env(?:\.[^/]+|rc)?|id_(?:rsa|ed25519|ecdsa)|[^/]+_ed25519)(?=$|\/)/i
+const PROTECTED_PATH_RE = /(?:^|\/)(?:\.git|\.github|\.dsh|\.pi|\.ssh|\.env(?:\.[^/]+|rc)?|.*(?:secret|credential|private[_-]?key|id_rsa|id_ed25519|_ed25519).*|.*\.(?:pem|key))(?=$|\/)/i
 
 const HARM_SHELL_PATTERNS: readonly [RegExp, string][] = [
   [/\bgit\s+push\b/i, '外部推送 git push'],
@@ -60,10 +60,31 @@ function extractCommandArg(input: unknown): string {
   return ''
 }
 
+function isSameOrInsideDir(baseDir: string, targetPath: string): boolean {
+  if (!baseDir) return false
+  const rel = relative(canonicalPath(baseDir), canonicalPath(targetPath)).replace(/\\/g, '/')
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+}
+
 function isInsideDir(baseDir: string, targetPath: string): boolean {
   if (!baseDir) return false
   const rel = relative(canonicalPath(baseDir), canonicalPath(targetPath)).replace(/\\/g, '/')
   return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+}
+
+function checkSensitivePath(raw: string, workDir: string): string | undefined {
+  const expanded = raw === '~' ? homedir() : raw.startsWith('~/') ? join(homedir(), raw.slice(2)) : raw
+  const abs = resolve(workDir || '.', expanded)
+  const rel = workDir ? relative(canonicalPath(workDir), canonicalPath(abs)).replace(/\\/g, '/') : '..'
+  if (HARD_REDLINE_PATH_RE.test(rel) || HARD_REDLINE_PATH_RE.test(raw.replace(/\\/g, '/'))) {
+    return `触碰不可豁免硬红线路径: ${raw}`
+  }
+  for (const sensitive of ['.dsh', '.pi', '.ssh', '.aws']) {
+    const sDir = canonicalPath(join(homedir(), sensitive))
+    const relS = relative(sDir, canonicalPath(abs)).replace(/\\/g, '/')
+    if (relS === '' || (!relS.startsWith('..') && !isAbsolute(relS))) return `禁止触碰敏感宿主目录 ~/${sensitive}: ${raw}`
+  }
+  return undefined
 }
 
 /** 校验不可豁免硬红线（即使 full-trust 也拒绝无审批直通）。 */
@@ -71,17 +92,11 @@ export function isHardRedline(toolName: string, input: unknown, workDir: string)
   if (FILE_WRITE_TOOLS.has(toolName)) {
     const raw = extractPathArg(input)
     if (!raw) return `工具 ${toolName} 缺少可校验路径参数`
-    const expanded = raw === '~' ? homedir() : raw.startsWith('~/') ? join(homedir(), raw.slice(2)) : raw
-    const abs = resolve(workDir || '.', expanded)
-    const rel = workDir ? relative(canonicalPath(workDir), canonicalPath(abs)).replace(/\\/g, '/') : '..'
-    if (HARD_REDLINE_PATH_RE.test(rel) || HARD_REDLINE_PATH_RE.test(raw.replace(/\\/g, '/'))) {
-      return `触碰不可豁免硬红线路径: ${raw}`
-    }
-    for (const sensitive of ['.dsh', '.pi', '.ssh', '.aws']) {
-      const sDir = canonicalPath(join(homedir(), sensitive))
-      const relS = relative(sDir, canonicalPath(abs)).replace(/\\/g, '/')
-      if (relS === '' || (!relS.startsWith('..') && !isAbsolute(relS))) return `禁止触碰敏感宿主目录 ~/${sensitive}: ${raw}`
-    }
+    return checkSensitivePath(raw, workDir)
+  }
+  if (SAFE_READ_TOOLS.has(toolName)) {
+    const raw = extractPathArg(input)
+    if (raw) return checkSensitivePath(raw, workDir)
   }
   if (SHELL_TOOLS.has(toolName)) {
     const cmd = extractCommandArg(input)
@@ -91,6 +106,20 @@ export function isHardRedline(toolName: string, input: unknown, workDir: string)
     if (/(?:^|[\s"'=/>(<;|&])(?:~\/|\$HOME\/|\/[^\s"']*\/)?\.(?:dsh|pi|ssh|aws)(?=$|[\s/"';|&>)])/i.test(cmd)) {
       return `命令触碰敏感宿主配置目录: ${cmd.slice(0, 120)}`
     }
+  }
+  return undefined
+}
+
+/** 只读轻轨守卫：严格限制在工作区目录内，并阻断 .env / SSH 私钥 / 宿主敏感目录读取。 */
+export function checkReadonlyToolGuard(toolName: string, input: unknown, workDir: string): string | undefined {
+  const redline = isHardRedline(toolName, input, workDir)
+  if (redline) return redline
+  const raw = extractPathArg(input)
+  if (!raw || !workDir) return undefined
+  const expanded = raw === '~' ? homedir() : raw.startsWith('~/') ? join(homedir(), raw.slice(2)) : raw
+  const abs = resolve(workDir, expanded)
+  if (!isSameOrInsideDir(workDir, abs)) {
+    return `只读任务禁止访问工作区外路径 (${workDir}): ${raw}`
   }
   return undefined
 }
@@ -155,6 +184,8 @@ export function buildMacOsSandboxProfile(workDir: string, extraWriteDirs: readon
 export interface SandboxedBashOptions {
   readonly requireOsSandbox?: boolean
   readonly shellPath?: string
+  /** 任务私有临时目录：仅向该目录与 workDir 开放 Seatbelt 写权限并注入 TMPDIR，既支持 vitest/tsc 等测试工具又维持宿主 /tmp 隔离。 */
+  readonly tempDir?: string
 }
 
 /** 创建可插拔沙箱 BashOperations；在 macOS 上通过 sandbox-exec 强制写边界，缺沙箱且要求强隔离时诚实拒绝执行。 */
@@ -163,13 +194,22 @@ export function createSandboxedBashOperations(workDir: string, options: Sandboxe
   readonly mode: 'macos-seatbelt' | 'local-fallback' | 'unmeasured-no-sandbox'
 } {
   if (isOsSandboxAvailable()) {
-    const profile = buildMacOsSandboxProfile(workDir)
+    let realTmp: string | undefined
+    if (options.tempDir) {
+      mkdirSync(options.tempDir, { recursive: true, mode: 0o700 })
+      realTmp = canonicalPath(options.tempDir)
+    }
+    const profile = buildMacOsSandboxProfile(workDir, realTmp ? [realTmp] : [])
     const shell = options.shellPath ?? '/bin/bash'
     const operations: BashOperations = {
       exec: (command, cwd, opts) => new Promise((resolveExec, rejectExec) => {
+        const baseEnv = opts.env ?? process.env
+        const childEnv = realTmp
+          ? { ...baseEnv, TMPDIR: realTmp, TEMP: realTmp, TMP: realTmp, XDG_CACHE_HOME: realTmp }
+          : baseEnv
         const child = spawn(SANDBOX_EXEC_BIN, ['-p', profile, shell, '-c', command], {
           cwd,
-          env: opts.env ?? process.env,
+          env: childEnv,
           stdio: ['ignore', 'pipe', 'pipe'],
         })
         let settled = false

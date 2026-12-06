@@ -1,9 +1,12 @@
 export { RuntimeEventBus, type RuntimeEventListener, type RuntimeStreamEvent } from './event-bus.ts'
 export {
-  buildMacOsSandboxProfile, classifyToolRisk, createSandboxedBashOperations, isHardRedline,
+  buildMacOsSandboxProfile, checkReadonlyToolGuard, classifyToolRisk, createSandboxedBashOperations, isHardRedline,
   isOsSandboxAvailable, FILE_WRITE_TOOLS, SAFE_READ_TOOLS, SHELL_TOOLS,
   type SandboxedBashOptions, type ToolRiskAssessment,
 } from './sandbox.ts'
+export {
+  cleanupWorktreeTask, collectGitDeliveryPatches, mergeWorktreeTask, type MergeWorktreeOutcome,
+} from './worktree-delivery.ts'
 export {
   RulingManager, type RulingDecision, type RulingKind, type RulingOption, type RulingRecord, type RulingResolution,
 } from './rulings.ts'

@@ -189,12 +189,15 @@ export async function copyCowDependencies(
         await execFileAsync('cp', ['-Rc', src, dst], { timeout: options.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS, signal: options.signal })
         cloned = true
       } catch {
-        // 非 APFS 卷自动回退 Node 递归拷贝（过滤 .env*）。
+        // 清理 cp -Rc 可能留下的半成品目录，再回退到保留软链的 Node 递归拷贝。
+        await rm(dst, { recursive: true, force: true }).catch(() => undefined)
       }
     }
     if (!cloned) {
       await cp(src, dst, {
         recursive: true,
+        dereference: false,
+        verbatimSymlinks: true,
         filter: candidate => !FORBIDDEN_COW_NAME_RE.test(basename(candidate)),
       })
     }

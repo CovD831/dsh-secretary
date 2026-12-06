@@ -5,7 +5,9 @@ import { assembleMemoryPrompt } from '../memory/index.ts'
 import type { SecretaryHost } from '../runtime/secretary-host.ts'
 import type { StoredProviderConfig } from '../runtime/providers.ts'
 import type { StartTaskInput } from '../runtime/workers.ts'
+import { cleanupWorktreeTask, mergeWorktreeTask } from '../runtime/worktree-delivery.ts'
 import { redactValue } from '../spine/redact.ts'
+import { formatHttpError, inspectDirectory, normalizeAndValidateWorkspaces, pickDirectoryDialog } from './workspace-helper.ts'
 
 export type ExtraRouteHandler = (
   req: IncomingMessage,
@@ -70,11 +72,8 @@ export class SecretaryHttpServer {
       void this.handle(req, res).catch(err => {
         this.opts.onError?.(err)
         if (!res.headersSent) {
-          const explicit = err instanceof Error ? (err as { statusCode?: unknown }).statusCode : undefined
-          const status = typeof explicit === 'number' && explicit >= 400 && explicit < 600
-            ? explicit
-            : (err instanceof Error && err.name === 'ZodError' ? 400 : 500)
-          writeJson(res, status, { error: err instanceof Error ? err.message : String(err) })
+          const { status, message } = formatHttpError(err)
+          writeJson(res, status, { error: message })
         }
       })
     })
@@ -181,6 +180,30 @@ export class SecretaryHttpServer {
       send(cancelled ? 200 : 404, { ok: cancelled })
       return
     }
+    const taskMergeMatch = /^\/api\/tasks\/([^/]+)\/merge$/.exec(p)
+    if (method === 'POST' && taskMergeMatch) {
+      const rec = host.tasks.get(decodeURIComponent(taskMergeMatch[1]!))
+      if (!rec) { send(404, { error: '任务不存在' }); return }
+      const ws = host.getSettings().workspaces.find(w => w.id === rec.workspaceId)
+      if (!ws) { send(400, { error: '找不到该任务对应的工作区配置' }); return }
+      const outcome = await mergeWorktreeTask(rec, ws)
+      const nowIso = new Date().toISOString()
+      const updated = host.tasks.patchRecord(rec.id, { worktreeMergedAt: nowIso, ...(outcome.worktreeRemoved ? { worktreeCleanedAt: nowIso } : {}) })
+      send(200, { ...outcome, task: updated })
+      return
+    }
+    const taskCleanMatch = /^\/api\/tasks\/([^/]+)\/cleanup$/.exec(p)
+    if (method === 'POST' && taskCleanMatch) {
+      const rec = host.tasks.get(decodeURIComponent(taskCleanMatch[1]!))
+      if (!rec) { send(404, { error: '任务不存在' }); return }
+      const ws = host.getSettings().workspaces.find(w => w.id === rec.workspaceId)
+      if (!ws) { send(400, { error: '找不到该任务对应的工作区配置' }); return }
+      const body = await read<{ discardUnmerged?: boolean }>()
+      const outcome = await cleanupWorktreeTask(rec, ws, Boolean(body.discardUnmerged))
+      const updated = host.tasks.patchRecord(rec.id, { worktreeCleanedAt: new Date().toISOString() })
+      send(200, { ...outcome, task: updated })
+      return
+    }
     const taskMatch = /^\/api\/tasks\/([^/]+)$/.exec(p)
     if (method === 'GET' && taskMatch) {
       const rec = host.tasks.get(decodeURIComponent(taskMatch[1]!))
@@ -206,9 +229,16 @@ export class SecretaryHttpServer {
     if (method === 'GET' && p === '/api/settings') { send(200, host.getSettings()); return }
     if (method === 'PATCH' && p === '/api/settings') { send(200, host.updateSettings(await read())); return }
     if (method === 'GET' && p === '/api/workspaces') { send(200, { items: host.getSettings().workspaces }); return }
+    if (method === 'POST' && p === '/api/workspaces/pick') { send(200, await pickDirectoryDialog()); return }
+    if (method === 'POST' && p === '/api/workspaces/inspect') {
+      const body = await read<{ path?: string }>()
+      send(200, await inspectDirectory(String(body.path ?? '')))
+      return
+    }
     if (method === 'PUT' && p === '/api/workspaces') {
       const body = await read<{ workspaces?: unknown[] }>()
-      const updated = host.updateSettings({ workspaces: (body.workspaces ?? []) as never })
+      const normalized = await normalizeAndValidateWorkspaces(body.workspaces ?? [])
+      const updated = host.updateSettings({ workspaces: normalized as never })
       send(200, { items: updated.workspaces })
       return
     }

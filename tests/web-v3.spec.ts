@@ -1,4 +1,5 @@
 /** M5.0 后端微补口红绿验收：静态安全托管、并发 409/abort、未配模型 4xx、只读轻轨精简提示词与 Playbook 热创建。 */
+import { execFileSync } from 'node:child_process'
 import { createServer, request as httpRequest, type Server } from 'node:http'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -216,6 +217,291 @@ describe('M5.0 极简 Web 后端补口验收', () => {
       expect(existsSync(filePath)).toBe(true)
       expect(readFileSync(filePath, 'utf8')).toContain('所有 git commit 标题不超过 50 字')
       expect((created.body['items'] as Array<{ id: string }>).some(m => m.id === 'commit-style')).toBe(true)
+    } finally {
+      await app.close()
+    }
+  }, 15_000)
+
+  it('工作区添加与探测：中文人话错误、不存在/非Git拦截、无 main 分支自动探测与 4xx 状态码', async () => {
+    const dir = mkTmp('v3-ws-guard-')
+    const stateDir = join(dir, 'state')
+    const plainDir = join(dir, 'My Plain Folder')
+    const gitRepo = join(dir, 'Demo_Repo')
+    mkdirSync(plainDir, { recursive: true })
+    mkdirSync(gitRepo, { recursive: true })
+    execFileSync('git', ['init', '-b', 'dev-main'], { cwd: gitRepo })
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: gitRepo })
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: gitRepo })
+    writeFileSync(join(gitRepo, 'README.md'), '# hello\n', 'utf8')
+    execFileSync('git', ['add', '.'], { cwd: gitRepo })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: gitRepo })
+
+    const app = await createBackendApp({ stateDir })
+    await app.start(0)
+    const base = app.server.baseUrl()
+    const api = async (method: string, path: string, body?: unknown) => {
+      const res = await fetch(`${base}${path}`, {
+        method,
+        headers: body !== undefined ? { 'content-type': 'application/json' } : {},
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      })
+      return { status: res.status, body: await res.json() as Record<string, unknown> }
+    }
+
+    try {
+      // 1) 空工作区返回 400 且绝不泄露原始 Zod JSON 数组
+      const emptyWs = await api('PUT', '/api/workspaces', { workspaces: [{ id: '', repository: '', baseBranch: 'main', editMode: 'worktree' }] })
+      expect(emptyWs.status).toBe(400)
+      const emptyErr = String(emptyWs.body['error'] ?? '')
+      expect(emptyErr).not.toContain('"origin"')
+      expect(emptyErr).not.toContain('[')
+      expect(emptyErr).toContain('工作区')
+
+      // 2) 不存在的路径被立即拦截
+      const missingWs = await api('PUT', '/api/workspaces', { workspaces: [{ id: 'ghost', repository: join(dir, 'does-not-exist'), editMode: 'in-place' }] })
+      expect(missingWs.status).toBe(400)
+      expect(String(missingWs.body['error'] ?? '')).toContain('不存在')
+
+      // 3) 非 Git 目录选 worktree 被拦截并提示改 in-place；改 in-place 且省略 ID 自动推导合法 slug
+      const nonGitWt = await api('PUT', '/api/workspaces', { workspaces: [{ id: 'plain', repository: plainDir, editMode: 'worktree' }] })
+      expect(nonGitWt.status).toBe(400)
+      expect(String(nonGitWt.body['error'] ?? '')).toContain('in-place')
+
+      const nonGitInPlace = await api('PUT', '/api/workspaces', { workspaces: [{ id: '', repository: `"${plainDir}"`, editMode: 'in-place' }] })
+      expect(nonGitInPlace.status).toBe(200)
+      const items1 = nonGitInPlace.body['items'] as Array<{ id: string; repository: string; editMode: string }>
+      expect(items1[0]?.id).toBe('my-plain-folder')
+      expect(items1[0]?.repository).toBe(plainDir)
+
+      // 4) 仅含 dev-main（无 main）的 Git 仓自动探测真实当前分支并支持 inspect
+      const inspected = await api('POST', '/api/workspaces/inspect', { path: gitRepo })
+      expect(inspected.status).toBe(200)
+      expect(inspected.body['isGitRepo']).toBe(true)
+      expect(inspected.body['currentBranch']).toBe('dev-main')
+      expect(inspected.body['suggestedId']).toBe('demo-repo')
+
+      const addGit = await api('PUT', '/api/workspaces', {
+        workspaces: [...items1, { id: '', repository: gitRepo, baseBranch: 'main', editMode: 'worktree' }],
+      })
+      expect(addGit.status).toBe(200)
+      const items2 = addGit.body['items'] as Array<{ id: string; baseBranch: string }>
+      expect(items2[1]?.id).toBe('demo-repo')
+      expect(items2[1]?.baseBranch).toBe('dev-main')
+
+      // 5) 非法 provider ID / 无效 workspaceId 返 400 而非 500
+      const badProv = await api('PUT', '/api/providers/BAD_ID', { name: 'Bad', api: 'openai-completions', baseUrl: 'http://127.0.0.1:9', models: [] })
+      expect(badProv.status).toBe(400)
+      const badTask = await api('POST', '/api/tasks', { mode: 'readonly', title: '查', prompt: '看一眼', workspaceId: 'nonexistent' })
+      expect(badTask.status).toBe(400)
+      expect(String(badTask.body['error'] ?? '')).toContain('demo-repo')
+    } finally {
+      await app.close()
+    }
+  }, 15_000)
+
+  it('秘书非阻塞派发、随时响应、同批多任务聚合精炼简报与只读原始卡片隐藏', async () => {
+    const dir = mkTmp('v3-async-brief-')
+    const stateDir = join(dir, 'state')
+    const workDir = join(dir, 'repo')
+    mkdirSync(workDir, { recursive: true })
+    writeFileSync(join(workDir, 'README.md'), '# Sample\n', 'utf8')
+
+    let briefingPromptSeen = ''
+    let secretarySystemSeen = ''
+    const srv = createServer((req, res) => {
+      let raw = ''
+      req.on('data', c => { raw += c })
+      req.on('end', () => {
+        const body = JSON.parse(raw || '{}') as { model?: string; messages?: Array<{ role?: string; content?: unknown }> }
+        const messages = body.messages ?? []
+        const sys = messages.filter(m => m.role === 'system').map(m => typeof m.content === 'string' ? m.content : JSON.stringify(m.content)).join('\n')
+        const last = messages.at(-1)
+        const lastUser = JSON.stringify(messages.filter(m => m.role === 'user').at(-1)?.content ?? '')
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        const emit = (delta: Record<string, unknown>, finish: string | null = null) => {
+          if (!res.writableEnded) res.write(`data: ${JSON.stringify({ id: 'm', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`)
+        }
+        const finishStream = () => { if (!res.writableEnded) { res.write('data: [DONE]\n\n'); res.end() } }
+
+        if (body.model === 'sec-model') {
+          secretarySystemSeen = sys
+          if (lastUser.includes('ANALYZE_TWO')) {
+            if (last?.role === 'tool') {
+              emit({ role: 'assistant', content: '已派后台只读分析，期间可随时问别的。' })
+              emit({}, 'stop'); finishStream(); return
+            }
+            emit({
+              role: 'assistant',
+              tool_calls: [
+                { index: 0, id: 'c_a', type: 'function', function: { name: 'run_readonly', arguments: JSON.stringify({ title: '结构分析', prompt: 'SLOW_RO_1', workspace: 'demo' }) } },
+                { index: 1, id: 'c_b', type: 'function', function: { name: 'run_readonly', arguments: JSON.stringify({ title: '依赖分析', prompt: 'SLOW_RO_2', workspace: 'demo' }) } },
+              ],
+            })
+            emit({}, 'tool_calls'); finishStream(); return
+          }
+          if (lastUser.includes('QUICK_PING')) {
+            emit({ role: 'assistant', content: '随时在线，这是即时回答。' })
+            emit({}, 'stop'); finishStream(); return
+          }
+          if (lastUser.includes('后台任务已完成')) {
+            briefingPromptSeen = lastUser
+            emit({ role: 'assistant', content: '结论：项目结构与依赖均清晰。\n- 入口在 README.md\n- 依赖无冲突' })
+            emit({}, 'stop'); finishStream(); return
+          }
+        }
+
+        // 只读 Worker 模拟 600ms 耗时，且吐出大段原始输出
+        const timer = setTimeout(() => {
+          emit({ role: 'assistant', content: `WORKER_LONG_RAW_${lastUser.slice(0, 12)} ${'详细原始细节 '.repeat(40)}` })
+          emit({}, 'stop'); finishStream()
+        }, 600)
+        res.on('close', () => clearTimeout(timer))
+      })
+    })
+    servers.push(srv)
+    const mockPort = await new Promise<number>(r => srv.listen(0, '127.0.0.1', () => r((srv.address() as { port: number }).port)))
+
+    const app = await createBackendApp({ stateDir })
+    await app.start(0)
+    const base = app.server.baseUrl()
+    const api = async (method: string, path: string, body?: unknown) => {
+      const res = await fetch(`${base}${path}`, {
+        method,
+        headers: body !== undefined ? { 'content-type': 'application/json' } : {},
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      })
+      return { status: res.status, body: await res.json() as Record<string, unknown> }
+    }
+
+    try {
+      await api('PUT', '/api/providers/local', {
+        name: 'Local', api: 'openai-completions', baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: 'sk-test-1234',
+        models: [{ id: 'sec-model', name: 'Sec' }, { id: 'ro-model', name: 'RO' }],
+      })
+      await api('PATCH', '/api/settings', {
+        models: { secretary: { provider: 'local', model: 'sec-model' }, fastWorker: { provider: 'local', model: 'ro-model' } },
+        workspaces: [{ id: 'demo', repository: workDir, baseBranch: 'main', editMode: 'in-place' }],
+      })
+
+      // 1) 派发 2 个耗时 600ms 的只读分析任务：POST /api/chat 必须非阻塞立刻返回（远小于 600ms）
+      const t0 = Date.now()
+      const first = await api('POST', '/api/chat', { text: 'ANALYZE_TWO 帮我分析项目' })
+      expect(first.status).toBe(200)
+      expect(Date.now() - t0).toBeLessThan(500)
+      expect(secretarySystemSeen).toContain('ASD-STE100')
+
+      // 2) 子任务还在跑期间，老板立刻再问问题必须随时响应（200 而非 409）
+      const ping = await api('POST', '/api/chat', { text: 'QUICK_PING 你现在能回我吗' })
+      expect(ping.status).toBe(200)
+      expect(JSON.stringify(ping.body)).toContain('随时在线')
+
+      // 3) 等待后台 2 个子任务全部完成并触发聚合简报
+      let feedItems: Array<{ kind: string; role: string; text: string; meta?: { sourceTasks?: Array<{ id: string }>; briefing?: boolean } }> = []
+      for (let i = 0; i < 60; i++) {
+        feedItems = (await api('GET', '/api/feed')).body['items'] as typeof feedItems
+        if (feedItems.some(f => f.meta?.briefing)) break
+        await new Promise(r => setTimeout(r, 80))
+      }
+
+      // 主时间线完全隐藏 readonly 原始 delivery 卡片，只保留 1 条聚合后的精炼简报且附带 2 个跳转任务
+      expect(feedItems.filter(f => f.kind === 'delivery')).toHaveLength(0)
+      const briefings = feedItems.filter(f => f.meta?.briefing)
+      expect(briefings).toHaveLength(1)
+      expect(briefings[0]?.text).toContain('结论：项目结构与依赖均清晰')
+      expect(briefings[0]?.text).not.toContain('WORKER_LONG_RAW')
+      expect(briefings[0]?.meta?.sourceTasks?.length).toBe(2)
+      expect(briefingPromptSeen).toContain('ASD-STE100')
+    } finally {
+      await app.close()
+    }
+  }, 15_000)
+
+  it('后台自动简报正在生成时，老板新消息立即抢占（返 200 非 409）且事后补发简报', async () => {
+    const dir = mkTmp('v3-preempt-')
+    const stateDir = join(dir, 'state')
+    const workDir = join(dir, 'repo')
+    mkdirSync(workDir, { recursive: true })
+
+    let briefingAttempts = 0
+    const srv = createServer((req, res) => {
+      let raw = ''
+      req.on('data', c => { raw += c })
+      req.on('end', () => {
+        const body = JSON.parse(raw || '{}') as { model?: string; messages?: Array<{ role?: string; content?: unknown }> }
+        const messages = body.messages ?? []
+        const lastUser = JSON.stringify(messages.filter(m => m.role === 'user').at(-1)?.content ?? '')
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        const emit = (delta: Record<string, unknown>, finish: string | null = null) => {
+          if (!res.writableEnded) res.write(`data: ${JSON.stringify({ id: 'p', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`)
+        }
+        const done = () => { if (!res.writableEnded) { res.write('data: [DONE]\n\n'); res.end() } }
+
+        if (body.model === 'sec' && lastUser.includes('后台任务已完成')) {
+          briefingAttempts += 1
+          if (briefingAttempts === 1) {
+            emit({ role: 'assistant', content: '正在整理简报前半句' })
+            const t = setTimeout(() => { emit({ content: '后半句' }); emit({}, 'stop'); done() }, 4000)
+            res.on('close', () => clearTimeout(t))
+            return
+          }
+          emit({ role: 'assistant', content: '结论：补发简报成功。' })
+          emit({}, 'stop'); done(); return
+        }
+        if (body.model === 'sec') {
+          emit({ role: 'assistant', content: '老板优先：立刻回复你！' })
+          emit({}, 'stop'); done(); return
+        }
+        emit({ role: 'assistant', content: '后台分析原始详情' })
+        emit({}, 'stop'); done()
+      })
+    })
+    servers.push(srv)
+    const mockPort = await new Promise<number>(r => srv.listen(0, '127.0.0.1', () => r((srv.address() as { port: number }).port)))
+    const app = await createBackendApp({ stateDir })
+    await app.start(0)
+    const base = app.server.baseUrl()
+    const api = async (method: string, path: string, body?: unknown) => {
+      const res = await fetch(`${base}${path}`, {
+        method,
+        headers: body !== undefined ? { 'content-type': 'application/json' } : {},
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      })
+      return { status: res.status, body: await res.json() as Record<string, unknown> }
+    }
+
+    try {
+      await api('PUT', '/api/providers/local', {
+        name: 'Local', api: 'openai-completions', baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: 'sk-test-1234',
+        models: [{ id: 'sec', name: 'Sec' }, { id: 'fast', name: 'Fast' }],
+      })
+      await api('PATCH', '/api/settings', {
+        models: { secretary: { provider: 'local', model: 'sec' }, fastWorker: { provider: 'local', model: 'fast' } },
+        workspaces: [{ id: 'demo', repository: workDir, baseBranch: 'main', editMode: 'in-place' }],
+      })
+
+      let sawBriefingDelta = false
+      const unsub = app.host.bus.subscribe(ev => {
+        if (ev.type === 'chat.delta' && (ev.data as { source?: string })?.source === 'briefing') sawBriefingDelta = true
+      })
+      await api('POST', '/api/tasks', { mode: 'readonly', title: '巡检', prompt: '看一眼', workspaceId: 'demo' })
+      for (let i = 0; i < 80 && !sawBriefingDelta; i++) await new Promise(r => setTimeout(r, 25))
+      unsub()
+      expect(sawBriefingDelta).toBe(true)
+
+      // 自动简报正在吐字时，老板突然发话 -> 立即抢占返回 200（绝不 409）
+      const bossRes = await api('POST', '/api/chat', { text: '先回答我这个问题' })
+      expect(bossRes.status).toBe(200)
+      expect(JSON.stringify(bossRes.body)).toContain('老板优先')
+
+      // 老板本轮结束后，被抢占的简报自动补发落地
+      let feed: Array<{ text: string; meta?: { briefing?: boolean } }> = []
+      for (let i = 0; i < 60; i++) {
+        feed = (await api('GET', '/api/feed')).body['items'] as typeof feed
+        if (feed.some(f => f.meta?.briefing && f.text.includes('补发简报成功'))) break
+        await new Promise(r => setTimeout(r, 50))
+      }
+      expect(feed.some(f => f.meta?.briefing && f.text.includes('补发简报成功'))).toBe(true)
+      expect(feed.some(f => f.text.includes('正在整理简报前半句'))).toBe(false)
     } finally {
       await app.close()
     }

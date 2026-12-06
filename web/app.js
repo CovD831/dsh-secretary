@@ -123,26 +123,28 @@ function handleStreamEvent(ev) {
   if (!data || typeof data !== 'object') return
 
   if (type === 'chat.started') {
-    state.chatInFlight = true
-    state.streaming = { attemptId: data.attemptId, text: '' }
+    const src = data.source === 'briefing' ? 'briefing' : 'boss'
+    if (src === 'boss') state.chatInFlight = true
+    state.streaming = { attemptId: data.attemptId, text: '', source: src }
     renderFeedOnly()
   } else if (type === 'chat.delta') {
-    state.chatInFlight = true
+    const src = data.source === 'briefing' ? 'briefing' : 'boss'
+    if (src === 'boss') state.chatInFlight = true
     if (!state.streaming || state.streaming.attemptId !== data.attemptId) {
-      state.streaming = { attemptId: data.attemptId, text: '' }
+      state.streaming = { attemptId: data.attemptId, text: '', source: src }
     }
     state.streaming.text += String(data.delta ?? '')
     renderFeedOnly()
   } else if (type === 'chat.aborted' || type === 'chat.error') {
-    state.chatInFlight = false
-    state.streaming = null
+    if (data.source !== 'briefing') state.chatInFlight = false
+    if (!data.attemptId || state.streaming?.attemptId === data.attemptId) state.streaming = null
     if (type === 'chat.error' && data.error) showChatError(`对话出错：${data.error}`)
     renderFeedOnly()
   } else if (type === 'feed.appended') {
     if (!state.feed.some(f => f.id === data.id)) state.feed.push(data)
-    if (data.role === 'secretary' && data.kind === 'message') {
-      state.streaming = null
-      state.chatInFlight = false
+    if (data.kind === 'message' && (data.role === 'secretary' || data.role === 'system')) {
+      if (!data.meta?.briefing && !data.meta?.rulingFollowup) state.chatInFlight = false
+      if (!state.streaming || !data.meta?.attemptId || state.streaming.attemptId === data.meta.attemptId) state.streaming = null
     }
     renderFeedOnly()
   } else if (type === 'task.started' || type === 'task.completed' || type === 'task.failed' || type === 'task.cancelled') {
@@ -203,6 +205,9 @@ const feedActions = {
     state.selectedTaskId = taskId
     state.drawerTab = 'tasks'
     renderDrawer()
+    requestAnimationFrame(() => {
+      dom.drawerBody.querySelector(`[data-task-item="${CSS.escape(taskId)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    })
   },
   cancelTask: async (taskId) => {
     try { await api.cancelTask(taskId) } catch (err) { showChatError(err instanceof Error ? err.message : String(err)) }
@@ -212,6 +217,19 @@ const feedActions = {
     upsertById(state.rulings, resolved)
     renderAll()
   },
+  mergeWorktree: async (taskId) => {
+    const res = await api.mergeTaskWorktree(taskId)
+    if (res.task) upsertById(state.tasks, res.task)
+    renderAll()
+    return res
+  },
+  cleanupWorktree: async (taskId, discardUnmerged = false) => {
+    const res = await api.cleanupTaskWorktree(taskId, discardUnmerged)
+    if (res.task) upsertById(state.tasks, res.task)
+    renderAll()
+    return res
+  },
+  rerender: () => renderFeedOnly(),
 }
 
 const appActions = {
@@ -240,7 +258,7 @@ for (const btn of dom.tabButtons) {
 dom.chatSubmit.addEventListener('click', () => { void sendChat() })
 dom.chatAbort.addEventListener('click', () => { void api.abortChat().catch(e => showChatError(e.message)) })
 dom.chatInput.addEventListener('keydown', (e) => {
-  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); void sendChat() }
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); void sendChat() }
 })
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && state.drawerTab) appActions.closeDrawer()
@@ -254,7 +272,7 @@ async function boot() {
       sinceSeq: latestSeq,
       onEvent: handleStreamEvent,
       onStatus: (s) => { state.connStatus = s; renderTopbarAndFooter() },
-      onReconnect: async () => { await refreshSnapshot(); renderAll() },
+      onReconnect: async () => { await refreshSnapshot(); renderAll({ preserveFocus: true }) },
     })
     stream.start()
   } catch (err) {

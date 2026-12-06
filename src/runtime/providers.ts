@@ -57,6 +57,9 @@ export class ProviderManager {
   readonly modelsDir: string
   private readonly providersPath: string
   private providers = new Map<string, StoredProviderConfig>()
+  private revision = 0
+
+  getRevision(): number { return this.revision }
 
   private constructor(
     readonly runtime: ModelRuntime,
@@ -114,8 +117,12 @@ export class ProviderManager {
   }
 
   upsertProvider(input: StoredProviderConfig): PublicProviderView {
-    if (!/^[a-z][a-z0-9-]{0,40}$/.test(input.id)) throw new Error(`非法 provider id: "${input.id}"`)
-    if (!/^https?:\/\/\S+$/i.test(input.baseUrl.trim())) throw new Error(`非法 baseUrl: "${input.baseUrl}"`)
+    if (!/^[a-z][a-z0-9-]{0,40}$/.test(input.id)) {
+      throw Object.assign(new Error(`非法接口 ID "${input.id}"（仅允许小写字母开头，后接小写字母、数字或连字符）`), { statusCode: 400 })
+    }
+    if (!/^https?:\/\/\S+$/i.test(input.baseUrl.trim())) {
+      throw Object.assign(new Error(`非法 Base URL "${input.baseUrl}"（需以 http:// 或 https:// 开头）`), { statusCode: 400 })
+    }
     const prev = this.providers.get(input.id)
     const merged: StoredProviderConfig = {
       ...input,
@@ -123,6 +130,7 @@ export class ProviderManager {
       apiKey: input.apiKey !== undefined ? input.apiKey.trim() : prev?.apiKey,
     }
     this.registerIntoRuntime(merged)
+    this.revision += 1
     this.saveToDisk()
     return this.toPublicView(merged)
   }
@@ -131,6 +139,7 @@ export class ProviderManager {
     if (!this.providers.has(id)) return false
     this.providers.delete(id)
     this.runtime.unregisterProvider(id)
+    this.revision += 1
     this.saveToDisk()
     return true
   }
@@ -191,6 +200,9 @@ export class ProviderManager {
     readonly models: readonly StoredProviderModel[]
     readonly error?: string
   }> {
+    if (!/^https?:\/\/\S+$/i.test(input.baseUrl?.trim() ?? '')) {
+      return { ok: false, models: [], error: '请先填写合法的 http(s):// Base URL' }
+    }
     const key = input.apiKey?.trim() || (input.providerId ? this.providers.get(input.providerId)?.apiKey : undefined)
     const url = `${normUrl(input.baseUrl)}/models`
     try {
@@ -220,18 +232,29 @@ export class ProviderManager {
     readonly api?: ProviderApiProtocol
   }): Promise<ProbeResult> {
     const t0 = Date.now()
+    if (!/^https?:\/\/\S+$/i.test(input.baseUrl?.trim() ?? '')) {
+      return { ok: false, latencyMs: 0, model: input.model, error: '请先填写合法的 http(s):// Base URL' }
+    }
     const key = input.apiKey?.trim() || (input.providerId ? this.providers.get(input.providerId)?.apiKey : undefined)
     const base = normUrl(input.baseUrl)
-    const isAnthropic = input.api === 'anthropic-messages'
-    const url = isAnthropic ? `${base}/messages` : `${base}/chat/completions`
+    const proto = input.api ?? 'openai-completions'
     const headers: Record<string, string> = { 'content-type': 'application/json' }
-    if (key) {
-      if (isAnthropic) { headers['x-api-key'] = key; headers['anthropic-version'] = '2023-06-01' }
-      else headers['authorization'] = `Bearer ${key}`
+    let url = `${base}/chat/completions`
+    let payload: Record<string, unknown> = { model: input.model, max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] }
+    if (proto === 'anthropic-messages') {
+      url = `${base}/messages`
+      if (key) { headers['x-api-key'] = key; headers['anthropic-version'] = '2023-06-01' }
+    } else if (proto === 'google-generative-ai') {
+      url = `${base}/models/${encodeURIComponent(input.model)}:generateContent`
+      if (key) headers['x-goog-api-key'] = key
+      payload = { contents: [{ role: 'user', parts: [{ text: 'ping' }] }], generationConfig: { maxOutputTokens: 1 } }
+    } else if (proto === 'openai-responses') {
+      url = `${base}/responses`
+      if (key) headers['authorization'] = `Bearer ${key}`
+      payload = { model: input.model, input: 'ping', max_output_tokens: 16 }
+    } else if (key) {
+      headers['authorization'] = `Bearer ${key}`
     }
-    const payload = isAnthropic
-      ? { model: input.model, max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] }
-      : { model: input.model, max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] }
     try {
       const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(15_000) })
       const latencyMs = Date.now() - t0
