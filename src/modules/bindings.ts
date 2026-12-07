@@ -21,6 +21,7 @@ export interface BuildBindingsInput {
   readonly mode?: 'secretary' | 'readonly' | 'coding'
   readonly taskId?: string
   readonly workDir?: string
+  readonly declaredPaths?: readonly string[]
 }
 
 function buildSidecarExtension(
@@ -175,6 +176,7 @@ export function buildModuleBindings(input: BuildBindingsInput): ModuleRuntimeBin
       const ext = buildDepositExtension(info, mod.depositPkg, input.recordMetric, {
         ...(input.taskId ? { taskId: input.taskId } : {}),
         ...(input.workDir ? { workDir: input.workDir } : {}),
+        ...(input.declaredPaths ? { declaredPaths: input.declaredPaths } : {}),
       })
       if (ext) inlineExtensions.push(ext)
     }

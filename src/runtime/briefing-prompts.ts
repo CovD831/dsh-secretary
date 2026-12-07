@@ -70,22 +70,47 @@ export function buildRulingFollowupPrompt(ruling: RulingRecord): string {
   ].join('\n')
 }
 
-export async function promptSessionStreaming(
+const ACTION_OR_STATUS_TOOLS = new Set([
+  'run_task', 'run_readonly', 'module_deposit', 'module_set_stage', 'module_remove', 'ask_boss', 'task_status',
+])
+
+const HALLUCINATED_DISPATCH_RE = /(?:(?<![尚未没不])已(?:直接|立即|经)?(?:派发|启动|发起|沉淀|提交|启用|停用|删除)(?:生效|.{0,18}(?:编码|只读|侦察|后台|探针|任务|拍板|规则|模块|Guard|Playbook))|(?:编码|只读|侦察|后台)?任务(?<![尚未没不])已(?:在|经|向)?[^\n。]{0,20}(?:启动|派发)|(?:立刻|马上|立即)(?:派发?|启动|执行|调用).{0,16}(?:编码|只读|侦察|探针|任务)|taskId\s*见上)/i
+
+const HALLUCINATED_DISPATCH_CORRECTION = '[系统硬校验拦截：你刚才在文字中声称已派发或立即执行任务/规则/拍板，但本轮实际工具调用次数为 0。严禁口头假派发！请立即真实调用对应工具（run_task / run_readonly / module_deposit / ask_boss），并附上真实返回的 ID；若确不需调用，请撤回并如实说明未执行。]'
+
+/** 事后硬校验：识别秘书文字声称已派发/执行动作但当轮零动作工具调用的幻觉。 */
+export function detectHallucinatedDispatch(reply: string, executedTools: ReadonlySet<string>): boolean {
+  if (!reply.trim()) return false
+  for (const name of executedTools) if (ACTION_OR_STATUS_TOOLS.has(name)) return false
+  return HALLUCINATED_DISPATCH_RE.test(reply)
+}
+
+async function runSinglePromptTurn(
   session: AgentSession,
   promptText: string,
   bus: RuntimeEventBus,
   attemptId: string,
   source: 'boss' | 'briefing',
   isAborted: () => boolean,
-): Promise<string> {
+): Promise<{ readonly reply: string; readonly lastError?: string; readonly executedTools: Set<string> }> {
   let reply = ''
   let lastError: string | undefined
+  const executedTools = new Set<string>()
   const unsub = session.subscribe(ev => {
     if (ev.type === 'message_update' && ev.assistantMessageEvent?.type === 'text_delta') {
       const delta = ev.assistantMessageEvent.delta
       reply += delta
       bus.emit('chat.delta', { attemptId, delta, source })
+    } else if (ev.type === 'tool_execution_start' && ev.toolName) {
+      executedTools.add(ev.toolName)
     } else if (ev.type === 'message_end' && ev.message.role === 'assistant') {
+      if (Array.isArray(ev.message.content)) {
+        for (const block of ev.message.content) {
+          if (block && typeof block === 'object' && block.type === 'toolCall' && typeof block.name === 'string') {
+            executedTools.add(block.name)
+          }
+        }
+      }
       if (ev.message.stopReason === 'error') {
         lastError = ev.message.errorMessage?.trim() || '模型请求异常中断'
       } else {
@@ -100,8 +125,29 @@ export async function promptSessionStreaming(
   } finally {
     unsub()
   }
-  if (!isAborted() && !reply.trim() && lastError) {
-    throw Object.assign(new Error(`上游模型接口请求失败：${lastError}`), { statusCode: 502 })
+  return { reply, ...(lastError ? { lastError } : {}), executedTools }
+}
+
+export async function promptSessionStreaming(
+  session: AgentSession,
+  promptText: string,
+  bus: RuntimeEventBus,
+  attemptId: string,
+  source: 'boss' | 'briefing',
+  isAborted: () => boolean,
+): Promise<string> {
+  const first = await runSinglePromptTurn(session, promptText, bus, attemptId, source, isAborted)
+  if (!isAborted() && !first.reply.trim() && first.lastError) {
+    throw Object.assign(new Error(`上游模型接口请求失败：${first.lastError}`), { statusCode: 502 })
   }
-  return reply
+  if (!isAborted() && detectHallucinatedDispatch(first.reply, first.executedTools)) {
+    bus.emit('chat.retry', { attemptId, reason: 'hallucinated_dispatch', source })
+    bus.emit('chat.delta', { attemptId, delta: '\n\n', source })
+    const retry = await runSinglePromptTurn(session, HALLUCINATED_DISPATCH_CORRECTION, bus, attemptId, source, isAborted)
+    if (!isAborted() && !retry.reply.trim() && retry.lastError) {
+      throw Object.assign(new Error(`上游模型接口请求失败：${retry.lastError}`), { statusCode: 502 })
+    }
+    if (retry.reply.trim()) return retry.reply
+  }
+  return first.reply
 }

@@ -1,13 +1,19 @@
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { packageRoot } from '../src/infra/paths.ts'
-import { buildTaskBriefingPrompt, promptSessionStreaming, SECRETARY_SYSTEM } from '../src/runtime/briefing-prompts.ts'
+import { loadDepositPackage } from '../src/judgement/deposit.ts'
+import { buildDepositExtension } from '../src/modules/deposit-runtime.ts'
+import type { ModuleInvocationMetric } from '../src/modules/types.ts'
+import { buildTaskBriefingPrompt, detectHallucinatedDispatch, promptSessionStreaming, SECRETARY_SYSTEM } from '../src/runtime/briefing-prompts.ts'
 import { RuntimeEventBus } from '../src/runtime/event-bus.ts'
 import { inferModelReasoning } from '../src/runtime/providers.ts'
 import type { RulingRecord } from '../src/runtime/rulings.ts'
 import { buildSecretaryTools } from '../src/runtime/secretary-tools.ts'
 import { TaskBriefingScheduler } from '../src/runtime/task-briefing.ts'
+import { buildCodingEnvPrompt, createWorkerGuardExtension } from '../src/runtime/worker-guard.ts'
 import { computeBillableTaskTokens, type TaskRecord } from '../src/runtime/workers.ts'
 
 describe('Pilot dogfood waist fixes (v3)', () => {
@@ -136,5 +142,132 @@ describe('Pilot dogfood waist fixes (v3)', () => {
       id: 'tk-ro', mode: 'readonly', title: '定位', prompt: 'p', workDir: '/tmp', editMode: 'readonly', status: 'completed', createdAt: new Date().toISOString(),
     }])
     expect(prompt).toContain('可直接调 run_task 接力')
+  })
+
+  it('detectHallucinatedDispatch 与 promptSessionStreaming 拦截零工具调用的口头假派发并单次自动纠偏', async () => {
+    expect(detectHallucinatedDispatch('已派发编码任务到 ws-2ed（taskId 见上）', new Set())).toBe(true)
+    expect(detectHallucinatedDispatch('收到拍板「同意」。立刻派编码探针实测拦截。', new Set())).toBe(true)
+    expect(detectHallucinatedDispatch('已派发编码任务到 ws-2ed', new Set(['run_task']))).toBe(false)
+    expect(detectHallucinatedDispatch('任务已在后台启动运行中', new Set(['task_status']))).toBe(false)
+    expect(detectHallucinatedDispatch('CLI 参数解析修复完成，214/214 通过', new Set())).toBe(false)
+    expect(detectHallucinatedDispatch('尚未派发编码任务，请先确认范围', new Set())).toBe(false)
+
+    const bus = new RuntimeEventBus()
+    const retryEvents: unknown[] = []
+    bus.subscribe(ev => { if (ev.type === 'chat.retry') retryEvents.push(ev.data) })
+
+    const prompts: string[] = []
+    let listener: ((ev: unknown) => void) | undefined
+    const fakeSession = {
+      subscribe: (fn: (ev: unknown) => void) => { listener = fn; return () => { listener = undefined } },
+      prompt: async (text: string) => {
+        prompts.push(text)
+        if (prompts.length === 1) {
+          listener?.({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '已派发编码任务到 ws-2ed，Worker 将开始修复。' } })
+          listener?.({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '已派发编码任务到 ws-2ed' }] } })
+        } else {
+          listener?.({ type: 'tool_execution_start', toolName: 'run_task', toolCallId: 'c1' })
+          listener?.({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '已真实派发编码任务 tk-real-1。' } })
+          listener?.({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'toolCall', name: 'run_task' }] } })
+        }
+      },
+    } as never
+
+    const finalReply = await promptSessionStreaming(fakeSession, '请派编码任务修复 maxTaskTokens', bus, 'att-h1', 'boss', () => false)
+    expect(prompts).toHaveLength(2)
+    expect(prompts[1]).toContain('实际工具调用次数为 0')
+    expect(retryEvents).toHaveLength(1)
+    expect(finalReply).toBe('已真实派发编码任务 tk-real-1。')
+
+    // 若首轮真实调用了 run_task，绝不重复追问
+    const cleanPrompts: string[] = []
+    let cleanListener: ((ev: unknown) => void) | undefined
+    const cleanSession = {
+      subscribe: (fn: (ev: unknown) => void) => { cleanListener = fn; return () => { cleanListener = undefined } },
+      prompt: async (text: string) => {
+        cleanPrompts.push(text)
+        cleanListener?.({ type: 'tool_execution_start', toolName: 'run_task', toolCallId: 'c2' })
+        cleanListener?.({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '已派发编码任务 tk-ok-2。' } })
+        cleanListener?.({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [] } })
+      },
+    } as never
+    const okReply = await promptSessionStreaming(cleanSession, '请派编码任务', bus, 'att-h2', 'boss', () => false)
+    expect(cleanPrompts).toHaveLength(1)
+    expect(okReply).toBe('已派发编码任务 tk-ok-2。')
+  })
+
+  it('createWorkerGuardExtension 在编码任务连续探索达阈值且零修改时注入转向提醒，已修改或只读模式不误触', () => {
+    const bus = new RuntimeEventBus()
+    const mount = (mode: 'coding' | 'readonly') => {
+      const handlers = new Map<string, (ev: unknown) => unknown>()
+      const ext = createWorkerGuardExtension({
+        task: { id: 'tk-n', mode, title: 't', prompt: 'p', workDir: '/tmp', editMode: mode === 'coding' ? 'worktree' : 'readonly', status: 'running', createdAt: new Date().toISOString() },
+        approvalMode: 'smart-auto', verifyCommands: [], signal: new AbortController().signal,
+        bus, rulings: {} as never, setStatus: () => undefined, patches: [], verifyResults: [],
+        readNudgeTurns: [3, 5],
+      })
+      const fn = typeof ext === 'function' ? ext : ext.factory
+      fn({ on: (name: string, cb: (ev: unknown) => unknown) => { handlers.set(name, cb) } } as never)
+      return handlers
+    }
+
+    const hNoEdit = mount('coding')
+    const turnEnd = hNoEdit.get('turn_end')!
+    expect(turnEnd({})).toBeUndefined()
+    expect(turnEnd({})).toBeUndefined()
+    const nudge3 = turnEnd({}) as { entries?: Array<{ customType: string; content: string }> }
+    expect(nudge3?.entries?.[0]?.customType).toBe('coding_edit_nudge')
+    expect(nudge3?.entries?.[0]?.content).toContain('3 轮')
+    expect(turnEnd({})).toBeUndefined()
+    const nudge5 = turnEnd({}) as { entries?: Array<{ customType: string; content: string }> }
+    expect(nudge5?.entries?.[0]?.content).toContain('5 轮')
+
+    const hEdited = mount('coding')
+    hEdited.get('turn_end')!({})
+    hEdited.get('tool_result')!({ toolName: 'edit', isError: false, input: { path: 'src/a.ts' }, details: {} })
+    expect(hEdited.get('turn_end')!({})).toBeUndefined()
+    expect(hEdited.get('turn_end')!({})).toBeUndefined()
+
+    const hReadonly = mount('readonly')
+    expect(hReadonly.get('turn_end')).toBeUndefined()
+
+    const prompt = buildCodingEnvPrompt('/tmp/wt')
+    expect(prompt).toContain('node_modules/')
+    expect(prompt).toContain('git stash')
+  })
+
+  it('verify.changed-paths 仅在工单显式传入 declaredPaths 时评估，未传时跳过不刷 unmeasured', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'changed-paths-optin-'))
+    try {
+      execFileSync('git', ['init', '-q'], { cwd: repo })
+      execFileSync('git', ['config', 'user.email', 't@t.local'], { cwd: repo })
+      execFileSync('git', ['config', 'user.name', 't'], { cwd: repo })
+      writeFileSync(join(repo, 'a.ts'), 'export const a = 1\n', 'utf8')
+      execFileSync('git', ['add', '.'], { cwd: repo })
+      execFileSync('git', ['commit', '-qm', 'init'], { cwd: repo })
+      writeFileSync(join(repo, 'a.ts'), 'export const a = 2\n', 'utf8')
+
+      const pkg = await loadDepositPackage(join(packageRoot(), 'deposits', 'verify-changed-paths'))
+      const info = { id: 'verify.changed-paths', name: 'verify.changed-paths', kind: 'deposit' as const, stage: 'observe' as const, path: '', hooks: ['tool_call', 'agent_before_settle'], hasCases: true }
+
+      const runWithCtx = async (declaredPaths?: readonly string[]) => {
+        const metrics: ModuleInvocationMetric[] = []
+        const handlers = new Map<string, (ev: unknown) => Promise<unknown>>()
+        const ext = buildDepositExtension(info, pkg, m => metrics.push(m), { taskId: 'tk-cp', workDir: repo, ...(declaredPaths ? { declaredPaths } : {}) })!
+        const fn = typeof ext === 'function' ? ext : ext.factory
+        fn({ on: (name: string, cb: (ev: unknown) => Promise<unknown>) => { handlers.set(name, cb) } } as never)
+        await handlers.get('tool_call')!({ toolName: 'edit', toolCallId: 'e1', input: { path: 'a.ts' } })
+        await handlers.get('tool_call')!({ toolName: 'bash', toolCallId: 'b1', input: { command: 'npx vitest run' } })
+        await handlers.get('agent_before_settle')!({})
+        return metrics
+      }
+
+      expect(await runWithCtx(undefined)).toHaveLength(0)
+      const explicitMetrics = await runWithCtx(['a.ts'])
+      expect(explicitMetrics).toHaveLength(1)
+      expect(explicitMetrics[0]!.outcome).toBe('unmeasured')
+    } finally {
+      rmSync(repo, { recursive: true, force: true })
+    }
   })
 })

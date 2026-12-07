@@ -137,7 +137,7 @@ export function buildDepositExtension(
   info: LoadedModuleInfo,
   pkg: LoadedDepositPackage,
   recordMetric: (m: ModuleInvocationMetric) => void,
-  ctx: { readonly taskId?: string; readonly workDir?: string },
+  ctx: { readonly taskId?: string; readonly workDir?: string; readonly declaredPaths?: readonly string[] },
 ): InlineExtension | undefined {
   if (!pkg.admission.admitted) return undefined
   const manifest = pkg.admission.manifest
@@ -272,8 +272,8 @@ export function buildDepositExtension(
           v = evaluateCommandContract({ codeChangedPaths: codeChanged, verifyCommands })
         } else if (manifest.id === 'verify.change-test-coverage' && codeChanged.length > 0) {
           v = evaluateChangeTestCoverage({ codeChangedPaths: codeChanged, testChangedPaths: allChanged.filter(p => TEST_PATH_RE.test(p)), changedCodeLines: diff.changedCodeLines })
-        } else if (manifest.id === 'verify.changed-paths' && allChanged.length > 0) {
-          v = evaluateChangedPaths({ declaredPaths: [...observedWrites], sessionDiffPaths: [...observedWrites], gitDirtyPaths: diff.gitDirty, untrackedPaths: diff.untracked, toolCalls: observedTools })
+        } else if (manifest.id === 'verify.changed-paths' && ctx.declaredPaths?.length && allChanged.length > 0) {
+          v = evaluateChangedPaths({ declaredPaths: ctx.declaredPaths, sessionDiffPaths: [...observedWrites], gitDirtyPaths: diff.gitDirty, untrackedPaths: diff.untracked, toolCalls: observedTools })
         } else if (manifest.id === 'verify.rerun' && codeChanged.length > 0) {
           const passedCmd = postEditShells.find(s => s.exitCode === 0 && !inspectVerifyCommand(s.command))
           v = passedCmd ? { kind: 'allow', produced: { verifiedBy: passedCmd.command } } : { kind: 'deny', blockers: ['修改代码后尚未执行并通过任何真实可证伪验证命令（exitCode=0）'] }

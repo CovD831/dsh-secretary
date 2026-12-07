@@ -18,7 +18,7 @@ import type { ProviderManager } from './providers.ts'
 import type { RulingManager } from './rulings.ts'
 import { createSandboxedBashOperations } from './sandbox.ts'
 import {
-  computeBillableTaskTokens, createWorkerGuardExtension,
+  buildCodingEnvPrompt, computeBillableTaskTokens, createWorkerGuardExtension, READONLY_SPEED_PROMPT,
   type DeliveryCard, type TaskMode, type TaskRecord, type TaskTokenUsage, type ToolRiskOracle, type VerifyCommandOutcome,
 } from './worker-guard.ts'
 import { collectGitDeliveryPatches } from './worktree-delivery.ts'
@@ -27,17 +27,6 @@ export { computeBillableTaskTokens, type DeliveryCard, type TaskMode, type TaskR
 
 const execFileAsync = promisify(execFile)
 const KV_TASKS = 'v3-tasks'
-const READONLY_SPEED_PROMPT = [
-  '只读快速侦察模式（严控轮次与 Token）：',
-  '1. 总工具调用控制在 3–5 轮内：先 1 轮 ls/find 掌握目录，再并行批量 read 关键文件（单文件超过 180 行只读关键片段，勿逐行全读或反复重跑空 grep）。',
-  '2. 严禁访问工作区之外的上级目录（如 ..）或敏感凭据文件。',
-  '3. 按 80% ASD-STE100 输出客观事实清单（核心结论、模块职责与精确文件路径/行号、关键风险），禁止客套与整段源码粘贴。',
-].join('\n')
-const buildCodingEnvPrompt = (workDir: string) => [
-  `编码沙箱纪律：当前工作目录已锁定为隔离目录 ${workDir}，直接用相对路径执行 read/edit/write/bash，无需反复 cd。`,
-  '阅读节流与果断修改：定位代码优先用 grep 与分段 read（单次不超过 150 行），禁一次 cat 整份大文件；确认根因后立即落笔 edit 并跑单测验证，禁止反复读无关文件空转。',
-  '严禁访问工作区外宿主路径或尝试绕过沙箱；若工具连续报错请立即停手汇报根因，禁止死循环重试。',
-].join('\n')
 const DEFAULT_MAX_TURNS = { readonly: 10, coding: 35 } as const
 const MAX_CONSECUTIVE_TOOL_ERRORS = 5
 
@@ -49,6 +38,7 @@ export interface StartTaskInput {
   readonly cwd?: string
   readonly editMode?: 'worktree' | 'in-place'
   readonly verifyCommands?: readonly string[]
+  readonly declaredPaths?: readonly string[]
   readonly maxTokens?: number
   readonly maxTurns?: number
   readonly parentSessionFile?: string
@@ -63,7 +53,7 @@ export interface TaskRunnerDeps {
   readonly providers: ProviderManager
   readonly rulings: RulingManager
   readonly getSettings: () => Settings
-  readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string }) => readonly InlineExtension[]
+  readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string; readonly declaredPaths?: readonly string[] }) => readonly InlineExtension[]
   readonly getExtraExtensionPaths?: () => readonly string[]
   readonly getExtraSkillPaths?: () => readonly string[]
   readonly getRiskOracle?: () => ToolRiskOracle | undefined
@@ -188,7 +178,7 @@ export class TaskRunner {
     const maxTokens = input.maxTokens ?? settings.maxTaskTokens
     const maxTurns = input.maxTurns ?? DEFAULT_MAX_TURNS[input.mode]
 
-    const promise = this.execute(initial, { approvalMode, verifyCommands, signal: ctrl.signal, parentSessionFile: input.parentSessionFile, maxTurns, ...(maxTokens ? { maxTokens } : {}) })
+    const promise = this.execute(initial, { approvalMode, verifyCommands, signal: ctrl.signal, parentSessionFile: input.parentSessionFile, maxTurns, ...(input.declaredPaths ? { declaredPaths: input.declaredPaths } : {}), ...(maxTokens ? { maxTokens } : {}) })
       .finally(() => { this.activeControllers.delete(id); this.activePromises.delete(id) })
     this.activePromises.set(id, promise)
     return initial
@@ -196,7 +186,7 @@ export class TaskRunner {
 
   private async execute(
     initial: TaskRecord,
-    opts: { readonly approvalMode: ApprovalMode; readonly verifyCommands: readonly string[]; readonly signal: AbortSignal; readonly parentSessionFile?: string; readonly maxTokens?: number; readonly maxTurns: number },
+    opts: { readonly approvalMode: ApprovalMode; readonly verifyCommands: readonly string[]; readonly signal: AbortSignal; readonly parentSessionFile?: string; readonly declaredPaths?: readonly string[]; readonly maxTokens?: number; readonly maxTurns: number },
   ): Promise<TaskRecord> {
     const t0 = Date.now()
     const resolved = this.deps.providers.resolveRoleModel(initial.mode === 'readonly' ? 'fastWorker' : 'codingWorker', this.deps.getSettings())
@@ -220,7 +210,7 @@ export class TaskRunner {
     mkdirSync(agentDir, { recursive: true })
     mkdirSync(this.deps.sessionsDir, { recursive: true })
     const piSettings = SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: true, maxRetries: 2 } })
-    const extraExts = this.deps.getExtraExtensions?.({ mode: initial.mode, taskId: initial.id, workDir: initial.workDir }) ?? []
+    const extraExts = this.deps.getExtraExtensions?.({ mode: initial.mode, taskId: initial.id, workDir: initial.workDir, ...(opts.declaredPaths ? { declaredPaths: opts.declaredPaths } : {}) }) ?? []
     const extraExtPaths = [...(this.deps.getExtraExtensionPaths?.() ?? [])]
     const extraSkillPaths = [...(this.deps.getExtraSkillPaths?.() ?? [])]
     const loader = new DefaultResourceLoader({

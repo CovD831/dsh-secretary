@@ -311,7 +311,7 @@ export class ModuleManager {
   }
 
   /** 为单次会话/任务组装热插拔运行时绑定（内联包装扩展 + .ts 扩展路径 + SKILL.md 路径）。 */
-  buildBindings(ctx: { readonly mode?: 'secretary' | 'readonly' | 'coding'; readonly taskId?: string; readonly workDir?: string } = {}): ModuleRuntimeBindings {
+  buildBindings(ctx: { readonly mode?: 'secretary' | 'readonly' | 'coding'; readonly taskId?: string; readonly workDir?: string; readonly declaredPaths?: readonly string[] } = {}): ModuleRuntimeBindings {
     return buildModuleBindings({
       modules: this.modules.values(),
       recordMetric: m => this.recordMetric(m),

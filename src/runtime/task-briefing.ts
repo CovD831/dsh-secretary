@@ -9,7 +9,7 @@ import type { RulingRecord } from './rulings.ts'
 import type { TaskRecord } from './worker-guard.ts'
 
 export {
-  buildRulingFollowupPrompt, buildTaskBriefingPrompt, promptSessionStreaming, SECRETARY_SYSTEM, toSourceTasks,
+  buildRulingFollowupPrompt, buildTaskBriefingPrompt, detectHallucinatedDispatch, promptSessionStreaming, SECRETARY_SYSTEM, toSourceTasks,
   type BriefingSourceTask,
 } from './briefing-prompts.ts'
 

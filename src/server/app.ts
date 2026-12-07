@@ -56,7 +56,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     ...(options.initialSettings ? { initialSettings: options.initialSettings } : {}),
     ...(options.now ? { now: options.now } : {}),
     getExtraExtensions: ctx => modules
-      ? modules.buildBindings({ mode: ctx.mode, ...(ctx.taskId ? { taskId: ctx.taskId } : {}), workDir: ctx.workDir }).inlineExtensions
+      ? modules.buildBindings({ mode: ctx.mode, ...(ctx.taskId ? { taskId: ctx.taskId } : {}), workDir: ctx.workDir, ...(ctx.declaredPaths ? { declaredPaths: ctx.declaredPaths } : {}) }).inlineExtensions
       : [],
     getExtraExtensionPaths: () => modules ? modules.buildBindings({ mode: 'coding' }).tsExtensionPaths : [],
     getExtraSkillPaths: () => modules ? modules.buildBindings({ mode: 'coding' }).skillPaths : [],
