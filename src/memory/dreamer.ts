@@ -129,8 +129,9 @@ export class MemoryDreamer {
       return report
     }
     const chained = (this.inflight ?? Promise.resolve(undefined)).then(run, run)
-    this.inflight = chained.finally(() => { if (this.inflight === chained) this.inflight = undefined })
-    return this.inflight
+    const tracked = chained.finally(() => { if (this.inflight === tracked) this.inflight = undefined })
+    this.inflight = tracked
+    return tracked
   }
 
   private skippedReport(sessionId: string, trigger: DreamRunReport['trigger'], seq: number, detail: string, batchesProcessed = 0): DreamRunReport {

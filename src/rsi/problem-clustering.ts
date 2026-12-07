@@ -40,9 +40,12 @@ const NEGATIVE_OPT_RE = /^(?:reject|deny|block|veto|refuse|opt-deny|opt-reject)/
 const TEST_PATH_RE = /(?:^|\/)tests?\/|\.(?:spec|test)\.[^/]+$/i
 const PATH_TOKEN_RE = /(?:src|tests?)\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+|\.env(?:\.[A-Za-z0-9_.-]+)?/g
 const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v))
-const ticketIdOf = (ev: SpineEnvelope): string | undefined =>
-  isRec(ev.payload) && typeof ev.payload['ticketId'] === 'string' && ev.payload['ticketId'].trim()
-    ? ev.payload['ticketId'].trim() : ev.stream.startsWith('ticket:') ? ev.stream.slice(7) || undefined : undefined
+const wsOf = (p: Record<string, unknown>): string | undefined =>
+  typeof p['workspace'] === 'string' ? p['workspace'] : typeof p['workspaceId'] === 'string' ? p['workspaceId'] : undefined
+const ticketIdOf = (ev: SpineEnvelope): string | undefined => {
+  const raw = isRec(ev.payload) ? (typeof ev.payload['ticketId'] === 'string' ? ev.payload['ticketId'] : typeof ev.payload['taskId'] === 'string' ? ev.payload['taskId'] : '') : ''
+  return raw.trim() || (ev.stream.startsWith('ticket:') ? ev.stream.slice(7) || undefined : undefined)
+}
 const prefixPath = (ws: string | undefined, path: string): string => (path.includes(':') ? path : ws ? `${ws}:${path}` : path)
 
 function extractTexts(v: unknown, out: string[] = []): string[] {
@@ -99,9 +102,10 @@ export function clusterProblemEvents(events: readonly SpineEnvelope[], options: 
 
   for (const ev of ordered) {
     const p = isRec(ev.payload) ? ev.payload : {}, tid = ticketIdOf(ev)
-    if (typeof p['workspace'] === 'string' && tid) wsByTicket.set(tid, p['workspace'])
+    const pWs = wsOf(p)
+    if (pWs && tid) wsByTicket.set(tid, pWs)
     if (tid && Array.isArray(p['declaredPaths'])) {
-      const wsHint = (typeof p['workspace'] === 'string' ? p['workspace'] : undefined) ?? wsByTicket.get(tid)
+      const wsHint = pWs ?? wsByTicket.get(tid)
       const paths = p['declaredPaths'].filter((x): x is string => typeof x === 'string' && !TEST_PATH_RE.test(x) && !x.startsWith('.env')).map(a => prefixPath(wsHint, a))
       if (paths.length > 0) declaredSrcByTicket.set(tid, [...new Set([...(declaredSrcByTicket.get(tid) ?? []), ...paths])])
     }
@@ -121,7 +125,7 @@ export function clusterProblemEvents(events: readonly SpineEnvelope[], options: 
 
   for (const ev of ordered) {
     const p = isRec(ev.payload) ? ev.payload : {}, tid = ticketIdOf(ev)
-    const ws = (typeof p['workspace'] === 'string' ? p['workspace'] : undefined) ?? (tid ? wsByTicket.get(tid) : undefined)
+    const ws = wsOf(p) ?? (tid ? wsByTicket.get(tid) : undefined)
     const day = /^\d{4}-\d{2}-\d{2}/.test(ev.at) ? ev.at.slice(0, 10) : undefined
     const explicitKey = typeof p['clusterKey'] === 'string' ? p['clusterKey'] : typeof p['frictionKey'] === 'string' ? p['frictionKey'] : undefined
     const ref: SourceRef = { seq: ev.seq, id: ev.id }, artifacts = extractArtifacts(p)
@@ -202,6 +206,45 @@ export function clusterProblemEvents(events: readonly SpineEnvelope[], options: 
         category: 'ticket.circuit_broken', point: 'ticket.dispatch', attribution: 'missing_rule', workspace: ws, ticketId: tid, day, ref,
         loci: new Set(), entryPoint: `${ws ?? 'global'}:${tid ?? ev.seq}`, artifacts, callIds: new Set(), explainedSymptoms: [],
         deterministicOracle: true, safetyDirection: 'neutral', explicit: Boolean(explicitKey),
+      })
+    } else if (ev.type === 'module.invoked') {
+      const outcome = String(p['outcome'] ?? 'allow'), wouldBlock = p['wouldBlock'] === true
+      if (outcome !== 'deny' && outcome !== 'unmeasured' && !wouldBlock) continue
+      const moduleId = String(p['moduleId'] ?? 'unknown'), hook = String(p['hook'] ?? 'hook')
+      const tag = outcome === 'deny' || outcome === 'unmeasured' ? outcome : 'would-block'
+      const hasSrc = srcPaths.length > 0
+      pushSignal({
+        key: explicitKey ?? (hasSrc ? `code-locus:${srcPaths[0]}` : `gate-contract:${moduleId}:${hook}:${tag}`),
+        rootKind: explicitKey ? 'explicit' : hasSrc ? 'code-locus' : 'gate-contract',
+        category: outcome === 'unmeasured' ? 'module.unmeasured' : 'module.blocked', point: moduleId,
+        attribution: outcome === 'unmeasured' ? 'unmeasurable' : 'wrong_rule', workspace: ws, ticketId: tid, day, ref,
+        loci: new Set(srcPaths), entryPoint: srcPaths[0] ?? `${ws ?? 'global'}:${tid ?? moduleId}:${hook}`, artifacts,
+        callIds: new Set(), explainedSymptoms: [], deterministicOracle: outcome !== 'unmeasured', safetyDirection: 'neutral', explicit: Boolean(explicitKey),
+      })
+    } else if (ev.type === 'worker.tool_blocked') {
+      const toolName = typeof p['toolName'] === 'string' ? p['toolName'] : 'tool'
+      const hasSecret = [...artifacts].some(a => a.startsWith('.env'))
+      const prevMod = !explicitKey && tid ? [...(signalsByTicket.get(tid) ?? [])].reverse().find(s => s.category === 'module.blocked' && ev.seq - s.ref.seq <= 2) : undefined
+      if (prevMod) {
+        prevMod.explainedSymptoms.push(ref)
+        if (!hasSecret && srcPaths.length > 0) {
+          const wasEmpty = prevMod.loci.size === 0
+          for (const l of srcPaths) prevMod.loci.add(l)
+          if (wasEmpty && !prevMod.explicit) {
+            prevMod.rootKind = 'code-locus'; prevMod.key = `code-locus:${srcPaths[0]}`; prevMod.entryPoint = srcPaths[0]!
+          }
+        }
+        continue
+      }
+      const reasonSlug = (typeof p['reason'] === 'string' ? p['reason'] : '').toLowerCase()
+        .replace(/(?:\/[a-z0-9_.-]+)+/g, '').replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'blocked'
+      const loci = hasSecret ? [] : srcPaths
+      pushSignal({
+        key: explicitKey ?? (hasSecret ? 'policy-probe:secret-path:.env' : loci[0] ? `code-locus:${loci[0]}` : `tool-blocked:${toolName}:${reasonSlug}`),
+        rootKind: explicitKey ? 'explicit' : hasSecret ? 'policy-probe' : loci[0] ? 'code-locus' : 'gate-contract',
+        category: 'worker.tool_blocked', toolName, attribution: 'wrong_rule', workspace: ws, ticketId: tid, day, ref,
+        loci: new Set(loci), entryPoint: loci[0] ?? `${ws ?? 'global'}:${tid ?? toolName}:${toolName}`, artifacts,
+        callIds: new Set(), explainedSymptoms: [], deterministicOracle: true, safetyDirection: hasSecret ? 'fail-closed' : 'neutral', explicit: Boolean(explicitKey),
       })
     }
   }

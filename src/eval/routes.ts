@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { ModuleManager } from '../modules/loader.ts'
 import type { SidecarManifest } from '../modules/types.ts'
-import { clusterProblemEvents, readM0Events, routeProblemCluster } from '../rsi/index.ts'
+import { buildWorkspaceOneHopGraph, clusterProblemEvents, readM0Events, routeProblemCluster } from '../rsi/index.ts'
 import type { SecretaryHost } from '../runtime/secretary-host.ts'
 import type { ExtraRouteHandler } from '../server/http-server.ts'
 import { computeModuleLedger } from './ledger.ts'
@@ -27,13 +27,26 @@ export function createEvalRoutes(host: SecretaryHost, modules: ModuleManager): E
     if (method === 'GET' && p === '/api/eval/proposals') {
       const minSeen = Math.max(1, Number(url.searchParams.get('minSeen') ?? 2) || 2)
       const events = await readM0Events({ db: host.store.db, memoryDir: host.memoryDir })
-      const clusters = clusterProblemEvents(events, { mode: 'e2e', minSeen, minDistinctDays: 1 })
-      const routedClusters = clusters.map(c => ({
-        key: c.key, rootKind: c.rootKind, category: c.category, seen: c.refs.length,
-        ticketIds: c.ticketIds, qualifiesForRung1: c.qualifiesForRung1,
-        tier: routeProblemCluster(c.features),
-        ...(c.draft ? { draft: c.draft } : {}),
-      }))
+      const wsDirs: Record<string, string> = {}
+      for (const w of host.getSettings().workspaces) wsDirs[w.id] = w.repository
+      let oneHopGraph: Record<string, readonly string[]> = {}
+      try { oneHopGraph = await buildWorkspaceOneHopGraph(wsDirs) } catch { oneHopGraph = {} }
+      const clusters = clusterProblemEvents(events, { mode: 'e2e', minSeen, minDistinctDays: 1, oneHopGraph })
+      const routedClusters = clusters.map(c => {
+        const tier = routeProblemCluster(c.features)
+        return {
+          key: c.key, rootKind: c.rootKind, category: c.category, seen: c.refs.length,
+          ticketIds: c.ticketIds, qualifiesForRung1: c.qualifiesForRung1,
+          loci: c.loci, sharedLoci: c.sharedLoci,
+          features: {
+            entryPointCount: c.features.entryPointCount,
+            sharedLocusCount: c.features.sharedLocusCount,
+            maxRetryCount: c.features.maxRetryCount,
+          },
+          tier, tierReasons: tier.reasons,
+          ...(c.draft ? { draft: c.draft } : {}),
+        }
+      })
 
       const modMap = new Map<string, { moduleId: string; stage: string; wouldBlock: number; denies: number; unmeasured: number; reasons: Set<string> }>()
       for (const ev of events) {
@@ -64,7 +77,8 @@ export function createEvalRoutes(host: SecretaryHost, modules: ModuleManager): E
         if (rc.seen >= minSeen) {
           proposals.push({
             kind: 'deposit_candidate', autoInstall: false, key: rc.key, rootKind: rc.rootKind,
-            evidenceCount: rc.seen, tier: rc.tier.tier,
+            evidenceCount: rc.seen, tier: rc.tier.tier, tierReasons: rc.tierReasons,
+            loci: rc.loci, sharedLoci: rc.sharedLoci, features: rc.features,
             summary: `高频摩擦 [${rc.category}] 已出现 ${rc.seen} 次，建议沉淀为声明式规则（Rung 1 提案，严禁自动安装）`,
           })
         }

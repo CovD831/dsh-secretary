@@ -34,6 +34,9 @@ export function renderProposalsSection(state, ui, onAdoptStage, rerender) {
   const list = el('div', { className: 'row-list' })
   for (const prop of items) {
     const isPromote = prop.kind === 'promote_module' && prop.moduleId && prop.suggestedStage
+    const rsiMeta = !isPromote
+      ? [prop.tier ? `分档：${prop.tier}` : '', prop.sharedLoci?.length ? `窄腰：${prop.sharedLoci.join(', ')}` : ''].filter(Boolean).join(' · ')
+      : ''
     list.append(el('article', { className: 'list-row' },
       el('div', { className: 'row-between' },
         el('strong', null, isPromote ? `建议晋升 ${prop.moduleId}` : `沉淀候选 ${prop.key || ''}`),
@@ -43,6 +46,7 @@ export function renderProposalsSection(state, ui, onAdoptStage, rerender) {
         }, `切至 ${prop.suggestedStage}`) : null,
       ),
       el('div', { className: 'muted' }, prop.summary || ''),
+      rsiMeta ? el('div', { className: 'muted mono' }, rsiMeta) : null,
       prop.sampleReasons?.length ? el('div', { className: 'muted mono' }, `样本：${prop.sampleReasons.join('；')}`) : null,
     ))
   }
@@ -82,7 +86,7 @@ export function renderLedgerAndReplaySection(state, ui, onRefreshEval) {
         )
       })),
     )
-    sec.append(el('div', { className: 'muted' }, `已扫描 ${ledger.totalEventsScanned} 条 M0 事件`), tbl)
+    sec.append(el('div', { className: 'muted' }, `已扫描 ${ledger.totalEventsScanned} 条 M0 事件`), el('div', { className: 'table-wrap' }, tbl))
   }
 
   const cases = state.evalCases ?? []

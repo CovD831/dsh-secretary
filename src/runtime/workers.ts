@@ -69,10 +69,16 @@ export interface TaskRunnerDeps {
   readonly now?: () => Date
 }
 
-async function gitChangedFiles(cwd: string): Promise<string[]> {
+const TRANSIENT_JUNK_RE = /(?:^|\/)__pycache__(?:\/|$)|\.py[co]$|(?:^|\/)\.DS_Store$/
+
+export function filterTransientChangedFiles(paths: readonly string[]): string[] {
+  return paths.map(p => p.trim()).filter(p => Boolean(p) && !TRANSIENT_JUNK_RE.test(p))
+}
+
+export async function gitChangedFiles(cwd: string): Promise<string[]> {
   try {
     const { stdout } = await execFileAsync('git', ['status', '--porcelain'], { cwd, encoding: 'utf8', timeout: 5000 })
-    return stdout.split(/\r?\n/).filter(Boolean).map(l => l.slice(3).trim()).filter(Boolean)
+    return filterTransientChangedFiles(stdout.split(/\r?\n/).filter(Boolean).map(l => l.slice(3)))
   } catch { return [] }
 }
 

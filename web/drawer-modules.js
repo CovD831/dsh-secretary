@@ -19,14 +19,37 @@ const ui = {
   gForbidden: '', gRequired: '', gForbidCmd: '',
   pbId: '', pbName: '', pbDesc: '', pbStage: 'active', pbContent: '',
   createBanner: null,
+  moduleBanner: null,
+  inspected: {},
+  confirmDeleteId: null,
   replayReport: null,
   replayBanner: null,
 }
+window.addEventListener('eval-dirty', () => { ui.lastEvalFetch = 0 })
 
 const field = (label, ctrl) => el('label', { className: 'field' }, label, ctrl)
 const splitLinesOrComma = (raw) => raw.split(/[\n,]+/).map(s => s.trim()).filter(Boolean)
 
-function renderModuleRow(mod, state, onApplyStage, rerender) {
+function renderInspectBlock(detail) {
+  const lines = []
+  if (typeof detail.casesCount === 'number') lines.push(`用例数：${detail.casesCount}`)
+  const r = detail.rule
+  if (r && typeof r === 'object') {
+    for (const k of ['forbiddenGlobs', 'allowedPrefixes', 'maxChangedFiles', 'forbidPatterns', 'requiredCommands']) {
+      if (r[k] !== undefined && (!Array.isArray(r[k]) || r[k].length > 0)) {
+        lines.push(`${k}: ${Array.isArray(r[k]) ? r[k].join(', ') : String(r[k])}`)
+      }
+    }
+  }
+  const steps = detail.playbook?.steps
+  if (Array.isArray(steps) && steps.length) lines.push(`playbook.steps: ${steps.join('；')}`)
+  return el('div', { className: 'details-box', dataset: { moduleInspect: detail.info?.id || '' } },
+    ...lines.map(l => el('div', { className: 'muted mono' }, l)),
+    detail.markdownBody ? el('pre', { className: 'diff-block' }, detail.markdownBody) : null,
+  )
+}
+
+function renderModuleRow(mod, state, onApplyStage, actions, rerender) {
   const selectedStage = ui.stageDrafts.get(mod.id) ?? mod.stage
   const [capText, capCls] = CAP_LABEL[mod.runtimeCapability] ?? [mod.kind, 'status-muted']
   const stageSel = el('select', {
@@ -51,6 +74,42 @@ function renderModuleRow(mod, state, onApplyStage, rerender) {
     },
   }, '配对回放') : null
 
+  const inspectOpen = Boolean(ui.inspected[mod.id])
+  const inspectBtn = el('button', {
+    className: 'btn btn-sm', type: 'button', dataset: { inspectModule: mod.id },
+    onClick: async () => {
+      if (ui.inspected[mod.id]) { delete ui.inspected[mod.id]; rerender(); return }
+      ui.moduleErrors.delete(mod.id)
+      try { ui.inspected[mod.id] = await api.inspectModule(mod.id) }
+      catch (err) { ui.moduleErrors.set(mod.id, err.message) }
+      rerender()
+    },
+  }, inspectOpen ? '收起' : '详情')
+
+  const confirmingDel = ui.confirmDeleteId === mod.id
+  const deleteBtns = mod.builtin ? [] : (confirmingDel ? [
+    el('button', {
+      className: 'btn btn-sm btn-danger', type: 'button', dataset: { confirmDeleteModule: mod.id },
+      onClick: async () => {
+        ui.confirmDeleteId = null; ui.moduleErrors.delete(mod.id)
+        try {
+          const res = await api.removeModule(mod.id)
+          if (!res.ok) ui.moduleErrors.set(mod.id, res.reason || '删除失败')
+          else {
+            delete ui.inspected[mod.id]
+            state.modules = res.items ?? state.modules.filter(m => m.id !== mod.id)
+            ui.moduleBanner = { kind: 'ok', text: `已删除模块 ${mod.id}` }
+            actions.renderAll({ onlyTab: 'modules', preserveFocus: true })
+          }
+        } catch (err) { ui.moduleErrors.set(mod.id, err.message) }
+        rerender()
+      },
+    }, '确认删除'),
+    el('button', { className: 'btn btn-sm', type: 'button', onClick: () => { ui.confirmDeleteId = null; rerender() } }, '取消'),
+  ] : [
+    el('button', { className: 'btn btn-sm btn-danger', type: 'button', dataset: { deleteModule: mod.id }, onClick: () => { ui.confirmDeleteId = mod.id; rerender() } }, '删除'),
+  ])
+
   const errMsg = ui.moduleErrors.get(mod.id)
   const metaParts = [
     mod.builtin ? '内置' : '用户沉淀',
@@ -64,7 +123,7 @@ function renderModuleRow(mod, state, onApplyStage, rerender) {
         el('strong', null, mod.name || mod.id),
         el('span', { className: `status-text ${capCls}` }, capText),
       ),
-      replayBtn,
+      el('div', { className: 'card-actions' }, inspectBtn, replayBtn, ...deleteBtns),
     ),
     el('div', { className: 'meta-line' }, metaParts.join(' · ')),
     mod.description ? el('div', { className: 'muted' }, mod.description) : null,
@@ -72,11 +131,12 @@ function renderModuleRow(mod, state, onApplyStage, rerender) {
     mod.hooks?.length ? el('div', { className: 'muted mono' }, `hooks: ${mod.hooks.join(', ')}`) : null,
     mod.error ? el('div', { className: 'inline-banner banner-error' }, `加载错误：${mod.error}`) : null,
     el('div', { className: 'inline-action-row' }, stageSel, applyBtn),
+    ui.inspected[mod.id] ? renderInspectBlock(ui.inspected[mod.id]) : null,
     errMsg ? el('div', { className: 'inline-banner banner-error', dataset: { moduleError: mod.id } }, errMsg) : null,
   )
 }
 
-function renderModulesSection(state, onApplyStage, rerender) {
+function renderModulesSection(state, onApplyStage, actions, rerender) {
   const customCount = state.modules.filter(m => !m.builtin).length
   const usableCount = state.modules.filter(m => !m.builtin || m.runtimeCapability !== 'host_scope_only').length
   const hostCount = state.modules.filter(m => m.runtimeCapability === 'host_scope_only').length
@@ -114,13 +174,14 @@ function renderModulesSection(state, onApplyStage, rerender) {
       }, '热重载'),
     ),
     el('div', { className: 'muted' }, '提示：除了在下方手动表单创建，你也可以直接在主对话里口述规则，由秘书自动拆分并完成红绿自测挂载。'),
+    ui.moduleBanner ? el('div', { className: `inline-banner banner-${ui.moduleBanner.kind}` }, ui.moduleBanner.text) : null,
     filterTabs,
   )
 
   if (sorted.length === 0) {
     sec.append(el('div', { className: 'muted' }, '当前分组暂无模块。'))
   } else {
-    sec.append(el('div', { className: 'row-list' }, ...sorted.map(m => renderModuleRow(m, state, onApplyStage, rerender))))
+    sec.append(el('div', { className: 'row-list' }, ...sorted.map(m => renderModuleRow(m, state, onApplyStage, actions, rerender))))
   }
   return sec
 }
@@ -229,6 +290,7 @@ export function renderModulesDrawer(container, state, actions) {
       if (res.ok && res.module) {
         state.modules = state.modules.map(m => m.id === modId ? res.module : m)
         ui.stageDrafts.delete(modId)
+        await loadEvalBundle(state, ui, rerender)
         actions.renderAll({ onlyTab: 'modules', preserveFocus: true })
       } else {
         ui.moduleErrors.set(modId, res.reason || '切换阶段失败')
@@ -238,9 +300,12 @@ export function renderModulesDrawer(container, state, actions) {
     }
   }
 
-  if (Date.now() - ui.lastEvalFetch > 1500) void loadEvalBundle(state, ui, rerender)
+  if (state.evalDirty || Date.now() - ui.lastEvalFetch > 1500) {
+    state.evalDirty = false
+    void loadEvalBundle(state, ui, rerender)
+  }
   container.replaceChildren(
-    renderModulesSection(state, onApplyStage, rerender),
+    renderModulesSection(state, onApplyStage, actions, rerender),
     renderCreateSection(state, actions, rerender),
     renderProposalsSection(state, ui, onApplyStage, rerender),
     renderLedgerAndReplaySection(state, ui, () => loadEvalBundle(state, ui, rerender)),

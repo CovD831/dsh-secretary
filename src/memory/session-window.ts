@@ -27,6 +27,7 @@ const SELF_INJECT_PREFIXES = [
   '[Memory delta',
   '[Epoch state anchor',
   '[dsh-superagent prompt revision',
+  '[系统通知：',
 ]
 
 export function extractSessionText(content: unknown): string {

@@ -272,7 +272,27 @@ export class SecretaryHttpServer {
       const caller = { role: 'secretary' as const, maxClearance: 'private' as const }
       const assembled = await assembleMemoryPrompt({ dir: host.memoryDir, caller, query: q, ftsIndex: host.ftsIndex })
       const transcriptHits = await host.transcriptFts.search(q, caller, { limit: 5 })
-      send(200, { text: assembled.text, entries: assembled.retrievedEntries, transcriptHits })
+      const qLower = q.trim().toLowerCase()
+      const matchingResidents = qLower
+        ? assembled.residentEntries.filter(e =>
+          e.statement.toLowerCase().includes(qLower)
+          || (e.verbatimQuote?.toLowerCase().includes(qLower) ?? false)
+          || (e.topicKey?.toLowerCase().includes(qLower) ?? false))
+        : []
+      const seenIds = new Set<string>()
+      const entries = [...assembled.triggeredEntries, ...assembled.retrievedEntries, ...matchingResidents].filter(e => {
+        if (seenIds.has(e.id)) return false
+        seenIds.add(e.id)
+        return true
+      })
+      send(200, {
+        text: assembled.text,
+        entries,
+        residentEntries: assembled.residentEntries,
+        triggeredEntries: assembled.triggeredEntries,
+        retrievedEntries: assembled.retrievedEntries,
+        transcriptHits,
+      })
       return
     }
     for (const extra of this.opts.extraRoutes ?? []) {

@@ -207,6 +207,12 @@ export interface SandboxedBashOptions {
   readonly tempDir?: string
 }
 
+export function buildSandboxChildEnv(baseEnv: NodeJS.ProcessEnv, realTmp?: string): NodeJS.ProcessEnv {
+  return realTmp
+    ? { ...baseEnv, TMPDIR: realTmp, TEMP: realTmp, TMP: realTmp, XDG_CACHE_HOME: realTmp, PYTHONDONTWRITEBYTECODE: '1' }
+    : { ...baseEnv, PYTHONDONTWRITEBYTECODE: '1' }
+}
+
 /** 创建可插拔沙箱 BashOperations；在 macOS 上通过 sandbox-exec 强制写边界，缺沙箱且要求强隔离时诚实拒绝执行。 */
 export function createSandboxedBashOperations(workDir: string, options: SandboxedBashOptions = {}): {
   readonly operations: BashOperations
@@ -222,10 +228,7 @@ export function createSandboxedBashOperations(workDir: string, options: Sandboxe
     const shell = options.shellPath ?? '/bin/bash'
     const operations: BashOperations = {
       exec: (command, cwd, opts) => new Promise((resolveExec, rejectExec) => {
-        const baseEnv = opts.env ?? process.env
-        const childEnv = realTmp
-          ? { ...baseEnv, TMPDIR: realTmp, TEMP: realTmp, TMP: realTmp, XDG_CACHE_HOME: realTmp }
-          : baseEnv
+        const childEnv = buildSandboxChildEnv(opts.env ?? process.env, realTmp)
         const child = spawn(SANDBOX_EXEC_BIN, ['-p', profile, shell, '-c', command], {
           cwd,
           env: childEnv,

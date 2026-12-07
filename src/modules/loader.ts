@@ -56,12 +56,19 @@ function parseMarkdownModule(filePath: string, defaultId: string): { id: string;
 }
 
 export class ModuleManager {
-  private readonly modules = new Map<string, InternalModule>()
+  private modules = new Map<string, InternalModule>()
+  private opChain: Promise<unknown> = Promise.resolve()
   private readonly now: () => Date
   private invokeSeq = 0
 
   constructor(private readonly opts: ModuleManagerOptions) {
     this.now = opts.now ?? (() => new Date())
+  }
+
+  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.opChain.then(fn, fn)
+    this.opChain = run.then(() => undefined, () => undefined)
+    return run
   }
 
   private stageOverrides(): Record<string, ModuleStage> {
@@ -88,8 +95,12 @@ export class ModuleManager {
   }
 
   /** 热扫描所有配置目录（先内置只读沉淀目录默认 observe，再用户目录覆盖），容忍损坏模块并在状态中诚实报告 error。 */
-  async reload(): Promise<LoadedModuleInfo[]> {
-    this.modules.clear()
+  reload(): Promise<LoadedModuleInfo[]> {
+    return this.enqueue(() => this.reloadUnlocked())
+  }
+
+  private async reloadUnlocked(): Promise<LoadedModuleInfo[]> {
+    const next = new Map<string, InternalModule>()
     const overrides = this.stageOverrides()
     const scanDirs: Array<{ dir: string; builtin: boolean }> = [
       ...(this.opts.builtinModuleDirs ?? []).map(dir => ({ dir, builtin: true })),
@@ -106,7 +117,7 @@ export class ModuleManager {
           const id = basename(ent.name, '.md')
           const parsed = parseMarkdownModule(full, id)
           const stage = overrides[parsed.id] ?? (builtin ? 'observe' : parsed.defaultStage)
-          this.modules.set(parsed.id, {
+          next.set(parsed.id, {
             info: {
               id: parsed.id, name: parsed.name, kind: 'markdown', stage, path: full, hooks: ['before_agent_start'],
               ...(parsed.description ? { description: parsed.description } : {}), hasCases: false,
@@ -120,7 +131,7 @@ export class ModuleManager {
           const id = basename(ent.name, '.ts')
           const stage = overrides[id] ?? (builtin ? 'observe' : 'active')
           const casesDir = join(root, `${id}.cases`)
-          this.modules.set(id, {
+          next.set(id, {
             info: {
               id, name: id, kind: 'ts', stage, path: full, hooks: ['pi.extension'], hasCases: hasNonEmptyCaseDir(casesDir),
               ...(builtin ? { builtin: true } : {}), runtimeCapability: 'executable',
@@ -139,7 +150,7 @@ export class ModuleManager {
             }
             const hasCases = hasNonEmptyCaseDir(join(full, manifest.casesPath ?? 'cases'))
             const stage = overrides[manifest.id] ?? (builtin ? 'observe' : (manifest.stage ?? 'observe'))
-            this.modules.set(manifest.id, {
+            next.set(manifest.id, {
               info: {
                 id: manifest.id, name: manifest.name ?? manifest.id, kind: 'sidecar', stage, path: sidecarJson,
                 hooks: manifest.hooks, ...(manifest.description ? { description: manifest.description } : {}), hasCases,
@@ -148,7 +159,7 @@ export class ModuleManager {
               sidecar: { manifest, dir: full },
             })
           } catch (err) {
-            this.modules.set(ent.name, {
+            next.set(ent.name, {
               info: {
                 id: ent.name, name: ent.name, kind: 'sidecar', stage: 'disabled', path: sidecarJson,
                 hooks: [], hasCases: false, error: err instanceof Error ? err.message : String(err),
@@ -162,7 +173,7 @@ export class ModuleManager {
         if (existsSync(skillMd)) {
           const parsed = parseMarkdownModule(skillMd, ent.name)
           const stage = overrides[parsed.id] ?? (builtin ? 'observe' : parsed.defaultStage)
-          this.modules.set(parsed.id, {
+          next.set(parsed.id, {
             info: {
               id: parsed.id, name: parsed.name, kind: 'markdown', stage, path: skillMd, hooks: ['before_agent_start'],
               ...(parsed.description ? { description: parsed.description } : {}), hasCases: false,
@@ -189,9 +200,12 @@ export class ModuleManager {
             const desc = loaded.admission.admitted
               ? (loaded.admission.manifest.playbook?.summary || loaded.admission.sections?.intent?.split('\n')[0]?.slice(0, 120))
               : undefined
-            this.modules.set(id, {
+            const rawDeposit = readFileSync(depositMd, 'utf8').replace(/^---\r?\n[\s\S]*?\r?\n---/, '')
+            const headingName = /^#\s+(.+)$/m.exec(rawDeposit)?.[1]?.trim()
+            const displayName = headingName || (loaded.admission.admitted ? loaded.admission.manifest.playbook?.summary?.trim() : undefined) || id
+            next.set(id, {
               info: {
-                id, name: id, kind: 'deposit', stage, path: depositMd,
+                id, name: displayName, kind: 'deposit', stage, path: depositMd,
                 hooks: cap ? cap.hooks : [],
                 ...(desc ? { description: desc } : {}),
                 hasCases: loaded.cases.length > 0,
@@ -203,7 +217,7 @@ export class ModuleManager {
               depositPkg: loaded,
             })
           } catch (err) {
-            this.modules.set(ent.name, {
+            next.set(ent.name, {
               info: { id: ent.name, name: ent.name, kind: 'deposit', stage: 'disabled', path: depositMd, hooks: [], hasCases: false, error: err instanceof Error ? err.message : String(err) },
             })
           }
@@ -211,6 +225,7 @@ export class ModuleManager {
       }
     }
 
+    this.modules = next
     return this.list()
   }
 
@@ -246,49 +261,53 @@ export class ModuleManager {
   }
 
   /** 安全删除用户自建模块（严禁删除内置沉淀包或可写目录之外的文件）。 */
-  async remove(id: string): Promise<{ readonly ok: boolean; readonly reason?: string; readonly items?: LoadedModuleInfo[] }> {
-    const entry = this.modules.get(id)
-    if (!entry) return { ok: false, reason: `模块不存在: ${id}` }
-    if (entry.info.builtin) return { ok: false, reason: `内置沉淀包 "${id}" 禁止删除，请改为设置 stage="disabled"` }
-    const writableRoot = this.getModuleDirs()[0]
-    if (!writableRoot) return { ok: false, reason: '未配置可写模块目录' }
-    const target = entry.depositDir ?? (basename(entry.info.path) === 'SKILL.md' || basename(entry.info.path) === 'module.json' ? dirname(entry.info.path) : entry.info.path)
-    const rel = relative(resolve(writableRoot), resolve(target))
-    if (!rel || rel.startsWith('..') || rel.includes('..')) {
-      return { ok: false, reason: `模块 "${id}" 不在用户可写目录内，禁止删除` }
-    }
-    rmSync(target, { recursive: true, force: true })
-    const overrides = this.stageOverrides()
-    if (id in overrides) { delete overrides[id]; this.opts.store.setRaw(KV_MODULE_STAGES, overrides) }
-    const items = await this.reload()
-    return { ok: true, items }
+  remove(id: string): Promise<{ readonly ok: boolean; readonly reason?: string; readonly items?: LoadedModuleInfo[] }> {
+    return this.enqueue(async () => {
+      const entry = this.modules.get(id)
+      if (!entry) return { ok: false, reason: `模块不存在: ${id}` }
+      if (entry.info.builtin) return { ok: false, reason: `内置沉淀包 "${id}" 禁止删除，请改为设置 stage="disabled"` }
+      const writableRoot = this.getModuleDirs()[0]
+      if (!writableRoot) return { ok: false, reason: '未配置可写模块目录' }
+      const target = entry.depositDir ?? (basename(entry.info.path) === 'SKILL.md' || basename(entry.info.path) === 'module.json' ? dirname(entry.info.path) : entry.info.path)
+      const rel = relative(resolve(writableRoot), resolve(target))
+      if (!rel || rel.startsWith('..') || rel.includes('..')) {
+        return { ok: false, reason: `模块 "${id}" 不在用户可写目录内，禁止删除` }
+      }
+      rmSync(target, { recursive: true, force: true })
+      const overrides = this.stageOverrides()
+      if (id in overrides) { delete overrides[id]; this.opts.store.setRaw(KV_MODULE_STAGES, overrides) }
+      const items = await this.reloadUnlocked()
+      return { ok: true, items }
+    })
   }
 
   /** 渐进式阶段切换：进入 observe/shadow/active/disabled 零阻力；晋升 enforce 强制要求红绿 cases 通过。 */
-  async setStage(id: string, nextStage: ModuleStage): Promise<{ readonly ok: boolean; readonly module?: LoadedModuleInfo; readonly reason?: string }> {
-    const entry = this.modules.get(id)
-    if (!entry) return { ok: false, reason: `模块不存在: ${id}` }
-    if (entry.info.error && nextStage !== 'disabled') return { ok: false, reason: `模块存在加载错误，禁止启用: ${entry.info.error}` }
+  setStage(id: string, nextStage: ModuleStage): Promise<{ readonly ok: boolean; readonly module?: LoadedModuleInfo; readonly reason?: string }> {
+    return this.enqueue(async () => {
+      const entry = this.modules.get(id)
+      if (!entry) return { ok: false, reason: `模块不存在: ${id}` }
+      if (entry.info.error && nextStage !== 'disabled') return { ok: false, reason: `模块存在加载错误，禁止启用: ${entry.info.error}` }
 
-    if (nextStage === 'enforce') {
-      if (entry.depositDir) {
-        const pkg = await loadDepositPackage(entry.depositDir)
-        if (!pkg.admission.admitted) return { ok: false, reason: '沉淀包未通过机器准入，禁止晋升 enforce' }
-        if (pkg.admission.manifest.rule || pkg.admission.manifest.kind === 'standing-order') {
-          const compiled = compileDeclarativeEntry(pkg.admission.manifest)
-          const report = await runDepositCases(compiled, pkg.cases)
-          if (!report.ok || !report.mutationPassed) return { ok: false, reason: `红绿用例或变异检查未通过 (${report.passed}/${report.total})` }
-        } else if (pkg.cases.length === 0) {
-          return { ok: false, reason: `沉淀包 "${id}" 缺少红绿用例，禁止晋升 enforce` }
+      if (nextStage === 'enforce') {
+        if (entry.depositDir) {
+          const pkg = await loadDepositPackage(entry.depositDir)
+          if (!pkg.admission.admitted) return { ok: false, reason: '沉淀包未通过机器准入，禁止晋升 enforce' }
+          if (pkg.admission.manifest.rule || pkg.admission.manifest.kind === 'standing-order') {
+            const compiled = compileDeclarativeEntry(pkg.admission.manifest)
+            const report = await runDepositCases(compiled, pkg.cases)
+            if (!report.ok || !report.mutationPassed) return { ok: false, reason: `红绿用例或变异检查未通过 (${report.passed}/${report.total})` }
+          } else if (pkg.cases.length === 0) {
+            return { ok: false, reason: `沉淀包 "${id}" 缺少红绿用例，禁止晋升 enforce` }
+          }
+        } else if (!entry.info.hasCases) {
+          return { ok: false, reason: `模块 "${id}" 缺少红绿用例目录 (cases/)，仅允许 shadow / observe / active，禁止晋升为 enforce 硬门禁` }
         }
-      } else if (!entry.info.hasCases) {
-        return { ok: false, reason: `模块 "${id}" 缺少红绿用例目录 (cases/)，仅允许 shadow / observe / active，禁止晋升为 enforce 硬门禁` }
       }
-    }
 
-    this.saveStageOverride(id, nextStage)
-    entry.info = { ...entry.info, stage: nextStage }
-    return { ok: true, module: entry.info }
+      this.saveStageOverride(id, nextStage)
+      entry.info = { ...entry.info, stage: nextStage }
+      return { ok: true, module: entry.info }
+    })
   }
 
   /** 为单次会话/任务组装热插拔运行时绑定（内联包装扩展 + .ts 扩展路径 + SKILL.md 路径）。 */

@@ -1,6 +1,6 @@
 /** 抽屉 Tab 1：任务过滤与手动派发、Pi 无损轨迹查看器与一键脱敏采集为黄金回放用例。 */
 import { api, el, formatDuration, formatTime } from './api.js'
-import { renderMarkdown } from './markdown.js'
+import { renderMarkdown, renderUnifiedDiff } from './markdown.js'
 
 const STATUS_STYLE = {
   queued: ['排队中', 'status-accent'],
@@ -17,6 +17,7 @@ const ui = {
   loadingTrace: null,
   captureBanners: new Map(),
   captureDrafts: new Map(),
+  wtBanners: new Map(),
   startBanner: null,
   dispatchOpen: false,
   newMode: 'coding',
@@ -101,7 +102,52 @@ function renderManualDispatch(state, actions, rerender) {
   return details
 }
 
-function renderTracePanel(task, rerender) {
+function renderTaskDeliveryExtras(task, actions, rerender) {
+  const delivery = task.delivery
+  const blocks = []
+  if (delivery?.changedFiles?.length) {
+    blocks.push(el('div', { className: 'meta-line' }, '改动文件：', el('span', { className: 'mono' }, delivery.changedFiles.join(', '))))
+  }
+  if (delivery?.patches?.length) {
+    const det = el('details', { className: 'details-box' }, el('summary', null, `展开统一 Diff（${delivery.patches.length} 处修改）`))
+    for (const p of delivery.patches) det.append(el('div', { className: 'muted mono' }, p.path || 'patch'), renderUnifiedDiff(p.patch))
+    blocks.push(det)
+  }
+  if (delivery?.verifyResults?.length) {
+    const vBox = el('div', { className: 'details-box' }, el('div', { className: 'muted' }, '结单验证结果'))
+    for (const vr of delivery.verifyResults) {
+      const ok = vr.exitCode === 0
+      vBox.append(el('div', { className: 'verify-row' },
+        el('span', { className: 'mono' }, `$ ${vr.command}`),
+        el('span', { className: `status-text ${ok ? 'status-ok' : 'status-err'}` }, `exit ${vr.exitCode}`),
+      ))
+      if (vr.outputTail?.trim()) vBox.append(el('details', null, el('summary', null, '查看输出尾部'), el('pre', { className: 'diff-block' }, vr.outputTail)))
+    }
+    blocks.push(vBox)
+  }
+  if (task.editMode === 'worktree' && task.branch) {
+    const note = ui.wtBanners.get(task.id)
+    if (task.worktreeMergedAt) {
+      blocks.push(el('div', { className: 'meta-line' }, el('span', { className: 'status-text status-ok' }, '已合并回主分支'), note ? el('span', null, note.text) : null))
+    } else if (task.worktreeCleanedAt) {
+      blocks.push(el('div', { className: 'muted' }, 'Worktree 已清理'))
+    } else {
+      const runWt = async (fn, fmt) => {
+        try { ui.wtBanners.set(task.id, { kind: 'ok', text: fmt(await fn()) }); await actions.refreshAll() }
+        catch (err) { ui.wtBanners.set(task.id, { kind: 'error', text: err instanceof Error ? err.message : String(err) }) }
+        rerender()
+      }
+      blocks.push(el('div', { className: 'card-actions', dataset: { worktreeActions: task.id } },
+        el('button', { className: 'btn btn-sm btn-primary', type: 'button', dataset: { mergeTask: task.id }, onClick: () => { void runWt(() => api.mergeTaskWorktree(task.id), r => `已合并 ${r.branch} -> ${r.baseBranch} (${r.mergedCommit})`) } }, '合并回主分支'),
+        el('button', { className: 'btn btn-sm', type: 'button', dataset: { cleanupTask: task.id }, onClick: () => { void runWt(() => api.cleanupTaskWorktree(task.id, true), () => '已清理 Worktree 与临时分支') } }, '丢弃并清理'),
+        note ? el('div', { className: `inline-banner banner-${note.kind}` }, note.text) : null,
+      ))
+    }
+  }
+  return blocks
+}
+
+function renderTracePanel(task, state, actions, rerender) {
   const cached = ui.traces.get(task.id)
   if (!cached && ui.loadingTrace !== task.id) { void loadTrace(task.id, rerender); return el('div', { className: 'muted' }, '正在读取无损轨迹…') }
   if (ui.loadingTrace === task.id) return el('div', { className: 'muted' }, '正在读取无损轨迹…')
@@ -121,6 +167,8 @@ function renderTracePanel(task, rerender) {
       try {
         const rec = await api.evalCapture({ taskId: task.id, caseId: caseIdIn.value.trim() || `case-${task.id}`, expected: expectedSel.value, family: task.mode || 'general' })
         ui.captureBanners.set(task.id, { kind: 'ok', text: `已采集用例 ${rec.id}（${rec.expected}，${rec.toolCalls?.length ?? 0} 步工具调用，已脱敏）` })
+        state.evalDirty = true
+        window.dispatchEvent(new CustomEvent('eval-dirty'))
       } catch (err) { ui.captureBanners.set(task.id, { kind: 'error', text: `采集失败：${err.message}` }) }
       rerender()
     },
@@ -151,6 +199,7 @@ function renderTracePanel(task, rerender) {
 
   return el('div', { className: 'drawer-section', dataset: { tracePanel: task.id } }, ...[
     rawOutput,
+    ...renderTaskDeliveryExtras(task, actions, rerender),
     el('div', { className: 'row-between' },
       el('strong', null, `无损轨迹（${events.length} 条）`),
       el('button', { className: 'btn btn-sm', type: 'button', onClick: () => { void loadTrace(task.id, rerender) } }, '刷新轨迹'),
@@ -215,7 +264,7 @@ export function renderTasksDrawer(container, state, actions) {
           [task.id, task.mode, task.editMode, task.delivery?.durationMs !== undefined ? formatDuration(task.delivery.durationMs) : '', formatTime(task.createdAt)].filter(Boolean).join(' · '),
         ),
       )
-      if (expanded) row.append(renderTracePanel(task, rerender))
+      if (expanded) row.append(renderTracePanel(task, state, actions, rerender))
       list.append(row)
     }
     sec.append(list)

@@ -163,7 +163,7 @@ function buildGuardRuleAndCases(input: CreateGuardInput): {
 
 /** 生成零代码声明式 DEPOSIT.md + 红绿用例，经准入+红绿+变异自测全绿后才原子落盘热加载。 */
 export async function createDeclarativeGuardModule(modules: ModuleManager, input: CreateGuardInput): Promise<CreateGuardResult> {
-  const dirId = normalizeModuleId(input.id, 'guard')
+  const dirId = normalizeModuleId(input.id.trim().replace(/^verify\./i, ''), 'guard')
   const stageSlug = dirId.replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '') || 'custom'
   const stage: ModuleStage = input.stage ?? 'observe'
   if (!GUARD_STAGES.has(stage)) return { ok: false, error: `非法阶段 stage: ${stage}` }

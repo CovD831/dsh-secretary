@@ -3,7 +3,7 @@ import { api, el } from './api.js'
 
 const WS_ID_RE = /^[a-z][a-z0-9-]*$/
 const emptyWs = () => ({ wsId: '', wsIdTouched: false, wsRepo: '', wsBranch: '', wsBranchTouched: false, wsMode: 'worktree', wsPicking: false, lastProbe: null })
-const wsDraft = { ...emptyWs(), wsBanner: null, confirmWs: null, discoverRoot: '', discovered: [], gcBanner: null, gcBusy: false }
+const wsDraft = { ...emptyWs(), wsBanner: null, confirmWs: null, discoverOpen: false, discoverRoot: '', discovered: [], gcBanner: null, gcBusy: false }
 
 function deriveWsId(rawPath) {
   const seg = rawPath.trim().replace(/^["']|["']$/g, '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || ''
@@ -145,13 +145,18 @@ export function renderWorkspacesSection(state, actions, rerender) {
     },
   }, '添加工作区')
 
-  const discoverDetails = el('details', { className: 'details-box' },
+  const discoverDetails = el('details', {
+    className: 'details-box',
+    open: Boolean(wsDraft.discoverOpen || wsDraft.discovered.length > 0),
+    onToggle: e => { wsDraft.discoverOpen = Boolean(e.currentTarget.open) },
+  },
     el('summary', null, '扫描目录下的嵌套 Git 仓库'),
     el('div', { className: 'composer-box' },
       el('input', { className: 'input mono', id: 'ws-discover-root', placeholder: '父目录路径，如 ~/projects', value: wsDraft.discoverRoot, onInput: e => { wsDraft.discoverRoot = e.target.value } }),
       el('button', {
         className: 'btn btn-sm', id: 'btn-ws-discover', type: 'button',
         onClick: async () => {
+          wsDraft.discoverOpen = true
           try {
             const res = await api.discoverWorkspaces(wsDraft.discoverRoot.trim(), 3)
             wsDraft.discovered = res.items ?? []

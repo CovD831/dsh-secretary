@@ -34,9 +34,9 @@ function matchesKey(haystack: string, key: string): boolean {
 
 /** SillyTavern 式确定性触发判断：支持 primary 命中与 AND/NOT 次级逻辑门。 */
 export function matchesTriggerKeys(scanText: string, triggerKeys: TriggerKeys): boolean {
-  if (!scanText.trim() || !triggerKeys.primary.length) return false
-  if (!triggerKeys.primary.some(k => matchesKey(scanText, k))) return false
-  const sec = triggerKeys.secondary ?? []
+  if (!scanText.trim() || !triggerKeys || !Array.isArray(triggerKeys.primary) || !triggerKeys.primary.length) return false
+  if (!triggerKeys.primary.some(k => typeof k === 'string' && matchesKey(scanText, k))) return false
+  const sec = Array.isArray(triggerKeys.secondary) ? triggerKeys.secondary.filter((k): k is string => typeof k === 'string') : []
   if (!sec.length) return true
   const hits = sec.filter(k => matchesKey(scanText, k)).length
   switch (triggerKeys.logic ?? 'AND_ANY') {

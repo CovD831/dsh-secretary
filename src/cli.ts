@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** v3 极薄后端调试与验收 CLI：直接对接本地 HTTP+SSE 后台，验证对话、双轨任务、审批、模块与评估器。 */
+import { realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -23,14 +24,49 @@ async function api(method: string, path: string, body?: unknown): Promise<unknow
   return parsed
 }
 
+export interface ParsedCliFlags {
+  readonly port?: number
+  readonly stateDir?: string
+  readonly modDirs: string[]
+  readonly lines?: number
+  readonly open: boolean
+  readonly noBuiltinDeposits: boolean
+  readonly positionals: string[]
+}
+
+export function parseCliFlags(rest: readonly string[]): ParsedCliFlags {
+  const modDirs: string[] = []
+  const positionals: string[] = []
+  let port: number | undefined
+  let stateDir: string | undefined
+  let lines: number | undefined
+  let open = false
+  let noBuiltinDeposits = false
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i]!
+    const takeVal = (flag: string): string | undefined => {
+      if (arg.startsWith(`${flag}=`)) return arg.slice(flag.length + 1)
+      if (arg === flag && i + 1 < rest.length) return rest[++i]
+      return undefined
+    }
+    const vPort = takeVal('--port'); if (vPort !== undefined) { port = Number(vPort); continue }
+    const vDir = takeVal('--state-dir'); if (vDir !== undefined) { stateDir = vDir; continue }
+    const vMod = takeVal('--modules-dir'); if (vMod !== undefined) { if (vMod) modDirs.push(vMod); continue }
+    const vLines = takeVal('--lines'); if (vLines !== undefined) { lines = Number(vLines); continue }
+    if (arg === '--open') { open = true; continue }
+    if (arg === '--no-builtin-deposits') { noBuiltinDeposits = true; continue }
+    positionals.push(arg)
+  }
+  return { port, stateDir, modDirs, lines, open, noBuiltinDeposits, positionals }
+}
+
 async function runCli(argv: readonly string[]): Promise<void> {
   const [cmd = 'help', ...rest] = argv
-  const portArg = rest.find(a => a.startsWith('--port='))?.slice(7)
-  const dirArg = rest.find(a => a.startsWith('--state-dir='))?.slice(12)
-  const modDirs = rest.filter(a => a.startsWith('--modules-dir=')).map(a => a.slice(14)).filter(Boolean)
-  const shouldOpen = rest.includes('--open')
-  const port = portArg ? Number(portArg) : DEFAULT_PORT
-  const stateDir = dirArg ?? DEFAULT_STATE_DIR
+  const flags = parseCliFlags(rest)
+  const modDirs = flags.modDirs
+  const shouldOpen = flags.open
+  const port = flags.port !== undefined && Number.isFinite(flags.port) ? flags.port : DEFAULT_PORT
+  const stateDir = flags.stateDir ?? DEFAULT_STATE_DIR
 
   if (cmd === 'start') {
     const cliScript = fileURLToPath(import.meta.url)
@@ -40,12 +76,12 @@ async function runCli(argv: readonly string[]): Promise<void> {
   if (cmd === 'stop') { console.log(JSON.stringify(await stopDaemon(stateDir), null, 2)); return }
   if (cmd === 'status') { console.log(JSON.stringify(await getDaemonStatus(stateDir), null, 2)); return }
   if (cmd === 'logs') {
-    const n = Number(rest.find(a => a.startsWith('--lines='))?.slice(8) ?? 40)
+    const n = flags.lines ?? 40
     console.log(readDaemonLogs(stateDir, Number.isFinite(n) ? n : 40))
     return
   }
   if (cmd === 'serve') {
-    const app = await createBackendApp({ stateDir, ...(modDirs.length ? { moduleDirs: modDirs } : {}), includeBuiltinDeposits: !rest.includes('--no-builtin-deposits') })
+    const app = await createBackendApp({ stateDir, ...(modDirs.length ? { moduleDirs: modDirs } : {}), includeBuiltinDeposits: !flags.noBuiltinDeposits })
     const bound = await app.start(port)
     void runWorkspacesGc(app.host).catch(() => undefined)
     const url = `http://127.0.0.1:${bound}`
@@ -115,7 +151,15 @@ async function runCli(argv: readonly string[]): Promise<void> {
   ].join('\n'))
 }
 
-runCli(process.argv.slice(2)).catch(err => {
-  console.error(err instanceof Error ? err.message : String(err))
-  process.exit(1)
-})
+const isDirectRun = (() => {
+  try {
+    return Boolean(process.argv[1]) && realpathSync(process.argv[1]!) === realpathSync(fileURLToPath(import.meta.url))
+  } catch { return false }
+})()
+
+if (isDirectRun) {
+  runCli(process.argv.slice(2)).catch(err => {
+    console.error(err instanceof Error ? err.message : String(err))
+    process.exit(1)
+  })
+}

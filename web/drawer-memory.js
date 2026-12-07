@@ -35,6 +35,10 @@ function renderDreamSection(state, rerender) {
       ui.dreamBusy = true; ui.banner = { kind: 'info', text: '正在从历史会话提炼并校验长期记忆…' }; rerender()
       try {
         const res = await api.memoryDream({ force: true })
+        if (state.memoryData?.dreamer) {
+          state.memoryData.dreamer.running = false
+          if (res.report) state.memoryData.dreamer.lastReport = res.report
+        }
         ui.banner = res.skipped
           ? { kind: 'info', text: res.reason || '当前没有新增会话需要巩固' }
           : { kind: 'ok', text: `做梦完成（${res.report?.status}）：提炼 ${res.report?.extracted ?? 0} 条，准入 ${res.report?.accepted ?? 0} 条` }
@@ -83,7 +87,12 @@ function renderRecallSection(rerender) {
     const entries = ui.recallResult.entries ?? []
     const hits = ui.recallResult.transcriptHits ?? []
     const assembled = (ui.recallResult.text ?? '').trim()
-    sec.append(el('div', { className: 'muted' }, `按需检索命中 ${entries.length} 条 · 对话片段 ${hits.length} 条${assembled && entries.length === 0 ? '（常驻记忆已直接注入）' : ''}`))
+    const { triggeredEntries, residentEntries, retrievedEntries } = ui.recallResult
+    const hasBreakdown = Boolean(triggeredEntries || residentEntries || retrievedEntries)
+    const breakdown = hasBreakdown
+      ? `（常驻 ${residentEntries?.length ?? 0} / 触发 ${triggeredEntries?.length ?? 0} / 检索 ${retrievedEntries?.length ?? 0}）`
+      : ''
+    sec.append(el('div', { className: 'muted' }, `匹配 ${entries.length} 条${breakdown} · 对话片段 ${hits.length} 条${assembled && entries.length === 0 && !hasBreakdown ? '（常驻记忆已直接注入）' : ''}`))
     if (entries.length) {
       sec.append(el('div', { className: 'row-list' }, ...entries.slice(0, 8).map(e => el('div', { className: 'list-row' },
         el('div', null, e.statement),

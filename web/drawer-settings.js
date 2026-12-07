@@ -209,11 +209,9 @@ function renderRolesSection(state, actions, rerender) {
         if (draft.roleModels[k]) { const [provider, model] = draft.roleModels[k].split('::'); models[k] = { provider, model } }
       }
       const parsedMax = Number(draft.maxTaskTokens)
+      const maxTaskTokens = (draft.maxTaskTokens.trim() !== '' && Number.isFinite(parsedMax) && parsedMax > 0) ? Math.floor(parsedMax) : null
       try {
-        await api.patchSettings({
-          approvalMode: draft.approvalMode, models,
-          ...(parsedMax > 0 ? { maxTaskTokens: Math.floor(parsedMax) } : {}),
-        })
+        await api.patchSettings({ approvalMode: draft.approvalMode, models, maxTaskTokens })
         draft.roleDirty = false
         draft.roleBanner = { kind: 'ok', text: '已保存角色模型路由、审批档位与预算配置' }
         await actions.refreshAll()
