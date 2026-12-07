@@ -22,6 +22,7 @@ import { StateStore } from '../storage/state-store.ts'
 import { createTraceRecorderExtension, PiSessionTraceStore } from '../trace/index.ts'
 import { registerWorkspaceGcGate } from '../workspaces/gc.ts'
 import { RuntimeEventBus } from './event-bus.ts'
+import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
 import { ProviderManager } from './providers.ts'
 import { RulingManager, type RulingRecord } from './rulings.ts'
 import { buildSecretaryTools } from './secretary-tools.ts'
@@ -40,7 +41,7 @@ export interface SecretaryHostOptions {
   readonly stateDir: string
   readonly initialSettings?: Partial<Settings>
   readonly now?: () => Date
-  readonly getExtraExtensions?: (ctx: { readonly mode: 'secretary' | TaskMode; readonly taskId?: string; readonly workDir: string; readonly declaredPaths?: readonly string[] }) => readonly InlineExtension[]
+  readonly getExtraExtensions?: (ctx: { readonly mode: 'secretary' | TaskMode; readonly taskId?: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer }) => readonly InlineExtension[]
   readonly getExtraExtensionPaths?: () => readonly string[]
   readonly getExtraSkillPaths?: () => readonly string[]
   readonly getExtraSecretaryTools?: () => readonly ToolDefinition[]
@@ -105,7 +106,7 @@ export class SecretaryHost {
     this.tasks = new TaskRunner({
       stateDir: this.stateDir, sessionsDir: this.sessionsDir, store: this.store, appender: this.appender,
       bus: this.bus, providers: this.providers, rulings: this.rulings, getSettings: () => this.getSettings(),
-      ...(opts.getExtraExtensions ? { getExtraExtensions: ctx => opts.getExtraExtensions!({ mode: ctx.mode, taskId: ctx.taskId, workDir: ctx.workDir, ...(ctx.declaredPaths ? { declaredPaths: ctx.declaredPaths } : {}) }) } : {}),
+      ...(opts.getExtraExtensions ? { getExtraExtensions: ctx => opts.getExtraExtensions!(ctx) } : {}),
       ...(opts.getExtraExtensionPaths ? { getExtraExtensionPaths: opts.getExtraExtensionPaths } : {}),
       ...(opts.getExtraSkillPaths ? { getExtraSkillPaths: opts.getExtraSkillPaths } : {}),
       ...(opts.getRiskOracle ? { getRiskOracle: opts.getRiskOracle } : {}), now: this.now,

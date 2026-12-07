@@ -1,5 +1,6 @@
 /** 将 DEPOSIT.md 沉淀包真实绑定到 Pi 1.8.0 Worker 生命周期钩子（支持声明式规则、内置编码闸门与 Playbook，诚实标注作用域能力）。 */
 import { execFile } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { isAbsolute, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import type { InlineExtension } from '@earendil-works/pi-coding-agent'
@@ -7,9 +8,10 @@ import { compileDeclarativeEntry, evaluateCompiledEntry } from '../judgement/dec
 import type { loadDepositPackage } from '../judgement/deposit.ts'
 export type LoadedDepositPackage = Awaited<ReturnType<typeof loadDepositPackage>>
 import {
-  evaluateChangeTestCoverage, evaluateChangedPaths, evaluateCommandContract, inspectVerifyCommand,
+  evaluateChangeTestCoverage, evaluateChangedPaths, evaluateCommandContract, evaluateDiffReview, inspectVerifyCommand,
 } from '../judgement/gates/index.ts'
 import type { DepositManifest, Verdict } from '../judgement/types.ts'
+import { classifyDiffRiskTier, type IsolatedDiffReviewer } from '../runtime/isolated-verifier.ts'
 import { FILE_WRITE_TOOLS, SHELL_TOOLS } from '../runtime/sandbox.ts'
 import type { LoadedModuleInfo, ModuleInvocationMetric, ModuleRuntimeCapability } from './types.ts'
 
@@ -18,10 +20,7 @@ const TEST_PATH_RE = /(?:^|\/)(?:tests?|__tests__|spec)\/|\.(?:spec|test)\.[a-z0
 const DOC_PATH_RE = /\.(?:md|mdx|txt|rst)$/i
 export const VERIFY_LIKE_CMD_RE = /\b(?:test|vitest|jest|pytest|mocha|ava|tap|tsc|typecheck|check|build|lint|eslint|biome|mypy|ruff|phpunit|rspec|cargo\s+test|go\s+test|npm\s+run\s+(?:test|check|build|lint)|pnpm\s+(?:test|check|build|lint))\b/i
 const EXECUTABLE_BUILTIN_GATES = new Set([
-  'verify.command-contract',
-  'verify.change-test-coverage',
-  'verify.changed-paths',
-  'verify.rerun',
+  'verify.command-contract', 'verify.change-test-coverage', 'verify.changed-paths', 'verify.rerun', 'verify.diff-review',
 ])
 
 export interface DepositCapabilityInfo {
@@ -67,6 +66,9 @@ export function classifyDepositCapability(manifest: DepositManifest, hasPlaybook
     return { capability: 'executable', hooks: ['tool_call', 'agent_before_settle'], note: '声明式命令规则：实时拦截禁用命令并在结单前核验必跑验证命令' }
   }
   if (EXECUTABLE_BUILTIN_GATES.has(manifest.id)) {
+    if (manifest.id === 'verify.diff-review') {
+      return { capability: 'executable', hooks: ['agent_before_settle'], note: '内置异上下文对抗 diff 复核门：高风险代码改动在结单前由独立只读会话审阅' }
+    }
     const hooks = manifest.id === 'verify.command-contract'
       ? ['before_agent_start', 'tool_call', 'agent_before_settle']
       : ['tool_call', 'agent_before_settle']
@@ -112,10 +114,10 @@ async function gitWorktreeDiffSummary(cwd: string): Promise<{
         const [add, del, file] = line.split('\t')
         if (!file || TEST_PATH_RE.test(file) || DOC_PATH_RE.test(file)) continue
         const a = Number(add), d = Number(del)
-        if (Number.isFinite(a)) changedCodeLines += a
-        if (Number.isFinite(d)) changedCodeLines += d
+        if (Number.isFinite(a)) changedCodeLines += a; if (Number.isFinite(d)) changedCodeLines += d
       }
     } catch { /* ignore numstat on unborn repo */ }
+    for (const p of untracked) if (!TEST_PATH_RE.test(p) && !DOC_PATH_RE.test(p)) try { changedCodeLines += readFileSync(resolve(cwd, p), 'utf8').split(/\r?\n/).length } catch { /* ignore */ }
     return { gitDirty: dirty, untracked, codePaths, testPaths, changedCodeLines }
   } catch {
     return { gitDirty: null, untracked: null, codePaths: [], testPaths: [], changedCodeLines: 0 }
@@ -132,12 +134,12 @@ function verdictReason(v: Verdict): string | undefined {
   return undefined
 }
 
-/** 为可执行 DEPOSIT.md 构造 Pi 1.8.0 内联扩展（含 M0 遥测、observe 不阻断、active/enforce 真实阻断与单次结单重试）。 */
+/** 为可执行 DEPOSIT.md 构造 Pi 1.8.0 内联扩展（含 M0 遥测、observe 不阻断、active/enforce 真实阻断与有限结单重试）。 */
 export function buildDepositExtension(
   info: LoadedModuleInfo,
   pkg: LoadedDepositPackage,
   recordMetric: (m: ModuleInvocationMetric) => void,
-  ctx: { readonly taskId?: string; readonly workDir?: string; readonly declaredPaths?: readonly string[] },
+  ctx: { readonly taskId?: string; readonly workDir?: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer },
 ): InlineExtension | undefined {
   if (!pkg.admission.admitted) return undefined
   const manifest = pkg.admission.manifest
@@ -166,9 +168,7 @@ export function buildDepositExtension(
       const pendingCmds = new Map<string, string>()
       const observedTools: Array<{ tool: string; hasDiff?: boolean }> = []
       const baselineDirty = new Set<string>()
-      let baselineCaptured = false
-      let writeEpoch = 0
-      let retriedSettle = false
+      let baselineCaptured = false, writeEpoch = 0, settleRetries = 0, diffReviewRejects = 0
 
       pi.on('before_agent_start', async ev => {
         if (!baselineCaptured && ctx.workDir) {
@@ -277,12 +277,30 @@ export function buildDepositExtension(
         } else if (manifest.id === 'verify.rerun' && codeChanged.length > 0) {
           const passedCmd = postEditShells.find(s => s.exitCode === 0 && !inspectVerifyCommand(s.command))
           v = passedCmd ? { kind: 'allow', produced: { verifiedBy: passedCmd.command } } : { kind: 'deny', blockers: ['修改代码后尚未执行并通过任何真实可证伪验证命令（exitCode=0）'] }
+        } else if (manifest.id === 'verify.diff-review' && codeChanged.length > 0) {
+          const tier = classifyDiffRiskTier({ codeChangedPaths: codeChanged, changedCodeLines: diff.changedCodeLines })
+          if (tier === 'fast') {
+            v = evaluateDiffReview({ workflowRiskTier: 'fast', codeChangedPaths: codeChanged, changedPaths: allChanged })
+          } else if (diffReviewRejects >= 2) {
+            v = evaluateDiffReview({ workflowRiskTier: 'elevated', codeChangedPaths: codeChanged, changedPaths: allChanged, rejectedRounds: diffReviewRejects })
+          } else if (!ctx.runDiffReview) {
+            v = evaluateDiffReview({ workflowRiskTier: 'elevated', codeChangedPaths: codeChanged, changedPaths: allChanged, review: { status: 'unavailable', detail: '宿主未挂载独立复核执行器' } })
+          } else {
+            const verifySummary = postEditShells.slice(-4).map(s => `$ ${s.command} => exit ${s.exitCode}`).join('\n')
+            const review = await ctx.runDiffReview({
+              taskPrompt: ctx.taskPrompt ?? '', workDir: ctx.workDir ?? '',
+              codeChangedPaths: codeChanged, changedPaths: allChanged, changedCodeLines: diff.changedCodeLines, verifySummary,
+            }).catch((err: unknown) => ({ status: 'unavailable' as const, detail: err instanceof Error ? err.message : String(err) }))
+            v = evaluateDiffReview({ workflowRiskTier: 'elevated', codeChangedPaths: codeChanged, changedPaths: allChanged, review, rejectedRounds: diffReviewRejects })
+            if (v.kind === 'deny') diffReviewRejects += 1
+          }
         }
 
         if (!v) return undefined
         emit('agent_before_settle', v, Date.now() - t0)
-        if (isBlocking && v.kind === 'deny' && !retriedSettle) {
-          retriedSettle = true
+        const maxRetries = manifest.id === 'verify.diff-review' ? 2 : 1
+        if (isBlocking && v.kind === 'deny' && settleRetries < maxRetries) {
+          settleRetries += 1
           return {
             continue: true,
             entries: [{

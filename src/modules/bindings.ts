@@ -2,6 +2,7 @@
 import { statSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
 import type { InlineExtension } from '@earendil-works/pi-coding-agent'
+import type { IsolatedDiffReviewer } from '../runtime/isolated-verifier.ts'
 import { buildDepositExtension, type LoadedDepositPackage } from './deposit-runtime.ts'
 import { invokeSidecarHook } from './sidecar.ts'
 import type {
@@ -22,6 +23,8 @@ export interface BuildBindingsInput {
   readonly taskId?: string
   readonly workDir?: string
   readonly declaredPaths?: readonly string[]
+  readonly taskPrompt?: string
+  readonly runDiffReview?: IsolatedDiffReviewer
 }
 
 function buildSidecarExtension(
@@ -177,6 +180,8 @@ export function buildModuleBindings(input: BuildBindingsInput): ModuleRuntimeBin
         ...(input.taskId ? { taskId: input.taskId } : {}),
         ...(input.workDir ? { workDir: input.workDir } : {}),
         ...(input.declaredPaths ? { declaredPaths: input.declaredPaths } : {}),
+        ...(input.taskPrompt !== undefined ? { taskPrompt: input.taskPrompt } : {}),
+        ...(input.runDiffReview ? { runDiffReview: input.runDiffReview } : {}),
       })
       if (ext) inlineExtensions.push(ext)
     }

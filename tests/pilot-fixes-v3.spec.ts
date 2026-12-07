@@ -13,7 +13,7 @@ import { inferModelReasoning } from '../src/runtime/providers.ts'
 import type { RulingRecord } from '../src/runtime/rulings.ts'
 import { buildSecretaryTools } from '../src/runtime/secretary-tools.ts'
 import { TaskBriefingScheduler } from '../src/runtime/task-briefing.ts'
-import { buildCodingEnvPrompt, createWorkerGuardExtension } from '../src/runtime/worker-guard.ts'
+import { buildCodingEnvPrompt, createWorkerGuardExtension, DEFAULT_READONLY_WRAPUP_TURN } from '../src/runtime/worker-guard.ts'
 import { computeBillableTaskTokens, type TaskRecord } from '../src/runtime/workers.ts'
 
 describe('Pilot dogfood waist fixes (v3)', () => {
@@ -229,11 +229,68 @@ describe('Pilot dogfood waist fixes (v3)', () => {
     expect(hEdited.get('turn_end')!({})).toBeUndefined()
 
     const hReadonly = mount('readonly')
-    expect(hReadonly.get('turn_end')).toBeUndefined()
+    const roDefaultTurnEnd = hReadonly.get('turn_end')
+    expect(roDefaultTurnEnd).toBeTypeOf('function')
+    for (let i = 1; i < DEFAULT_READONLY_WRAPUP_TURN; i += 1) {
+      expect(roDefaultTurnEnd!({})).toBeUndefined()
+    }
+    const defaultWrapUp = roDefaultTurnEnd!({}) as { entries?: Array<{ type: string; customType: string; content: string; display: boolean }> }
+    expect(defaultWrapUp?.entries?.[0]).toMatchObject({
+      type: 'custom_message',
+      customType: 'readonly_wrapup_nudge',
+      display: false,
+    })
+    expect(defaultWrapUp?.entries?.[0]?.content).toContain(`${DEFAULT_READONLY_WRAPUP_TURN} 轮`)
+    expect(roDefaultTurnEnd!({})).toBeUndefined()
 
     const prompt = buildCodingEnvPrompt('/tmp/wt')
     expect(prompt).toContain('node_modules/')
     expect(prompt).toContain('git stash')
+    expect(prompt).toContain('| tail')
+    expect(prompt).toContain('| head')
+    expect(prompt).toContain('; echo')
+    expect(prompt).toContain('吞掉非零退出码')
+  })
+
+  it('createWorkerGuardExtension 在只读模式按 readonlyWrapUpTurn 一次性触发收口提醒，传 0 时不挂载 turn_end', () => {
+    const bus = new RuntimeEventBus()
+    const mountReadonly = (readonlyWrapUpTurn?: number) => {
+      const handlers = new Map<string, (ev: unknown) => unknown>()
+      const ext = createWorkerGuardExtension({
+        task: { id: 'tk-ro', mode: 'readonly', title: 't', prompt: 'p', workDir: '/tmp', editMode: 'readonly', status: 'running', createdAt: new Date().toISOString() },
+        approvalMode: 'smart-auto', verifyCommands: [], signal: new AbortController().signal,
+        bus, rulings: {} as never, setStatus: () => undefined, patches: [], verifyResults: [],
+        readNudgeTurns: [1, 2, 3],
+        ...(readonlyWrapUpTurn !== undefined ? { readonlyWrapUpTurn } : {}),
+      })
+      const fn = typeof ext === 'function' ? ext : ext.factory
+      fn({ on: (name: string, cb: (ev: unknown) => unknown) => { handlers.set(name, cb) } } as never)
+      return handlers
+    }
+
+    expect(DEFAULT_READONLY_WRAPUP_TURN).toBe(8)
+
+    const hCustom = mountReadonly(3)
+    const turnEnd = hCustom.get('turn_end')!
+    expect(turnEnd({})).toBeUndefined()
+    expect(turnEnd({})).toBeUndefined()
+    const wrapUp = turnEnd({}) as { entries?: Array<{ type: string; customType: string; content: string; display: boolean }> }
+    expect(wrapUp?.entries).toHaveLength(1)
+    expect(wrapUp?.entries?.[0]).toMatchObject({
+      type: 'custom_message',
+      customType: 'readonly_wrapup_nudge',
+      display: false,
+    })
+    expect(wrapUp?.entries?.[0]?.content).toContain('3 轮')
+    expect(wrapUp?.entries?.[0]?.customType).not.toBe('coding_edit_nudge')
+    expect(turnEnd({})).toBeUndefined()
+    expect(turnEnd({})).toBeUndefined()
+
+    const hDisabled = mountReadonly(0)
+    expect(hDisabled.get('turn_end')).toBeUndefined()
+
+    const hNegative = mountReadonly(-1)
+    expect(hNegative.get('turn_end')).toBeUndefined()
   })
 
   it('verify.changed-paths 仅在工单显式传入 declaredPaths 时评估，未传时跳过不刷 unmeasured', async () => {

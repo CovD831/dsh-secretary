@@ -83,11 +83,12 @@ export const READONLY_SPEED_PROMPT = [
 export const buildCodingEnvPrompt = (workDir: string): string => [
   `编码沙箱纪律：当前工作目录已锁定为隔离目录 ${workDir}，直接用相对路径执行 read/edit/write/bash，无需反复 cd。`,
   '短思考快落刀：每轮思考保持简短，先改最小核心文件再增量推进，禁止在单轮思考里一次性推演整仓；优先读仓库 src/ 与现有 tests/，严禁翻找 node_modules/ 源码；定位用 grep 与分段 read（单次 ≤150 行），确认根因后立即 edit/write。',
-  '定向验证即结单：改完后只跑本次改动对应的单个测试文件与类型检查（如 npx vitest run tests/<目标>.spec.ts && npx tsc --noEmit，或 pytest tests/<目标>.py），全绿即可立即结单汇报；严禁盲跑耗时全仓测试套件（除非任务明确要求），也严禁执行 git stash 或备份还原做手工红绿翻面。',
+  '定向验证即结单：改完后只跑本次改动对应的单个测试文件与类型检查，禁止将测试或类型检查命令通过 | tail / | head 管道或 ; echo 拼接吞掉非零退出码，必须直接运行命令（如 npx vitest run tests/<目标>.spec.ts、npx tsc --noEmit，或 pytest tests/<目标>.py）确保真实退出码可见，全绿即可立即结单汇报；严禁盲跑耗时全仓测试套件（除非任务明确要求），也严禁执行 git stash 或备份还原做手工红绿翻面。',
   '严禁访问工作区外宿主路径或尝试绕过沙箱；若工具连续报错请立即停手汇报根因，禁止死循环重试。',
 ].join('\n')
 
 export const DEFAULT_READ_NUDGE_TURNS: readonly number[] = [10, 16]
+export const DEFAULT_READONLY_WRAPUP_TURN = 8
 
 export interface WorkerGuardInput {
   readonly task: TaskRecord
@@ -102,6 +103,7 @@ export interface WorkerGuardInput {
   readonly verifyResults: VerifyCommandOutcome[]
   readonly getRiskOracle?: () => ToolRiskOracle | undefined
   readonly readNudgeTurns?: readonly number[]
+  readonly readonlyWrapUpTurn?: number
 }
 
 /** 创建挂载到 Worker 会话的守卫扩展：处理硬红线、按档位挂起审批、收集统一 diff 及结单前验证循环。 */
@@ -111,6 +113,7 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
   let hasEdited = false
   const firedNudges = new Set<number>()
   const nudgeThresholds = input.readNudgeTurns ?? DEFAULT_READ_NUDGE_TURNS
+  const wrapUpTurn = input.readonlyWrapUpTurn ?? DEFAULT_READONLY_WRAPUP_TURN
   return {
     name: 'v3-worker-guard',
     hidden: true,
@@ -194,6 +197,24 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
               type: 'custom_message',
               customType: 'coding_edit_nudge',
               content: `[系统进度硬提醒] 你已连续探索 ${codingTurns} 轮且尚未修改任何代码文件。严禁继续泛读无关文件或翻找 node_modules！请立刻对核心目标文件调用 edit/write 落地第一版修复，再跑定向单测迭代；若存在阻塞无法定位，请立即停止探索并如实汇报根因。`,
+              display: false,
+            }],
+          }
+        })
+      }
+
+      if (input.task.mode === 'readonly' && wrapUpTurn > 0) {
+        let readonlyTurns = 0
+        let wrapUpFired = false
+        pi.on('turn_end', () => {
+          readonlyTurns += 1
+          if (wrapUpFired || readonlyTurns !== wrapUpTurn) return undefined
+          wrapUpFired = true
+          return {
+            entries: [{
+              type: 'custom_message',
+              customType: 'readonly_wrapup_nudge',
+              content: `[系统进度提醒] 只读侦察已用 ${readonlyTurns} 轮，剩余轮次紧张。请立即停止继续翻找文件，基于已掌握事实立刻输出简洁结构化侦察结论（含精确文件路径、行号与现状）结束任务。`,
               display: false,
             }],
           }

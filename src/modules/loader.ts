@@ -6,7 +6,7 @@ import { loadDepositPackage, runDepositCases } from '../judgement/deposit.ts'
 import { parseFrontmatterData } from '../judgement/yaml.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import type { StateStore } from '../storage/state-store.ts'
-import { buildModuleBindings, type BindableModule } from './bindings.ts'
+import { buildModuleBindings, type BindableModule, type BuildBindingsInput } from './bindings.ts'
 import { classifyDepositCapability, type LoadedDepositPackage } from './deposit-runtime.ts'
 import type {
   LoadedModuleInfo, ModuleInvocationMetric, ModuleRuntimeBindings, ModuleStage, SidecarManifest,
@@ -311,7 +311,7 @@ export class ModuleManager {
   }
 
   /** 为单次会话/任务组装热插拔运行时绑定（内联包装扩展 + .ts 扩展路径 + SKILL.md 路径）。 */
-  buildBindings(ctx: { readonly mode?: 'secretary' | 'readonly' | 'coding'; readonly taskId?: string; readonly workDir?: string; readonly declaredPaths?: readonly string[] } = {}): ModuleRuntimeBindings {
+  buildBindings(ctx: Omit<BuildBindingsInput, 'modules' | 'recordMetric'> = {}): ModuleRuntimeBindings {
     return buildModuleBindings({
       modules: this.modules.values(),
       recordMetric: m => this.recordMetric(m),

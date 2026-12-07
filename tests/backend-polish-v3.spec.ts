@@ -68,7 +68,7 @@ function startMockLlm(onRequest: (body: MockReq) => { text?: string; tool?: { id
 }
 
 describe('Phase A 后端打磨验收', () => {
-  it('自动挂载全部 14 套内置 deposits/ 并诚实区分可执行(5)与宿主作用域(9)，且真实执行拦阻与结单重试', async () => {
+  it('自动挂载全部 14 套内置 deposits/ 并诚实区分可执行(6)与宿主作用域(8)，且真实执行拦阻与结单重试', async () => {
     const dir = mkTmp('v3-dep14-')
     const stateDir = join(dir, 'state')
     const workDir = join(dir, 'repo')
@@ -120,10 +120,11 @@ describe('Phase A 后端打磨验收', () => {
         'verify.change-test-coverage',
         'verify.changed-paths',
         'verify.command-contract',
+        'verify.diff-review',
         'verify.rerun',
         'verify.secret-path-guard',
       ])
-      expect(builtins.filter(m => m.runtimeCapability === 'host_scope_only')).toHaveLength(9)
+      expect(builtins.filter(m => m.runtimeCapability === 'host_scope_only')).toHaveLength(8)
 
       await api('PUT', '/api/providers/m', { name: 'M', api: 'openai-completions', baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'sk-m', models: [{ id: 'm1', name: 'm1' }] })
       await api('PATCH', '/api/settings', { approvalMode: 'full-trust', models: { codingWorker: { provider: 'm', model: 'm1' } } })

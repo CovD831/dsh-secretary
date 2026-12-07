@@ -14,6 +14,7 @@ import type { StateStore } from '../storage/state-store.ts'
 import { createTraceRecorderExtension } from '../trace/recorder.ts'
 import { checkMandateIsolation, provisionWorktree, type WorkspaceDef } from '../workspaces/index.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
+import { runIsolatedDiffReview, type IsolatedDiffReviewer } from './isolated-verifier.ts'
 import type { ProviderManager } from './providers.ts'
 import type { RulingManager } from './rulings.ts'
 import { createSandboxedBashOperations } from './sandbox.ts'
@@ -53,7 +54,7 @@ export interface TaskRunnerDeps {
   readonly providers: ProviderManager
   readonly rulings: RulingManager
   readonly getSettings: () => Settings
-  readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string; readonly declaredPaths?: readonly string[] }) => readonly InlineExtension[]
+  readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer }) => readonly InlineExtension[]
   readonly getExtraExtensionPaths?: () => readonly string[]
   readonly getExtraSkillPaths?: () => readonly string[]
   readonly getRiskOracle?: () => ToolRiskOracle | undefined
@@ -210,7 +211,14 @@ export class TaskRunner {
     mkdirSync(agentDir, { recursive: true })
     mkdirSync(this.deps.sessionsDir, { recursive: true })
     const piSettings = SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: true, maxRetries: 2 } })
-    const extraExts = this.deps.getExtraExtensions?.({ mode: initial.mode, taskId: initial.id, workDir: initial.workDir, ...(opts.declaredPaths ? { declaredPaths: opts.declaredPaths } : {}) }) ?? []
+    const runDiffReview: IsolatedDiffReviewer = req => runIsolatedDiffReview({
+      ...req, stateDir: this.deps.stateDir, providers: this.deps.providers, getSettings: this.deps.getSettings, signal: opts.signal,
+    })
+    const extraExts = this.deps.getExtraExtensions?.({
+      mode: initial.mode, taskId: initial.id, workDir: initial.workDir,
+      ...(opts.declaredPaths ? { declaredPaths: opts.declaredPaths } : {}),
+      ...(initial.mode === 'coding' ? { taskPrompt: initial.prompt, runDiffReview } : {}),
+    }) ?? []
     const extraExtPaths = [...(this.deps.getExtraExtensionPaths?.() ?? [])]
     const extraSkillPaths = [...(this.deps.getExtraSkillPaths?.() ?? [])]
     const loader = new DefaultResourceLoader({
