@@ -52,6 +52,12 @@ function maskKey(key?: string): string | undefined {
 }
 
 const normUrl = (url: string): string => url.trim().replace(/\/+$/, '')
+const REASONING_MODEL_RE = /(?:^|\/|-)(?:o[134](?:\b|-)|r1\b|reasoner|thinking|deepseek-v4|glm-5|kimi-k[23]|qwen3|gpt-[56]|claude-(?:3\.7|4|opus|sonnet)|gemini-(?:2\.5|3|4))/i
+
+/** 推断模型是否支持 reasoning.effort 档位控制（显式配置优先，避免 BYOK 拉取清单缺失标志导致 thinkingLevel 静默失效）。 */
+export function inferModelReasoning(modelId: string, explicit?: boolean): boolean {
+  return explicit !== undefined ? Boolean(explicit) : REASONING_MODEL_RE.test(modelId)
+}
 
 export class ProviderManager {
   readonly modelsDir: string
@@ -107,7 +113,7 @@ export class ProviderManager {
       models: cfg.models.map(m => ({
         id: m.id,
         name: m.name || m.id,
-        reasoning: Boolean(m.reasoning),
+        reasoning: inferModelReasoning(m.id, m.reasoning),
         input: ['text'],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: m.contextWindow ?? 128_000,

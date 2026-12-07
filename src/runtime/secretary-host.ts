@@ -241,7 +241,7 @@ export class SecretaryHost {
     if (activeFile) this.store.setRaw(KV_SECRETARY_SESSION, { sessionFile: activeFile })
     const { session } = await createAgentSession({
       cwd: this.stateDir, agentDir, modelRuntime: this.providers.runtime, model: resolved.model,
-      ...(resolved.roleConfig?.thinkingLevel ? { thinkingLevel: resolved.roleConfig.thinkingLevel } : {}),
+      thinkingLevel: resolved.roleConfig?.thinkingLevel ?? 'low',
       noTools: 'builtin', customTools: tools, resourceLoader: loader, sessionManager: sm, settingsManager: piSettings,
     })
     this.secretarySession = session; this.secretarySessionManager = sm; this.secretaryModelKey = modelKey

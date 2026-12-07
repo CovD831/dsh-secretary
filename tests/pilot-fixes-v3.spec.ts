@@ -2,8 +2,9 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { packageRoot } from '../src/infra/paths.ts'
-import { promptSessionStreaming, SECRETARY_SYSTEM } from '../src/runtime/briefing-prompts.ts'
+import { buildTaskBriefingPrompt, promptSessionStreaming, SECRETARY_SYSTEM } from '../src/runtime/briefing-prompts.ts'
 import { RuntimeEventBus } from '../src/runtime/event-bus.ts'
+import { inferModelReasoning } from '../src/runtime/providers.ts'
 import type { RulingRecord } from '../src/runtime/rulings.ts'
 import { buildSecretaryTools } from '../src/runtime/secretary-tools.ts'
 import { TaskBriefingScheduler } from '../src/runtime/task-briefing.ts'
@@ -123,5 +124,17 @@ describe('Pilot dogfood waist fixes (v3)', () => {
     const root = packageRoot()
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { name?: string }
     expect(pkg.name).toBe('dsh-secretary')
+  })
+
+  it('inferModelReasoning 为常见推理模型启用 reasoning.effort 控制并尊重显式覆盖，简报允许只读接力编码', () => {
+    expect(inferModelReasoning('glm-5.3-flash')).toBe(true)
+    expect(inferModelReasoning('deepseek-v4.1-flash')).toBe(true)
+    expect(inferModelReasoning('gpt-image-2.0-X')).toBe(false)
+    expect(inferModelReasoning('glm-5.3-flash', false)).toBe(false)
+    expect(inferModelReasoning('custom-plain-model', true)).toBe(true)
+    const prompt = buildTaskBriefingPrompt([{
+      id: 'tk-ro', mode: 'readonly', title: '定位', prompt: 'p', workDir: '/tmp', editMode: 'readonly', status: 'completed', createdAt: new Date().toISOString(),
+    }])
+    expect(prompt).toContain('可直接调 run_task 接力')
   })
 })

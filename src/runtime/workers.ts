@@ -35,7 +35,7 @@ const READONLY_SPEED_PROMPT = [
 ].join('\n')
 const buildCodingEnvPrompt = (workDir: string) => [
   `编码沙箱纪律：当前工作目录已锁定为隔离目录 ${workDir}，直接用相对路径执行 read/edit/write/bash，无需反复 cd。`,
-  '阅读节流：定位代码优先用 grep 与分段 read（单次不超过 150 行），严禁用 bash 一次 cat/sed 整份大文件导致上下文膨胀。',
+  '阅读节流与果断修改：定位代码优先用 grep 与分段 read（单次不超过 150 行），禁一次 cat 整份大文件；确认根因后立即落笔 edit 并跑单测验证，禁止反复读无关文件空转。',
   '严禁访问工作区外宿主路径或尝试绕过沙箱；若工具连续报错请立即停手汇报根因，禁止死循环重试。',
 ].join('\n')
 const DEFAULT_MAX_TURNS = { readonly: 10, coding: 35 } as const
@@ -236,7 +236,7 @@ export class TaskRunner {
 
     const sm = SessionManager.create(initial.workDir, this.deps.sessionsDir)
     sm.newSession({ ...(opts.parentSessionFile ? { parentSession: opts.parentSessionFile } : {}) })
-    const thinkingLevel = resolved.roleConfig?.thinkingLevel ?? (initial.mode === 'readonly' ? 'low' : undefined)
+    const thinkingLevel = resolved.roleConfig?.thinkingLevel ?? 'low'
     const { session } = await createAgentSession({
       cwd: initial.workDir, agentDir, modelRuntime: this.deps.providers.runtime, model: resolved.model,
       ...(thinkingLevel ? { thinkingLevel } : {}),

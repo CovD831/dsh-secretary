@@ -50,7 +50,7 @@ export function buildTaskBriefingPrompt(records: readonly TaskRecord[]): string 
     '1. 第一句直接给核心结论，禁止寒暄、过渡句或照抄后台原文。',
     '2. 合并提炼为最多 4 条短句要点（每条 1 件事，主动语态，同一术语前后一致，带精确文件路径或数字）。',
     '3. 如有失败、风险或需老板拍板，单列 1 条；没有则省略。',
-    '4. 总篇幅压在 250 字以内；不要再重复列任务 ID，也不要调用 run_readonly / run_task（界面已自动附带原始任务跳转按钮）。',
+    '4. 总篇幅压在 250 字以内；不要再重复列任务 ID，也不要重复调用 run_readonly；仅当刚完成的是只读侦察且老板原需求明确要求改代码时，可直接调 run_task 接力（并把精确路径、行号、根因与测试命令贴入 prompt）。',
     '',
     blocks.join('\n\n---\n\n'),
   ].join('\n')
