@@ -67,12 +67,11 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
     defineTool({
       name: 'run_task',
       label: 'Run Coding Task',
-      description: '在后台异步派发编码子代理修改代码或执行命令（按工作区策略开 Worktree 或原地修改并启用沙箱，立即返回 taskId）。',
+      description: '在后台异步派发编码子代理修改代码或执行命令（严格继承工作区隔离策略如 Worktree 与沙箱，立即返回 taskId）。若刚用 run_readonly 侦察过，必须把已定位的精确文件路径、行号、关键符号与测试命令直接贴入 prompt，避免编码子代理从零重扫。',
       parameters: Type.Object({
         title: Type.String(),
         prompt: Type.String(),
         workspace: Type.Optional(Type.String()),
-        editMode: Type.Optional(Type.Union([Type.Literal('worktree'), Type.Literal('in-place')])),
         verifyCommands: Type.Optional(Type.Array(Type.String())),
       }),
       execute: async (_id, params) => {
@@ -82,7 +81,6 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
           title: params.title,
           prompt: params.prompt,
           ...(params.workspace ? { workspaceId: params.workspace } : {}),
-          ...(params.editMode ? { editMode: params.editMode } : {}),
           ...(params.verifyCommands ? { verifyCommands: params.verifyCommands } : {}),
           ...(parentFile ? { parentSessionFile: parentFile } : {}),
         })

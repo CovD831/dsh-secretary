@@ -149,12 +149,15 @@ const ACTIVE_STATUSES = new Set<TaskRecord['status']>(['queued', 'running', 'wai
 export class TaskBriefingScheduler {
   private readonly taskToBatch = new Map<string, string>()
   private readonly batchTasks = new Map<string, Set<string>>()
+  private readonly taskEpoch = new Map<string, number>()
+  private readonly rulingEpoch = new Map<string, number>()
   private readonly pending = new Map<string, TaskRecord>()
   private readonly pendingRulings: RulingRecord[] = []
   private readonly debounceMs: number
   private readonly batchWaitMaxMs: number
   private debounceTimer?: ReturnType<typeof setTimeout>
   private batchMaxTimer?: ReturnType<typeof setTimeout>
+  private sessionEpoch = 0
   private draining = false
   private closed = false
 
@@ -163,7 +166,19 @@ export class TaskBriefingScheduler {
     this.batchWaitMaxMs = opts.batchWaitMaxMs ?? 15_000
   }
 
+  trackTask(taskId: string): void { this.taskEpoch.set(taskId, this.sessionEpoch) }
+  trackRuling(rulingId: string): void { this.rulingEpoch.set(rulingId, this.sessionEpoch) }
+
+  /** 会话重置时推进纪元并清空待发简报与裁决跟进队列，防止旧会话任务串单污染新上下文。 */
+  resetSessionEpoch(): void {
+    this.sessionEpoch += 1
+    if (this.debounceTimer) { clearTimeout(this.debounceTimer); this.debounceTimer = undefined }
+    if (this.batchMaxTimer) { clearTimeout(this.batchMaxTimer); this.batchMaxTimer = undefined }
+    this.pending.clear(); this.pendingRulings.length = 0; this.taskToBatch.clear(); this.batchTasks.clear()
+  }
+
   registerBatchTask(batchId: string, taskId: string): void {
+    this.taskEpoch.set(taskId, this.sessionEpoch)
     this.taskToBatch.set(taskId, batchId)
     const set = this.batchTasks.get(batchId) ?? new Set<string>()
     set.add(taskId)
@@ -172,6 +187,8 @@ export class TaskBriefingScheduler {
 
   onTaskFinished(record: TaskRecord): void {
     if (this.closed || (record.status !== 'completed' && record.status !== 'failed')) return
+    const ep = this.taskEpoch.get(record.id)
+    if (ep !== undefined && ep !== this.sessionEpoch) { this.taskEpoch.delete(record.id); return }
     this.pending.set(record.id, record)
     if (this.hasActiveBatchSiblings(record.id)) {
       if (!this.batchMaxTimer) {
@@ -185,6 +202,8 @@ export class TaskBriefingScheduler {
 
   onRulingDecided(ruling: RulingRecord): void {
     if (this.closed || ruling.kind !== 'secretary_ask' || !this.opts.runRulingFollowup) return
+    const ep = this.rulingEpoch.get(ruling.id)
+    if (ep !== undefined && ep !== this.sessionEpoch) { this.rulingEpoch.delete(ruling.id); return }
     if (!this.pendingRulings.some(r => r.id === ruling.id)) this.pendingRulings.push(ruling)
     this.scheduleDrain()
   }
@@ -226,10 +245,11 @@ export class TaskBriefingScheduler {
     if (this.closed || this.draining || this.opts.isBossChatBusy()) return
     if (this.pendingRulings.length > 0 && this.opts.runRulingFollowup) {
       const nextRuling = this.pendingRulings.shift()!
+      const ep = this.sessionEpoch
       this.draining = true
       try {
         const outcome = await this.opts.runRulingFollowup(nextRuling)
-        if (outcome === 'preempted') this.pendingRulings.unshift(nextRuling)
+        if (outcome === 'preempted' && ep === this.sessionEpoch) this.pendingRulings.unshift(nextRuling)
       } finally {
         this.draining = false
         if (!this.closed && (this.pendingRulings.length > 0 || this.pending.size > 0) && !this.opts.isBossChatBusy()) this.scheduleDrain()
@@ -253,10 +273,11 @@ export class TaskBriefingScheduler {
       }
     }
     if (this.batchMaxTimer && this.pending.size === 0) { clearTimeout(this.batchMaxTimer); this.batchMaxTimer = undefined }
+    const ep = this.sessionEpoch
     this.draining = true
     try {
       const outcome = await this.opts.runBriefing(ready)
-      if (outcome === 'preempted') this.requeue(ready)
+      if (outcome === 'preempted' && ep === this.sessionEpoch) this.requeue(ready)
     } finally {
       this.draining = false
       if (!this.closed && (this.pending.size > 0 || this.pendingRulings.length > 0) && !this.opts.isBossChatBusy()) this.scheduleDrain()

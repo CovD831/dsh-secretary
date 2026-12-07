@@ -26,6 +26,21 @@ export interface DeliveryCard {
   readonly sessionId?: string
 }
 
+export interface TaskTokenUsage {
+  readonly input: number
+  readonly output: number
+  readonly cacheRead?: number
+  readonly cacheWrite?: number
+  readonly billable?: number
+  readonly total: number
+}
+
+/** 计算预算熔断用的非缓存净消耗 Token（排除每轮重复累加的 cacheRead；无分项时回退 total）。 */
+export function computeBillableTaskTokens(t: { readonly input: number; readonly output: number; readonly cacheWrite?: number; readonly total: number }): number {
+  const nonCached = t.input + t.output + (t.cacheWrite ?? 0)
+  return nonCached > 0 ? nonCached : t.total
+}
+
 export interface TaskRecord {
   readonly id: string
   readonly mode: TaskMode
@@ -41,6 +56,7 @@ export interface TaskRecord {
   readonly createdAt: string
   readonly endedAt?: string
   readonly error?: string
+  readonly tokens?: TaskTokenUsage
   readonly delivery?: DeliveryCard
   readonly worktreeMergedAt?: string
   readonly worktreeCleanedAt?: string

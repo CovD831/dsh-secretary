@@ -18,12 +18,12 @@ import type { ProviderManager } from './providers.ts'
 import type { RulingManager } from './rulings.ts'
 import { createSandboxedBashOperations } from './sandbox.ts'
 import {
-  createWorkerGuardExtension,
-  type DeliveryCard, type TaskMode, type TaskRecord, type ToolRiskOracle, type VerifyCommandOutcome,
+  computeBillableTaskTokens, createWorkerGuardExtension,
+  type DeliveryCard, type TaskMode, type TaskRecord, type TaskTokenUsage, type ToolRiskOracle, type VerifyCommandOutcome,
 } from './worker-guard.ts'
 import { collectGitDeliveryPatches } from './worktree-delivery.ts'
 
-export type { DeliveryCard, TaskMode, TaskRecord, TaskStatus, ToolRiskOracle, VerifyCommandOutcome } from './worker-guard.ts'
+export { computeBillableTaskTokens, type DeliveryCard, type TaskMode, type TaskRecord, type TaskStatus, type TaskTokenUsage, type ToolRiskOracle, type VerifyCommandOutcome } from './worker-guard.ts'
 
 const execFileAsync = promisify(execFile)
 const KV_TASKS = 'v3-tasks'
@@ -35,6 +35,7 @@ const READONLY_SPEED_PROMPT = [
 ].join('\n')
 const buildCodingEnvPrompt = (workDir: string) => [
   `编码沙箱纪律：当前工作目录已锁定为隔离目录 ${workDir}，直接用相对路径执行 read/edit/write/bash，无需反复 cd。`,
+  '阅读节流：定位代码优先用 grep 与分段 read（单次不超过 150 行），严禁用 bash 一次 cat/sed 整份大文件导致上下文膨胀。',
   '严禁访问工作区外宿主路径或尝试绕过沙箱；若工具连续报错请立即停手汇报根因，禁止死循环重试。',
 ].join('\n')
 const DEFAULT_MAX_TURNS = { readonly: 10, coding: 35 } as const
@@ -259,8 +260,9 @@ export class TaskRunner {
         }
       } else if (ev.type === 'turn_end' && !breakerReason) {
         turns += 1
-        const total = session.getSessionStats().tokens.total
-        if (opts.maxTokens && total > opts.maxTokens) breakerReason = `任务 Token 消耗 (${total}) 超过预算上限 (${opts.maxTokens})，已自动熔断止损`
+        const tok = session.getSessionStats().tokens
+        const billable = computeBillableTaskTokens(tok)
+        if (opts.maxTokens && billable > opts.maxTokens) breakerReason = `任务非缓存 Token 消耗 (${billable}，含缓存总计 ${tok.total}) 超过预算上限 (${opts.maxTokens})，已自动熔断止损`
         else if (turns >= opts.maxTurns) breakerReason = `任务执行已达轮次上限 (${opts.maxTurns} 轮)，已自动熔断止损`
         if (breakerReason) void session.abort()
       }
@@ -268,13 +270,14 @@ export class TaskRunner {
 
     try {
       await session.prompt(initial.prompt)
-      const sessionId = sm.getSessionId(), sessionFile = sm.getSessionFile(), stats = session.getSessionStats()
+      const sessionId = sm.getSessionId(), sessionFile = sm.getSessionFile(), stats = session.getSessionStats(), st = stats.tokens
+      const tokenUsage: TaskTokenUsage = { input: st.input, output: st.output, cacheRead: st.cacheRead, cacheWrite: st.cacheWrite, billable: computeBillableTaskTokens(st), total: st.total }
       session.dispose()
       opts.signal.removeEventListener('abort', onAbort)
-      if (this.closed) return { ...initial, status: 'cancelled', sessionId, ...(sessionFile ? { sessionFile } : {}), endedAt: this.now().toISOString() }
-      if (breakerReason) return this.finishFailed(initial, breakerReason, sessionId, sessionFile)
+      if (this.closed) return { ...initial, status: 'cancelled', sessionId, ...(sessionFile ? { sessionFile } : {}), tokens: tokenUsage, endedAt: this.now().toISOString() }
+      if (breakerReason) return this.finishFailed(initial, breakerReason, sessionId, sessionFile, tokenUsage)
       if (opts.signal.aborted) {
-        const cancelled = this.upsert({ ...this.get(initial.id)!, status: 'cancelled', sessionId, ...(sessionFile ? { sessionFile } : {}), endedAt: this.now().toISOString() })
+        const cancelled = this.upsert({ ...this.get(initial.id)!, status: 'cancelled', sessionId, ...(sessionFile ? { sessionFile } : {}), tokens: tokenUsage, endedAt: this.now().toISOString() })
         this.deps.bus.emit('task.cancelled', cancelled)
         return cancelled
       }
@@ -288,7 +291,7 @@ export class TaskRunner {
         ...(sandbox ? { sandboxMode: sandbox.mode } : {}), sessionId,
       }
       const endedAt = this.now().toISOString()
-      const done = this.upsert({ ...this.get(initial.id)!, status: 'completed', sessionId, ...(sessionFile ? { sessionFile } : {}), endedAt, delivery })
+      const done = this.upsert({ ...this.get(initial.id)!, status: 'completed', sessionId, ...(sessionFile ? { sessionFile } : {}), tokens: tokenUsage, endedAt, delivery })
       this.deps.appender.append({
         id: `task:ended:${initial.id}`, at: endedAt, stream: `ticket:${initial.id}`, type: 'ticket.ended',
         source: { kind: 'system', ref: 'task-runner' }, evidence: [{ kind: 'event', ref: `session:${sessionId}` }], taint: 'trusted',
@@ -305,14 +308,14 @@ export class TaskRunner {
     }
   }
 
-  private finishFailed(initial: TaskRecord, error: string, sessionId?: string, sessionFile?: string): TaskRecord {
+  private finishFailed(initial: TaskRecord, error: string, sessionId?: string, sessionFile?: string, tokens?: TaskTokenUsage): TaskRecord {
     const endedAt = this.now().toISOString()
-    if (this.closed) return { ...initial, status: 'failed', ...(sessionId ? { sessionId } : {}), ...(sessionFile ? { sessionFile } : {}), endedAt, error }
-    const failed = this.upsert({ ...(this.get(initial.id) ?? initial), status: 'failed', ...(sessionId ? { sessionId } : {}), ...(sessionFile ? { sessionFile } : {}), endedAt, error })
+    if (this.closed) return { ...initial, status: 'failed', ...(sessionId ? { sessionId } : {}), ...(sessionFile ? { sessionFile } : {}), ...(tokens ? { tokens } : {}), endedAt, error }
+    const failed = this.upsert({ ...(this.get(initial.id) ?? initial), status: 'failed', ...(sessionId ? { sessionId } : {}), ...(sessionFile ? { sessionFile } : {}), ...(tokens ? { tokens } : {}), endedAt, error })
     this.deps.appender.append({
       id: `task:failed:${initial.id}`, at: endedAt, stream: `ticket:${initial.id}`, type: 'ticket.ended',
       source: { kind: 'system', ref: 'task-runner' }, evidence: sessionId ? [{ kind: 'event', ref: `session:${sessionId}` }] : [], taint: 'trusted',
-      payload: { ticketId: initial.id, outcome: 'failed', error, ...(sessionId ? { sessionId } : {}) },
+      payload: { ticketId: initial.id, outcome: 'failed', error, ...(sessionId ? { sessionId } : {}), ...(tokens ? { tokens } : {}) },
     })
     this.deps.bus.emit('task.failed', failed, endedAt)
     return failed

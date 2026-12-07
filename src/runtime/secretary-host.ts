@@ -125,6 +125,8 @@ export class SecretaryHost {
       runRulingFollowup: ruling => this.briefingExec.runRulingFollowup(ruling),
     })
     this.bus.subscribe(ev => {
+      if (ev.type === 'task.started') { this.briefing.trackTask((ev.data as TaskRecord).id); return }
+      if (ev.type === 'ruling.queued') { this.briefing.trackRuling((ev.data as RulingRecord).id); return }
       if (ev.type === 'ruling.decided') { this.briefing.onRulingDecided(ev.data as RulingRecord); return }
       if (ev.type !== 'task.completed' && ev.type !== 'task.failed') return
       const rec = ev.data as TaskRecord
@@ -248,6 +250,7 @@ export class SecretaryHost {
 
   async resetSecretarySession(): Promise<{ readonly ok: true; readonly previousSessionFile?: string }> {
     if (this.bossChatInFlight) throw Object.assign(new Error('秘书正在回复中，请先停止当前回复再新建会话'), { statusCode: 409 })
+    this.briefing.resetSessionEpoch()
     await this.briefingExec.preempt()
     const prev = this.secretarySessionManager?.getSessionFile() ?? this.store.getRaw<{ sessionFile?: string }>(KV_SECRETARY_SESSION)?.sessionFile
     this.secretarySession?.dispose(); this.secretarySession = undefined; this.secretarySessionManager = undefined; this.secretaryModelKey = ''
