@@ -87,6 +87,7 @@ describe('M5.0 极简 Web 后端补口验收', () => {
     writeFileSync(join(webDir, 'app.js'), 'console.log("ok")', 'utf8')
     writeFileSync(join(webDir, 'styles.css'), 'body{margin:0}', 'utf8')
     writeFileSync(join(webDir, 'icon.svg'), '<svg></svg>', 'utf8')
+    writeFileSync(join(webDir, 'sprite.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
     writeFileSync(join(webDir, 'leak.json'), '{"x":1}', 'utf8')
     writeFileSync(join(webDir, '.hidden.js'), 'bad', 'utf8')
     symlinkSync(join(dir, 'secret.txt'), join(webDir, 'escape.js'))
@@ -109,6 +110,7 @@ describe('M5.0 极简 Web 后端补口验收', () => {
       expect((await fetch(`${base}/app.js`)).headers.get('content-type')).toContain('text/javascript')
       expect((await fetch(`${base}/styles.css`)).headers.get('content-type')).toContain('text/css')
       expect((await fetch(`${base}/icon.svg`)).headers.get('content-type')).toContain('image/svg+xml')
+      expect((await fetch(`${base}/sprite.png`)).headers.get('content-type')).toContain('image/png')
 
       // 非白名单扩展、隐藏文件、路径穿越与符号链接逃逸一律阻断
       expect((await fetch(`${base}/leak.json`)).status).toBe(404)

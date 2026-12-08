@@ -1,104 +1,130 @@
-# DESIGN.md — DSH 私人秘书产品设计哲学与视觉规范
+# DESIGN.md — dsh-secretary 产品设计与视觉规范
 
-本文档固化 `dsh-secretary`（独立像素办公室）交互设计准则与前端 Visual Design Tokens。目标只有一件事：**让用户在零终端干预、视觉舒展、反馈诚实清晰的桌面窗口中调度数字团队**。
-
----
-
-## 一、设计哲学（以用户为核心）
-
-1. **零终端闭环，一切留在窗口内**
-   - 选项目目录调起本机访达/系统窗口，缺 Git 基线时一键安全初始化，选模型预设只需填 API Key；所有高频配置在 `引导向导` 与 `机要文件柜` 内一站完成，保存即热生效。
-2. **一次一焦点与渐进式披露**
-   - 首屏只把未配好接口的新用户领进单一焦点引导；进阶参数（工作区隔离层级、`verifyCommands`、`cowPaths`、外部通道）默认折叠，不挤压高频主路径。
-3. **动作正交与诚实反馈**
-   - 把**「获取模型」**（拉取 `/models` 目录列表）与**「检测连通」**（真实发送最小 1-token 对话探活请求、返回实测毫秒延迟与 HTTP 诊断）明确拆开，绝不用「只拉列表」冒充「可用」，也不静默吞掉 401/402/404 失败。
-4. **外框保戏感，窗内如桌面软件**
-   - PixiJS 等距办公室画布、游戏 HUD 边栏与弹窗最外层保留 9-Slice 胡桃木金斜角仪式感；进入弹窗内部（表单、卡片、列表、终端卷宗）后切换为**安静、清晰、留白充足**的现代桌面排版，取消多层重阴影与像素抖动特效。
+> 定位：面向个人研发老板的单主焦私人工程秘书工作台（单条人话对话主线 + 悬浮待拍板条 + 右侧可收起微缩像素工作室与治理抽屉）。
+> 审美方向：**静谧胡桃木制图室（Calm Atelier）**——全部色值与图标直取自归档 38 色像素工作室调色板（暖宣纸 / 胡桃夜灯双主题），去重框、去柔焦大圆角 SaaS AI 味；正文与 Diff 保持原生锐利排版，全屏唯一视觉重锚点留给 38 色微缩像素沙盘。
+> 技术栈：零构建 Vanilla ESM（`web/` 同端口直出，严格遵守 `style-src 'self'` CSP，零 React/Vite/PixiJS 依赖）。
 
 ---
 
-## 二、46 色胡桃木冻结色板映射（`FROZEN_PALETTE`）
+## 一、以用户为核心的交互准则
 
-所有 `src/office-app/*.tsx` 中的颜色十六进制字面量**必须 100% 落在 `src/pixel-office/palette.ts` 定义的 46 色冻结色板内**（由单测自动强校验）：
+1. **单主焦零左侧多 Session 栏**：任何时刻只维护唯一一条与总秘的活对话；后台并发 Worker 状态通过右侧微缩像素沙盘的余光感知与对话内 1 行过程条呈现，绝不增加多会话左侧栏逼迫老板做线程调度。
+2. **信息单一落点（去重复）**：待拍板审批收口在输入框上方单行「待拍板条」，有项即现、无项隐身；完整 Diff、验单命令输出与无损轨迹收进右侧抽屉，主对话只保留人话回复与精简回执。
+3. **窗口内闭环与快捷控制**：模型配置、连通探测、审批模式切换、工作区管理、Worktree 合并/清理、工作流阶段切换与记忆治理均在界面内完成且即时生效，高频项在输入框底栏一键直达。
+4. **严格只读投影与诚实状态**：像素沙盘与所有前端视图一律是后端 HTTP/SSE 真源的只读投影；连接状态、运行中工具、任务失败与未测状态如实呈现，破坏性操作采用就地明确反馈，严禁 `window.alert` / `window.confirm`。
 
-| 层级角色 | Token / Hex | 用途 |
+---
+
+## 二、信息架构与视图职责边界
+
+| 区域 / 视图 | 唯一职责 | 严禁放进去的内容 |
 | :--- | :--- | :--- |
-| 深槽底面 (`bgDeep`) | `#201A18` | 输入框、下拉框、代码与终端卷宗、已保存列表内槽 |
-| 安静卡片 (`card`) | `#2C211B` | 弹窗内一级分区卡片底面、分段 Tab 槽底 |
-| 弹窗面板 (`bgPanel`) | `#302722` | 弹窗主背景与桌面 HUD 面板底 |
-| 抬升悬停 (`surfaceHover`) | `#3A2E28` | 次按钮/胶囊悬停态、标签卡激活底 |
-| 暖木次表面 (`woodDark`) | `#4A3428` | 次要操作按钮、`wood` 默认态 |
-| 安静细框 (`borderWood`) | `#4A3C34` | 弹窗内 1px 分隔线、安静卡片与输入框边框 |
-| 清晰描边 (`woodMid` / `#5A463A`) | `#6B4A32` / `#5A463A` | 悬停边框、羊皮纸边框、滚动条滑块 |
-| 焦金高光 (`borderGold`) | `#C9A46A` | 主按钮 (`gold`)、激活边框、弹窗章节强调标题 |
-| 墨框 / 深字 (`outline` / `inkDark`) | `#1A1412` | 外框、金色/语义高对比按钮文字、羊皮纸主字 |
-| 主阅读浅字 (`inkCream`) | `#E8DCCB` | 深木背景上的正文、标题、输入文字；羊皮纸卡片亮底 |
-| 辅助标签字 (`parchmentSoft`) | `#BFA48C` | 表单字段标签、副标题、只读路径与次要说明（取代低 `opacity`） |
-| 羊皮纸浅/次字 | `#D9C4A8` / `#5A463A` | 羊皮纸弹窗底色及其次级说明墨水 |
-| 语义四态 (`status`) | `#2FA8E0` / `#F2A93B` / `#E8544E` / `#3FCB6B` | 工作中 / 警告·焦点环 / 阻断错误 / 就绪通过 |
-| 语义按钮底 (`dark`) | `#17688F` / `#A86A17` / `#9E2F2C` / `#247A42` | `danger` / `warn` / `approve` 的深底与底边反馈 |
+| **顶栏（44px）** | 品牌章、实时连接与活跃工位遥测、`⌘K`、日间/夜灯主题切换、右侧工作室收起开关 | 4 枚常驻后台管理 Tab、宣传口号、装饰徽章 |
+| **左侧主制图台** | 老板与总秘单主线对话、1 行运行中任务条、精简交付回执、单行待拍板条、输入台 | 左侧多 Session 列表、大段裸 token/沙箱/全量 Diff 墙、点阵背景噪点 |
+| **右侧工作室上槽** | 38 色 Canvas2D 微缩像素沙盘（`1x / 2x / 全园`），只读映射秘书/Worker/待裁/记忆状态 | 业务写逻辑、重型游戏 HUD、独立表单 |
+| **右侧抽屉·任务** | 任务筛选、手动派发、Worktree Diff 审查与合并/清理、无损轨迹、黄金回放采集 | 模型密钥配置、记忆编辑 |
+| **右侧抽屉·工作流** | Deposit 规则列表、热创建、阶段切换、M0 五指标账本、RSI 提案与回放评估 | 聊天记录、工作区目录配置 |
+| **右侧抽屉·记忆** | M1–M6 长期记忆浏览、检索召回、墓碑作废、手动触发 Dreamer | 规则编排、模型设置 |
+| **右侧抽屉·设置** | BYOK Provider 管理、模型角色分配、审批模式与工作区增删探测 | 任务轨迹、日志回放 |
 
 ---
 
-## 三、排版与字号阶梯（Eliminate 10px Mud）
+## 三、冻结设计令牌（Design Tokens）
 
-- **字体族**：中文 UI 正文 `PIXEL_UI_FONT`（PingFang SC / Hiragino Sans GB / system-ui）；路径、URL、Model ID、时间戳与日志一律用 `PIXEL_MONO_FONT`（ui-monospace / Menlo）。
-- **清晰渲染硬律**：弹窗与表单容器**禁止继承 `imageRendering: 'pixelated'`**（仅保留给 PNG 像素图 `<img>`）；**`< 15px` 的一切文本与所有弹窗内按钮严禁加 `textShadow`**，防止 Retina 屏中文笔画发虚。
+> 规则：所有前端样式必须引用下方令牌，严格遵守 CSP `style-src 'self'`（严禁在 HTML/JS 中写内联 `style="..."`），禁止散落未登记的色值与大圆角柔焦阴影。
 
-| 层级 | 字号 | 字重 / 行高 | 用途 |
-| :--- | :--- | :--- | :--- |
-| 弹窗标题 (`title`) | `17px` | `700` / `1.3` | `DiegeticModal` 顶栏主标题 |
-| 对话正文 (`dialog`) | `16px` | `400` / `1.6` | 左下秘书对话主阅读区 |
-| 分区标题 (`section`) | `14px` | `600` / `1.4` | 卡片内小节标题、待裁问题 |
-| 正文 / 控件 (`body`) | `13px` | `400–600` / `1.45` | 按钮 (`md`)、输入框、下拉框、列表主行、状态说明 |
-| 等宽代码 (`mono`) | `12.5px` | `400` / `1.45` | URL、目录路径、Model ID、终端日志 |
-| 标签 / 徽章 (`caption`) | `12px` | `500` / `1.4` | 字段标签 (`FIELD_LABEL_STYLE`)、副标题、`sm` 按钮、徽章 |
+```css
+:root {
+  /* 1. Surfaces（暖宣纸日间，零点阵噪点） */
+  --bg-desk: #f3ede2;
+  --bg-panel: #ece4d5;
+  --bg-sheet: #faf6ee;
+  --bg-wash: rgba(74, 52, 40, 0.06);
+  --bg-wash-hover: rgba(74, 52, 40, 0.11);
 
-> **底线**：除地图/头像角标等画布空间受限的纯数字徽章外，表单与阅读区域严禁出现 `< 12px` 文字。
+  /* 2. Whisper Hairlines（低对比暖色细线，禁止满屏硬黑框） */
+  --line-soft: rgba(74, 52, 40, 0.11);
+  --line-mid: rgba(74, 52, 40, 0.20);
+  --line-strong: rgba(74, 52, 40, 0.34);
+
+  /* 3. Ink（满足 WCAG AA ≥ 4.5:1） */
+  --ink: #241d18;
+  --ink-secondary: #574a3f;
+  --ink-muted: #847566;
+
+  /* 4. Palette-Locked Accents（直取 38 色像素素材） */
+  --brass: #a86b1a;
+  --brass-bright: #df9e36;
+  --brass-wash: rgba(184, 116, 30, 0.10);
+  --brass-line: rgba(184, 116, 30, 0.28);
+  --sage: #2e6653;
+  --sage-hover: #245343;
+  --sage-wash: rgba(46, 102, 83, 0.10);
+  --sage-ink: #faf6ee;
+  --slate-blue: #34628a;
+  --slate-wash: rgba(52, 98, 138, 0.10);
+  --rust: #a63a2e;
+  --rust-wash: rgba(166, 58, 46, 0.10);
+
+  /* 5. Typography（≤2 字体族，底线 ≥ 12px） */
+  --font-ui: "PingFang SC", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Hiragino Sans GB", system-ui, sans-serif;
+  --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --text-heading: 0.9375rem;
+  --text-body: 0.9375rem;
+  --text-sm: 0.8125rem;
+  --text-xs: 0.75rem;
+
+  /* 6. Geometry & Motion（4px 栅格，克制微圆角 4px/6px） */
+  --r-sm: 4px;
+  --r-md: 6px;
+  --ctrl-md: 34px;
+  --ctrl-sm: 28px;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+[data-theme="dark"] {
+  --bg-desk: #181412;
+  --bg-panel: #1f1a17;
+  --bg-sheet: #251f1b;
+  --bg-wash: rgba(240, 224, 200, 0.055);
+  --bg-wash-hover: rgba(240, 224, 200, 0.10);
+  --line-soft: rgba(240, 224, 200, 0.09);
+  --line-mid: rgba(240, 224, 200, 0.16);
+  --line-strong: rgba(240, 224, 200, 0.28);
+  --ink: #ece0ce;
+  --ink-secondary: #bcae9c;
+  --ink-muted: #8a7b6c;
+  --brass: #e4a644;
+  --brass-bright: #f2bc61;
+  --brass-wash: rgba(228, 166, 68, 0.12);
+  --brass-line: rgba(228, 166, 68, 0.28);
+  --sage: #55a388;
+  --sage-hover: #65b398;
+  --sage-wash: rgba(85, 163, 136, 0.14);
+  --sage-ink: #131916;
+  --slate-blue: #7eb3df;
+  --slate-wash: rgba(126, 179, 223, 0.13);
+  --rust: #de6e62;
+  --rust-wash: rgba(222, 110, 98, 0.14);
+}
+```
 
 ---
 
-## 四、4px 间距网格与呼吸节奏
+## 四、控件分层与精细微交互规范
 
-所有间距以 `4px` 为基准步进（`DS.space`：`4 / 8 / 12 / 16 / 20 / 24`）：
-
-- **弹窗外框**：顶栏 `padding: 14px 20px`；主体区 `padding: 18px 20px`。
-- **区段之间**：主垂直栅格 `gap: 14px–16px`（替代旧版 8–10px 紧贴）。
-- **卡片内边距**：一级卡片 `padding: 16px`、`gap: 12px`；列表子卡 `padding: 12px`、`gap: 10px`。
-- **字段标签到输入框**：统一使用 `FIELD_LABEL_STYLE`（`display: flex; flex-direction: column; gap: 6px`），标签与控件边框之间恒定留出 **`6px`** 呼吸隙。
+1. **视觉克制与唯一焦点**：每个视觉区块至多 1 个实心主 CTA（`--sage` 或 `--brass`），其余次级动作与标签默认静默无框（`--bg-wash` 或透明，悬停显轻底）。
+2. **行内控件等高与恒定字重**：同行 `<input>` / `<select>` / `<button>` 统一高度（常规 `34px`、紧凑 `28px`）；Tab 与分段切换锁定字重 `500`，只过渡颜色或下划线，杜绝文字横向抖动。
+3. **动态数值与像素图像清晰度**：所有耗时、计数、费用、行号统一启用 `font-variant-numeric: tabular-nums`；所有归档像素图标、立绘与 Canvas 强制 `image-rendering: pixelated` 与整数倍率。
+4. **显式动效与焦点保活**：所有 CSS 过渡必须具名属性（禁 `transition: all`），尊重 `prefers-reduced-motion`；SSE 增量刷新不得打断正在编辑的输入框或抽屉焦点，所有浮层支持 `Escape` 关闭。
 
 ---
 
-## 五、统一控件高度与 4 层交互组件体系
+## 五、本项目反模式清单（Don'ts）
 
-在同一行内并排的 `<input>`、`<select>` 和动作 `<button>` 必须**严格等高**（`box-sizing: border-box`）：
-
-1. **标准控件高度 (`md`) = `34px`**
-   - 适用于 `DIEGETIC_DARK_INPUT` / `DIEGETIC_LIGHT_INPUT`、`height: 34px` 下拉框、以及 `nineSliceButtonStyle(..., 'md')`（`padding: 0 14px`, `fontSize: 13`, `borderRadius: 6`）。
-2. **紧凑控件高度 (`sm`) = `28px`**
-   - 适用于列表行内操作、胶囊芯片与页内次级开关（`padding: 0 10px`, `fontSize: 12`, `borderRadius: 5`）。
-3. **四类正交控件明确视觉分层**
-   - **顶部导航标签 (`segmentedTabBarStyle` + `segmentedTabStyle`)**：包在 `#201A18` 深槽分段条中，激活态浮起 `#3A2E28` + `1px` 焦金描边，外观明显区别于动作按钮。
-   - **选项胶囊 (`chipButtonStyle`)**：厂商预设、拉取到的模型列表、子代理模型勾选统一用轻盈胶囊（高 `28px` / 圆角 `6px`），选中态使用暖金边框与 `#4A3428` 底色。
-   - **动作按钮 (`nineSliceButtonStyle`)**：每个区块/页脚**至多 1 个**高亮 `gold` 主 CTA（`#C9A46A` 底配 `#1A1412` 深字）；其余「获取模型 / 检测连通 / 编辑 / 选择目录」全部用低噪 `wood` 或 `ghost`（`1px` 边框 + 轻柔 `0 1px 0` 底压，**取消弹窗内的 2px 粗双斜角砖块阴影**）。
-   - **安静内容卡片**：弹窗内卡片使用 `1px solid #4A3C34` + `borderRadius: 8` + 无外阴影，绝不再套一层 `2px` 沉重木框。
-
----
-
-## 六、诚实反馈与安全交互规范
-
-- **独立状态横幅 (`statusBannerStyle`)**：`ok`（`#247A42` / `#3FCB6B`）、`error`（`#9E2F2C` / `#E8544E`）、`warn`（`#A86A17` / `#F2A93B`）、`info`（`#201A18` / `#C9A46A`）四态分色清晰，`13px` 可读文本，`minHeight: 36px`。
-- **正交按钮独立反馈**：点击「获取模型」仅展示模型发现状态与可点胶囊；点击「检测连通」向目标协议发送最小非流式请求，明确展示 `连通正常 · <model> (XXX ms)` 或对应 401/402/404/429/超时原因（任何错误文本均先脱敏密钥）。
-- **破坏性操作就地确认**：删除厂商接口、移除工作区或停止工单必须行内切换为「确认删除 + 取消」，不弹出原生 `window.confirm` 打断体验，也不允许单误触即毁数据。
-- **键盘可达性**：所有交互控件统一 `.dsh-px-btn` / `.dsh-px-input` 焦点环（`outline: 2px solid #F2A93B; outline-offset: 2px`），支持 `ESC` 关闭顶层弹窗。
-
----
-
-## 七、反模式清单（Don'ts）
-
-1. **禁止 `10–11px` 蚂蚁表单标签与低对比 `opacity` 灰字**（统一使用 `12px` + `#BFA48C`）。
-2. **禁止给小字加 `textShadow`**（`< 15px` 文本在深底加暗阴影会严重糊边）。
-3. **禁止用「拉取 `/models`」伪装成「连通测试」**（必须提供独立的真实对话探活按钮）。
-4. **禁止将标签页 Tab、选项胶囊与主要 CTA 做成完全一样的笨重按钮**。
-5. **禁止标签与输入框零间距贴死**（必须用 `flex-direction: column; gap: 6px`）。
-6. **禁止引入 46 色 `FROZEN_PALETTE` 之外的颜色字面量**，**禁止单个 `src/` 文件超过 300 非空物理行**。
+1. 禁止重新引入左侧多 Session / 多 Bot 侧边栏，破坏单主焦心智。
+2. 禁止满屏高对比硬边框、卡片套边框卡片、正文点阵底纹与 2px 厚投影按钮墙。
+3. 禁止把完整 token 指标、沙箱字段或长 Diff 墙平铺在主聊天时间线中，或把同一条待拍板状态重复铺成多块卡片。
+4. 禁止在 HTML 或 JS 中写入内联 `style="..."`（会触碰 `web-static.ts` 的 `style-src 'self'` CSP 拦截）。
+5. 禁止使用 `window.alert` / `window.confirm`、`transition: all`、`< 12px` 文字及 `< 15px` 文字加 `text-shadow`。
+6. 禁止像素沙盘反向写状态，或重新引入 React / Vite / PixiJS 重型构建链。

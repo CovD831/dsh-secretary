@@ -11,11 +11,9 @@
     <header class="topbar">
       <div class="topbar-left">
         <a class="brand-lockup" href="/" aria-label="dsh-secretary 首页">
-          <svg class="brand-mark" width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <rect x="2" y="2" width="16" height="16" rx="4" stroke="currentColor" stroke-width="1.75"/>
-            <path d="M6.5 7.25H13.5M6.5 10.25H11.5M6.5 13.25H9.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
-            <circle cx="13.5" cy="13" r="1.5" fill="var(--accent)"/>
-          </svg>
+          <span class="brand-seal">
+            <img class="px-icon" src="/assets/office-ui/icon_compass_star.png" width="14" height="14" alt="">
+          </span>
           <span class="brand">dsh-secretary</span>
         </a>
         <span class="conn-state" title="后端实时事件流状态">
@@ -25,21 +23,23 @@
         <button id="badge-rulings" class="live-counter counter-warn" type="button" hidden>待裁 0</button>
         <button id="badge-tasks" class="live-counter counter-accent" type="button" hidden>运行中 0</button>
       </div>
-      <nav class="topbar-nav" aria-label="工作台面板">
-        <div class="segmented nav-tabs" role="tablist">
-          <button class="seg-btn nav-btn" type="button" role="tab" data-drawer-tab="tasks">任务</button>
-          <button class="seg-btn nav-btn" type="button" role="tab" data-drawer-tab="modules">工作流</button>
-          <button class="seg-btn nav-btn" type="button" role="tab" data-drawer-tab="memory">记忆</button>
-          <button class="seg-btn nav-btn" type="button" role="tab" data-drawer-tab="settings">设置</button>
-        </div>
-      </nav>
+      <div class="topbar-right">
+        <button id="btn-cmdk" class="quiet-btn" type="button">跳转 <span class="top-kbd">⌘K</span></button>
+        <button id="btn-theme" class="quiet-btn" type="button">
+          <img class="px-icon" src="/assets/office-ui/icon_sun.png" width="14" height="14" alt="">
+          <span id="theme-label">夜灯暗色</span>
+        </button>
+        <button id="btn-toggle-rail" class="quiet-btn active" type="button">
+          <span id="rail-btn-label">收起工作室</span>
+        </button>
+      </div>
     </header>
 
     <div class="workspace">
       <main class="main-col">
         <div id="setup-banner" class="setup-banner" hidden>
           <span>尚未配置可用模型接口，请先在设置中添加 BYOK 模型并验证连通。</span>
-          <button id="btn-open-setup" class="btn btn-primary btn-sm" type="button">前往设置</button>
+          <button id="btn-open-setup" class="btn btn-primary btn-xs" type="button">前往设置</button>
         </div>
 
         <section id="feed-scroll" class="feed-scroll" aria-label="主对话时间线">
@@ -49,26 +49,118 @@
         <footer class="composer-wrap">
           <div class="composer-inner">
             <div id="chat-error" class="inline-banner banner-error" role="alert" hidden></div>
-            <div class="composer-box">
-              <textarea id="chat-input" class="chat-input" rows="2" placeholder="输入问题、代码任务，或口述一条工作流规则（Enter 发送，Shift + Enter 换行）"></textarea>
-              <button id="chat-submit" class="btn btn-primary" type="button">发送</button>
-              <button id="chat-abort" class="btn btn-danger" type="button" hidden>停止</button>
-            </div>
-            <div class="composer-foot">
-              <div id="footer-meta" class="footer-meta">正在加载运行状态…</div>
-              <button id="btn-reset-chat" class="btn btn-ghost btn-sm" type="button" title="归档当前会话并开启新上下文，长期记忆保持生效">新会话</button>
+            <section id="ruling-strip" class="ruling-strip" aria-label="待你拍板" hidden></section>
+            <div class="composer-sheet">
+              <div class="composer-box">
+                <textarea id="chat-input" class="chat-input" rows="2" placeholder="输入问题、派发代码任务，或口述一条规则沉淀为工作流（Enter 发送，Shift + Enter 换行）"></textarea>
+                <button id="chat-submit" class="btn btn-primary" type="button">发送</button>
+                <button id="chat-abort" class="btn btn-danger" type="button" hidden>停止</button>
+              </div>
+              <div class="composer-foot">
+                <div class="route-group">
+                  <button id="route-model" class="route-btn" type="button" title="点击打开模型设置">模型 <strong id="meta-model">加载中</strong></button>
+                  <button id="route-approval" class="route-btn" type="button" title="点击切换审批模式">审批 <strong id="meta-approval">-</strong></button>
+                  <button id="route-ws" class="route-btn" type="button" title="点击管理工作区">工作区 <strong id="meta-ws">0</strong></button>
+                  <button id="route-rules" class="route-btn" type="button" title="点击查看生效规则">生效规则 <strong id="meta-rules">0</strong></button>
+                </div>
+                <button id="btn-reset-chat" class="route-btn" type="button" title="归档当前会话并开启新上下文，长期记忆保持生效">归档开新篇</button>
+              </div>
             </div>
           </div>
         </footer>
       </main>
 
-      <aside id="side-drawer" class="drawer" aria-label="详情工作抽屉" hidden>
-        <div class="drawer-head">
-          <h2 id="drawer-title" class="drawer-title">工作台</h2>
-          <button id="drawer-close" class="btn btn-ghost btn-sm" type="button" aria-label="关闭抽屉">关闭</button>
+      <aside id="studio-rail" class="studio-rail" aria-label="工作室与工作抽屉">
+        <div class="maquette-wrap">
+          <div class="maquette-box">
+            <div class="maquette-head">
+              <div class="maquette-head-left">
+                <span id="dio-dot" class="status-dot dot-ok"></span>
+                <span class="maquette-title">工作室</span>
+                <span id="dio-stat" class="maquette-sub">待命中</span>
+              </div>
+              <div class="maquette-ctrls">
+                <button id="dio-z1" class="dio-btn active" type="button">1x</button>
+                <button id="dio-z2" class="dio-btn" type="button">2x</button>
+                <button id="dio-expand" class="dio-btn" type="button">全园</button>
+              </div>
+            </div>
+            <div class="diorama-stage">
+              <canvas id="diorama-canvas" class="diorama-canvas"></canvas>
+              <div id="diorama-tip" class="diorama-tip" hidden>
+                <strong id="diorama-tip-title"></strong>
+                <span id="diorama-tip-sub" class="diorama-tip-sub"></span>
+              </div>
+            </div>
+          </div>
         </div>
+
+        <nav class="rail-tabs" role="tablist" aria-label="工作台面板">
+          <button class="rail-tab active" type="button" role="tab" data-drawer-tab="tasks">
+            <img class="px-icon" src="/assets/office-ui/icon_checklist.png" width="13" height="13" alt="">
+            <span>任务</span>
+          </button>
+          <button class="rail-tab" type="button" role="tab" data-drawer-tab="modules">
+            <img class="px-icon" src="/assets/office-ui/icon_chart.png" width="13" height="13" alt="">
+            <span>工作流</span>
+          </button>
+          <button class="rail-tab" type="button" role="tab" data-drawer-tab="memory">
+            <img class="px-icon" src="/assets/office-ui/icon_star.png" width="13" height="13" alt="">
+            <span>记忆</span>
+          </button>
+          <button class="rail-tab" type="button" role="tab" data-drawer-tab="settings">
+            <img class="px-icon" src="/assets/office-ui/icon_gear.png" width="13" height="13" alt="">
+            <span>设置</span>
+          </button>
+        </nav>
+
         <div id="drawer-body" class="drawer-body"></div>
       </aside>
+    </div>
+
+    <button id="collapsed-stamp" class="collapsed-stamp" type="button" hidden>
+      <img id="collapsed-portrait" src="/assets/f1-proof/portrait_neutral.png" alt="秘书">
+      <span id="collapsed-text">工作室</span>
+    </button>
+
+    <div id="modal-backdrop" class="modal-backdrop" hidden>
+      <div class="modal-frame">
+        <div class="maquette-head">
+          <div class="maquette-head-left">
+            <span class="status-dot dot-ok"></span>
+            <span class="maquette-title">dsh-secretary 全园工作室</span>
+            <span class="maquette-sub">点击小人直达任务或拍板 · Esc 返回</span>
+          </div>
+          <div class="maquette-ctrls">
+            <button id="modal-z1" class="dio-btn" type="button">1x</button>
+            <button id="modal-z2" class="dio-btn active" type="button">2x</button>
+            <button id="modal-close" class="dio-btn" type="button">返回</button>
+          </div>
+        </div>
+        <div class="diorama-stage">
+          <canvas id="diorama-modal-canvas" class="diorama-canvas"></canvas>
+          <div id="modal-tip" class="diorama-tip" hidden>
+            <strong id="modal-tip-title"></strong>
+            <span id="modal-tip-sub" class="diorama-tip-sub"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="cmdk-backdrop" class="modal-backdrop" hidden>
+      <div class="cmdk-box">
+        <input id="cmdk-input" class="cmdk-input" type="text" placeholder="跳转到任务、工作流、记忆、设置或切换主题…">
+        <div id="cmdk-list" class="cmdk-list">
+          <button class="cmdk-item" data-cmd="tasks" type="button"><span>任务与 Diff / 无损轨迹</span><span class="cmdk-hint">右栏</span></button>
+          <button class="cmdk-item" data-cmd="modules" type="button"><span>工作流、M0 账本与回放评估</span><span class="cmdk-hint">工作流</span></button>
+          <button class="cmdk-item" data-cmd="memory" type="button"><span>M1–M6 长期记忆与 Dreamer</span><span class="cmdk-hint">记忆</span></button>
+          <button class="cmdk-item" data-cmd="settings" type="button"><span>BYOK 模型与工作区设置</span><span class="cmdk-hint">设置</span></button>
+          <button class="cmdk-item" data-cmd="expand-dio" type="button"><span>展开 2x 全园像素工作室</span><span class="cmdk-hint">沙盘</span></button>
+          <button class="cmdk-item" data-cmd="toggle-rail" type="button"><span>收起 / 展开右侧工作室</span><span class="cmdk-hint">专注</span></button>
+          <button class="cmdk-item" data-cmd="theme" type="button"><span>切换暖宣纸 / 胡桃夜灯暗色</span><span class="cmdk-hint">主题</span></button>
+          <button class="cmdk-item" data-cmd="reset" type="button"><span>归档当前会话并开新篇</span><span class="cmdk-hint">会话</span></button>
+        </div>
+      </div>
     </div>
   </div>
   <script type="module" src="/app.js"></script>
