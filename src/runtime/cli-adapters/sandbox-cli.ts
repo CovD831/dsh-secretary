@@ -1,32 +1,16 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { join } from 'node:path'
+import {
+  canonicalPath, createInactivityWatchdog, DEFAULT_IDLE_TIMEOUT_MS, escapeSbpl, IS_POSIX,
+  killProcessGroup, SEATBELT_DENY_ENV_RULES,
+} from '../process-control.ts'
 import { buildSandboxChildEnv, isOsSandboxAvailable } from '../sandbox.ts'
 import type { ExternalHarnessId } from './types.ts'
 
 const SANDBOX_EXEC_BIN = '/usr/bin/sandbox-exec'
-const SIGKILL_GRACE_MS = 2000
 const MAX_STDERR_CHARS = 8192
-
-function canonicalPath(p: string): string {
-  const abs = resolve(p)
-  try { return realpathSync(abs) } catch { /* fall through */ }
-  const tail: string[] = []
-  let cur = abs
-  while (true) {
-    const parent = dirname(cur)
-    if (parent === cur) return abs
-    tail.unshift(basename(cur))
-    cur = parent
-    try { return join(realpathSync(cur), ...tail) } catch { /* walk up */ }
-  }
-}
-
-function escapeSbpl(p: string): string {
-  if (/[\r\n\0]/.test(p)) throw new Error('SBPL path contains forbidden control characters')
-  return p.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-}
 
 function harnessStateDirs(harness: ExternalHarnessId, home: string): readonly string[] {
   switch (harness) {
@@ -72,6 +56,7 @@ export function buildCliSandboxProfile(
     `(allow file-write* ${writeRules}${claudeCfgRule} (literal "/dev/null") (literal "/dev/tty"))`,
     ...denyLines,
     ...roDeny,
+    SEATBELT_DENY_ENV_RULES,
   ].join('\n')
 }
 
@@ -87,6 +72,7 @@ export interface SpawnSandboxedCliOptions {
   readonly env?: NodeJS.ProcessEnv
   readonly signal?: AbortSignal
   readonly timeoutMs?: number
+  readonly idleTimeoutMs?: number
   readonly stdin?: 'pipe' | 'ignore'
   readonly onStdoutLine?: (line: string) => void
   readonly onStderrLine?: (line: string) => void
@@ -95,6 +81,7 @@ export interface SpawnSandboxedCliOptions {
 export interface SandboxedCliWaitResult {
   readonly exitCode: number
   readonly timedOut: boolean
+  readonly idleTimedOut: boolean
   readonly aborted: boolean
   readonly stderr: string
 }
@@ -108,10 +95,15 @@ export interface SandboxedCliHandle {
   readonly terminate: () => void
 }
 
-function attachLineReader(stream: NodeJS.ReadableStream | null, onLine: (line: string) => void): () => void {
+function attachLineReader(
+  stream: NodeJS.ReadableStream | null,
+  onLine: (line: string) => void,
+  onData?: () => void,
+): () => void {
   if (!stream) return () => {}
   let buf = ''
   stream.on('data', (chunk: Buffer | string) => {
+    onData?.()
     buf += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
     const parts = buf.split(/\r?\n/)
     buf = parts.pop() ?? ''
@@ -125,7 +117,7 @@ function attachLineReader(stream: NodeJS.ReadableStream | null, onLine: (line: s
   }
 }
 
-/** 在 macOS Seatbelt 或受控本地回退环境中启动异构 CLI，支持超时与中止的 SIGTERM→SIGKILL 兜底。 */
+/** 在 macOS Seatbelt 或受控本地回退环境中启动异构 CLI，支持独立进程组强杀、总超时与静默看门狗。 */
 export function spawnSandboxedCli(opts: SpawnSandboxedCliOptions): SandboxedCliHandle {
   const useSandbox = isOsSandboxAvailable()
   const sandboxMode: 'macos-seatbelt' | 'local-fallback' = useSandbox ? 'macos-seatbelt' : 'local-fallback'
@@ -133,7 +125,7 @@ export function spawnSandboxedCli(opts: SpawnSandboxedCliOptions): SandboxedCliH
   if (opts.signal?.aborted) {
     return {
       sandboxMode,
-      wait: async () => ({ exitCode: 130, timedOut: false, aborted: true, stderr: 'aborted' }),
+      wait: async () => ({ exitCode: 130, timedOut: false, idleTimedOut: false, aborted: true, stderr: 'aborted' }),
       writeStdin: () => {},
       closeStdin: () => {},
       terminate: () => {},
@@ -178,47 +170,33 @@ export function spawnSandboxedCli(opts: SpawnSandboxedCliOptions): SandboxedCliH
   const child = spawn(spawnCmd, spawnArgs, {
     cwd: opts.workDir,
     env,
+    detached: IS_POSIX,
     stdio: [opts.stdin ?? 'ignore', 'pipe', 'pipe'],
   })
   child.stdin?.on('error', () => {})
 
   let stderrBuf = ''
   let timedOut = false
+  let idleTimedOut = false
+  let idleReason: string | undefined
   let aborted = false
-  let killTimer: ReturnType<typeof setTimeout> | undefined
+  let terminating = false
   let timeoutTimer: ReturnType<typeof setTimeout> | undefined
 
   const terminate = () => {
-    if (child.killed || child.exitCode !== null) return
-    try { child.kill('SIGTERM') } catch { /* ignore */ }
-    if (!killTimer) {
-      killTimer = setTimeout(() => {
-        try { child.kill('SIGKILL') } catch { /* ignore */ }
-      }, SIGKILL_GRACE_MS)
-      killTimer.unref?.()
-    }
+    if (terminating) return
+    terminating = true
+    killProcessGroup(child.pid)
   }
 
-  const flushStdout = attachLineReader(child.stdout, line => opts.onStdoutLine?.(line))
-  const flushStderr = attachLineReader(child.stderr, line => {
-    if (stderrBuf.length < MAX_STDERR_CHARS) stderrBuf += (stderrBuf ? '\n' : '') + line
-    opts.onStderrLine?.(line)
-  })
+  const defaultIdleMs = opts.readonly ? DEFAULT_IDLE_TIMEOUT_MS.readonly : DEFAULT_IDLE_TIMEOUT_MS.coding
+  const requestedIdleMs = opts.idleTimeoutMs ?? defaultIdleMs
+  const effectiveIdleMs = opts.timeoutMs && opts.timeoutMs > 0
+    ? Math.min(requestedIdleMs, opts.timeoutMs)
+    : requestedIdleMs
 
   const waitPromise = new Promise<SandboxedCliWaitResult>(resolveWait => {
     let settled = false
-    const finish = (exitCode: number) => {
-      if (settled) return
-      settled = true
-      if (timeoutTimer) clearTimeout(timeoutTimer)
-      if (killTimer) clearTimeout(killTimer)
-      opts.signal?.removeEventListener('abort', onAbort)
-      flushStdout()
-      flushStderr()
-      if (autoCleanupDir) { try { rmSync(autoCleanupDir, { recursive: true, force: true }) } catch { /* ignore */ } }
-      resolveWait({ exitCode, timedOut, aborted, stderr: stderrBuf.slice(0, MAX_STDERR_CHARS) })
-    }
-
     const onAbort = () => {
       aborted = true
       terminate()
@@ -227,19 +205,53 @@ export function spawnSandboxedCli(opts: SpawnSandboxedCliOptions): SandboxedCliH
 
     if (opts.timeoutMs && opts.timeoutMs > 0) {
       timeoutTimer = setTimeout(() => {
+        if (aborted || idleTimedOut) return
         timedOut = true
         terminate()
       }, opts.timeoutMs)
       timeoutTimer.unref?.()
     }
 
+    const watchdog = createInactivityWatchdog({
+      idleMs: effectiveIdleMs,
+      onTimeout: () => {
+        if (aborted || timedOut) return
+        idleTimedOut = true
+        idleReason = `[inactivity-timeout] ${opts.harness} produced no output for ${effectiveIdleMs}ms and was terminated`
+        terminate()
+      },
+    })
+
+    const flushStdout = attachLineReader(child.stdout, line => opts.onStdoutLine?.(line), () => watchdog.touch())
+    const flushStderr = attachLineReader(child.stderr, line => {
+      if (stderrBuf.length < MAX_STDERR_CHARS) stderrBuf += (stderrBuf ? '\n' : '') + line
+      opts.onStderrLine?.(line)
+    }, () => watchdog.touch())
+
+    const finish = (exitCode: number) => {
+      if (settled) return
+      settled = true
+      watchdog.stop()
+      if (timeoutTimer) clearTimeout(timeoutTimer)
+      opts.signal?.removeEventListener('abort', onAbort)
+      flushStdout()
+      flushStderr()
+      if (autoCleanupDir) { try { rmSync(autoCleanupDir, { recursive: true, force: true }) } catch { /* ignore */ } }
+      const rawStderr = idleTimedOut && idleReason
+        ? (stderrBuf ? `${idleReason}\n${stderrBuf}` : idleReason)
+        : stderrBuf
+      resolveWait({ exitCode, timedOut, idleTimedOut, aborted, stderr: rawStderr.slice(0, MAX_STDERR_CHARS) })
+    }
+
     child.once('error', err => {
+      terminate()
       if (!stderrBuf) stderrBuf = err.message
       finish(127)
     })
     child.once('close', (code, sig) => {
+      terminate()
       if (aborted) finish(130)
-      else if (timedOut) finish(124)
+      else if (timedOut || idleTimedOut) finish(124)
       else if (code !== null) finish(code)
       else finish(sig ? 143 : 1)
     })

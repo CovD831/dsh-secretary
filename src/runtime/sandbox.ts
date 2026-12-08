@@ -1,9 +1,12 @@
 /** 工具调用风险分类、不可豁免硬红线与 macOS Seatbelt (`sandbox-exec`) BashOperations 隔离壳。 */
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { createLocalBashOperations, type BashOperations } from '@earendil-works/pi-coding-agent'
+import {
+  canonicalPath, DEFAULT_BASH_TIMEOUT_SECONDS, escapeSbpl, IS_POSIX, killProcessGroup, SEATBELT_DENY_ENV_RULES,
+} from './process-control.ts'
 
 export const SAFE_READ_TOOLS = new Set(['read', 'grep', 'find', 'ls', 'read_image'])
 export const FILE_WRITE_TOOLS = new Set(['write', 'edit'])
@@ -30,20 +33,6 @@ export interface ToolRiskAssessment {
 }
 
 const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v))
-
-function canonicalPath(p: string): string {
-  const abs = resolve(p)
-  try { return realpathSync(abs) } catch { /* fall through */ }
-  const tail: string[] = []
-  let cur = abs
-  while (true) {
-    const parent = dirname(cur)
-    if (parent === cur) return abs
-    tail.unshift(basename(cur))
-    cur = parent
-    try { return join(realpathSync(cur), ...tail) } catch { /* walk up */ }
-  }
-}
 
 function extractPathArg(input: unknown): string | undefined {
   if (!isRec(input)) return undefined
@@ -178,11 +167,7 @@ export function isOsSandboxAvailable(): boolean {
   return cachedSandboxAvailable
 }
 
-function escapeSbpl(p: string): string {
-  return p.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-}
-
-/** 构造 macOS Seatbelt 策略：写权限严格限制在工作区与显式白名单路径，禁止读取 ~/.dsh / ~/.ssh / ~/.aws。 */
+/** 构造 macOS Seatbelt 策略：写权限严格限制在工作区与显式白名单路径，核级禁读 ~/.dsh / ~/.ssh / ~/.aws 及全局 .env*。 */
 export function buildMacOsSandboxProfile(workDir: string, extraWriteDirs: readonly string[] = []): string {
   const realWork = canonicalPath(workDir)
   const home = canonicalPath(homedir())
@@ -197,12 +182,14 @@ export function buildMacOsSandboxProfile(workDir: string, extraWriteDirs: readon
     '(deny file-write*)',
     `(allow file-write* ${writeRules} (literal "/dev/null") (literal "/dev/tty"))`,
     denyLines,
+    SEATBELT_DENY_ENV_RULES,
   ].join('\n')
 }
 
 export interface SandboxedBashOptions {
   readonly requireOsSandbox?: boolean
   readonly shellPath?: string
+  readonly defaultTimeoutSeconds?: number
   /** 任务私有临时目录：仅向该目录与 workDir 开放 Seatbelt 写权限并注入 TMPDIR，既支持 vitest/tsc 等测试工具又维持宿主 /tmp 隔离。 */
   readonly tempDir?: string
 }
@@ -218,6 +205,7 @@ export function createSandboxedBashOperations(workDir: string, options: Sandboxe
   readonly operations: BashOperations
   readonly mode: 'macos-seatbelt' | 'local-fallback' | 'unmeasured-no-sandbox'
 } {
+  const defaultTimeoutSec = options.defaultTimeoutSeconds ?? DEFAULT_BASH_TIMEOUT_SECONDS
   if (isOsSandboxAvailable()) {
     let realTmp: string | undefined
     if (options.tempDir) {
@@ -228,44 +216,55 @@ export function createSandboxedBashOperations(workDir: string, options: Sandboxe
     const shell = options.shellPath ?? '/bin/bash'
     const operations: BashOperations = {
       exec: (command, cwd, opts) => new Promise((resolveExec, rejectExec) => {
+        if (opts.signal?.aborted) { resolveExec({ exitCode: 130 }); return }
         const childEnv = buildSandboxChildEnv(opts.env ?? process.env, realTmp)
         const child = spawn(SANDBOX_EXEC_BIN, ['-p', profile, shell, '-c', command], {
           cwd,
           env: childEnv,
+          detached: IS_POSIX,
           stdio: ['ignore', 'pipe', 'pipe'],
         })
         let settled = false
+        let killed = false
         let timer: ReturnType<typeof setTimeout> | undefined
+        const terminate = () => {
+          if (killed) return
+          killed = true
+          killProcessGroup(child.pid)
+        }
         const finish = (res: { exitCode: number | null }) => {
           if (settled) return
           settled = true
           if (timer) clearTimeout(timer)
+          opts.signal?.removeEventListener('abort', onAbort)
           resolveExec(res)
         }
         const onAbort = () => {
-          try { child.kill('SIGTERM') } catch { /* ignore */ }
+          terminate()
           finish({ exitCode: 130 })
         }
-        if (opts.signal) {
-          if (opts.signal.aborted) { onAbort(); return }
-          opts.signal.addEventListener('abort', onAbort, { once: true })
-        }
-        if (opts.timeout && opts.timeout > 0) {
+        opts.signal?.addEventListener('abort', onAbort, { once: true })
+        const timeoutSec = opts.timeout && opts.timeout > 0 ? opts.timeout : defaultTimeoutSec
+        if (timeoutSec > 0) {
           timer = setTimeout(() => {
-            try { child.kill('SIGTERM') } catch { /* ignore */ }
+            terminate()
+            opts.onData(Buffer.from(`\n[sandbox] command timed out after ${timeoutSec}s\n`))
             finish({ exitCode: 124 })
-          }, opts.timeout * 1000)
+          }, timeoutSec * 1000)
+          timer.unref?.()
         }
         child.stdout?.on('data', (d: Buffer) => opts.onData(d))
         child.stderr?.on('data', (d: Buffer) => opts.onData(d))
         child.once('error', err => {
+          terminate()
           if (settled) return
           settled = true
           if (timer) clearTimeout(timer)
+          opts.signal?.removeEventListener('abort', onAbort)
           rejectExec(err)
         })
         child.once('close', (code, sig) => {
-          opts.signal?.removeEventListener('abort', onAbort)
+          terminate()
           if (sig) finish({ exitCode: 128 + 15 })
           else finish({ exitCode: code })
         })
@@ -286,8 +285,14 @@ export function createSandboxedBashOperations(workDir: string, options: Sandboxe
     }
   }
 
+  const fallback = createLocalBashOperations(options.shellPath ? { shellPath: options.shellPath } : undefined)
   return {
     mode: 'local-fallback',
-    operations: createLocalBashOperations(options.shellPath ? { shellPath: options.shellPath } : undefined),
+    operations: {
+      exec: (cmd, cwd, opts) => fallback.exec(cmd, cwd, {
+        ...opts,
+        timeout: opts.timeout && opts.timeout > 0 ? opts.timeout : defaultTimeoutSec,
+      }),
+    },
   }
 }

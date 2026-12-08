@@ -15,6 +15,7 @@ import type { WorkerHarnessId } from './cli-adapters/types.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import { buildDiffCommentReworkPrompt, executeExternalTask, gitChangedFiles } from './external-worker-exec.ts'
 import { runIsolatedDiffReview, type IsolatedDiffReviewer } from './isolated-verifier.ts'
+import { createInactivityWatchdog, DEFAULT_IDLE_TIMEOUT_MS } from './process-control.ts'
 import type { ProviderManager } from './providers.ts'
 import type { RulingManager } from './rulings.ts'
 import { createSandboxedBashOperations } from './sandbox.ts'
@@ -30,13 +31,14 @@ export { computeBillableTaskTokens, type DeliveryCard, type DiffLineComment, typ
 const KV_TASKS = 'v3-tasks'
 const DEFAULT_MAX_TURNS = { readonly: 10, coding: 35 } as const
 const MAX_CONSECUTIVE_TOOL_ERRORS = 5
+const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
 
 export interface StartTaskInput {
   readonly mode: TaskMode; readonly title: string; readonly prompt: string
   readonly workspaceId?: string; readonly workItemId?: string; readonly harness?: WorkerHarnessId
   readonly cwd?: string; readonly editMode?: 'worktree' | 'in-place'
   readonly verifyCommands?: readonly string[]; readonly declaredPaths?: readonly string[]
-  readonly maxTokens?: number; readonly maxTurns?: number; readonly parentSessionFile?: string
+  readonly maxTokens?: number; readonly maxTurns?: number; readonly idleTimeoutMs?: number; readonly parentSessionFile?: string
 }
 
 export interface TaskRunnerDeps {
@@ -44,11 +46,16 @@ export interface TaskRunnerDeps {
   readonly appender: SpineAppender; readonly bus: RuntimeEventBus
   readonly providers: ProviderManager; readonly rulings: RulingManager; readonly getSettings: () => Settings
   readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer }) => readonly InlineExtension[]
-  readonly getExtraExtensionPaths?: () => readonly string[]
-  readonly getExtraSkillPaths?: () => readonly string[]
-  readonly getRiskOracle?: () => ToolRiskOracle | undefined
-  readonly now?: () => Date
+  readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: () => readonly string[]
+  readonly getRiskOracle?: () => ToolRiskOracle | undefined; readonly idleTimeoutMs?: number; readonly now?: () => Date
 }
+
+interface LaunchExtra {
+  readonly verifyCommands?: readonly string[]; readonly approvalMode?: ApprovalMode; readonly maxTokens?: number; readonly maxTurns?: number
+  readonly idleTimeoutMs?: number; readonly parentSessionFile?: string; readonly declaredPaths?: readonly string[]
+  readonly resumePrompt?: string; readonly resumeExternalSessionId?: string
+}
+interface ExecuteOpts extends LaunchExtra { readonly approvalMode: ApprovalMode; readonly verifyCommands: readonly string[]; readonly signal: AbortSignal; readonly maxTurns: number }
 
 export class TaskRunner {
   private readonly activeControllers = new Map<string, AbortController>()
@@ -82,13 +89,11 @@ export class TaskRunner {
 
   /** 服务重启后将上一进程遗留的孤儿运行中/挂起任务标记为已取消，防止前端顶部徽章永久卡死。 */
   reconcileStaleOnBoot(): number {
-    const items = this.load(), endedAt = this.now().toISOString()
+    const endedAt = this.now().toISOString()
     let changed = 0
-    const next = items.map(t => {
-      if ((t.status === 'running' || t.status === 'queued' || t.status === 'waiting_approval') && !this.activeControllers.has(t.id)) {
-        changed += 1; return { ...t, status: 'cancelled' as const, endedAt, error: t.error ?? '服务重启，原后台任务已中断' }
-      }
-      return t
+    const next = this.load().map(t => {
+      if ((t.status !== 'running' && t.status !== 'queued' && t.status !== 'waiting_approval') || this.activeControllers.has(t.id)) return t
+      changed += 1; return { ...t, status: 'cancelled' as const, endedAt, error: t.error ?? '服务重启，原后台任务已中断' }
     })
     if (changed > 0) this.save(next)
     return changed
@@ -97,97 +102,77 @@ export class TaskRunner {
   patchRecord(id: string, patch: Partial<TaskRecord>): TaskRecord | undefined {
     const cur = this.get(id)
     if (!cur) return undefined
-    const updated = this.upsert({ ...cur, ...patch })
-    this.deps.bus.emit('task.updated', updated); return updated
+    const updated = this.upsert({ ...cur, ...patch }); this.deps.bus.emit('task.updated', updated); return updated
+  }
+
+  private appendTicketEvent(id: string, at: string, ticketId: string, type: 'ticket.created' | 'ticket.ended', payload: Record<string, unknown>, evidence: readonly { readonly kind: 'event'; readonly ref: string }[] = []): void {
+    this.deps.appender.append({ id, at, stream: `ticket:${ticketId}`, type, source: { kind: 'system', ref: 'task-runner' }, evidence, taint: 'trusted', payload })
   }
 
   async start(input: StartTaskInput): Promise<TaskRecord> {
     const settings = this.deps.getSettings()
     if (input.workspaceId && !this.resolveWorkspace(input.workspaceId)) {
       const avail = settings.workspaces.map(w => w.id).join(', ')
-      throw Object.assign(new Error(`找不到工作区 "${input.workspaceId}"${avail ? `（当前可用：${avail}）` : '（尚未配置任何工作区）'}`), { statusCode: 400 })
+      throw httpErr(400, `找不到工作区 "${input.workspaceId}"${avail ? `（当前可用：${avail}）` : '（尚未配置任何工作区）'}`)
     }
-    const ws = this.resolveWorkspace(input.workspaceId)
-    const baseWorkDir = input.cwd ?? ws?.repository
-    if (!baseWorkDir) throw Object.assign(new Error('未指定工作目录且尚未在「设置」中配置工作区'), { statusCode: 400 })
+    const ws = this.resolveWorkspace(input.workspaceId), baseWorkDir = input.cwd ?? ws?.repository
+    if (!baseWorkDir) throw httpErr(400, '未指定工作目录且尚未在「设置」中配置工作区')
     if (input.mode === 'coding' && ws) {
       const iso = checkMandateIsolation('local-write', ws)
-      if (iso.kind === 'deny') throw Object.assign(new Error(iso.blockers.join('; ')), { statusCode: 403 })
+      if (iso.kind === 'deny') throw httpErr(403, iso.blockers.join('; '))
     }
     const id = `tk-${randomUUID().slice(0, 10)}`, createdAt = this.now().toISOString()
     const resolvedEditMode: TaskRecord['editMode'] = input.mode === 'readonly' ? 'readonly' : (input.editMode ?? ws?.editMode ?? 'worktree')
     let workDir = baseWorkDir, branch: string | undefined
     if (resolvedEditMode === 'worktree') {
-      if (!ws) throw Object.assign(new Error('worktree 模式需要已注册的 Git 工作区'), { statusCode: 400 })
+      if (!ws) throw httpErr(400, 'worktree 模式需要已注册的 Git 工作区')
       const wtDir = join(this.deps.stateDir, 'worktrees', id)
       const prov = await provisionWorktree({ ticketId: id, workspace: ws, executionName: id, targetDir: wtDir, appender: this.deps.appender })
       workDir = wtDir; branch = prov.branch
     }
     const harness: WorkerHarnessId = input.harness ?? settings.harnesses?.defaults?.[input.mode] ?? 'pi'
     const initial: TaskRecord = {
-      id, mode: input.mode, title: input.title, prompt: input.prompt, harness,
-      ...(input.workItemId ? { workItemId: input.workItemId } : {}), ...(ws ? { workspaceId: ws.id } : {}),
-      workDir, editMode: resolvedEditMode, ...(branch ? { branch } : {}), status: 'running', createdAt,
+      id, mode: input.mode, title: input.title, prompt: input.prompt, harness, workDir, editMode: resolvedEditMode, status: 'running', createdAt,
+      ...(input.workItemId ? { workItemId: input.workItemId } : {}), ...(ws ? { workspaceId: ws.id } : {}), ...(branch ? { branch } : {}),
     }
     this.upsert(initial)
-    this.deps.appender.append({
-      id: `task:started:${id}`, at: createdAt, stream: `ticket:${id}`, type: 'ticket.created',
-      source: { kind: 'system', ref: 'task-runner' }, evidence: [], taint: 'trusted',
-      payload: { ticketId: id, mode: input.mode, editMode: resolvedEditMode, workspace: ws?.id },
-    })
+    this.appendTicketEvent(`task:started:${id}`, createdAt, id, 'ticket.created', { ticketId: id, mode: input.mode, editMode: resolvedEditMode, workspace: ws?.id })
     this.deps.bus.emit('task.started', initial, createdAt)
     return this.launchExecution(initial, ws, input)
   }
 
   async commentAndRework(taskId: string, input: { readonly path: string; readonly line: number; readonly comment: string }): Promise<TaskRecord> {
     const cur = this.get(taskId)
-    if (!cur) throw Object.assign(new Error(`未找到任务: ${taskId}`), { statusCode: 404 })
-    if (cur.editMode !== 'worktree' || !cur.branch || cur.worktreeMergedAt || cur.worktreeCleanedAt) throw Object.assign(new Error('仅未合并且未清理的 worktree 任务支持行内批注返工'), { statusCode: 400 })
-    if (!existsSync(cur.workDir)) throw Object.assign(new Error('任务 worktree 目录不存在'), { statusCode: 400 })
+    if (!cur) throw httpErr(404, `未找到任务: ${taskId}`)
+    if (cur.editMode !== 'worktree' || !cur.branch || cur.worktreeMergedAt || cur.worktreeCleanedAt) throw httpErr(400, '仅未合并且未清理的 worktree 任务支持行内批注返工')
+    if (!existsSync(cur.workDir)) throw httpErr(400, '任务 worktree 目录不存在')
     const relPath = input.path.trim(), text = input.comment.trim()
-    if (!relPath || relPath.startsWith('/') || /[\r\n\0]/.test(relPath) || relPath.split(/[\\/]+/).includes('..')) throw Object.assign(new Error('批注路径非法，必须为工作区内的相对路径'), { statusCode: 400 })
-    if (!Number.isInteger(input.line) || input.line <= 0) throw Object.assign(new Error('批注行号必须为正整数'), { statusCode: 400 })
-    if (!text) throw Object.assign(new Error('批注内容不能为空'), { statusCode: 400 })
-    if (this.activeControllers.has(taskId)) throw Object.assign(new Error('任务仍在运行中，请等待完成后再批注'), { statusCode: 409 })
+    if (!relPath || relPath.startsWith('/') || /[\r\n\0]/.test(relPath) || relPath.split(/[\\/]+/).includes('..')) throw httpErr(400, '批注路径非法，必须为工作区内的相对路径')
+    if (!Number.isInteger(input.line) || input.line <= 0) throw httpErr(400, '批注行号必须为正整数')
+    if (!text) throw httpErr(400, '批注内容不能为空')
+    if (this.activeControllers.has(taskId)) throw httpErr(409, '任务仍在运行中，请等待完成后再批注')
     const note: DiffLineComment = { id: `cmt-${randomUUID().slice(0, 8)}`, path: relPath, line: input.line, comment: text, at: this.now().toISOString() }
     const { endedAt: _e, error: _err, ...rest } = cur
     const updated: TaskRecord = { ...rest, comments: [...(cur.comments ?? []), note], reworkCount: (cur.reworkCount ?? 0) + 1, status: 'running' }
-    this.upsert(updated)
-    this.deps.bus.emit('task.updated', updated)
+    this.upsert(updated); this.deps.bus.emit('task.updated', updated)
     return this.launchExecution(updated, this.resolveWorkspace(cur.workspaceId), {
-      resumePrompt: buildDiffCommentReworkPrompt(note, cur.prompt),
-      ...(cur.externalSessionId ? { resumeExternalSessionId: cur.externalSessionId } : {}),
+      resumePrompt: buildDiffCommentReworkPrompt(note, cur.prompt), ...(cur.externalSessionId ? { resumeExternalSessionId: cur.externalSessionId } : {}),
     })
   }
 
-  private launchExecution(
-    rec: TaskRecord,
-    ws: WorkspaceDef | undefined,
-    extra: { readonly verifyCommands?: readonly string[]; readonly approvalMode?: ApprovalMode; readonly maxTokens?: number; readonly maxTurns?: number; readonly parentSessionFile?: string; readonly declaredPaths?: readonly string[]; readonly resumePrompt?: string; readonly resumeExternalSessionId?: string },
-  ): TaskRecord {
-    const settings = this.deps.getSettings()
-    const ctrl = new AbortController()
+  private launchExecution(rec: TaskRecord, ws: WorkspaceDef | undefined, extra: LaunchExtra): TaskRecord {
+    const settings = this.deps.getSettings(), ctrl = new AbortController()
     this.activeControllers.set(rec.id, ctrl)
     const verifyCommands = rec.mode === 'coding' ? (extra.verifyCommands?.length ? extra.verifyCommands : (ws?.verifyCommands ?? [])) : []
-    const approvalMode: ApprovalMode = ws?.approvalMode ?? settings.approvalMode
     const maxTokens = extra.maxTokens ?? settings.maxTaskTokens
-    const maxTurns = extra.maxTurns ?? DEFAULT_MAX_TURNS[rec.mode]
     const promise = this.execute(rec, {
-      approvalMode, verifyCommands, signal: ctrl.signal, maxTurns,
-      ...(extra.parentSessionFile ? { parentSessionFile: extra.parentSessionFile } : {}),
-      ...(extra.declaredPaths ? { declaredPaths: extra.declaredPaths } : {}),
-      ...(maxTokens ? { maxTokens } : {}),
-      ...(extra.resumePrompt ? { resumePrompt: extra.resumePrompt } : {}),
-      ...(extra.resumeExternalSessionId ? { resumeExternalSessionId: extra.resumeExternalSessionId } : {}),
+      ...extra, approvalMode: ws?.approvalMode ?? settings.approvalMode, verifyCommands, signal: ctrl.signal,
+      maxTurns: extra.maxTurns ?? DEFAULT_MAX_TURNS[rec.mode], ...(maxTokens ? { maxTokens } : {}),
     }).finally(() => { this.activeControllers.delete(rec.id); this.activePromises.delete(rec.id) })
-    this.activePromises.set(rec.id, promise)
-    return rec
+    this.activePromises.set(rec.id, promise); return rec
   }
 
-  private async execute(
-    initial: TaskRecord,
-    opts: { readonly approvalMode: ApprovalMode; readonly verifyCommands: readonly string[]; readonly signal: AbortSignal; readonly parentSessionFile?: string; readonly declaredPaths?: readonly string[]; readonly maxTokens?: number; readonly maxTurns: number; readonly resumePrompt?: string; readonly resumeExternalSessionId?: string },
-  ): Promise<TaskRecord> {
+  private async execute(initial: TaskRecord, opts: ExecuteOpts): Promise<TaskRecord> {
     const runDiffReview: IsolatedDiffReviewer = req => runIsolatedDiffReview({
       ...req, stateDir: this.deps.stateDir, providers: this.deps.providers, getSettings: this.deps.getSettings, signal: opts.signal,
     })
@@ -206,12 +191,10 @@ export class TaskRunner {
     const resolved = this.deps.providers.resolveRoleModel(initial.mode === 'readonly' ? 'fastWorker' : 'codingWorker', this.deps.getSettings())
     if (!resolved) return this.finishFailed(initial, '未配置可用模型接口，请先通过 /api/providers 添加模型')
 
-    const patches: Array<{ path: string; patch: string }> = []
-    const verifyResults: VerifyCommandOutcome[] = []
+    const patches: Array<{ path: string; patch: string }> = [], verifyResults: VerifyCommandOutcome[] = []
     const taskTempDir = initial.mode === 'coding' ? join(this.deps.stateDir, 'task-tmp', initial.id) : undefined
     const sandbox = initial.mode === 'coding' ? createSandboxedBashOperations(initial.workDir, { ...(taskTempDir ? { tempDir: taskTempDir } : {}) }) : undefined
     const sandboxedBash = sandbox ? createBashToolDefinition(initial.workDir, { operations: sandbox.operations }) : undefined
-
     const guardExt = createWorkerGuardExtension({
       task: initial, approvalMode: opts.approvalMode, verifyCommands: opts.verifyCommands,
       ...(sandbox ? { sandboxOps: sandbox.operations } : {}), signal: opts.signal,
@@ -249,7 +232,13 @@ export class TaskRunner {
     const onAbort = () => { void session.abort() }
     opts.signal.addEventListener('abort', onAbort, { once: true })
     let assistantText = '', turns = 0, consecutiveErrors = 0, breakerReason: string | undefined, lastModelError: string | undefined
+    const idleMs = opts.idleTimeoutMs ?? this.deps.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS[initial.mode]
+    const watchdog = createInactivityWatchdog({
+      idleMs,
+      onTimeout: () => { if (!breakerReason && !opts.signal.aborted) { breakerReason = `任务静默无进展超过 ${idleMs}ms（inactivity timeout），已自动中止`; void session.abort() } },
+    })
     session.subscribe(ev => {
+      if (ev.type === 'message_update' || ev.type === 'tool_execution_start' || ev.type === 'tool_execution_end' || ev.type === 'turn_end') watchdog.touch()
       if (ev.type === 'message_update' && ev.assistantMessageEvent?.type === 'text_delta') assistantText += ev.assistantMessageEvent.delta
       else if (ev.type === 'message_end' && ev.message.role === 'assistant') lastModelError = ev.message.stopReason === 'error' ? (ev.message.errorMessage?.trim() || '模型请求异常中断') : undefined
       else if (ev.type === 'auto_retry_end' && !ev.success && ev.finalError) lastModelError = ev.finalError.trim()
@@ -266,14 +255,17 @@ export class TaskRunner {
         if (breakerReason) void session.abort()
       }
     })
+    let disposed = false
+    const cleanupSession = () => { if (!disposed) { disposed = true; watchdog.stop(); opts.signal.removeEventListener('abort', onAbort); session.dispose() } }
     try {
       await session.prompt(opts.resumePrompt ?? initial.prompt)
       if (lastModelError && !breakerReason && !opts.signal.aborted && TRANSIENT_STREAM_ERR_RE.test(lastModelError) && turns < opts.maxTurns - 2) {
-        lastModelError = undefined; await session.prompt('[系统恢复] 上一轮上游模型连接意外中断，请基于当前工作区现状继续完成剩余修改、补单测并跑通验证后结单。')
+        lastModelError = undefined; watchdog.touch()
+        await session.prompt('[系统恢复] 上一轮上游模型连接意外中断，请基于当前工作区现状继续完成剩余修改、补单测并跑通验证后结单。')
       }
       const sessionId = sm.getSessionId(), sessionFile = sm.getSessionFile(), stats = session.getSessionStats(), st = stats.tokens
       const tokenUsage: TaskTokenUsage = { input: st.input, output: st.output, cacheRead: st.cacheRead, cacheWrite: st.cacheWrite, billable: computeBillableTaskTokens(st), total: st.total }
-      session.dispose(); opts.signal.removeEventListener('abort', onAbort)
+      cleanupSession()
       if (this.closed) return { ...initial, status: 'cancelled', sessionId, ...(sessionFile ? { sessionFile } : {}), tokens: tokenUsage, endedAt: this.now().toISOString() }
       if (breakerReason) return this.finishFailed(initial, breakerReason, sessionId, sessionFile, tokenUsage)
       if (lastModelError && !opts.signal.aborted) return this.finishFailed(initial, `上游模型请求中断：${lastModelError}`, sessionId, sessionFile, tokenUsage)
@@ -285,31 +277,26 @@ export class TaskRunner {
       const finalPatches = initial.mode === 'coding' && patches.length === 0 ? await collectGitDeliveryPatches(initial.workDir) : patches
       const delivery: DeliveryCard = {
         summary: assistantText.trim() || '任务已完成', changedFiles, patches: finalPatches, verifyResults, durationMs: Date.now() - t0,
-        tokens: { input: stats.tokens.input, output: stats.tokens.output, total: stats.tokens.total }, costTotal: stats.cost, ...(sandbox ? { sandboxMode: sandbox.mode } : {}), sessionId,
+        tokens: { input: st.input, output: st.output, total: st.total }, costTotal: stats.cost, ...(sandbox ? { sandboxMode: sandbox.mode } : {}), sessionId,
       }
       const endedAt = this.now().toISOString(), done = this.upsert({ ...this.get(initial.id)!, status: 'completed', sessionId, ...(sessionFile ? { sessionFile } : {}), tokens: tokenUsage, endedAt, delivery })
-      this.deps.appender.append({
-        id: `task:ended:${initial.id}${initial.reworkCount ? `:r${initial.reworkCount}` : ''}`, at: endedAt, stream: `ticket:${initial.id}`, type: 'ticket.ended',
-        source: { kind: 'system', ref: 'task-runner' }, evidence: [{ kind: 'event', ref: `session:${sessionId}` }], taint: 'trusted',
-        payload: { ticketId: initial.id, outcome: 'completed', mode: initial.mode, changedFiles, sessionId },
-      })
+      this.appendTicketEvent(`task:ended:${initial.id}${initial.reworkCount ? `:r${initial.reworkCount}` : ''}`, endedAt, initial.id, 'ticket.ended', { ticketId: initial.id, outcome: 'completed', mode: initial.mode, changedFiles, sessionId }, [{ kind: 'event', ref: `session:${sessionId}` }])
       this.deps.bus.emit('task.completed', done, endedAt); return done
     } catch (err) {
-      session.dispose(); opts.signal.removeEventListener('abort', onAbort)
-      return this.finishFailed(initial, err instanceof Error ? err.message : String(err), sm.getSessionId(), sm.getSessionFile())
-    } finally { if (taskTempDir) { try { rmSync(taskTempDir, { recursive: true, force: true }) } catch { /* ignore */ } } }
+      cleanupSession()
+      return this.finishFailed(initial, breakerReason ?? (err instanceof Error ? err.message : String(err)), sm.getSessionId(), sm.getSessionFile())
+    } finally {
+      watchdog.stop(); cleanupSession()
+      if (taskTempDir) { try { rmSync(taskTempDir, { recursive: true, force: true }) } catch { /* ignore */ } }
+    }
   }
 
   private finishFailed(initial: TaskRecord, error: string, sessionId?: string, sessionFile?: string, tokens?: TaskTokenUsage): TaskRecord {
     const endedAt = this.now().toISOString()
-    if (this.closed) return { ...initial, status: 'failed', ...(sessionId ? { sessionId } : {}), ...(sessionFile ? { sessionFile } : {}), ...(tokens ? { tokens } : {}), endedAt, error }
-    const failed = this.upsert({ ...(this.get(initial.id) ?? initial), status: 'failed', ...(sessionId ? { sessionId } : {}), ...(sessionFile ? { sessionFile } : {}), ...(tokens ? { tokens } : {}), endedAt, error })
-    this.deps.appender.append({
-      id: `task:failed:${initial.id}${initial.reworkCount ? `:r${initial.reworkCount}` : ''}`, at: endedAt, stream: `ticket:${initial.id}`, type: 'ticket.ended',
-      source: { kind: 'system', ref: 'task-runner' }, evidence: sessionId ? [{ kind: 'event', ref: `session:${sessionId}` }] : [], taint: 'trusted',
-      payload: { ticketId: initial.id, outcome: 'failed', error, ...(sessionId ? { sessionId } : {}), ...(tokens ? { tokens } : {}) },
-    })
-    this.deps.bus.emit('task.failed', failed, endedAt)
-    return failed
+    const base = { ...(sessionId ? { sessionId } : {}), ...(sessionFile ? { sessionFile } : {}), ...(tokens ? { tokens } : {}), endedAt, error }
+    if (this.closed) return { ...initial, status: 'failed', ...base }
+    const failed = this.upsert({ ...(this.get(initial.id) ?? initial), status: 'failed', ...base })
+    this.appendTicketEvent(`task:failed:${initial.id}${initial.reworkCount ? `:r${initial.reworkCount}` : ''}`, endedAt, initial.id, 'ticket.ended', { ticketId: initial.id, outcome: 'failed', error, ...(sessionId ? { sessionId } : {}), ...(tokens ? { tokens } : {}) }, sessionId ? [{ kind: 'event', ref: `session:${sessionId}` }] : [])
+    this.deps.bus.emit('task.failed', failed, endedAt); return failed
   }
 }
