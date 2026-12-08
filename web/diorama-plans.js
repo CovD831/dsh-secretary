@@ -144,6 +144,15 @@ export function buildExpandedPlan() {
   }
 }
 
+const HARNESS_TAG_LABELS = {
+  claude: 'Claude',
+  codex: 'Codex',
+  dsh: 'DSH',
+  opencode: 'OpenCode',
+  agy: 'agy',
+  gemini: 'Gemini',
+}
+
 export function projectLiveStudioState(state) {
   const pendingRulings = (state.rulings ?? []).filter(r => r.status === 'pending')
   const tasks = state.tasks ?? []
@@ -163,10 +172,11 @@ export function projectLiveStudioState(state) {
         : liveTool
           ? `执行 ${liveTool.toolName}…`
           : (t.mode === 'readonly' ? '只读摸底中…' : '隔离 worktree 施工中…')
+    const tag = (t.harness && HARNESS_TAG_LABELS[t.harness]) || (t.mode === 'readonly' ? '只读' : '编码')
     return {
       id: t.id,
       taskId: t.id,
-      tag: t.mode === 'readonly' ? '只读' : '编码',
+      tag,
       title: t.title || t.id,
       subtitle,
       status,

@@ -142,6 +142,7 @@ export interface TaskBriefingSchedulerOptions {
   readonly runRulingFollowup?: (ruling: RulingRecord) => Promise<'done' | 'preempted' | 'skipped'>
   readonly debounceMs?: number
   readonly batchWaitMaxMs?: number
+  readonly owedStore?: { readonly load: () => string[]; readonly save: (ids: readonly string[]) => void }
 }
 
 const ACTIVE_STATUSES = new Set<TaskRecord['status']>(['queued', 'running', 'waiting_approval'])
@@ -153,6 +154,7 @@ export class TaskBriefingScheduler {
   private readonly rulingEpoch = new Map<string, number>()
   private readonly pending = new Map<string, TaskRecord>()
   private readonly pendingRulings: RulingRecord[] = []
+  private readonly owedIds = new Set<string>()
   private readonly debounceMs: number
   private readonly batchWaitMaxMs: number
   private debounceTimer?: ReturnType<typeof setTimeout>
@@ -164,6 +166,7 @@ export class TaskBriefingScheduler {
   constructor(private readonly opts: TaskBriefingSchedulerOptions) {
     this.debounceMs = opts.debounceMs ?? 80
     this.batchWaitMaxMs = opts.batchWaitMaxMs ?? 15_000
+    if (opts.owedStore) for (const id of opts.owedStore.load()) this.owedIds.add(id)
   }
 
   trackTask(taskId: string): void { this.taskEpoch.set(taskId, this.sessionEpoch) }
@@ -175,6 +178,7 @@ export class TaskBriefingScheduler {
     if (this.debounceTimer) { clearTimeout(this.debounceTimer); this.debounceTimer = undefined }
     if (this.batchMaxTimer) { clearTimeout(this.batchMaxTimer); this.batchMaxTimer = undefined }
     this.pending.clear(); this.pendingRulings.length = 0; this.taskToBatch.clear(); this.batchTasks.clear()
+    this.owedIds.clear(); this.opts.owedStore?.save([])
   }
 
   registerBatchTask(batchId: string, taskId: string): void {
@@ -190,6 +194,7 @@ export class TaskBriefingScheduler {
     const ep = this.taskEpoch.get(record.id)
     if (ep !== undefined && ep !== this.sessionEpoch) { this.taskEpoch.delete(record.id); return }
     this.pending.set(record.id, record)
+    if (this.opts.owedStore) { this.owedIds.add(record.id); this.opts.owedStore.save([...this.owedIds]) }
     if (this.hasActiveBatchSiblings(record.id)) {
       if (!this.batchMaxTimer) {
         this.batchMaxTimer = setTimeout(() => { this.batchMaxTimer = undefined; void this.drain(true) }, this.batchWaitMaxMs)
@@ -211,6 +216,22 @@ export class TaskBriefingScheduler {
   onBossTurnFinished(): void {
     if (this.closed || (this.pending.size === 0 && this.pendingRulings.length === 0)) return
     this.scheduleDrain()
+  }
+
+  restoreOwed(): number {
+    if (this.closed || !this.opts.owedStore) return 0
+    const ids = this.opts.owedStore.load()
+    let restored = 0
+    this.owedIds.clear()
+    for (const id of ids) {
+      const rec = this.opts.getTask(id)
+      if (!rec || (rec.status !== 'completed' && rec.status !== 'failed')) continue
+      this.owedIds.add(id)
+      if (!this.pending.has(id)) { this.pending.set(id, rec); restored += 1 }
+    }
+    if (this.owedIds.size !== ids.length) this.opts.owedStore.save([...this.owedIds])
+    if (restored > 0) this.scheduleDrain()
+    return restored
   }
 
   requeue(records: readonly TaskRecord[]): void {
@@ -277,7 +298,12 @@ export class TaskBriefingScheduler {
     this.draining = true
     try {
       const outcome = await this.opts.runBriefing(ready)
-      if (outcome === 'preempted' && ep === this.sessionEpoch) this.requeue(ready)
+      if (outcome === 'preempted') {
+        if (ep === this.sessionEpoch) this.requeue(ready)
+      } else if (this.opts.owedStore) {
+        for (const rec of ready) this.owedIds.delete(rec.id)
+        this.opts.owedStore.save([...this.owedIds])
+      }
     } finally {
       this.draining = false
       if (!this.closed && (this.pending.size > 0 || this.pendingRulings.length > 0) && !this.opts.isBossChatBusy()) this.scheduleDrain()

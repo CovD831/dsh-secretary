@@ -1,0 +1,118 @@
+import { spawnSandboxedCli } from './sandbox-cli.ts'
+import type { ExternalTokenUsage, ExternalWorkerRunInput, ExternalWorkerRunResult } from './types.ts'
+
+const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v))
+const asStr = (v: unknown): string | undefined => (typeof v === 'string' && v.length > 0 ? v : undefined)
+const asNum = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
+
+function summarizeToolInput(input: unknown): string | undefined {
+  if (!isRec(input)) return undefined
+  for (const k of ['command', 'file_path', 'path', 'pattern', 'query', 'url']) {
+    const val = asStr(input[k])
+    if (val) return val.slice(0, 120)
+  }
+  return undefined
+}
+
+function parseClaudeUsage(raw: unknown): ExternalTokenUsage | undefined {
+  if (!isRec(raw)) return undefined
+  const input = asNum(raw.input_tokens)
+  const output = asNum(raw.output_tokens)
+  const cached = (asNum(raw.cache_read_input_tokens) ?? 0) + (asNum(raw.cache_creation_input_tokens) ?? 0)
+  if (input === undefined && output === undefined) return undefined
+  return {
+    input,
+    output,
+    cachedInput: cached > 0 ? cached : undefined,
+    total: (input ?? 0) + (output ?? 0),
+  }
+}
+
+/** 运行 Claude Code CLI (`-p --output-format stream-json --verbose`) 并流式解析 NDJSON 事件。 */
+export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<ExternalWorkerRunResult> {
+  const command = input.config?.command ?? 'claude'
+  const args: string[] = ['-p', '--output-format', 'stream-json', '--verbose']
+  if (input.mode === 'readonly') args.push('--permission-mode', 'plan')
+  if (input.resumeSessionId) args.push('--resume', input.resumeSessionId)
+  if (input.config?.extraArgs?.length) args.push(...input.config.extraArgs)
+  args.push(input.prompt)
+
+  let externalSessionId: string | undefined
+  let finalResult: string | undefined
+  let streamedText = ''
+  let tokens: ExternalTokenUsage | undefined
+  let costTotal: number | undefined
+  let errorMsg: string | undefined
+
+  const handleLine = (line: string) => {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('{')) return
+    let ev: unknown
+    try { ev = JSON.parse(trimmed) } catch { return }
+    if (!isRec(ev)) return
+
+    const sid = asStr(ev.session_id)
+    if (sid && !externalSessionId) externalSessionId = sid
+
+    if (ev.type === 'assistant' && isRec(ev.message) && Array.isArray(ev.message.content)) {
+      for (const block of ev.message.content) {
+        if (!isRec(block)) continue
+        if (block.type === 'tool_use') {
+          input.onTool?.({
+            phase: 'start',
+            name: asStr(block.name) ?? 'tool',
+            summary: summarizeToolInput(block.input),
+          })
+        } else if (block.type === 'text') {
+          const text = asStr(block.text)
+          if (text) {
+            streamedText += text
+            input.onText?.(text)
+          }
+        }
+      }
+      return
+    }
+
+    if (ev.type === 'result') {
+      const resText = asStr(ev.result)
+      if (resText) finalResult = resText
+      tokens = parseClaudeUsage(ev.usage) ?? tokens
+      costTotal = asNum(ev.total_cost_usd) ?? asNum(ev.cost_usd) ?? costTotal
+      const isErr = ev.is_error === true || (typeof ev.subtype === 'string' && ev.subtype.startsWith('error'))
+      if (isErr) {
+        const errs = Array.isArray(ev.errors) ? ev.errors.filter((x): x is string => typeof x === 'string') : []
+        errorMsg = errs.length > 0 ? errs.join('; ') : (resText ?? asStr(ev.subtype) ?? 'claude execution error')
+      }
+    }
+  }
+
+  const proc = spawnSandboxedCli({
+    harness: 'claude',
+    command,
+    args,
+    workDir: input.workDir,
+    tempDir: input.tempDir,
+    signal: input.signal,
+    timeoutMs: input.timeoutMs,
+    onStdoutLine: handleLine,
+  })
+
+  const waitRes = await proc.wait()
+  if (waitRes.timedOut && !errorMsg) errorMsg = `claude timed out after ${input.timeoutMs}ms`
+  else if (waitRes.aborted && !errorMsg) errorMsg = 'claude aborted'
+  else if (waitRes.exitCode !== 0 && !errorMsg) {
+    errorMsg = waitRes.stderr.trim() || `claude exited with code ${waitRes.exitCode}`
+  }
+
+  return {
+    summary: finalResult ?? streamedText.trim(),
+    exitCode: waitRes.exitCode,
+    externalSessionId,
+    sandboxMode: proc.sandboxMode,
+    tokens,
+    costTotal,
+    error: errorMsg,
+    preToolGuardStatus: 'unmeasured',
+  }
+}

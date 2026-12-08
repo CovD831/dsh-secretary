@@ -18,14 +18,26 @@ const ui = {
   captureBanners: new Map(),
   captureDrafts: new Map(),
   wtBanners: new Map(),
+  workItemBanners: new Map(),
+  diffComment: null,
+  diffCommentBanner: new Map(),
   startBanner: null,
   dispatchOpen: false,
   newMode: 'coding',
+  newHarness: '',
   newWs: '',
   newTitle: '',
   newPrompt: '',
   newVerify: '',
   newMaxTokens: '',
+}
+
+const WORK_ITEM_STATUS = {
+  open: ['进行中', 'status-accent'],
+  in_progress: ['推进中', 'status-accent'],
+  blocked: ['受阻', 'status-warn'],
+  closed: ['已结单', 'status-ok'],
+  done: ['已完成', 'status-ok'],
 }
 
 function summarizeTraceEvent(ev) {
@@ -56,9 +68,18 @@ function renderManualDispatch(state, actions, rerender) {
   const wsList = state.settings.workspaces ?? []
   if (!ui.newWs && wsList[0]) ui.newWs = wsList[0].id
   if (ui.newWs && !wsList.some(w => w.id === ui.newWs)) ui.newWs = wsList[0]?.id ?? ''
+  const harnesses = state.harnesses ?? []
   const modeSel = el('select', { className: 'select', id: 'task-new-mode', onChange: e => { ui.newMode = e.target.value } },
     el('option', { value: 'coding', selected: ui.newMode === 'coding' }, 'coding（编码重轨）'),
     el('option', { value: 'readonly', selected: ui.newMode === 'readonly' }, 'readonly（只读轻轨）'),
+  )
+  const harnessSel = el('select', { className: 'select mono', id: 'task-new-harness', onChange: e => { ui.newHarness = e.target.value } },
+    el('option', { value: '', selected: !ui.newHarness }, '自动（按角色默认路由）'),
+    ...harnesses.map(h => el('option', {
+      value: h.id,
+      selected: ui.newHarness === h.id,
+      disabled: !h.available,
+    }, h.available ? `${h.label || h.id}` : `${h.label || h.id}（未检出${h.reason ? `：${h.reason}` : ''}）`)),
   )
   const wsSel = el('select', { className: 'select mono', id: 'task-new-ws', onChange: e => { ui.newWs = e.target.value } },
     ...(wsList.length
@@ -80,6 +101,7 @@ function renderManualDispatch(state, actions, rerender) {
         const maxTokens = Number(ui.newMaxTokens) > 0 ? Math.floor(Number(ui.newMaxTokens)) : undefined
         const rec = await api.startTask({
           mode: ui.newMode, title: ui.newTitle.trim() || prompt.slice(0, 32) || '后台任务', prompt,
+          ...(ui.newHarness ? { harness: ui.newHarness } : {}),
           ...(ui.newWs ? { workspaceId: ui.newWs } : {}),
           ...(verifyCommands ? { verifyCommands } : {}),
           ...(maxTokens ? { maxTokens } : {}),
@@ -92,7 +114,8 @@ function renderManualDispatch(state, actions, rerender) {
   }, '启动任务')
 
   details.append(el('div', { className: 'drawer-section' },
-    el('div', { className: 'field-row' }, el('label', { className: 'field' }, '模式', modeSel), el('label', { className: 'field' }, '工作区', wsSel)),
+    el('div', { className: 'field-row' }, el('label', { className: 'field' }, '模式', modeSel), el('label', { className: 'field' }, '执行器', harnessSel)),
+    el('label', { className: 'field' }, '工作区', wsSel),
     el('label', { className: 'field' }, '标题', titleIn),
     el('label', { className: 'field' }, '任务说明', promptIn),
     el('div', { className: 'field-row' }, el('label', { className: 'field' }, '结单验证命令（可选）', verifyIn), el('label', { className: 'field' }, 'Token 预算（可选）', maxTokIn)),
@@ -102,15 +125,108 @@ function renderManualDispatch(state, actions, rerender) {
   return details
 }
 
+function parseDiffLines(patchText) {
+  const lines = String(patchText ?? '').replace(/\r\n/g, '\n').split('\n')
+  let oldLine = 0, newLine = 0
+  return lines.map((text) => {
+    const hunk = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/.exec(text)
+    if (hunk) {
+      oldLine = Number(hunk[1])
+      newLine = Number(hunk[2])
+      return { text, cls: 'diff-line diff-hunk', lineNo: null, interactive: false }
+    }
+    if (text.startsWith('+') && !text.startsWith('+++')) {
+      const lineNo = newLine
+      newLine += 1
+      return { text, cls: 'diff-line diff-add', lineNo, interactive: true }
+    }
+    if (text.startsWith('-') && !text.startsWith('---')) {
+      const lineNo = oldLine
+      oldLine += 1
+      return { text, cls: 'diff-line diff-del', lineNo, interactive: true }
+    }
+    if (text.startsWith('+++') || text.startsWith('---') || text.startsWith('diff ') || text.startsWith('index ')) {
+      return { text, cls: 'diff-line', lineNo: null, interactive: false }
+    }
+    if (newLine > 0) { oldLine += 1; newLine += 1 }
+    return { text, cls: 'diff-line', lineNo: null, interactive: false }
+  })
+}
+
+function renderInteractiveDiff(taskId, filePath, patchText, actions, rerender) {
+  const pre = el('pre', { className: 'diff-block diff-interactive' })
+  for (const row of parseDiffLines(patchText)) {
+    if (!row.interactive || !row.lineNo) {
+      pre.append(el('div', { className: row.cls }, row.text || ' '))
+      continue
+    }
+    const isActive = ui.diffComment?.taskId === taskId && ui.diffComment?.path === filePath && ui.diffComment?.line === row.lineNo
+    pre.append(el('button', {
+      className: `${row.cls} diff-line-btn${isActive ? ' active' : ''}`,
+      type: 'button',
+      onClick: () => {
+        ui.diffComment = isActive ? null : { taskId, path: filePath, line: row.lineNo, text: '' }
+        rerender()
+      },
+    }, el('span', { className: 'diff-lineno mono' }, `L${row.lineNo}`), el('span', null, row.text || ' ')))
+
+    if (isActive) {
+      const noteIn = el('textarea', {
+        className: 'textarea',
+        placeholder: `针对 ${filePath}:${row.lineNo} 填写修改意见…`,
+        value: ui.diffComment.text,
+        onInput: e => { if (ui.diffComment) ui.diffComment.text = e.target.value },
+      })
+      const sendBtn = el('button', {
+        className: 'btn btn-primary btn-sm',
+        type: 'button',
+        onClick: async () => {
+          const comment = (ui.diffComment?.text ?? '').trim()
+          if (!comment) {
+            ui.diffCommentBanner.set(taskId, { kind: 'warn', text: '请先填写批注内容' })
+            rerender()
+            return
+          }
+          try {
+            await api.commentTaskDiff(taskId, { path: filePath, line: row.lineNo, comment })
+            ui.diffComment = null
+            ui.diffCommentBanner.set(taskId, { kind: 'ok', text: `已发回修改：${filePath}:${row.lineNo}` })
+            await actions.refreshAll()
+          } catch (err) {
+            ui.diffCommentBanner.set(taskId, { kind: 'error', text: `发回失败：${err.message}` })
+          }
+          rerender()
+        },
+      }, '发回修改')
+      const cancelBtn = el('button', {
+        className: 'btn btn-sm', type: 'button',
+        onClick: () => { ui.diffComment = null; rerender() },
+      }, '取消')
+      pre.append(el('div', { className: 'inline-note-box' }, noteIn, el('div', { className: 'card-actions' }, sendBtn, cancelBtn)))
+    }
+  }
+  return pre
+}
+
 function renderTaskDeliveryExtras(task, actions, rerender) {
   const delivery = task.delivery
   const blocks = []
+  const canComment = task.editMode === 'worktree' && Boolean(task.branch) && !task.worktreeMergedAt && !task.worktreeCleanedAt
   if (delivery?.changedFiles?.length) {
     blocks.push(el('div', { className: 'meta-line' }, '改动文件：', el('span', { className: 'mono' }, delivery.changedFiles.join(', '))))
   }
   if (delivery?.patches?.length) {
-    const det = el('details', { className: 'details-box' }, el('summary', null, `展开统一 Diff（${delivery.patches.length} 处修改）`))
-    for (const p of delivery.patches) det.append(el('div', { className: 'muted mono' }, p.path || 'patch'), renderUnifiedDiff(p.patch))
+    const det = el('details', { className: 'details-box', open: canComment && ui.diffComment?.taskId === task.id },
+      el('summary', null, `展开统一 Diff（${delivery.patches.length} 处修改${canComment ? ' · 点击改动行可批注返工' : ''}）`),
+    )
+    const commentNote = ui.diffCommentBanner.get(task.id)
+    if (commentNote) det.append(el('div', { className: `inline-banner banner-${commentNote.kind}` }, commentNote.text))
+    for (const p of delivery.patches) {
+      det.append(el('div', { className: 'muted mono' }, p.path || 'patch'))
+      det.append(canComment
+        ? renderInteractiveDiff(task.id, p.path || 'patch', p.patch, actions, rerender)
+        : renderUnifiedDiff(p.patch))
+    }
     blocks.push(det)
   }
   if (delivery?.verifyResults?.length) {
@@ -212,6 +328,49 @@ function renderTracePanel(task, state, actions, rerender) {
   ].filter(Boolean))
 }
 
+function renderWorkItemsSection(state, actions, rerender) {
+  const items = state.workItems ?? []
+  if (!items.length) return null
+  const list = el('div', { className: 'row-list' })
+  for (const item of items) {
+    const [stLabel, stCls] = WORK_ITEM_STATUS[item.status] ?? [item.status || 'open', 'status-muted']
+    const isClosed = item.status === 'closed' || item.status === 'done'
+    const bannerInfo = ui.workItemBanners.get(item.id)
+    const numLabel = item.number !== undefined ? `#${item.number}` : `#${item.id}`
+    const closeBtn = isClosed ? null : el('button', {
+      className: 'btn btn-sm', type: 'button', dataset: { closeWorkItem: item.id },
+      onClick: async () => {
+        try {
+          await api.closeWorkItem(item.id, {})
+          ui.workItemBanners.set(item.id, { kind: 'ok', text: `事项 ${numLabel} 已结单` })
+          await actions.refreshAll()
+        } catch (err) {
+          const blockers = Array.isArray(err.body?.blockers) ? err.body.blockers.join('；') : ''
+          const detail = blockers || err.message
+          ui.workItemBanners.set(item.id, { kind: err.status === 409 ? 'warn' : 'error', text: detail })
+        }
+        rerender()
+      },
+    }, '结单')
+    list.append(el('article', { className: 'workitem-card list-row', dataset: { workItem: item.id } },
+      el('div', { className: 'row-between' },
+        el('div', { className: 'meta-line' },
+          el('span', { className: 'mono muted' }, numLabel),
+          el('span', { className: `status-text ${stCls}` }, stLabel),
+          el('strong', null, item.title || item.id),
+        ),
+        closeBtn ? el('div', { className: 'card-actions' }, closeBtn) : null,
+      ),
+      item.doneMeans ? el('div', { className: 'contract-copy muted' }, `验收标准：${item.doneMeans}`) : null,
+      bannerInfo ? el('div', { className: `inline-banner banner-${bannerInfo.kind}` }, bannerInfo.text) : null,
+    ))
+  }
+  return el('div', { className: 'drawer-section' },
+    el('div', { className: 'section-head' }, el('h3', null, `活跃事项（${items.length}）`)),
+    list,
+  )
+}
+
 export function renderTasksDrawer(container, state, actions) {
   const rerender = () => renderTasksDrawer(container, state, actions)
   const filterTabs = el('div', { className: 'segmented', role: 'tablist' }, ...[
@@ -229,6 +388,7 @@ export function renderTasksDrawer(container, state, actions) {
   })
 
   const sec = el('section', { className: 'drawer-section' },
+    renderWorkItemsSection(state, actions, rerender),
     el('div', { className: 'section-head' },
       el('h2', null, `任务记录（${filtered.length}）`),
       el('button', { className: 'btn btn-sm', type: 'button', onClick: async () => { await actions.refreshAll(); rerender() } }, '刷新'),

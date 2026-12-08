@@ -1,0 +1,337 @@
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, describe, expect, it } from 'vitest'
+import { buildCliSandboxProfile } from '../src/runtime/cli-adapters/sandbox-cli.ts'
+import { probeHarnesses, runExternalWorker } from '../src/runtime/cli-adapters/registry.ts'
+import type { ExternalToolEvent } from '../src/runtime/cli-adapters/types.ts'
+
+const tempRoots: string[] = []
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempRoots.push(dir)
+  return dir
+}
+
+function writeMockCli(dir: string, name: string, body: string): string {
+  const p = join(dir, name)
+  writeFileSync(p, `#!/usr/bin/env node\n${body}\n`, 'utf8')
+  chmodSync(p, 0o755)
+  return p
+}
+
+afterAll(() => {
+  for (const d of tempRoots) {
+    rmSync(d, { recursive: true, force: true })
+  }
+})
+
+describe('cli-adapters v3', () => {
+  it('claude-adapter: 解析 stream-json、tool_use、session_id、--resume 与失败退出', async () => {
+    const dir = makeTempDir('claude-mock-')
+    const workDir = join(dir, 'work')
+    mkdirSync(workDir, { recursive: true })
+
+    const mockClaude = writeMockCli(dir, 'mock-claude', `
+      const args = process.argv.slice(2);
+      if (args.includes('--version')) { console.log('2.1.0 (Claude Code)'); process.exit(0); }
+      const isReadonly = args.includes('--permission-mode') && args[args.indexOf('--permission-mode') + 1] === 'plan';
+      const resumeIdx = args.indexOf('--resume');
+      const resumeId = resumeIdx >= 0 ? args[resumeIdx + 1] : null;
+      const prompt = args[args.length - 1];
+      if (prompt === 'fail-now') {
+        console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'cl-err-1' }));
+        console.log(JSON.stringify({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['boom'], session_id: 'cl-err-1' }));
+        process.exit(1);
+      }
+      console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: resumeId || 'cl-sess-1' }));
+      console.log(JSON.stringify({
+        type: 'assistant',
+        message: { content: [
+          { type: 'tool_use', name: 'Read', input: { file_path: 'README.md' } },
+          { type: 'text', text: 'hello ' + (isReadonly ? 'ro' : 'rw') + (resumeId ? ' resumed:' + resumeId : '') }
+        ] }
+      }));
+      console.log(JSON.stringify({
+        type: 'result',
+        subtype: 'success',
+        is_error: false,
+        session_id: resumeId || 'cl-sess-1',
+        result: 'done-' + (resumeId || 'fresh'),
+        total_cost_usd: 0.012,
+        usage: { input_tokens: 100, output_tokens: 40, cache_read_input_tokens: 10 }
+      }));
+    `)
+
+    const tools: ExternalToolEvent[] = []
+    const texts: string[] = []
+    const res1 = await runExternalWorker({
+      harness: 'claude',
+      taskId: 't-cl-1',
+      mode: 'readonly',
+      workDir,
+      prompt: 'inspect repo',
+      config: { command: mockClaude },
+      onTool: e => tools.push(e),
+      onText: t => texts.push(t),
+    })
+
+    expect(res1.exitCode).toBe(0)
+    expect(res1.externalSessionId).toBe('cl-sess-1')
+    expect(res1.summary).toBe('done-fresh')
+    expect(res1.costTotal).toBe(0.012)
+    expect(res1.tokens).toEqual({ input: 100, output: 40, cachedInput: 10, total: 140 })
+    expect(res1.preToolGuardStatus).toBe('unmeasured')
+    expect(tools).toEqual([{ phase: 'start', name: 'Read', summary: 'README.md' }])
+    expect(texts.join('')).toBe('hello ro')
+
+    const texts2: string[] = []
+    const res2 = await runExternalWorker({
+      harness: 'claude',
+      taskId: 't-cl-2',
+      mode: 'coding',
+      workDir,
+      prompt: 'continue',
+      resumeSessionId: res1.externalSessionId,
+      config: { command: mockClaude },
+      onText: t => texts2.push(t),
+    })
+    expect(res2.exitCode).toBe(0)
+    expect(res2.summary).toBe('done-cl-sess-1')
+    expect(texts2.join('')).toContain('resumed:cl-sess-1')
+
+    const errRes = await runExternalWorker({
+      harness: 'claude',
+      taskId: 't-cl-3',
+      mode: 'readonly',
+      workDir,
+      prompt: 'fail-now',
+      config: { command: mockClaude },
+    })
+    expect(errRes.exitCode).toBe(1)
+    expect(errRes.error).toBe('boom')
+  })
+
+  it('codex-adapter: 解析 exec --json、thread_id、resume 与报错', async () => {
+    const dir = makeTempDir('codex-mock-')
+    const workDir = join(dir, 'work')
+    mkdirSync(workDir, { recursive: true })
+
+    const mockCodex = writeMockCli(dir, 'mock-codex', `
+      const args = process.argv.slice(2);
+      const isResume = args[0] === 'exec' && args[1] === 'resume';
+      const resumeId = isResume ? args[2] : null;
+      const hasRo = args.includes('--sandbox') && args[args.indexOf('--sandbox') + 1] === 'read-only';
+      const prompt = args[args.length - 1];
+      if (prompt === 'fail-codex') {
+        console.log(JSON.stringify({ type: 'thread.started', thread_id: 'th-err' }));
+        console.log(JSON.stringify({ type: 'turn.failed', error: { message: 'codex failed badly' } }));
+        process.exit(2);
+      }
+      console.log(JSON.stringify({ type: 'thread.started', thread_id: resumeId || 'th-123' }));
+      console.log(JSON.stringify({ type: 'item.started', item: { id: 'i1', type: 'command_execution', command: 'ls -la', status: 'in_progress' } }));
+      console.log(JSON.stringify({ type: 'item.completed', item: { id: 'i1', type: 'command_execution', command: 'ls -la', status: 'completed' } }));
+      console.log(JSON.stringify({ type: 'item.completed', item: { id: 'i2', type: 'agent_message', text: (hasRo ? 'ro:' : 'rw:') + (resumeId || 'fresh') } }));
+      console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 55, output_tokens: 20, cached_input_tokens: 5 } }));
+    `)
+
+    const tools: ExternalToolEvent[] = []
+    const texts: string[] = []
+    const res1 = await runExternalWorker({
+      harness: 'codex',
+      taskId: 't-cx-1',
+      mode: 'readonly',
+      workDir,
+      prompt: 'check',
+      config: { command: mockCodex },
+      onTool: e => tools.push(e),
+      onText: t => texts.push(t),
+    })
+
+    expect(res1.exitCode).toBe(0)
+    expect(res1.externalSessionId).toBe('th-123')
+    expect(res1.summary).toBe('ro:fresh')
+    expect(res1.tokens).toEqual({ input: 55, output: 20, cachedInput: 5, total: 75 })
+    expect(tools).toEqual([
+      { phase: 'start', name: 'command_execution', summary: 'ls -la', isError: false },
+      { phase: 'end', name: 'command_execution', summary: 'ls -la', isError: false },
+    ])
+
+    const res2 = await runExternalWorker({
+      harness: 'codex',
+      taskId: 't-cx-2',
+      mode: 'coding',
+      workDir,
+      prompt: 'next step',
+      resumeSessionId: res1.externalSessionId,
+      config: { command: mockCodex },
+    })
+    expect(res2.exitCode).toBe(0)
+    expect(res2.summary).toBe('rw:th-123')
+
+    const errRes = await runExternalWorker({
+      harness: 'codex',
+      taskId: 't-cx-3',
+      mode: 'readonly',
+      workDir,
+      prompt: 'fail-codex',
+      config: { command: mockCodex },
+    })
+    expect(errRes.exitCode).toBe(2)
+    expect(errRes.error).toBe('codex failed badly')
+  })
+
+  it('acp-adapter: 完整 JSON-RPC 握手/session/update/permission/session/load 与 dsh headless 回退', async () => {
+    const dir = makeTempDir('acp-mock-')
+    const workDir = join(dir, 'work')
+    mkdirSync(workDir, { recursive: true })
+
+    const mockAcp = writeMockCli(dir, 'mock-acp', `
+      const readline = require('node:readline');
+      const rl = readline.createInterface({ input: process.stdin });
+      let permOutcome = null;
+      rl.on('line', line => {
+        const msg = JSON.parse(line);
+        if (msg.method === 'initialize') {
+          console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } }));
+        } else if (msg.method === 'session/new') {
+          console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'acp-s1' } }));
+        } else if (msg.method === 'session/load') {
+          console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: msg.params.sessionId } }));
+        } else if (msg.method === 'session/prompt') {
+          console.log(JSON.stringify({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'tool_call', title: 'EditFile', kind: 'edit' } }
+          }));
+          console.log(JSON.stringify({
+            jsonrpc: '2.0',
+            id: 99,
+            method: 'session/request_permission',
+            params: {
+              sessionId: msg.params.sessionId,
+              toolCall: { kind: 'edit', title: 'EditFile' },
+              options: [{ optionId: 'allow-1', kind: 'allow_once' }, { optionId: 'deny-1', kind: 'reject_once' }]
+            }
+          }));
+          const promptId = msg.id;
+          const sid = msg.params.sessionId;
+          const waitPerm = setInterval(() => {
+            if (!permOutcome) return;
+            clearInterval(waitPerm);
+            console.log(JSON.stringify({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: { sessionId: sid, update: { sessionUpdate: 'tool_call_update', title: 'EditFile', status: 'completed' } }
+            }));
+            console.log(JSON.stringify({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'perm=' + permOutcome + ' sid=' + sid } } }
+            }));
+            console.log(JSON.stringify({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn' } }));
+          }, 5);
+        } else if (msg.id === 99) {
+          permOutcome = msg.result?.outcome?.optionId || 'none';
+        }
+      });
+    `)
+
+    const tools: ExternalToolEvent[] = []
+    const resRo = await runExternalWorker({
+      harness: 'opencode',
+      taskId: 't-acp-1',
+      mode: 'readonly',
+      workDir,
+      prompt: 'try edit',
+      config: { command: mockAcp },
+      onTool: e => tools.push(e),
+    })
+    expect(resRo.exitCode).toBe(0)
+    expect(resRo.externalSessionId).toBe('acp-s1')
+    expect(resRo.summary).toBe('perm=deny-1 sid=acp-s1')
+    expect(tools).toEqual([
+      { phase: 'start', name: 'EditFile', summary: 'edit' },
+      { phase: 'end', name: 'EditFile', isError: false },
+    ])
+
+    const resLoad = await runExternalWorker({
+      harness: 'gemini',
+      taskId: 't-acp-2',
+      mode: 'coding',
+      workDir,
+      prompt: 'apply edit',
+      resumeSessionId: 'acp-s1',
+      config: { command: mockAcp },
+    })
+    expect(resLoad.exitCode).toBe(0)
+    expect(resLoad.summary).toBe('perm=allow-1 sid=acp-s1')
+
+    const mockDsh = writeMockCli(dir, 'mock-dsh', `
+      const args = process.argv.slice(2);
+      console.log('dsh:' + args[0] + ':home=' + (process.env.DSH_HOME || 'none'));
+    `)
+    const isoHome = join(dir, 'dsh-home')
+    const dshRes = await runExternalWorker({
+      harness: 'dsh',
+      taskId: 't-dsh-1',
+      mode: 'readonly',
+      workDir,
+      prompt: 'summarize',
+      config: { command: mockDsh, isolatedHome: isoHome },
+    })
+    expect(dshRes.exitCode).toBe(0)
+    expect(dshRes.summary).toBe(`dsh:headless:home=${realpathSync(isoHome)}`)
+  })
+
+  it('buildCliSandboxProfile: 禁读 ~/.ssh 与 ~/.aws、非 dsh 禁读 ~/.dsh、写限定工作区与状态目录', () => {
+    const dir = makeTempDir('sbpl-')
+    const workDir = join(dir, 'ws')
+    const tmp = join(dir, 'tmp')
+    mkdirSync(workDir, { recursive: true })
+    mkdirSync(tmp, { recursive: true })
+    const home = realpathSync(homedir())
+
+    const claudeProfile = buildCliSandboxProfile('claude', workDir, [tmp])
+    expect(claudeProfile).toContain(`(deny file-read* (subpath "${join(home, '.ssh')}"))`)
+    expect(claudeProfile).toContain(`(deny file-read* (subpath "${join(home, '.aws')}"))`)
+    expect(claudeProfile).toContain(`(deny file-read* (subpath "${join(home, '.dsh')}"))`)
+    expect(claudeProfile).toContain(`(subpath "${realpathSync(workDir)}")`)
+    expect(claudeProfile).toContain(`(subpath "${realpathSync(tmp)}")`)
+    expect(claudeProfile).toContain(`(subpath "${join(home, '.claude')}")`)
+    expect(claudeProfile).toContain('(literal "/dev/null") (literal "/dev/tty")')
+
+    const opencodeProfile = buildCliSandboxProfile('opencode', workDir)
+    expect(opencodeProfile).toContain(join(home, '.local/share/opencode'))
+    expect(opencodeProfile).toContain(join(home, '.cache/opencode'))
+    expect(opencodeProfile).toContain(`(deny file-read* (subpath "${join(home, '.dsh')}"))`)
+
+    const dshProfile = buildCliSandboxProfile('dsh', workDir, [tmp])
+    expect(dshProfile).toContain(`(deny file-read* (subpath "${join(home, '.ssh')}"))`)
+    expect(dshProfile).toContain(`(deny file-read* (subpath "${join(home, '.aws')}"))`)
+    expect(dshProfile).not.toContain(`(deny file-read* (subpath "${join(home, '.dsh')}"))`)
+  })
+
+  it('probeHarnesses: 返回全部 7 项，pi 恒可用，真实探针区分可用/缺失/禁用', async () => {
+    const dir = makeTempDir('probe-')
+    const mockOk = writeMockCli(dir, 'mock-ok', `console.log('1.2.3-test');`)
+
+    const results = await probeHarnesses({
+      claude: { command: mockOk },
+      codex: { command: join(dir, 'nonexistent-binary-xyz') },
+      gemini: { enabled: false },
+    })
+
+    expect(results).toHaveLength(7)
+    const byId = Object.fromEntries(results.map(r => [r.id, r]))
+    expect(byId.pi?.available).toBe(true)
+    expect(byId.pi?.protocol).toBe('embedded')
+    expect(byId.claude?.available).toBe(true)
+    expect(byId.claude?.version).toBe('1.2.3-test')
+    expect(byId.codex?.available).toBe(false)
+    expect(byId.codex?.reason).toContain('command not found')
+    expect(byId.gemini?.available).toBe(false)
+    expect(byId.gemini?.reason).toBe('disabled by config')
+  })
+})

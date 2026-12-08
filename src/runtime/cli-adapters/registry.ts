@@ -1,0 +1,104 @@
+import { execFile } from 'node:child_process'
+import { runAcpAdapter } from './acp-adapter.ts'
+import { runClaudeAdapter } from './claude-adapter.ts'
+import { runCodexAdapter } from './codex-adapter.ts'
+import type {
+  CliHarnessConfig,
+  ExternalHarnessId,
+  ExternalWorkerRunInput,
+  ExternalWorkerRunResult,
+  HarnessProbeInfo,
+  HarnessProtocol,
+  WorkerHarnessId,
+} from './types.ts'
+
+const PROBE_TIMEOUT_MS = 2500
+
+interface HarnessMeta {
+  readonly id: WorkerHarnessId
+  readonly label: string
+  readonly protocol: HarnessProtocol
+  readonly defaultCommand: string
+}
+
+const HARNESS_CATALOG: readonly HarnessMeta[] = [
+  { id: 'pi', label: 'Pi (Embedded)', protocol: 'embedded', defaultCommand: 'embedded' },
+  { id: 'claude', label: 'Claude Code', protocol: 'stream-json', defaultCommand: 'claude' },
+  { id: 'codex', label: 'Codex CLI', protocol: 'codex-json', defaultCommand: 'codex' },
+  { id: 'dsh', label: 'DSH CLI', protocol: 'acp', defaultCommand: 'dsh' },
+  { id: 'opencode', label: 'OpenCode', protocol: 'acp', defaultCommand: 'opencode' },
+  { id: 'agy', label: 'Antigravity CLI', protocol: 'acp', defaultCommand: 'agy' },
+  { id: 'gemini', label: 'Gemini CLI', protocol: 'acp', defaultCommand: 'gemini' },
+]
+
+function probeExternalBinary(meta: HarnessMeta, cfg?: CliHarnessConfig): Promise<HarnessProbeInfo> {
+  const command = cfg?.command ?? meta.defaultCommand
+  if (cfg?.enabled === false) {
+    return Promise.resolve({
+      id: meta.id,
+      label: meta.label,
+      protocol: meta.protocol,
+      available: false,
+      command,
+      reason: 'disabled by config',
+    })
+  }
+
+  return new Promise(resolve => {
+    execFile(command, ['--version'], { timeout: PROBE_TIMEOUT_MS }, (err, stdout, stderr) => {
+      if (err) {
+        const code = (err as NodeJS.ErrnoException).code
+        const killed = (err as { killed?: boolean }).killed
+        const reason = code === 'ENOENT'
+          ? `command not found: ${command}`
+          : killed
+            ? `probe timeout (${PROBE_TIMEOUT_MS}ms)`
+            : (stderr?.trim() || err.message)
+        resolve({ id: meta.id, label: meta.label, protocol: meta.protocol, available: false, command, reason })
+        return
+      }
+      const rawVer = (stdout || stderr || '').trim().split(/\r?\n/)[0]?.trim()
+      resolve({
+        id: meta.id,
+        label: meta.label,
+        protocol: meta.protocol,
+        available: true,
+        command,
+        version: rawVer || undefined,
+      })
+    })
+  })
+}
+
+/** 探测全部 7 个 Worker Harness 的本地可用性与版本（pi 恒可用，其余 2.5s 超时安全探针）。 */
+export async function probeHarnesses(
+  overrides?: Partial<Record<WorkerHarnessId, CliHarnessConfig>>,
+): Promise<readonly HarnessProbeInfo[]> {
+  return Promise.all(
+    HARNESS_CATALOG.map(meta => {
+      if (meta.id === 'pi') {
+        return Promise.resolve<HarnessProbeInfo>({
+          id: 'pi',
+          label: meta.label,
+          protocol: meta.protocol,
+          available: true,
+          command: meta.defaultCommand,
+        })
+      }
+      return probeExternalBinary(meta, overrides?.[meta.id])
+    }),
+  )
+}
+
+/** 按 harness 分发外部 CLI Worker 任务到对应的协议适配器。 */
+export async function runExternalWorker(input: ExternalWorkerRunInput): Promise<ExternalWorkerRunResult> {
+  const dispatch: Record<ExternalHarnessId, (inp: ExternalWorkerRunInput) => Promise<ExternalWorkerRunResult>> = {
+    claude: runClaudeAdapter,
+    codex: runCodexAdapter,
+    opencode: runAcpAdapter,
+    agy: runAcpAdapter,
+    gemini: runAcpAdapter,
+    dsh: runAcpAdapter,
+  }
+  return dispatch[input.harness](input)
+}

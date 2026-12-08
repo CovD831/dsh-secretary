@@ -5,6 +5,7 @@ export const SSE_EVENT_TYPES = [
   'feed.appended',
   'task.started', 'task.tool', 'task.updated', 'task.completed', 'task.failed', 'task.cancelled',
   'ruling.queued', 'ruling.decided', 'ruling.cancelled',
+  'workitem.updated',
   'settings.updated',
 ]
 
@@ -45,6 +46,11 @@ export const api = {
   cancelTask: (id) => apiRequest('POST', `/api/tasks/${encodeURIComponent(id)}/cancel`),
   mergeTaskWorktree: (id) => apiRequest('POST', `/api/tasks/${encodeURIComponent(id)}/merge`),
   cleanupTaskWorktree: (id, discardUnmerged = false) => apiRequest('POST', `/api/tasks/${encodeURIComponent(id)}/cleanup`, { discardUnmerged }),
+  commentTaskDiff: (id, body) => apiRequest('POST', `/api/tasks/${encodeURIComponent(id)}/comment`, body),
+  workItems: () => apiRequest('GET', '/api/work-items'),
+  createWorkItem: (body) => apiRequest('POST', '/api/work-items', body),
+  closeWorkItem: (id, body) => apiRequest('POST', `/api/work-items/${encodeURIComponent(id)}/close`, body),
+  harnesses: () => apiRequest('GET', '/api/harnesses'),
   rulings: () => apiRequest('GET', '/api/rulings'),
   resolveRuling: (id, body) => apiRequest('POST', `/api/rulings/${encodeURIComponent(id)}`, body),
   settings: () => apiRequest('GET', '/api/settings'),

@@ -1,0 +1,212 @@
+import { spawnSandboxedCli } from './sandbox-cli.ts'
+import type { ExternalHarnessId, ExternalWorkerRunInput, ExternalWorkerRunResult } from './types.ts'
+
+const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v))
+const asStr = (v: unknown): string | undefined => (typeof v === 'string' && v.length > 0 ? v : undefined)
+const READONLY_KINDS = new Set(['read', 'search', 'fetch'])
+
+function defaultAcpArgs(harness: ExternalHarnessId, extra?: readonly string[]): string[] {
+  const base: Record<ExternalHarnessId, string[]> = {
+    opencode: ['acp'],
+    agy: ['acp'],
+    gemini: ['--acp', '--approval-mode', 'default'],
+    dsh: [],
+    claude: [],
+    codex: [],
+  }
+  return [...base[harness], ...(extra ?? [])]
+}
+
+function hasAcpFlag(args?: readonly string[]): boolean {
+  return Boolean(args?.some(a => a === 'acp' || a === '--acp'))
+}
+
+function buildPermissionOutcome(mode: 'readonly' | 'coding', params: unknown): Record<string, unknown> {
+  if (!isRec(params)) return { outcome: 'cancelled' }
+  const toolKind = isRec(params.toolCall) ? asStr(params.toolCall.kind) : undefined
+  const allow = mode === 'coding' || (toolKind !== undefined && READONLY_KINDS.has(toolKind))
+  const options = Array.isArray(params.options) ? params.options.filter(isRec) : []
+
+  if (allow) {
+    const opt = options.find(o => o.kind === 'allow_once' || o.kind === 'allow_always') ?? options[0]
+    const optionId = opt ? asStr(opt.optionId) : undefined
+    return optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' }
+  }
+  const rejectOpt = options.find(o => o.kind === 'reject_once' || o.kind === 'reject_always')
+  const rejectId = rejectOpt ? asStr(rejectOpt.optionId) : undefined
+  return rejectId ? { outcome: 'selected', optionId: rejectId } : { outcome: 'cancelled' }
+}
+
+async function runDshHeadlessFallback(input: ExternalWorkerRunInput): Promise<ExternalWorkerRunResult> {
+  let output = ''
+  const proc = spawnSandboxedCli({
+    harness: 'dsh',
+    command: input.config?.command ?? 'dsh',
+    args: ['headless', input.prompt, ...(input.config?.extraArgs ?? [])],
+    workDir: input.workDir,
+    tempDir: input.tempDir,
+    isolatedHome: input.config?.isolatedHome,
+    signal: input.signal,
+    timeoutMs: input.timeoutMs,
+    onStdoutLine: line => {
+      output += (output ? '\n' : '') + line
+      input.onText?.(line + '\n')
+    },
+  })
+  const waitRes = await proc.wait()
+  const error = waitRes.timedOut
+    ? `dsh timed out after ${input.timeoutMs}ms`
+    : waitRes.aborted
+      ? 'dsh aborted'
+      : waitRes.exitCode !== 0
+        ? (waitRes.stderr.trim() || `dsh exited with code ${waitRes.exitCode}`)
+        : undefined
+  return {
+    summary: output.trim(),
+    exitCode: waitRes.exitCode,
+    sandboxMode: proc.sandboxMode,
+    error,
+    preToolGuardStatus: 'unmeasured',
+  }
+}
+
+/** 轻量 JSON-RPC 2.0 over stdio ACP 客户端，统一驱动 opencode/agy/gemini/dsh（含 dsh headless 回退）。 */
+export async function runAcpAdapter(input: ExternalWorkerRunInput): Promise<ExternalWorkerRunResult> {
+  if (input.harness === 'dsh' && !hasAcpFlag(input.config?.extraArgs)) {
+    return runDshHeadlessFallback(input)
+  }
+
+  let nextId = 1
+  const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()
+  let textBuf = ''
+  let externalSessionId: string | undefined
+
+  const rejectAll = (err: Error) => {
+    for (const p of pending.values()) p.reject(err)
+    pending.clear()
+  }
+
+  let writeRaw: (s: string) => void = () => {}
+
+  const handleNotification = (method: string, params: unknown) => {
+    if (method !== 'session/update' || !isRec(params)) return
+    const upd = isRec(params.update) ? params.update : params
+    const kind = asStr(upd.sessionUpdate)
+    if (kind === 'agent_message_chunk') {
+      const text = isRec(upd.content) ? asStr(upd.content.text) : asStr(upd.text)
+      if (text) {
+        textBuf += text
+        input.onText?.(text)
+      }
+    } else if (kind === 'tool_call') {
+      input.onTool?.({
+        phase: 'start',
+        name: asStr(upd.title) ?? asStr(upd.kind) ?? 'tool',
+        summary: asStr(upd.kind),
+      })
+    } else if (kind === 'tool_call_update' && (upd.status === 'completed' || upd.status === 'failed')) {
+      input.onTool?.({
+        phase: 'end',
+        name: asStr(upd.title) ?? asStr(upd.kind) ?? 'tool',
+        isError: upd.status === 'failed',
+      })
+    }
+  }
+
+  const handleLine = (line: string) => {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('{')) return
+    let msg: unknown
+    try { msg = JSON.parse(trimmed) } catch { return }
+    if (!isRec(msg)) return
+
+    if (typeof msg.id === 'number' && !msg.method) {
+      const entry = pending.get(msg.id)
+      if (!entry) return
+      pending.delete(msg.id)
+      if (isRec(msg.error)) entry.reject(new Error(asStr(msg.error.message) ?? 'ACP RPC error'))
+      else entry.resolve(msg.result)
+      return
+    }
+
+    if (typeof msg.method === 'string' && msg.id !== undefined) {
+      if (msg.method === 'session/request_permission') {
+        const outcome = buildPermissionOutcome(input.mode, msg.params)
+        writeRaw(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { outcome } }) + '\n')
+      } else {
+        writeRaw(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } }) + '\n')
+      }
+      return
+    }
+
+    if (typeof msg.method === 'string') handleNotification(msg.method, msg.params)
+  }
+
+  const proc = spawnSandboxedCli({
+    harness: input.harness,
+    command: input.config?.command ?? input.harness,
+    args: defaultAcpArgs(input.harness, input.config?.extraArgs),
+    workDir: input.workDir,
+    tempDir: input.tempDir,
+    isolatedHome: input.config?.isolatedHome,
+    signal: input.signal,
+    timeoutMs: input.timeoutMs,
+    stdin: 'pipe',
+    onStdoutLine: handleLine,
+  })
+  writeRaw = s => proc.writeStdin(s)
+
+  const waitPromise = proc.wait().then(res => {
+    rejectAll(new Error(res.stderr.trim() || `ACP process exited with code ${res.exitCode}`))
+    return res
+  })
+
+  const sendRequest = (method: string, params: Record<string, unknown>) =>
+    new Promise<unknown>((resolve, reject) => {
+      const id = nextId++
+      pending.set(id, { resolve, reject })
+      proc.writeStdin(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+    })
+
+  let rpcError: string | undefined
+  let rpcCompleted = false
+  try {
+    await sendRequest('initialize', {
+      protocolVersion: 1,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+    })
+    const sessRes = input.resumeSessionId
+      ? await sendRequest('session/load', { sessionId: input.resumeSessionId, cwd: input.workDir, mcpServers: [] })
+      : await sendRequest('session/new', { cwd: input.workDir, mcpServers: [] })
+    externalSessionId = (isRec(sessRes) ? asStr(sessRes.sessionId) : undefined) ?? input.resumeSessionId
+
+    await sendRequest('session/prompt', {
+      sessionId: externalSessionId,
+      prompt: [{ type: 'text', text: input.prompt }],
+    })
+    rpcCompleted = true
+  } catch (err) {
+    rpcError = err instanceof Error ? err.message : String(err)
+  } finally {
+    proc.closeStdin()
+    proc.terminate()
+  }
+
+  const waitRes = await waitPromise
+  const error = rpcCompleted
+    ? undefined
+    : (waitRes.timedOut
+      ? `${input.harness} timed out after ${input.timeoutMs}ms`
+      : waitRes.aborted
+        ? `${input.harness} aborted`
+        : (rpcError ?? (waitRes.stderr.trim() || `${input.harness} exited with code ${waitRes.exitCode}`)))
+
+  return {
+    summary: textBuf.trim(),
+    exitCode: rpcCompleted ? 0 : (waitRes.exitCode || 1),
+    externalSessionId,
+    sandboxMode: proc.sandboxMode,
+    error,
+    preToolGuardStatus: 'unmeasured',
+  }
+}

@@ -9,13 +9,22 @@ const ROLES = [
   ['codingWorker', '编码重轨 Worker'],
   ['dreamer', '记忆做梦 Dreamer'],
 ]
+const HARNESS_ROLES = [
+  ['readonly', '只读探索 (readonly)'],
+  ['coding', '编码实施 (coding)'],
+  ['diffReview', 'Diff 审查 (diffReview)'],
+]
 
 const emptyDraft = () => ({
   editingId: null, id: '', name: '', api: 'openai-completions', baseUrl: '', apiKey: '',
   models: [], discovered: [], probeModel: '', fetchBanner: null, probeBanner: null, saveBanner: null,
 })
 
-const draft = { ...emptyDraft(), roleBanner: null, confirmProv: null, roleDirty: false, approvalMode: '', maxTaskTokens: '', roleModels: {} }
+const draft = {
+  ...emptyDraft(),
+  roleBanner: null, confirmProv: null, roleDirty: false, approvalMode: '', maxTaskTokens: '', roleModels: {},
+  harnessDirty: false, harnessBanner: null, harnessDefaults: {}, harnessCommands: {},
+}
 
 const banner = (info) => info ? el('div', { className: `inline-banner banner-${info.kind}` }, info.text) : null
 const field = (label, ctrl) => el('label', { className: 'field' }, label, ctrl)
@@ -227,11 +236,104 @@ function renderRolesSection(state, actions, rerender) {
   )
 }
 
+function renderHarnessesSection(state, actions, rerender) {
+  const harnesses = state.harnesses ?? []
+  const saved = state.settings?.harnesses ?? {}
+  if (!draft.harnessDirty) {
+    draft.harnessDefaults = {}
+    for (const [role] of HARNESS_ROLES) {
+      draft.harnessDefaults[role] = saved.defaults?.[role] ?? saved[role] ?? ''
+    }
+    draft.harnessCommands = {}
+    for (const h of harnesses) {
+      draft.harnessCommands[h.id] = saved.overrides?.[h.id]?.command ?? ''
+    }
+  }
+
+  const rows = harnesses.length
+    ? el('div', { className: 'row-list' }, ...harnesses.map(h => {
+        const stCls = h.available ? 'status-ok' : 'status-muted'
+        const stText = h.available
+          ? `已就绪${h.version ? ` (${h.version})` : ''}`
+          : `未检出${h.reason ? `：${h.reason}` : ''}`
+        const cmdIn = el('input', {
+          className: 'input mono',
+          id: `harness-cmd-${h.id}`,
+          placeholder: h.command || `${h.id} 可执行路径（留空用默认）`,
+          value: draft.harnessCommands[h.id] ?? '',
+          onInput: e => { draft.harnessDirty = true; draft.harnessCommands[h.id] = e.target.value },
+        })
+        return el('div', { className: 'harness-row list-row', dataset: { harnessItem: h.id } },
+          el('div', { className: 'row-between' },
+            el('div', { className: 'meta-line' },
+              el('strong', null, h.label || h.id),
+              el('span', { className: 'mono muted' }, h.id),
+              h.protocol ? el('span', { className: 'mono muted' }, h.protocol) : null,
+            ),
+            el('span', { className: `status-text ${stCls}` }, stText),
+          ),
+          field('自定义二进制路径覆盖', cmdIn),
+        )
+      }))
+    : el('div', { className: 'muted' }, '尚未探测到外部 CLI 客户端。')
+
+  const roleGrid = el('div', { className: 'field-row' }, ...HARNESS_ROLES.map(([role, label]) => {
+    const val = draft.harnessDefaults[role] ?? ''
+    const sel = el('select', {
+      className: 'select mono', id: `harness-role-${role}`,
+      onChange: e => { draft.harnessDirty = true; draft.harnessDefaults[role] = e.target.value },
+    },
+      el('option', { value: '', selected: !val }, '默认（pi 内置）'),
+      ...harnesses.map(h => el('option', {
+        value: h.id,
+        selected: val === h.id,
+        disabled: !h.available,
+      }, h.available
+        ? `${h.label || h.id}${h.version ? ` (${h.version})` : ''}`
+        : `${h.label || h.id} — 未检出${h.reason ? ` (${h.reason})` : ''}`)),
+    )
+    return field(label, sel)
+  }))
+
+  const saveBtn = el('button', {
+    className: 'btn btn-primary btn-sm', id: 'btn-save-harnesses', type: 'button',
+    onClick: async () => {
+      const defaults = {}
+      for (const [role] of HARNESS_ROLES) {
+        if (draft.harnessDefaults[role]) defaults[role] = draft.harnessDefaults[role]
+      }
+      const overrides = {}
+      for (const [id, cmd] of Object.entries(draft.harnessCommands)) {
+        const trimmed = (cmd ?? '').trim()
+        if (trimmed) overrides[id] = { command: trimmed }
+      }
+      try {
+        await api.patchSettings({ harnesses: { defaults, overrides } })
+        draft.harnessDirty = false
+        draft.harnessBanner = { kind: 'ok', text: '已保存异构 CLI 客户端路由与路径覆盖' }
+        await actions.refreshAll()
+      } catch (err) {
+        draft.harnessBanner = { kind: 'error', text: `保存失败：${err.message}` }
+      }
+      rerender()
+    },
+  }, '保存 Harness 路由')
+
+  return el('section', { className: 'drawer-section' },
+    el('div', { className: 'section-head' }, el('h2', null, '异构 CLI 客户端（Harness 路由）')),
+    rows,
+    roleGrid,
+    el('div', { className: 'card-actions' }, saveBtn),
+    banner(draft.harnessBanner),
+  )
+}
+
 export function renderSettingsDrawer(container, state, actions) {
   const rerender = () => renderSettingsDrawer(container, state, actions)
   container.replaceChildren(
     renderProviderSection(state, actions, rerender),
     renderRolesSection(state, actions, rerender),
+    renderHarnessesSection(state, actions, rerender),
     renderWorkspacesSection(state, actions, rerender),
   )
 }
