@@ -1,5 +1,5 @@
 /** 主对话时间线视图（Calm Atelier v3.1）：纯净人话流 + 单张精简交互交付回执 + 反强抢滚动条保护（零游走子进程）。 */
-import { el, formatDuration, formatTime } from './api.js'
+import { bindTwoStepConfirm, createConfirmController, el, formatDuration, formatTime } from './api.js'
 import { renderMarkdown } from './markdown.js'
 
 const MODE_TAG = { readonly: ['只读', 'is-dsh'], coding: ['编码', 'is-codex'] }
@@ -11,6 +11,8 @@ const STARTER_PROMPTS = [
 ]
 const wtFeedback = new Map()
 const briefingPending = new Set()
+const discardConfirm = createConfirmController()
+const pendingStreamFrames = new WeakMap()
 
 function renderDeliveryReceipt(entry, liveTask, actions) {
   const rec = (entry.meta && typeof entry.meta === 'object') ? entry.meta : {}
@@ -72,6 +74,18 @@ function renderDeliveryReceipt(entry, liveTask, actions) {
         catch (err) { wtFeedback.set(taskId, { kind: 'error', text: err instanceof Error ? err.message : String(err) }) }
         actions.rerender?.()
       }
+      const discardBtn = el('button', {
+        className: 'btn btn-ghost btn-xs',
+        type: 'button',
+        dataset: { cleanupTask: taskId },
+      }, '丢弃')
+      bindTwoStepConfirm(discardBtn, discardConfirm, `chat-discard:${taskId}`, {
+        idleLabel: '丢弃',
+        armedLabel: '确认丢弃？',
+        idleClass: 'btn btn-ghost btn-xs',
+        armedClass: 'btn btn-danger btn-xs',
+        onConfirm: () => { void run(() => actions.cleanupWorktree(taskId, true), () => 'Worktree 已清理') },
+      })
       actionNodes.push(
         el('button', {
           className: 'btn btn-primary btn-xs',
@@ -79,12 +93,7 @@ function renderDeliveryReceipt(entry, liveTask, actions) {
           dataset: { mergeTask: taskId },
           onClick: () => { void run(() => actions.mergeWorktree(taskId), r => `已合并 ${r.branch} -> ${r.baseBranch}`) },
         }, '合并'),
-        el('button', {
-          className: 'btn btn-ghost btn-xs',
-          type: 'button',
-          dataset: { cleanupTask: taskId },
-          onClick: () => { void run(() => actions.cleanupWorktree(taskId, true), () => 'Worktree 已清理') },
-        }, '丢弃'),
+        discardBtn,
       )
     }
   }
@@ -114,7 +123,81 @@ function renderResolvedRulingLine(ruling) {
   )
 }
 
+function streamingAuthorLabel(opts = {}) {
+  if (opts.authorLabel) return opts.authorLabel
+  if (opts.retryNotice) return '秘书 · 重试中'
+  return opts.source === 'briefing' ? '秘书 · 解读中' : '秘书 · 回复中'
+}
+
+function streamingPlaceholder(opts = {}) {
+  if (opts.placeholder) return opts.placeholder
+  if (opts.retryNotice) return opts.retryNotice
+  return opts.source === 'briefing' ? '正在解读任务结果' : '正在思考'
+}
+
+export function flushStreamingBubble(container, text, opts = {}) {
+  if (!container || typeof container.querySelector !== 'function') return false
+  const row = container.querySelector('[data-streaming="true"]')
+  if (!row) return false
+  const bubble = row.querySelector('[data-streaming-bubble="true"]') ?? row.querySelector('.msg-bubble')
+  if (!bubble) return false
+
+  const scrollEl = container.parentElement
+  const nearBottom = scrollEl ? (scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 64) : true
+  const authorNode = row.querySelector('.msg-author')
+  if (authorNode) authorNode.textContent = streamingAuthorLabel(opts)
+
+  const content = text
+    ? renderMarkdown(text)
+    : el('span', { className: 'muted' }, streamingPlaceholder(opts))
+  bubble.replaceChildren(content, el('span', { className: 'stream-cursor', 'aria-hidden': 'true' }))
+
+  if (scrollEl && nearBottom && opts.scrollPolicy !== 'preserve') {
+    scrollEl.scrollTop = scrollEl.scrollHeight
+  }
+  return true
+}
+
+export function cancelStreamingBubbleUpdate(container) {
+  if (!container) return
+  const pending = pendingStreamFrames.get(container)
+  if (!pending) return
+  pending.cancelRaf?.(pending.rafId)
+  pendingStreamFrames.delete(container)
+}
+
+export function updateStreamingBubble(container, text, opts = {}) {
+  if (!container) return false
+  const raf = opts.raf ?? (typeof globalThis.requestAnimationFrame === 'function' ? globalThis.requestAnimationFrame.bind(globalThis) : null)
+  const cancelRaf = opts.cancelRaf ?? (typeof globalThis.cancelAnimationFrame === 'function' ? globalThis.cancelAnimationFrame.bind(globalThis) : null)
+
+  if (!raf) {
+    const ok = flushStreamingBubble(container, text, opts)
+    if (!ok) opts.onFallback?.()
+    return ok
+  }
+
+  let pending = pendingStreamFrames.get(container)
+  if (pending) {
+    pending.text = text
+    pending.opts = opts
+    return true
+  }
+
+  pending = { text, opts, rafId: 0, cancelRaf }
+  pendingStreamFrames.set(container, pending)
+  pending.rafId = raf(() => {
+    const cur = pendingStreamFrames.get(container)
+    if (!cur) return
+    pendingStreamFrames.delete(container)
+    const ok = flushStreamingBubble(container, cur.text, cur.opts)
+    if (!ok) cur.opts.onFallback?.()
+  })
+  return true
+}
+
 export function renderChatFeed(container, state, actions, opts = {}) {
+  cancelStreamingBubbleUpdate(container)
   const scrollEl = container.parentElement
   const prevTop = scrollEl ? scrollEl.scrollTop : 0
   const nearBottom = scrollEl ? (scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 64) : true
@@ -203,14 +286,14 @@ export function renderChatFeed(container, state, actions, opts = {}) {
   }
 
   if (state.streaming) {
-    const bubble = el('div', { className: 'msg-bubble' })
+    const bubble = el('div', { className: 'msg-bubble', dataset: { streamingBubble: 'true' } })
     if (state.streaming.text) bubble.append(renderMarkdown(state.streaming.text))
-    else bubble.append(el('span', { className: 'muted' }, state.streaming.source === 'briefing' ? '正在解读任务结果' : '正在思考'))
+    else bubble.append(el('span', { className: 'muted' }, streamingPlaceholder(state.streaming)))
     bubble.append(el('span', { className: 'stream-cursor', 'aria-hidden': 'true' }))
     container.append(el('article', { className: 'msg-row msg-secretary', dataset: { streaming: 'true' } },
       el('div', { className: 'msg-meta' },
         el('img', { className: 'portrait-stamp', src: '/assets/f1-proof/portrait_working.png', alt: '' }),
-        el('span', { className: 'msg-author' }, state.streaming.source === 'briefing' ? '秘书 · 解读中' : '秘书 · 回复中'),
+        el('span', { className: 'msg-author' }, streamingAuthorLabel(state.streaming)),
       ),
       bubble,
     ))

@@ -1,5 +1,5 @@
 /** 抽屉 Tab 1：任务过滤与手动派发、Pi 无损轨迹查看器与一键脱敏采集为黄金回放用例。 */
-import { api, el, formatDuration, formatTime } from './api.js'
+import { api, bindTwoStepConfirm, createConfirmController, el, formatDuration, formatTime } from './api.js'
 import { renderMarkdown, renderUnifiedDiff } from './markdown.js'
 
 const STATUS_STYLE = {
@@ -20,6 +20,7 @@ const ui = {
   wtBanners: new Map(),
   workItemBanners: new Map(),
   closingWorkItems: new Set(),
+  openDetails: new Set(),
   diffComment: null,
   submittingDiffComment: false,
   diffCommentBanner: new Map(),
@@ -32,6 +33,148 @@ const ui = {
   newPrompt: '',
   newVerify: '',
   newMaxTokens: '',
+}
+
+const discardConfirm = createConfirmController()
+
+export function getDiffDetailsKey(taskId, section = 'diff') {
+  return `${section}:${taskId}`
+}
+
+export function setDetailsOpenState(key, isOpen) {
+  if (!key) return
+  if (isOpen) ui.openDetails.add(key)
+  else ui.openDetails.delete(key)
+}
+
+export function isDetailsOpenState(key) {
+  return Boolean(key && ui.openDetails.has(key))
+}
+
+export function clearDetailsOpenState() {
+  ui.openDetails.clear()
+}
+
+export function formatElapsed(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '0s'
+  const totalSec = Math.floor(ms / 1000)
+  if (totalSec < 60) return `${totalSec}s`
+  const mins = Math.floor(totalSec / 60)
+  const secs = totalSec % 60
+  if (mins < 60) return `${mins}m ${String(secs).padStart(2, '0')}s`
+  const hrs = Math.floor(mins / 60)
+  return `${hrs}h ${String(mins % 60).padStart(2, '0')}m`
+}
+
+export function updateElapsedNodes(root, nowMs = Date.now()) {
+  if (!root || typeof root.querySelectorAll !== 'function') return 0
+  const nodes = root.querySelectorAll('[data-elapsed-since]')
+  let count = 0
+  for (const node of nodes) {
+    const iso = node.dataset?.elapsedSince ?? node.getAttribute?.('data-elapsed-since')
+    if (!iso) continue
+    const startMs = Date.parse(iso)
+    if (!Number.isFinite(startMs)) continue
+    const nextText = formatElapsed(Math.max(0, nowMs - startMs))
+    if (node.textContent !== nextText) node.textContent = nextText
+    count += 1
+  }
+  return count
+}
+
+export function createElapsedTicker({
+  doc = typeof document !== 'undefined' ? document : null,
+  setIntervalFn = setInterval,
+  clearIntervalFn = clearInterval,
+  now = () => Date.now(),
+  intervalMs = 1000,
+} = {}) {
+  let root = null
+  let active = false
+  let timerId = null
+  let listening = false
+
+  const isHidden = () => Boolean(doc?.hidden)
+
+  const stopTimer = () => {
+    if (timerId !== null) {
+      clearIntervalFn(timerId)
+      timerId = null
+    }
+  }
+
+  const tick = () => {
+    if (!active || isHidden()) { stopTimer(); return 0 }
+    const updated = updateElapsedNodes(root, now())
+    if (updated === 0) { active = false; stopTimer() }
+    return updated
+  }
+
+  const startTimer = () => {
+    if (timerId !== null || !active || isHidden()) return
+    timerId = setIntervalFn(tick, intervalMs)
+  }
+
+  const onVisibilityChange = () => {
+    if (isHidden()) { stopTimer(); return }
+    if (active) { tick(); startTimer() }
+  }
+
+  const sync = (hasRunning, nextRoot = root) => {
+    if (nextRoot !== undefined) root = nextRoot
+    active = Boolean(hasRunning)
+    if (!active) { stopTimer(); return }
+    if (!listening && doc && typeof doc.addEventListener === 'function') {
+      doc.addEventListener('visibilitychange', onVisibilityChange)
+      listening = true
+    }
+    if (isHidden()) { stopTimer(); return }
+    startTimer()
+  }
+
+  const stop = () => {
+    active = false
+    stopTimer()
+  }
+
+  const destroy = () => {
+    stop()
+    if (listening && doc && typeof doc.removeEventListener === 'function') {
+      doc.removeEventListener('visibilitychange', onVisibilityChange)
+      listening = false
+    }
+  }
+
+  const isRunning = () => timerId !== null
+
+  return { sync, tick, stop, destroy, isRunning }
+}
+
+const drawerElapsedTicker = createElapsedTicker()
+
+export function stopTasksElapsedTicker() {
+  drawerElapsedTicker.stop()
+}
+
+export function computeTaskReportSignatures(task) {
+  const d = task?.delivery
+  const briefSig = JSON.stringify([d?.briefStatus ?? '', d?.brief ?? '', d?.briefError ?? ''])
+  const bodySig = JSON.stringify([
+    task?.status ?? '',
+    task?.error ?? '',
+    task?.prompt ?? '',
+    task?.workDir ?? '',
+    task?.editMode ?? '',
+    task?.branch ?? '',
+    task?.worktreeMergedAt ?? '',
+    task?.worktreeCleanedAt ?? '',
+    d?.preToolGuardStatus ?? '',
+    d?.summary ?? '',
+    d?.changedFiles ?? [],
+    (d?.patches ?? []).map(p => [p.path ?? '', String(p.patch ?? '').length]),
+    (d?.verifyResults ?? []).map(v => [v.command ?? '', v.exitCode ?? null, String(v.outputTail ?? '').length]),
+  ])
+  return { briefSig, bodySig }
 }
 
 const WORK_ITEM_STATUS = {
@@ -245,7 +388,14 @@ function renderTaskDeliveryExtras(task, actions, rerender) {
     blocks.push(el('div', { className: 'meta-line' }, '改动文件：', el('span', { className: 'mono' }, delivery.changedFiles.join(', '))))
   }
   if (delivery?.patches?.length) {
-    const det = el('details', { className: 'details-box', open: canComment && ui.diffComment?.taskId === task.id },
+    const diffKey = getDiffDetailsKey(task.id, 'diff')
+    const diffOpen = isDetailsOpenState(diffKey) || (canComment && ui.diffComment?.taskId === task.id)
+    const det = el('details', {
+      className: 'details-box',
+      open: diffOpen,
+      dataset: { diffDetails: task.id, detailsKey: diffKey },
+      onToggle: e => { setDetailsOpenState(diffKey, Boolean(e.currentTarget.open)) },
+    },
       el('summary', null, `展开统一 Diff（${delivery.patches.length} 处修改${canComment ? ' · 点击改动行可批注返工' : ''}）`),
     )
     const commentNote = ui.diffCommentBanner.get(task.id)
@@ -262,13 +412,21 @@ function renderTaskDeliveryExtras(task, actions, rerender) {
   }
   if (delivery?.verifyResults?.length) {
     const vBox = el('div', { className: 'details-box' }, el('div', { className: 'muted' }, '结单验证结果'))
-    for (const vr of delivery.verifyResults) {
+    for (let vrIdx = 0; vrIdx < delivery.verifyResults.length; vrIdx += 1) {
+      const vr = delivery.verifyResults[vrIdx]
       const ok = vr.exitCode === 0
       vBox.append(el('div', { className: 'verify-row' },
         el('span', { className: 'mono' }, `$ ${vr.command}`),
         el('span', { className: `status-text ${ok ? 'status-ok' : 'status-err'}` }, `exit ${vr.exitCode}`),
       ))
-      if (vr.outputTail?.trim()) vBox.append(el('details', null, el('summary', null, '查看输出尾部'), el('pre', { className: 'diff-block' }, vr.outputTail)))
+      if (vr.outputTail?.trim()) {
+        const vrKey = getDiffDetailsKey(task.id, `verify-${vrIdx}`)
+        vBox.append(el('details', {
+          open: isDetailsOpenState(vrKey),
+          dataset: { detailsKey: vrKey },
+          onToggle: e => { setDetailsOpenState(vrKey, Boolean(e.currentTarget.open)) },
+        }, el('summary', null, '查看输出尾部'), el('pre', { className: 'diff-block' }, vr.outputTail)))
+      }
     }
     blocks.push(vBox)
   }
@@ -284,9 +442,17 @@ function renderTaskDeliveryExtras(task, actions, rerender) {
         catch (err) { ui.wtBanners.set(task.id, { kind: 'error', text: err instanceof Error ? err.message : String(err) }) }
         rerender()
       }
+      const discardBtn = el('button', { className: 'btn btn-sm', type: 'button', dataset: { cleanupTask: task.id } }, '丢弃并清理')
+      bindTwoStepConfirm(discardBtn, discardConfirm, `report-discard:${task.id}`, {
+        idleLabel: '丢弃并清理',
+        armedLabel: '确认丢弃？',
+        idleClass: 'btn btn-sm',
+        armedClass: 'btn btn-sm btn-danger',
+        onConfirm: () => { void runWt(() => api.cleanupTaskWorktree(task.id, true), () => '已清理 Worktree 与临时分支') },
+      })
       blocks.push(el('div', { className: 'card-actions', dataset: { worktreeActions: task.id } },
         el('button', { className: 'btn btn-sm btn-primary', type: 'button', dataset: { mergeTask: task.id }, onClick: () => { void runWt(() => api.mergeTaskWorktree(task.id), r => `已合并 ${r.branch} -> ${r.baseBranch} (${r.mergedCommit})`) } }, '合并回主分支'),
-        el('button', { className: 'btn btn-sm', type: 'button', dataset: { cleanupTask: task.id }, onClick: () => { void runWt(() => api.cleanupTaskWorktree(task.id, true), () => '已清理 Worktree 与临时分支') } }, '丢弃并清理'),
+        discardBtn,
         note ? el('div', { className: `inline-banner banner-${note.kind}` }, note.text) : null,
       ))
     }
@@ -424,7 +590,12 @@ function renderLiveWorkersSection(state, actions, rerender) {
       : liveTool
         ? `${liveTool.phase === 'start' ? '执行' : '完成'} ${liveTool.toolName}${liveTool.summary ? ` · ${liveTool.summary}` : ''}`
         : (t.mode === 'readonly' ? '只读分析中…' : '隔离 worktree 施工中…')
-    const elapsedMs = t.createdAt ? Math.max(0, Date.now() - Date.parse(t.createdAt)) : 0
+    const parsedSince = t.createdAt ? Date.parse(t.createdAt) : Number.NaN
+    const hasValidSince = Number.isFinite(parsedSince)
+    const elapsedMs = hasValidSince ? Math.max(0, Date.now() - parsedSince) : 0
+    const elapsedBadge = hasValidSince && t.status === 'running'
+      ? el('span', { className: 'muted', dataset: { elapsedSince: t.createdAt } }, formatElapsed(elapsedMs))
+      : (hasValidSince && elapsedMs > 0 ? el('span', { className: 'muted' }, formatElapsed(elapsedMs)) : null)
     list.append(el('article', { className: 'live-worker-card list-row', dataset: { liveWorker: t.id } },
       el('div', { className: 'row-between' },
         el('div', { className: 'meta-line' },
@@ -445,7 +616,7 @@ function renderLiveWorkersSection(state, actions, rerender) {
       ),
       el('div', { className: 'meta-line mono' },
         el('span', null, detail),
-        elapsedMs > 0 ? el('span', { className: 'muted' }, formatDuration(elapsedMs)) : null,
+        elapsedBadge,
       ),
     ))
   }
@@ -491,9 +662,17 @@ function renderReportWorktreeActions(task, actions, rerender) {
     catch (err) { ui.wtBanners.set(task.id, { kind: 'error', text: err instanceof Error ? err.message : String(err) }) }
     rerender()
   }
+  const discardBtn = el('button', { className: 'btn btn-xs', type: 'button', dataset: { cleanupTask: task.id } }, '丢弃清理')
+  bindTwoStepConfirm(discardBtn, discardConfirm, `card-discard:${task.id}`, {
+    idleLabel: '丢弃清理',
+    armedLabel: '确认丢弃？',
+    idleClass: 'btn btn-xs',
+    armedClass: 'btn btn-xs btn-danger',
+    onConfirm: () => { void runWt(() => api.cleanupTaskWorktree(task.id, true), () => '已清理 Worktree 与临时分支') },
+  })
   return el('div', { className: 'card-actions', dataset: { worktreeActions: task.id } },
     el('button', { className: 'btn btn-xs btn-primary', type: 'button', dataset: { mergeTask: task.id }, onClick: () => { void runWt(() => api.mergeTaskWorktree(task.id), r => `已合并 ${r.branch} -> ${r.baseBranch} (${r.mergedCommit})`) } }, '合并回主分支'),
-    el('button', { className: 'btn btn-xs', type: 'button', dataset: { cleanupTask: task.id }, onClick: () => { void runWt(() => api.cleanupTaskWorktree(task.id, true), () => '已清理 Worktree 与临时分支') } }, '丢弃清理'),
+    discardBtn,
     note ? el('div', { className: `inline-banner banner-${note.kind}` }, note.text) : null,
   )
 }
@@ -580,26 +759,71 @@ function renderUnreadReportsSection(state, actions, rerender) {
   )
 }
 
+function renderReportBriefNode(task) {
+  const delivery = task.delivery
+  if (delivery?.brief?.trim() && delivery.briefStatus === 'ready') {
+    return el('section', { className: 'report-callout', dataset: { reportBrief: task.id } },
+      el('div', { className: 'meta-line' }, el('strong', null, '提炼简报')),
+      renderMarkdown(delivery.brief),
+    )
+  }
+  if (delivery?.briefStatus === 'pending') {
+    return el('div', { className: 'inline-banner banner-info' }, '正在后台提炼简报，下方可先阅读完整原始输出…')
+  }
+  return null
+}
+
 /** 920px 宽幅完整报告弹窗渲染器：展示提炼简报、完整原始 Markdown 表格/正文、交互式 Diff 与无损轨迹。 */
-export function renderTaskReportSheet(container, task, state, actions) {
+export function renderTaskReportSheet(container, task, state, actions, opts = {}) {
   const rerender = () => {
     const latest = state.tasks.find(t => t.id === task.id) ?? task
-    renderTaskReportSheet(container, latest, state, actions)
+    renderTaskReportSheet(container, latest, state, actions, { force: true })
   }
+  const sameTask = container.dataset?.reportTaskId === task.id
+  const { briefSig, bodySig } = computeTaskReportSignatures(task)
+
+  if (sameTask && typeof container.querySelectorAll === 'function') {
+    for (const node of container.querySelectorAll('details[data-details-key]')) {
+      const key = node.dataset?.detailsKey
+      if (key) setDetailsOpenState(key, Boolean(node.open))
+    }
+  }
+
+  const existingSlot = sameTask && typeof container.querySelector === 'function'
+    ? container.querySelector('[data-report-brief-slot]')
+    : null
+
+  if (!opts.force && sameTask && existingSlot && container.dataset?.reportBodySig === bodySig) {
+    if (container.dataset?.reportBriefSig === briefSig) return { mode: 'noop' }
+    const prevScrollTop = container.scrollTop || 0
+    const prevSlotHeight = existingSlot.offsetHeight || 0
+    const briefNode = renderReportBriefNode(task)
+    existingSlot.hidden = !briefNode
+    existingSlot.replaceChildren(...(briefNode ? [briefNode] : []))
+    container.dataset.reportBriefSig = briefSig
+    const nextSlotHeight = existingSlot.offsetHeight || 0
+    if (prevScrollTop > 0) {
+      container.scrollTop = Math.max(0, prevScrollTop + (nextSlotHeight - prevSlotHeight))
+    }
+    return { mode: 'brief-patch' }
+  }
+
+  const prevScrollTop = sameTask ? (container.scrollTop || 0) : 0
+  const prevTraceTop = sameTask ? (container.querySelector?.('.trace-list')?.scrollTop || 0) : 0
   const delivery = task.delivery
   const sections = []
 
-  if (delivery?.brief?.trim() && delivery.briefStatus === 'ready') {
-    sections.push(el('section', { className: 'report-callout', dataset: { reportBrief: task.id } },
-      el('div', { className: 'meta-line' }, el('strong', null, '提炼简报')),
-      renderMarkdown(delivery.brief),
-    ))
-  } else if (delivery?.briefStatus === 'pending') {
-    sections.push(el('div', { className: 'inline-banner banner-info' }, '正在后台提炼简报，下方可先阅读完整原始输出…'))
-  }
+  const briefNode = renderReportBriefNode(task)
+  sections.push(el('div', { dataset: { reportBriefSlot: task.id }, hidden: !briefNode }, briefNode))
 
   if (task.prompt?.trim()) {
-    sections.push(el('details', { className: 'details-box' },
+    const promptKey = getDiffDetailsKey(task.id, 'prompt')
+    sections.push(el('details', {
+      className: 'details-box',
+      open: isDetailsOpenState(promptKey),
+      dataset: { detailsKey: promptKey },
+      onToggle: e => { setDetailsOpenState(promptKey, Boolean(e.currentTarget.open)) },
+    },
       el('summary', null, '查看原始任务目标'),
       el('pre', { className: 'diff-block' }, task.prompt.trim()),
     ))
@@ -623,6 +847,19 @@ export function renderTaskReportSheet(container, task, state, actions) {
 
   sections.push(renderTracePanel(task, state, actions, rerender, { includeRaw: false }))
   container.replaceChildren(...sections)
+  if (container.dataset) {
+    container.dataset.reportTaskId = task.id
+    container.dataset.reportBodySig = bodySig
+    container.dataset.reportBriefSig = briefSig
+  }
+  if (sameTask) {
+    container.scrollTop = prevScrollTop
+    const nextTrace = container.querySelector?.('.trace-list')
+    if (nextTrace) nextTrace.scrollTop = prevTraceTop
+  } else {
+    container.scrollTop = 0
+  }
+  return { mode: 'full' }
 }
 
 export function renderTasksDrawer(container, state, actions) {
@@ -674,6 +911,9 @@ export function renderTasksDrawer(container, state, actions) {
         el('div', { className: 'meta-line mono' },
           task.harness && task.harness !== 'pi' ? el('span', { className: 'mono muted' }, `[${task.harness}]`) : null,
           task.reworkCount > 0 ? el('span', { className: 'status-text status-warn' }, `返工 ×${task.reworkCount}`) : null,
+          task.status === 'running' && task.createdAt && Number.isFinite(Date.parse(task.createdAt)) && task.delivery?.durationMs === undefined
+            ? el('span', { className: 'muted', dataset: { elapsedSince: task.createdAt } }, formatElapsed(Math.max(0, Date.now() - Date.parse(task.createdAt))))
+            : null,
           [task.id, task.mode, task.editMode, task.delivery?.durationMs !== undefined ? formatDuration(task.delivery.durationMs) : '', formatTime(task.createdAt)].filter(Boolean).join(' · '),
         ),
       )
@@ -683,4 +923,6 @@ export function renderTasksDrawer(container, state, actions) {
   }
 
   container.replaceChildren(sec)
+  const hasRunning = (state.tasks ?? []).some(t => t.status === 'running')
+  drawerElapsedTicker.sync(hasRunning, container)
 }

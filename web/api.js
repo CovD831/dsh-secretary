@@ -1,13 +1,101 @@
 /** 统一 HTTP API 客户端、DOM 工具与支持 sinceSeq 断线续传的 SSE 客户端。 */
 
 export const SSE_EVENT_TYPES = [
-  'chat.started', 'chat.delta', 'chat.aborted', 'chat.error',
+  'chat.started', 'chat.delta', 'chat.retry', 'chat.aborted', 'chat.error',
   'feed.appended',
   'task.started', 'task.tool', 'task.updated', 'task.completed', 'task.failed', 'task.cancelled',
   'ruling.queued', 'ruling.decided', 'ruling.cancelled',
   'workitem.updated',
   'settings.updated',
 ]
+
+export const CONFIRM_TIMEOUT_MS = 4000
+
+/** Two-step inline confirmation controller without blocking browser dialogs. */
+export function createConfirmController({ timeoutMs = CONFIRM_TIMEOUT_MS, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
+  const armed = new Map()
+
+  const disarm = (key) => {
+    const entry = armed.get(key)
+    if (!entry) return false
+    clearTimer(entry.timer)
+    armed.delete(key)
+    entry.onReset?.()
+    return true
+  }
+
+  const isArmed = (key) => armed.has(key)
+
+  const setResetHandler = (key, onReset) => {
+    const entry = armed.get(key)
+    if (entry) entry.onReset = onReset
+  }
+
+  const disarmAll = () => {
+    for (const key of [...armed.keys()]) disarm(key)
+  }
+
+  const trigger = (key, { onArm, onReset, onConfirm } = {}) => {
+    if (armed.has(key)) {
+      const entry = armed.get(key)
+      clearTimer(entry.timer)
+      armed.delete(key)
+      entry.onReset?.()
+      const result = onConfirm?.()
+      return { armed: false, executed: true, result }
+    }
+    const timer = setTimer(() => {
+      const entry = armed.get(key)
+      if (!entry) return
+      armed.delete(key)
+      entry.onReset?.()
+    }, timeoutMs)
+    armed.set(key, { timer, onReset })
+    onArm?.()
+    return { armed: true, executed: false }
+  }
+
+  return { isArmed, trigger, disarm, disarmAll, setResetHandler }
+}
+
+export function syncArmedButton(btn, isArmed, { idleLabel, armedLabel, idleClass, armedClass }) {
+  if (isArmed) {
+    btn.dataset.armed = '1'
+    btn.textContent = armedLabel
+    if (armedClass !== undefined) btn.className = armedClass
+  } else {
+    delete btn.dataset.armed
+    btn.textContent = idleLabel
+    if (idleClass !== undefined) btn.className = idleClass
+  }
+}
+
+export function bindTwoStepConfirm(btn, controller, key, { idleLabel, armedLabel, idleClass, armedClass, onConfirm }) {
+  const apply = () => syncArmedButton(btn, controller.isArmed(key), { idleLabel, armedLabel, idleClass, armedClass })
+  apply()
+  if (controller.isArmed(key)) controller.setResetHandler(key, apply)
+  btn.addEventListener('click', () => {
+    controller.trigger(key, {
+      onArm: () => {
+        apply()
+        btn.focus?.()
+      },
+      onReset: apply,
+      onConfirm,
+    })
+  })
+  btn.addEventListener('blur', () => {
+    if (btn.isConnected === false) return
+    if (controller.isArmed(key)) controller.disarm(key)
+  })
+  btn.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && controller.isArmed(key)) {
+      e.stopPropagation?.()
+      controller.disarm(key)
+    }
+  })
+  return btn
+}
 
 export class ApiError extends Error {
   constructor(message, status, body) {

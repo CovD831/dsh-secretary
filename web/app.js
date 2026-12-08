@@ -1,12 +1,12 @@
 /** Calm Atelier v3.1 前端协调根：主对话 + 右侧纯净工作室与子进程台 + 顶栏宽幅治理浮层 + 反强抢滚动条。 */
-import { api, el, EventStreamClient } from './api.js'
-import { renderChatFeed } from './chat-feed.js'
+import { api, bindTwoStepConfirm, createConfirmController, el, EventStreamClient } from './api.js'
+import { cancelStreamingBubbleUpdate, renderChatFeed, updateStreamingBubble } from './chat-feed.js'
 import { StudioDioramaEngine } from './diorama-canvas.js'
 import { projectLiveStudioState } from './diorama-plans.js'
 import { renderMemoryDrawer } from './drawer-memory.js'
 import { renderModulesDrawer } from './drawer-modules.js'
 import { renderSettingsDrawer } from './drawer-settings.js'
-import { renderTaskReportSheet, renderTasksDrawer } from './drawer-tasks.js'
+import { renderTaskReportSheet, renderTasksDrawer, stopTasksElapsedTicker } from './drawer-tasks.js'
 import { expandPendingRuling, renderRulingStrip } from './ruling-strip.js'
 
 const APPROVAL_ORDER = ['smart-auto', 'always-ask', 'full-trust']
@@ -89,7 +89,21 @@ const state = {
 }
 
 const sheetRenderers = { modules: renderModulesDrawer, memory: renderMemoryDrawer, settings: renderSettingsDrawer }
+const resetConfirm = createConfirmController()
 const getActiveTasks = () => state.tasks.filter(t => t.status === 'running' || t.status === 'queued' || t.status === 'waiting_approval')
+
+function isEditingInside(root) {
+  const active = document.activeElement
+  if (!active || !root.contains(active)) return false
+  const tag = active.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(active.isContentEditable)
+}
+
+function clearReportSheetMarkers() {
+  delete dom.sheetBody.dataset.reportTaskId
+  delete dom.sheetBody.dataset.reportBodySig
+  delete dom.sheetBody.dataset.reportBriefSig
+}
 
 function showChatError(msg) {
   dom.chatError.textContent = msg || ''
@@ -144,6 +158,7 @@ function syncRailVisibility() {
   dom.railBtnLabel.textContent = state.railOpen ? '收起工作室' : '展开工作室'
   dom.btnToggleRail.classList.toggle('active', state.railOpen)
   miniDiorama.setPaused(!state.railOpen)
+  if (!state.railOpen) stopTasksElapsedTicker()
   renderWorkerDock()
   try { localStorage.setItem(RAIL_KEY, state.railOpen ? 'open' : 'closed') } catch { /* ignore */ }
 }
@@ -216,6 +231,7 @@ function renderChrome() {
   dom.chatSubmit.hidden = state.chatInFlight
   dom.chatAbort.hidden = !state.chatInFlight
   dom.btnResetChat.disabled = state.chatInFlight
+  if (state.chatInFlight) resetConfirm.disarm('reset-chat')
 
   const secModel = state.settings.models?.secretary
   const fallback = state.providers[0]
@@ -247,7 +263,7 @@ function renderSheet(opts = {}) {
   syncSheetVisibility()
   if (state.reportTaskId) {
     if (opts.onlyTab && opts.onlyTab !== 'report') return
-    if (opts.preserveFocus && document.activeElement && dom.sheetBody.contains(document.activeElement)) return
+    if (opts.preserveFocus && isEditingInside(dom.sheetBody)) return
     const task = state.tasks.find(t => t.id === state.reportTaskId)
     if (task) renderTaskReportSheet(dom.sheetBody, task, state, appActions)
     return
@@ -255,6 +271,7 @@ function renderSheet(opts = {}) {
   if (!state.sheetTab) return
   if (opts.onlyTab && state.sheetTab !== opts.onlyTab) return
   if (opts.preserveFocus && document.activeElement && dom.sheetBody.contains(document.activeElement)) return
+  clearReportSheetMarkers()
   sheetRenderers[state.sheetTab]?.(dom.sheetBody, state, appActions)
 }
 
@@ -285,10 +302,43 @@ function handleStreamEvent(ev) {
   } else if (type === 'chat.delta') {
     const src = data.source === 'briefing' ? 'briefing' : 'boss'
     if (src === 'boss') state.chatInFlight = true
-    if (!state.streaming || state.streaming.attemptId !== data.attemptId) state.streaming = { attemptId: data.attemptId, text: '', source: src }
+    const hadBubble = Boolean(state.streaming && dom.feedList.querySelector('[data-streaming="true"]'))
+    if (!state.streaming || state.streaming.attemptId !== data.attemptId) {
+      state.streaming = { attemptId: data.attemptId, text: '', source: src }
+    }
+    state.streaming.retryNotice = ''
     state.streaming.text += String(data.delta ?? '')
-    renderFeedOnly({ scrollPolicy: 'auto' })
+    if (!hadBubble) {
+      renderFeedOnly({ scrollPolicy: 'auto' })
+    } else {
+      updateStreamingBubble(dom.feedList, state.streaming.text, {
+        source: state.streaming.source,
+        onFallback: () => renderFeedOnly({ scrollPolicy: 'auto' }),
+      })
+    }
+  } else if (type === 'chat.retry') {
+    const src = data.source === 'briefing' ? 'briefing' : 'boss'
+    if (src === 'boss') state.chatInFlight = true
+    const hadBubble = Boolean(state.streaming && dom.feedList.querySelector('[data-streaming="true"]'))
+    if (!state.streaming || (data.attemptId && state.streaming.attemptId !== data.attemptId)) {
+      state.streaming = { attemptId: data.attemptId, text: '', source: src }
+    }
+    const reasonText = data.reason === 'hallucinated_dispatch'
+      ? '正在核实工具执行并补充回复…'
+      : '上游流波动，正在自动重试…'
+    state.streaming.retryNotice = reasonText
+    if (!hadBubble) {
+      renderFeedOnly({ scrollPolicy: 'auto' })
+    } else {
+      updateStreamingBubble(dom.feedList, state.streaming.text, {
+        source: state.streaming.source,
+        placeholder: reasonText,
+        authorLabel: '秘书 · 重试中',
+        onFallback: () => renderFeedOnly({ scrollPolicy: 'auto' }),
+      })
+    }
   } else if (type === 'chat.aborted' || type === 'chat.error') {
+    cancelStreamingBubbleUpdate(dom.feedList)
     if (data.source !== 'briefing') state.chatInFlight = false
     if (!data.attemptId || state.streaming?.attemptId === data.attemptId) state.streaming = null
     if (type === 'chat.error' && data.error) showChatError(`对话出错：${data.error}`)
@@ -298,6 +348,7 @@ function handleStreamEvent(ev) {
     if (isNew) state.feed.push(data)
     const isAsyncDelivery = data.kind === 'delivery'
     if (data.kind === 'message' && (data.role === 'secretary' || data.role === 'system')) {
+      cancelStreamingBubbleUpdate(dom.feedList)
       if (!data.meta?.briefing && !data.meta?.rulingFollowup) state.chatInFlight = false
       if (!state.streaming || !data.meta?.attemptId || state.streaming.attemptId === data.meta.attemptId) state.streaming = null
       if (data.role === 'secretary') void syncModulesQuietly()
@@ -418,6 +469,7 @@ function focusRulingStrip() {
 function openSheet(tab) {
   state.reportTaskId = null
   state.sheetTab = tab
+  clearReportSheetMarkers()
   syncSheetVisibility()
   renderSheet()
 }
@@ -432,6 +484,7 @@ function openTaskReport(taskId) {
 function closeSheet() {
   state.sheetTab = null
   state.reportTaskId = null
+  clearReportSheetMarkers()
   syncSheetVisibility()
 }
 
@@ -607,10 +660,16 @@ for (const item of dom.cmdkList.querySelectorAll('.cmdk-item')) {
 
 dom.chatSubmit.addEventListener('click', () => { void sendChat() })
 dom.chatAbort.addEventListener('click', () => { void api.abortChat().catch(e => showChatError(e.message)) })
-dom.btnResetChat.addEventListener('click', async () => {
-  showChatError('')
-  try { await api.resetChat(); await refreshSnapshot(); renderAll({ scrollPolicy: 'force' }) }
-  catch (err) { showChatError(err instanceof Error ? err.message : String(err)) }
+bindTwoStepConfirm(dom.btnResetChat, resetConfirm, 'reset-chat', {
+  idleLabel: '归档开新篇',
+  armedLabel: '确认归档？',
+  idleClass: 'route-btn',
+  armedClass: 'route-btn btn-danger',
+  onConfirm: async () => {
+    showChatError('')
+    try { await api.resetChat(); await refreshSnapshot(); renderAll({ scrollPolicy: 'force' }) }
+    catch (err) { showChatError(err instanceof Error ? err.message : String(err)) }
+  },
 })
 dom.chatInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); void sendChat() } })
 document.addEventListener('keydown', (e) => {

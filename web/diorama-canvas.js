@@ -4,6 +4,23 @@ import { DIORAMA_ASSETS, buildCompactPlan, buildExpandedPlan } from './diorama-p
 const TILE_W = 32
 const TILE_H = 16
 const SHADOW_PAD = { x: 5, t: 2, b: 5 }
+export const DIORAMA_FRAME_INTERVAL_MS = 75
+
+export function hasActiveDioramaMotion(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return false
+  if (snapshot.secretary && snapshot.secretary !== 'idle') return true
+  if (snapshot.dreamer) return true
+  const workers = Array.isArray(snapshot.workers) ? snapshot.workers : []
+  return workers.some(w => Boolean(w?.status && w.status !== 'idle' && w.status !== 'done'))
+}
+
+function snapshotSignature(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return ''
+  const workers = Array.isArray(snapshot.workers)
+    ? snapshot.workers.map(w => `${w.id ?? ''}:${w.status ?? ''}:${w.tag ?? ''}:${w.subtitle ?? ''}`).join('|')
+    : ''
+  return `${snapshot.secretary ?? 'idle'}|${snapshot.dreamer ? 1 : 0}|${workers}`
+}
 
 const WORKER_VARIANTS = [
   { shirt: ['#4D7EA8', '#3B6387', '#6E9BC2'], hair: ['#3A281E', '#251812'] },
@@ -110,7 +127,7 @@ function drawWallSeg(ctx, seg, toScreen, z) {
 }
 
 function drawBubble(ctx, cx, topY, kind, elapsedMs, z) {
-  const bob = Math.floor(elapsedMs / 360) % 2 === 1 ? -z : 0
+  const bob = kind !== 'done' && Math.floor(elapsedMs / 360) % 2 === 1 ? -z : 0
   const bx = Math.round(cx - 10 * z), by = Math.round(topY + bob), bw = 20 * z, bh = 13 * z
   ctx.fillStyle = '#1a1412'; ctx.fillRect(bx - z, by - z, bw + 2 * z, bh + 2 * z)
   ctx.fillRect(Math.round(cx - 2 * z), by + bh + z, 4 * z, 2 * z)
@@ -173,20 +190,142 @@ export class StudioDioramaEngine {
     this.hoveredId = null
     this.hitBoxes = []
     this.snapshot = { secretary: 'idle', dreamer: false, workers: [] }
-    this.startAt = performance.now()
+    this._lastSnapKey = snapshotSignature(this.snapshot)
+    this._doc = opts.doc !== undefined ? opts.doc : (typeof document !== 'undefined' ? document : null)
+    this._win = opts.win !== undefined ? opts.win : (typeof window !== 'undefined' ? window : null)
+    this._raf = opts.raf || ((cb) => requestAnimationFrame(cb))
+    this._cancelRaf = opts.cancelRaf || ((id) => cancelAnimationFrame(id))
+    this._now = opts.now || (() => performance.now())
+    this.frameIntervalMs = opts.frameIntervalMs ?? DIORAMA_FRAME_INTERVAL_MS
+    this.startAt = this._now()
+    this.lastDrawAt = null
     this.rafId = 0
     this.paused = false
+    this._hasRendered = false
+    this._assetsReady = Boolean(opts.assetsReady) || sharedAssets.loaded
+    this._resizeObserver = null
+
+    this._onVisibilityChange = () => {
+      if (this._isHidden()) {
+        this._stopLoop()
+        return
+      }
+      if (this.paused || !this._isReady()) return
+      if (this._isAnimating()) {
+        this.lastDrawAt = null
+        this._ensureLoop()
+      } else {
+        this._renderOnce()
+      }
+    }
+    this._onResize = () => {
+      if (this.paused || this._isHidden() || !this._isReady()) return
+      this._renderOnce()
+    }
 
     this._bindPointer()
-    void loadSharedAssets().then(() => { if (!this.paused) this._tick() })
+    this._bindLifecycle()
+    if (this._assetsReady) {
+      this._syncAnimation(true)
+    } else if (opts.autoLoadAssets !== false) {
+      void loadSharedAssets().then(() => {
+        this._assetsReady = true
+        this._syncAnimation(true)
+      })
+    }
   }
 
-  setZoom(z) { this.zoom = z }
-  setSnapshot(snap) { this.snapshot = snap }
+  _isReady() { return this._assetsReady || sharedAssets.loaded }
+  _isHidden() { return Boolean(this._doc?.hidden) }
+  _isAnimating() { return hasActiveDioramaMotion(this.snapshot) }
+
+  _stopLoop() {
+    if (this.rafId) {
+      this._cancelRaf(this.rafId)
+      this.rafId = 0
+    }
+  }
+
+  _renderOnce() {
+    if (this.paused || this._isHidden() || !this._isReady()) return
+    if (this.canvas.clientWidth > 0 && this.canvas.clientHeight > 0) {
+      const now = this._now()
+      this.lastDrawAt = now
+      this.render(now - this.startAt)
+      this._hasRendered = true
+    }
+  }
+
+  _ensureLoop() {
+    if (this.rafId || this.paused || this._isHidden() || !this._isReady() || !this._isAnimating()) return
+    this.rafId = this._raf((ts) => this._tick(ts))
+  }
+
+  _syncAnimation(forceRender = false) {
+    if (this.paused || this._isHidden() || !this._isReady()) {
+      this._stopLoop()
+      return
+    }
+    if (this._isAnimating()) {
+      if (forceRender || !this._hasRendered) this._renderOnce()
+      this._ensureLoop()
+      return
+    }
+    this._stopLoop()
+    if (forceRender || !this._hasRendered) this._renderOnce()
+  }
+
+  _bindLifecycle() {
+    if (this._doc && typeof this._doc.addEventListener === 'function') {
+      this._doc.addEventListener('visibilitychange', this._onVisibilityChange)
+    }
+    if (typeof ResizeObserver === 'function' && this.canvas && typeof this.canvas === 'object') {
+      try {
+        this._resizeObserver = new ResizeObserver(this._onResize)
+        this._resizeObserver.observe(this.canvas)
+      } catch {
+        this._resizeObserver = null
+      }
+    } else if (this._win && typeof this._win.addEventListener === 'function') {
+      this._win.addEventListener('resize', this._onResize)
+    }
+  }
+
+  destroy() {
+    this.paused = true
+    this._stopLoop()
+    if (this._doc && typeof this._doc.removeEventListener === 'function') {
+      this._doc.removeEventListener('visibilitychange', this._onVisibilityChange)
+    }
+    if (this._resizeObserver) {
+      this._resizeObserver.disconnect()
+      this._resizeObserver = null
+    } else if (this._win && typeof this._win.removeEventListener === 'function') {
+      this._win.removeEventListener('resize', this._onResize)
+    }
+  }
+
+  setZoom(z) {
+    if (this.zoom === z) return
+    this.zoom = z
+    this._renderOnce()
+  }
+
+  setSnapshot(snap) {
+    const nextKey = snapshotSignature(snap)
+    const changed = nextKey !== this._lastSnapKey
+    this.snapshot = snap
+    this._lastSnapKey = nextKey
+    this._syncAnimation(changed)
+  }
+
   setPaused(flag) {
-    this.paused = flag
-    if (flag) { cancelAnimationFrame(this.rafId); this.rafId = 0 }
-    else if (sharedAssets.loaded && !this.rafId) this._tick()
+    this.paused = Boolean(flag)
+    if (this.paused) {
+      this._stopLoop()
+      return
+    }
+    this._syncAnimation(true)
   }
 
   _hitAt(e) {
@@ -202,19 +341,35 @@ export class StudioDioramaEngine {
     this.canvas.addEventListener('mousemove', (e) => {
       const hit = this._hitAt(e), next = hit?.id ?? null
       this.canvas.classList.toggle('is-pointer', Boolean(hit))
-      if (next !== this.hoveredId) { this.hoveredId = next; this.onHoverChange(hit) }
+      if (next !== this.hoveredId) {
+        this.hoveredId = next
+        this.onHoverChange(hit)
+        if (!this._isAnimating()) this._renderOnce()
+      }
     })
     this.canvas.addEventListener('mouseleave', () => {
       this.canvas.classList.remove('is-pointer')
-      if (this.hoveredId !== null) { this.hoveredId = null; this.onHoverChange(null) }
+      if (this.hoveredId !== null) {
+        this.hoveredId = null
+        this.onHoverChange(null)
+        if (!this._isAnimating()) this._renderOnce()
+      }
     })
     this.canvas.addEventListener('click', (e) => { const hit = this._hitAt(e); if (hit) this.onPick(hit) })
   }
 
-  _tick() {
-    if (this.paused) return
-    if (this.canvas.clientWidth > 0 && this.canvas.clientHeight > 0) this.render(performance.now() - this.startAt)
-    this.rafId = requestAnimationFrame(() => this._tick())
+  _tick(ts) {
+    this.rafId = 0
+    if (this.paused || this._isHidden() || !this._isReady() || !this._isAnimating()) return
+    const now = typeof ts === 'number' ? ts : this._now()
+    if (this.lastDrawAt === null || now - this.lastDrawAt >= this.frameIntervalMs) {
+      this.lastDrawAt = now
+      if (this.canvas.clientWidth > 0 && this.canvas.clientHeight > 0) {
+        this.render(now - this.startAt)
+        this._hasRendered = true
+      }
+    }
+    this.rafId = this._raf((nextTs) => this._tick(nextTs))
   }
 
   _buildActors() {
@@ -344,7 +499,7 @@ export class StudioDioramaEngine {
     for (const a of actors) {
       const sheet = a.role === 'secretary' ? imgs.char_secretary : (sharedAssets.variants[a.variantIdx] ?? imgs.char_worker)
       if (!sheet) continue
-      const row = a.facing === 'SW' ? 1 : 0, active = a.status && a.status !== 'idle'
+      const row = a.facing === 'SW' ? 1 : 0, active = Boolean(a.status && a.status !== 'idle' && a.status !== 'done')
       const col = active ? (Math.floor(elapsedMs / 460 + (a.variantIdx ?? 0)) % 2 === 0 ? 3 : 0) : 3
       const bob = active && Math.floor(elapsedMs / 520 + (a.variantIdx ?? 0)) % 2 === 1 ? z : 0
       const p = toScreen(a.u + 0.5, a.v + 0.5), dx = Math.round(p.x - 16 * z), dy = Math.round(p.y - 44 * z + a.sitSink * z) + bob
