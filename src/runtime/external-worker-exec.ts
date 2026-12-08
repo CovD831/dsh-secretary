@@ -1,14 +1,13 @@
 /** 外部异构 CLI Worker 执行器、结单验证与行内 Diff 批注返工辅助。 */
-import { execFile } from 'node:child_process'
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { promisify } from 'node:util'
 import type { BashOperations } from '@earendil-works/pi-coding-agent'
 import type { Settings } from '../policy.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import { runExternalWorker } from './cli-adapters/registry.ts'
 import type { ExternalHarnessId, ExternalTokenUsage } from './cli-adapters/types.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
+import { collectForkPointChangedFiles } from './git-diff.ts'
 import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
 import type { ProviderManager } from './providers.ts'
 import { createSandboxedBashOperations } from './sandbox.ts'
@@ -22,45 +21,13 @@ import {
 } from './worker-guard.ts'
 import { collectGitDeliveryPatches } from './worktree-delivery.ts'
 
-const execFileAsync = promisify(execFile)
 const TRANSIENT_JUNK_RE = /(?:^|\/)__pycache__(?:\/|$)|\.py[co]$|(?:^|\/)\.DS_Store$/
 
 export function filterTransientChangedFiles(paths: readonly string[]): string[] {
   return paths.map(p => p.trim()).filter(p => Boolean(p) && !TRANSIENT_JUNK_RE.test(p))
 }
 
-async function gitOut(args: readonly string[], cwd: string): Promise<string> {
-  const { stdout } = await execFileAsync('git', ['-c', 'core.quotepath=false', ...args], { cwd, encoding: 'utf8', timeout: 5000 })
-  return stdout
-}
-
-async function resolveGitForkPoint(cwd: string, baseBranch?: string): Promise<string | undefined> {
-  let base = baseBranch?.trim()
-  if (!base) {
-    const branch = (await gitOut(['symbolic-ref', '--short', 'HEAD'], cwd).catch(() => '')).trim()
-    if (branch) base = (await gitOut(['config', '--get', `branch.${branch}.base`], cwd).catch(() => '')).trim()
-  }
-  if (base) {
-    const mb = (await gitOut(['merge-base', base, 'HEAD'], cwd).catch(() => '')).trim()
-    if (mb) return mb
-  }
-  return (await gitOut(['rev-parse', '--verify', 'HEAD'], cwd).catch(() => '')).trim() || undefined
-}
-
-export async function gitChangedFiles(cwd: string, baseBranch?: string): Promise<string[]> {
-  try {
-    const forkPoint = await resolveGitForkPoint(cwd, baseBranch)
-    if (forkPoint) {
-      const [diffOut, untrackedOut] = await Promise.all([
-        gitOut(['diff', '--name-only', forkPoint], cwd),
-        gitOut(['ls-files', '--others', '--exclude-standard'], cwd),
-      ])
-      return filterTransientChangedFiles([...new Set([...diffOut.split(/\r?\n/), ...untrackedOut.split(/\r?\n/)])])
-    }
-    const statusOut = await gitOut(['status', '--porcelain'], cwd)
-    return filterTransientChangedFiles(statusOut.split(/\r?\n/).filter(Boolean).map(l => l.slice(3)))
-  } catch { return [] }
-}
+export const gitChangedFiles = collectForkPointChangedFiles
 
 /** 构造行内 Diff 批注返工提示词，要求直接在当前 worktree 原分支修改并验证。 */
 export function buildDiffCommentReworkPrompt(comment: DiffLineComment, originalPrompt: string): string {
@@ -122,6 +89,7 @@ export interface ExecuteExternalTaskContext {
   readonly resumeSessionId?: string
   readonly verifyCommands: readonly string[]
   readonly signal: AbortSignal
+  readonly idleTimeoutMs?: number
   readonly stateDir: string
   readonly bus: RuntimeEventBus
   readonly appender: SpineAppender
@@ -164,6 +132,7 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
     const runOnce = (prompt: string, resumeSessionId?: string) => runExternalWorker({
       harness, taskId: ctx.task.id, mode: ctx.task.mode, workDir: ctx.task.workDir, prompt,
       ...(resumeSessionId ? { resumeSessionId } : {}), tempDir: taskTempDir, timeoutMs: defaultTimeoutMs,
+      ...(ctx.idleTimeoutMs !== undefined ? { idleTimeoutMs: ctx.idleTimeoutMs } : {}),
       ...(overrideEnv ? { env: overrideEnv } : {}), signal: ctx.signal, ...(override ? { config: override } : {}),
       onSessionId: persistSessionId,
       onTool: ev => ctx.bus.emit('task.tool', {

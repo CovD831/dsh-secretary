@@ -4,6 +4,8 @@ import type { ExternalHarnessId, ExternalWorkerRunInput, ExternalWorkerRunResult
 const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v))
 const asStr = (v: unknown): string | undefined => (typeof v === 'string' && v.length > 0 ? v : undefined)
 const READONLY_KINDS = new Set(['read', 'search', 'think'])
+const idleTimeoutMsg = (harness: string, stderr: string, idleMs?: number): string =>
+  stderr.split(/\r?\n/, 1)[0]?.trim() || `${harness} inactivity timeout${idleMs ? ` after ${idleMs}ms` : ''}`
 
 function defaultAcpArgs(harness: ExternalHarnessId, model?: string, extra?: readonly string[]): string[] {
   const base: Record<ExternalHarnessId, string[]> = {
@@ -53,6 +55,7 @@ async function runDshHeadlessFallback(input: ExternalWorkerRunInput): Promise<Ex
     env: input.env,
     signal: input.signal,
     timeoutMs: input.timeoutMs,
+    idleTimeoutMs: input.idleTimeoutMs,
     onStdoutLine: line => {
       output += (output ? '\n' : '') + line
       input.onText?.(line + '\n')
@@ -61,11 +64,13 @@ async function runDshHeadlessFallback(input: ExternalWorkerRunInput): Promise<Ex
   const waitRes = await proc.wait()
   const error = waitRes.timedOut
     ? `dsh timed out after ${input.timeoutMs}ms`
-    : waitRes.aborted
-      ? 'dsh aborted'
-      : waitRes.exitCode !== 0
-        ? (waitRes.stderr.trim() || `dsh exited with code ${waitRes.exitCode}`)
-        : undefined
+    : waitRes.idleTimedOut
+      ? idleTimeoutMsg('dsh', waitRes.stderr, input.idleTimeoutMs)
+      : waitRes.aborted
+        ? 'dsh aborted'
+        : waitRes.exitCode !== 0
+          ? (waitRes.stderr.trim() || `dsh exited with code ${waitRes.exitCode}`)
+          : undefined
   return {
     summary: output.trim(),
     exitCode: waitRes.exitCode,
@@ -158,6 +163,7 @@ export async function runAcpAdapter(input: ExternalWorkerRunInput): Promise<Exte
     env: input.env,
     signal: input.signal,
     timeoutMs: input.timeoutMs,
+    idleTimeoutMs: input.idleTimeoutMs,
     stdin: 'pipe',
     onStdoutLine: handleLine,
   })
@@ -167,7 +173,10 @@ export async function runAcpAdapter(input: ExternalWorkerRunInput): Promise<Exte
   let exitError: Error | undefined
   const waitPromise = proc.wait().then(res => {
     exited = true
-    exitError = new Error(res.stderr.trim() || `ACP process exited with code ${res.exitCode}`)
+    const msg = res.idleTimedOut
+      ? idleTimeoutMsg(input.harness, res.stderr, input.idleTimeoutMs)
+      : (res.stderr.trim() || `ACP process exited with code ${res.exitCode}`)
+    exitError = new Error(msg)
     rejectAll(exitError)
     return res
   })
@@ -211,9 +220,11 @@ export async function runAcpAdapter(input: ExternalWorkerRunInput): Promise<Exte
     ? undefined
     : (waitRes.timedOut
       ? `${input.harness} timed out after ${input.timeoutMs}ms`
-      : waitRes.aborted
-        ? `${input.harness} aborted`
-        : (rpcError ?? (waitRes.stderr.trim() || `${input.harness} exited with code ${waitRes.exitCode}`)))
+      : waitRes.idleTimedOut
+        ? idleTimeoutMsg(input.harness, waitRes.stderr, input.idleTimeoutMs)
+        : waitRes.aborted
+          ? `${input.harness} aborted`
+          : (rpcError ?? (waitRes.stderr.trim() || `${input.harness} exited with code ${waitRes.exitCode}`)))
 
   return {
     summary: textBuf.trim(),

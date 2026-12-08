@@ -47,10 +47,11 @@ export function killProcessGroup(pid: number | undefined, graceMs = 1500): void 
 
 export interface InactivityWatchdog {
   readonly touch: () => void
+  readonly pause: () => void
   readonly stop: () => void
 }
 
-/** 创建不活跃看门狗：每次 touch() 重置计时，持续静默达到 idleMs 时单次触发 onTimeout。 */
+/** 创建不活跃看门狗：每次 touch() 重置计时，pause() 挂起计时直至下次 touch()，持续静默达到 idleMs 时单次触发 onTimeout。 */
 export function createInactivityWatchdog(opts: {
   readonly idleMs: number
   readonly onTimeout: () => void
@@ -78,6 +79,7 @@ export function createInactivityWatchdog(opts: {
   arm()
   return {
     touch: () => { if (!stopped && !fired) arm() },
+    pause: () => { if (!stopped) clear() },
     stop: () => { stopped = true; clear() },
   }
 }

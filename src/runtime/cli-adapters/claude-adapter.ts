@@ -137,6 +137,7 @@ export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<E
       env: input.env,
       signal: input.signal,
       timeoutMs: input.timeoutMs,
+      idleTimeoutMs: input.idleTimeoutMs,
       onStdoutLine: handleLine,
     })
     sandboxMode = proc.sandboxMode
@@ -146,7 +147,9 @@ export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<E
     if (overlaySettingsFile) { try { rmSync(overlaySettingsFile, { force: true }) } catch { /* ignore */ } }
   }
   if (waitRes.timedOut && !errorMsg) errorMsg = `claude timed out after ${input.timeoutMs}ms`
-  else if (waitRes.aborted && !errorMsg) errorMsg = 'claude aborted'
+  else if (waitRes.idleTimedOut && !errorMsg) {
+    errorMsg = waitRes.stderr.split(/\r?\n/, 1)[0]?.trim() || `claude inactivity timeout${input.idleTimeoutMs ? ` after ${input.idleTimeoutMs}ms` : ''}`
+  } else if (waitRes.aborted && !errorMsg) errorMsg = 'claude aborted'
   else if (waitRes.exitCode !== 0 && !errorMsg) {
     errorMsg = waitRes.stderr.trim() || `claude exited with code ${waitRes.exitCode}`
   }

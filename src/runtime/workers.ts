@@ -15,7 +15,7 @@ import type { WorkerHarnessId } from './cli-adapters/types.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import { buildDiffCommentReworkPrompt, executeExternalTask, gitChangedFiles } from './external-worker-exec.ts'
 import { runIsolatedDiffReview, type IsolatedDiffReviewer } from './isolated-verifier.ts'
-import { createInactivityWatchdog, DEFAULT_IDLE_TIMEOUT_MS } from './process-control.ts'
+import { createInactivityWatchdog, DEFAULT_IDLE_TIMEOUT_MS, type InactivityWatchdog } from './process-control.ts'
 import type { ProviderManager } from './providers.ts'
 import type { RulingManager } from './rulings.ts'
 import { createSandboxedBashOperations } from './sandbox.ts'
@@ -60,6 +60,7 @@ interface ExecuteOpts extends LaunchExtra { readonly approvalMode: ApprovalMode;
 export class TaskRunner {
   private readonly activeControllers = new Map<string, AbortController>()
   private readonly activePromises = new Map<string, Promise<TaskRecord>>()
+  private readonly shutdownCtrl = new AbortController()
   private readonly now: () => Date
   private closed = false
 
@@ -76,6 +77,7 @@ export class TaskRunner {
 
   async shutdown(timeoutMs = 3000): Promise<void> {
     this.closed = true
+    this.shutdownCtrl.abort()
     for (const ctrl of this.activeControllers.values()) ctrl.abort()
     const pending = [...this.activePromises.values()]
     if (pending.length) await Promise.race([Promise.allSettled(pending), new Promise<void>(r => setTimeout(r, timeoutMs))])
@@ -173,13 +175,16 @@ export class TaskRunner {
   }
 
   private async execute(initial: TaskRecord, opts: ExecuteOpts): Promise<TaskRecord> {
+    const reviewSignal = AbortSignal.any([opts.signal, this.shutdownCtrl.signal])
     const runDiffReview: IsolatedDiffReviewer = req => runIsolatedDiffReview({
-      ...req, stateDir: this.deps.stateDir, providers: this.deps.providers, getSettings: this.deps.getSettings, signal: opts.signal,
+      ...req, stateDir: this.deps.stateDir, providers: this.deps.providers, getSettings: this.deps.getSettings, signal: reviewSignal,
     })
+    const configuredIdleMs = opts.idleTimeoutMs ?? this.deps.idleTimeoutMs
     if (initial.harness && initial.harness !== 'pi') {
       const rev = this.deps.getSettings().harnesses?.defaults?.diffReview
       return executeExternalTask({
         task: initial, prompt: opts.resumePrompt ?? initial.prompt, verifyCommands: opts.verifyCommands, signal: opts.signal,
+        ...(configuredIdleMs !== undefined ? { idleTimeoutMs: configuredIdleMs } : {}),
         stateDir: this.deps.stateDir, bus: this.deps.bus, appender: this.deps.appender, getSettings: this.deps.getSettings, providers: this.deps.providers,
         getTask: id => this.get(id), upsert: r => this.upsert(r), finishFailed: (...a) => this.finishFailed(...a),
         isClosed: () => this.closed, now: this.now,
@@ -195,11 +200,12 @@ export class TaskRunner {
     const taskTempDir = initial.mode === 'coding' ? join(this.deps.stateDir, 'task-tmp', initial.id) : undefined
     const sandbox = initial.mode === 'coding' ? createSandboxedBashOperations(initial.workDir, { ...(taskTempDir ? { tempDir: taskTempDir } : {}) }) : undefined
     const sandboxedBash = sandbox ? createBashToolDefinition(initial.workDir, { operations: sandbox.operations }) : undefined
+    let activeWatchdog: InactivityWatchdog | undefined
     const guardExt = createWorkerGuardExtension({
       task: initial, approvalMode: opts.approvalMode, verifyCommands: opts.verifyCommands,
       ...(sandbox ? { sandboxOps: sandbox.operations } : {}), signal: opts.signal,
       bus: this.deps.bus, rulings: this.deps.rulings, patches, verifyResults,
-      setStatus: status => { this.upsert({ ...this.get(initial.id)!, status }) },
+      setStatus: status => { this.upsert({ ...this.get(initial.id)!, status }); if (status === 'waiting_approval') activeWatchdog?.pause(); else if (status === 'running') activeWatchdog?.touch() },
       ...(this.deps.getRiskOracle ? { getRiskOracle: this.deps.getRiskOracle } : {}),
     })
 
@@ -212,11 +218,14 @@ export class TaskRunner {
       ...(initial.mode === 'coding' ? { taskPrompt: initial.prompt, runDiffReview } : {}),
     }) ?? []
     const extraExtPaths = [...(this.deps.getExtraExtensionPaths?.() ?? [])], extraSkillPaths = [...(this.deps.getExtraSkillPaths?.() ?? [])]
+    const hasSettleHooks = extraExts.length > 0 || (initial.mode === 'coding' && opts.verifyCommands.length > 0)
+    const settlePauseExt: InlineExtension = { name: 'v3-settle-pause', hidden: true, factory: pi => { pi.on('agent_before_settle', () => { activeWatchdog?.pause(); return undefined }) } }
+    const settleResumeExt: InlineExtension = { name: 'v3-settle-resume', hidden: true, factory: pi => { pi.on('agent_before_settle', () => { if (!opts.signal.aborted) activeWatchdog?.touch(); return undefined }) } }
     const loader = new DefaultResourceLoader({
       cwd: initial.workDir, agentDir, settingsManager: piSettings, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
       ...(extraExtPaths.length ? { additionalExtensionPaths: extraExtPaths } : {}), ...(extraSkillPaths.length ? { additionalSkillPaths: extraSkillPaths } : {}),
       appendSystemPrompt: [initial.mode === 'readonly' ? READONLY_SPEED_PROMPT : buildCodingEnvPrompt(initial.workDir)],
-      extensionFactories: [createTraceRecorderExtension({ appender: this.deps.appender, streamId: `ticket:${initial.id}` }), ...extraExts, guardExt],
+      extensionFactories: [...(hasSettleHooks ? [settlePauseExt] : []), createTraceRecorderExtension({ appender: this.deps.appender, streamId: `ticket:${initial.id}` }), ...extraExts, guardExt, ...(hasSettleHooks ? [settleResumeExt] : [])],
     })
     await loader.reload()
     const canResume = Boolean(opts.resumePrompt && initial.sessionFile && existsSync(initial.sessionFile))
@@ -232,8 +241,8 @@ export class TaskRunner {
     const onAbort = () => { void session.abort() }
     opts.signal.addEventListener('abort', onAbort, { once: true })
     let assistantText = '', turns = 0, consecutiveErrors = 0, breakerReason: string | undefined, lastModelError: string | undefined
-    const idleMs = opts.idleTimeoutMs ?? this.deps.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS[initial.mode]
-    const watchdog = createInactivityWatchdog({
+    const idleMs = configuredIdleMs ?? DEFAULT_IDLE_TIMEOUT_MS[initial.mode]
+    const watchdog = activeWatchdog = createInactivityWatchdog({
       idleMs,
       onTimeout: () => { if (!breakerReason && !opts.signal.aborted) { breakerReason = `任务静默无进展超过 ${idleMs}ms（inactivity timeout），已自动中止`; void session.abort() } },
     })

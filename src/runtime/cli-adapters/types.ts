@@ -61,6 +61,7 @@ export interface ExternalWorkerRunInput {
   readonly env?: NodeJS.ProcessEnv
   readonly signal?: AbortSignal
   readonly timeoutMs?: number
+  readonly idleTimeoutMs?: number
   readonly config?: CliHarnessConfig
   readonly onTool?: (event: ExternalToolEvent) => void
   readonly onText?: (delta: string) => void

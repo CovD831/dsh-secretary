@@ -214,7 +214,7 @@ export async function runIsolatedDiffReview(input: IsolatedDiffReviewInput): Pro
 
     const waitGuard = new Promise<void>(resolve => {
       resolveGuard = resolve
-      if (timeoutMs > 0) timer = setTimeout(() => { timedOut = true; void session?.abort(); resolve() }, timeoutMs)
+      if (timeoutMs > 0) { timer = setTimeout(() => { timedOut = true; void session?.abort(); resolve() }, timeoutMs); timer.unref?.() }
     })
     const promptTask = session.prompt(buildReviewPrompt(input, diffText))
     // 防止超时分支先胜出后，底层被中止的 promptTask 产生未捕获 rejection。

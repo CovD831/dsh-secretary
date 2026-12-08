@@ -1,9 +1,11 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { DiffReviewOutcome } from '../src/judgement/gates/diff-review.ts'
+import { runExternalWorker } from '../src/runtime/cli-adapters/registry.ts'
 import { buildCliSandboxProfile, spawnSandboxedCli } from '../src/runtime/cli-adapters/sandbox-cli.ts'
 import {
   createInactivityWatchdog, DEFAULT_BASH_TIMEOUT_SECONDS, DEFAULT_IDLE_TIMEOUT_MS, SEATBELT_DENY_ENV_RULES,
@@ -65,6 +67,26 @@ describe('Stage 5A P0-2: Seatbelt .env deny, PGID kill & inactivity watchdog', (
     w2.touch()
     vi.advanceTimersByTime(500)
     expect(stoppedCalls).toBe(0)
+
+    let pausedCalls = 0
+    const w3 = createInactivityWatchdog({ idleMs: 100, onTimeout: () => { pausedCalls += 1 } })
+    vi.advanceTimersByTime(60)
+    w3.pause()
+    vi.advanceTimersByTime(1000)
+    expect(pausedCalls).toBe(0)
+    w3.touch()
+    vi.advanceTimersByTime(60)
+    expect(pausedCalls).toBe(0)
+    vi.advanceTimersByTime(45)
+    expect(pausedCalls).toBe(1)
+
+    let pauseStopCalls = 0
+    const w4 = createInactivityWatchdog({ idleMs: 100, onTimeout: () => { pauseStopCalls += 1 } })
+    w4.pause()
+    w4.stop()
+    w4.touch()
+    vi.advanceTimersByTime(500)
+    expect(pauseStopCalls).toBe(0)
   })
 
   it('macOS Seatbelt profiles & real sandbox-exec deny .env/.env.local/.envrc read+write while allowing normal files', async () => {
@@ -306,6 +328,253 @@ describe('Stage 5A P0-2: Seatbelt .env deny, PGID kill & inactivity watchdog', (
       expect(settled?.status).toBe('failed')
       expect(settled?.error).toMatch(/静默无进展|inactivity timeout/i)
       expect(elapsed).toBeLessThan(3000)
+    } finally {
+      await host.close()
+    }
+  })
+
+  it('Pi worker paused in waiting_approval and agent_before_settle does not trip inactivity watchdog', async () => {
+    const dir = mkTmp('stage5a-approve-idle-')
+    const workDir = join(dir, 'repo')
+    mkdirSync(workDir, { recursive: true })
+    writeFileSync(join(workDir, 'app.txt'), 'v1\n', 'utf8')
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: workDir })
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: workDir })
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: workDir })
+    execFileSync('git', ['add', '.'], { cwd: workDir })
+    execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: workDir })
+
+    const srv = createServer((req, res) => {
+      let raw = ''
+      req.on('data', c => { raw += c })
+      req.on('end', () => {
+        const body = JSON.parse(raw || '{}') as { model?: string; messages?: Array<{ role?: string }> }
+        const toolResults = (body.messages ?? []).filter(m => m.role === 'tool').length
+        const chunks = toolResults === 0
+          ? [
+              { id: 'a1', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'c_approve', type: 'function', function: { name: 'bash', arguments: JSON.stringify({ command: 'echo APPROVED_OK > approved.txt' }) } }] }, finish_reason: null }] },
+              { id: 'a1', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+            ]
+          : [
+              { id: 'a2', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta: { role: 'assistant', content: '审批与结单验证均已完成' }, finish_reason: null }] },
+              { id: 'a2', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+            ]
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        for (const c of chunks) res.write(`data: ${JSON.stringify(c)}\n\n`)
+        res.write('data: [DONE]\n\n')
+        res.end()
+      })
+    })
+    servers.push(srv)
+    await new Promise<void>(r => srv.listen(0, '127.0.0.1', () => r()))
+    const port = (srv.address() as { port: number }).port
+
+    let blockingSettleRan = false
+    const host = await SecretaryHost.create({
+      stateDir: join(dir, 'state'),
+      getExtraExtensions: ({ mode }) => (mode === 'coding' ? [{
+        name: 'test-slow-blocking-settle',
+        hidden: true,
+        factory: pi => {
+          pi.on('agent_before_settle', async () => {
+            await new Promise(r => setTimeout(r, 320))
+            blockingSettleRan = true
+            return undefined
+          })
+        },
+      }] : []),
+    })
+    try {
+      host.providers.upsertProvider({
+        id: 'mock-approve', name: 'MockApprove', api: 'openai-completions',
+        baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'sk-test', models: [{ id: 'm1', name: 'm1' }],
+      })
+      host.updateSettings({
+        approvalMode: 'always-ask',
+        models: { codingWorker: { provider: 'mock-approve', model: 'm1' } },
+      })
+
+      const started = await host.tasks.start({
+        mode: 'coding',
+        title: 'approval-watchdog-pause-test',
+        prompt: 'write approved.txt',
+        cwd: workDir,
+        editMode: 'in-place',
+        idleTimeoutMs: 180,
+        verifyCommands: ['sleep 0.32 && test -f approved.txt'],
+      })
+
+      let rulingId = ''
+      for (let i = 0; i < 80; i++) {
+        const hit = host.rulings.list({ status: 'pending' }).find(r => r.taskId === started.id)
+        if (hit) { rulingId = hit.id; break }
+        await new Promise(r => setTimeout(r, 20))
+      }
+      expect(rulingId).toBeTruthy()
+      expect(host.tasks.get(started.id)?.status).toBe('waiting_approval')
+
+      // Hold approval longer than idleTimeoutMs (180ms) to verify watchdog stays paused.
+      await new Promise(r => setTimeout(r, 360))
+      expect(host.tasks.get(started.id)?.status).toBe('waiting_approval')
+
+      host.rulings.resolve(rulingId, { decision: 'approve' })
+      const settled = await host.tasks.waitFor(started.id)
+      expect(settled?.status).toBe('completed')
+      expect(blockingSettleRan).toBe(true)
+      expect(settled?.delivery?.verifyResults[0]?.exitCode).toBe(0)
+      expect(readFileSync(join(workDir, 'approved.txt'), 'utf8').trim()).toBe('APPROVED_OK')
+    } finally {
+      await host.close()
+    }
+  })
+
+  it('external CLI adapters forward idleTimeoutMs and return crisp inactivity timeout error without stderr flood', async () => {
+    const dir = mkTmp('stage5a-ext-idle-')
+    const workDir = join(dir, 'repo')
+    mkdirSync(workDir, { recursive: true })
+    const script = join(dir, 'mock-stall-cli.sh')
+    writeFileSync(script, [
+      '#!/bin/sh',
+      'i=0',
+      'while [ "$i" -lt 150 ]; do',
+      '  echo "NOISY_STDERR_LINE_$i xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" >&2',
+      '  i=$((i + 1))',
+      'done',
+      'sleep 30',
+    ].join('\n'), 'utf8')
+    chmodSync(script, 0o755)
+
+    const cases = [
+      { harness: 'claude' as const, extraArgs: undefined },
+      { harness: 'codex' as const, extraArgs: undefined },
+      { harness: 'dsh' as const, extraArgs: undefined },
+      { harness: 'opencode' as const, extraArgs: undefined },
+    ]
+    const results = await Promise.all(cases.map(c => runExternalWorker({
+      harness: c.harness,
+      taskId: `idle-${c.harness}`,
+      mode: 'readonly',
+      workDir,
+      prompt: 'stall test',
+      tempDir: join(dir, `tmp-${c.harness}`),
+      timeoutMs: 5000,
+      idleTimeoutMs: 200,
+      config: { command: script, ...(c.extraArgs ? { extraArgs: c.extraArgs } : {}) },
+    })))
+    for (let i = 0; i < cases.length; i++) {
+      const res = results[i]!
+      const harness = cases[i]!.harness
+      expect(res.exitCode, `${harness} exitCode`).toBe(124)
+      expect(res.error, `${harness} error`).toMatch(new RegExp(`inactivity-timeout.*${harness}.*200ms`, 'i'))
+      expect(res.error, `${harness} must strip noisy stderr`).not.toContain('NOISY_STDERR_LINE')
+      expect((res.error ?? '').length, `${harness} crisp error`).toBeLessThan(200)
+    }
+
+    // Also verify TaskRunner forwards idleTimeoutMs to external worker harness.
+    const host = await SecretaryHost.create({ stateDir: join(dir, 'state') })
+    try {
+      host.updateSettings({ harnesses: { overrides: { claude: { command: script } } } })
+      const started = await host.tasks.start({
+        mode: 'readonly',
+        title: 'ext-runner-idle-forward',
+        prompt: 'stall via runner',
+        harness: 'claude',
+        cwd: workDir,
+        idleTimeoutMs: 200,
+      })
+      const settled = await host.tasks.waitFor(started.id)
+      expect(settled?.status).toBe('failed')
+      expect(settled?.error).toMatch(/inactivity-timeout.*claude.*200ms/i)
+      expect(settled?.error).not.toContain('NOISY_STDERR_LINE')
+    } finally {
+      await host.close()
+    }
+  })
+
+  it('TaskRunner.shutdown aborts in-flight async observe diff-review promptly', async () => {
+    const dir = mkTmp('stage5a-observe-shutdown-')
+    const workDir = join(dir, 'repo')
+    mkdirSync(workDir, { recursive: true })
+    writeFileSync(join(workDir, 'a.ts'), 'export const a = 1\n', 'utf8')
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: workDir })
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: workDir })
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: workDir })
+    execFileSync('git', ['add', '.'], { cwd: workDir })
+    execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: workDir })
+
+    let reviewRequestSeen: (() => void) | undefined
+    const reviewStarted = new Promise<void>(r => { reviewRequestSeen = r })
+    const srv = createServer((req, res) => {
+      let raw = ''
+      req.on('data', c => { raw += c })
+      req.on('end', () => {
+        const body = JSON.parse(raw || '{}') as { model?: string }
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        if (body.model === 'm-rev') {
+          res.flushHeaders()
+          reviewRequestSeen?.()
+          return
+        }
+        res.write(`data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta: { role: 'assistant', content: 'done' }, finish_reason: null }] })}\n\n`)
+        res.write(`data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`)
+        res.write('data: [DONE]\n\n')
+        res.end()
+      })
+    })
+    servers.push(srv)
+    await new Promise<void>(r => srv.listen(0, '127.0.0.1', () => r()))
+    const port = (srv.address() as { port: number }).port
+
+    let bgReview: Promise<DiffReviewOutcome> | undefined
+    const host = await SecretaryHost.create({
+      stateDir: join(dir, 'state'),
+      getExtraExtensions: ({ mode, runDiffReview }) => (mode === 'coding' && runDiffReview ? [{
+        name: 'test-observe-diff-review',
+        hidden: true,
+        factory: pi => {
+          pi.on('agent_before_settle', () => {
+            bgReview = runDiffReview({
+              taskPrompt: 'update a.ts',
+              workDir,
+              codeChangedPaths: ['a.ts'],
+              changedPaths: ['a.ts'],
+              changedCodeLines: 35,
+            })
+            return undefined
+          })
+        },
+      }] : []),
+    })
+    try {
+      host.providers.upsertProvider({
+        id: 'mock-rev', name: 'MockRev', api: 'openai-completions',
+        baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'sk-test',
+        models: [{ id: 'm-code', name: 'm-code' }, { id: 'm-rev', name: 'm-rev' }],
+      })
+      host.updateSettings({
+        models: {
+          codingWorker: { provider: 'mock-rev', model: 'm-code' },
+          fastWorker: { provider: 'mock-rev', model: 'm-rev' },
+        },
+      })
+
+      const started = await host.tasks.start({
+        mode: 'coding',
+        title: 'observe-review-shutdown',
+        prompt: 'quick task',
+        cwd: workDir,
+        editMode: 'in-place',
+      })
+      const settled = await host.tasks.waitFor(started.id)
+      expect(settled?.status).toBe('completed')
+      expect(bgReview).toBeDefined()
+      await reviewStarted
+
+      const t0 = Date.now()
+      await host.tasks.shutdown()
+      const outcome = await bgReview!
+      expect(Date.now() - t0).toBeLessThan(2000)
+      expect(outcome.status).toBe('unavailable')
     } finally {
       await host.close()
     }

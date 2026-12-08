@@ -132,12 +132,15 @@ export async function runCodexAdapter(input: ExternalWorkerRunInput): Promise<Ex
     env: input.env,
     signal: input.signal,
     timeoutMs: input.timeoutMs,
+    idleTimeoutMs: input.idleTimeoutMs,
     onStdoutLine: handleLine,
   })
 
   const waitRes = await proc.wait()
   if (waitRes.timedOut && !errorMsg) errorMsg = `codex timed out after ${input.timeoutMs}ms`
-  else if (waitRes.aborted && !errorMsg) errorMsg = 'codex aborted'
+  else if (waitRes.idleTimedOut && !errorMsg) {
+    errorMsg = waitRes.stderr.split(/\r?\n/, 1)[0]?.trim() || `codex inactivity timeout${input.idleTimeoutMs ? ` after ${input.idleTimeoutMs}ms` : ''}`
+  } else if (waitRes.aborted && !errorMsg) errorMsg = 'codex aborted'
   else if (waitRes.exitCode !== 0 && !errorMsg) {
     errorMsg = waitRes.stderr.trim() || `codex exited with code ${waitRes.exitCode}`
   }
