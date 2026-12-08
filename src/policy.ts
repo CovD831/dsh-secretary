@@ -5,6 +5,9 @@ import { z } from 'zod'
 export const ApprovalModeSchema = z.enum(['always-ask', 'smart-auto', 'full-trust'])
 export type ApprovalMode = z.infer<typeof ApprovalModeSchema>
 
+export const BriefingModeSchema = z.enum(['receipt', 'auto'])
+export type BriefingMode = z.infer<typeof BriefingModeSchema>
+
 export const EditModeSchema = z.enum(['worktree', 'in-place'])
 export type EditMode = z.infer<typeof EditModeSchema>
 
@@ -48,6 +51,7 @@ export const WorkspaceDefSchema = z.object({
 export const SettingsSchema = z.object({
   paused: z.boolean().default(false),
   approvalMode: ApprovalModeSchema.default('smart-auto'),
+  briefingMode: BriefingModeSchema.default('receipt'),
   maxTaskTokens: z.preprocess(
     v => (v === null || v === 0 ? undefined : v),
     z.number().int().positive().optional(),

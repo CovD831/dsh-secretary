@@ -41,6 +41,7 @@ const WORK_ITEM_STATUS = {
   done: ['已结单', 'status-ok'],
   cancelled: ['已取消', 'status-muted'],
 }
+const HARNESS_LABELS = { claude: 'Claude', codex: 'Codex', dsh: 'DSH', opencode: 'OpenCode', agy: 'agy', gemini: 'Gemini' }
 
 function summarizeTraceEvent(ev) {
   const d = ev.data && typeof ev.data === 'object' ? ev.data : {}
@@ -409,6 +410,50 @@ function renderWorkItemsSection(state, actions, rerender) {
   )
 }
 
+function renderLiveWorkersSection(state, actions, rerender) {
+  const active = (state.tasks ?? []).filter(t => t.status === 'running' || t.status === 'queued' || t.status === 'waiting_approval')
+  if (!active.length) return null
+  const list = el('div', { className: 'row-list' })
+  for (const t of active) {
+    const waiting = t.status === 'waiting_approval'
+    const liveTool = state.taskTools?.get(t.id)
+    const tag = (t.harness && HARNESS_LABELS[t.harness]) || (t.mode === 'readonly' ? '只读' : '编码')
+    const detail = waiting
+      ? '等待拍板（看主栏下方拍板条）'
+      : liveTool
+        ? `${liveTool.phase === 'start' ? '执行' : '完成'} ${liveTool.toolName}${liveTool.summary ? ` · ${liveTool.summary}` : ''}`
+        : (t.mode === 'readonly' ? '只读分析中…' : '隔离 worktree 施工中…')
+    const elapsedMs = t.createdAt ? Math.max(0, Date.now() - Date.parse(t.createdAt)) : 0
+    list.append(el('article', { className: 'live-worker-card list-row', dataset: { liveWorker: t.id } },
+      el('div', { className: 'row-between' },
+        el('div', { className: 'meta-line' },
+          el('span', { className: `status-dot ${waiting ? 'dot-warn' : 'dot-ok'}` }),
+          el('span', { className: `harness-tag ${waiting ? 'is-claude' : (t.mode === 'readonly' ? 'is-dsh' : 'is-codex')}` }, tag),
+          el('strong', null, t.title || t.id),
+        ),
+        el('div', { className: 'card-actions' },
+          el('button', {
+            className: 'btn btn-ghost btn-xs', type: 'button',
+            onClick: () => { state.selectedTaskId = t.id; void loadTrace(t.id, rerender) },
+          }, '轨迹'),
+          el('button', {
+            className: 'btn btn-danger-ghost btn-xs', type: 'button',
+            onClick: async () => { await api.cancelTask(t.id); await actions.refreshAll() },
+          }, '取消'),
+        ),
+      ),
+      el('div', { className: 'meta-line mono' },
+        el('span', null, detail),
+        elapsedMs > 0 ? el('span', { className: 'muted' }, formatDuration(elapsedMs)) : null,
+      ),
+    ))
+  }
+  return el('div', { className: 'drawer-section live-workers-zone' },
+    el('div', { className: 'section-head' }, el('h3', null, `运行中子进程（${active.length}）`)),
+    list,
+  )
+}
+
 export function renderTasksDrawer(container, state, actions) {
   const rerender = () => renderTasksDrawer(container, state, actions)
   const filterTabs = el('div', { className: 'segmented', role: 'tablist' }, ...[
@@ -426,9 +471,10 @@ export function renderTasksDrawer(container, state, actions) {
   })
 
   const sec = el('section', { className: 'drawer-section' },
+    renderLiveWorkersSection(state, actions, rerender),
     renderWorkItemsSection(state, actions, rerender),
     el('div', { className: 'section-head' },
-      el('h2', null, `任务记录（${filtered.length}）`),
+      el('h2', null, `交付与任务记录（${filtered.length}）`),
       el('button', { className: 'btn btn-sm', type: 'button', onClick: async () => { await actions.refreshAll(); rerender() } }, '刷新'),
     ),
     filterTabs,
@@ -442,12 +488,22 @@ export function renderTasksDrawer(container, state, actions) {
     for (const task of filtered) {
       const [stLabel, stCls] = STATUS_STYLE[task.status] ?? [task.status, 'status-muted']
       const isActive = task.status === 'running' || task.status === 'queued' || task.status === 'waiting_approval'
+      const isDone = task.status === 'completed' || task.status === 'failed'
       const expanded = state.selectedTaskId === task.id
       const row = el('article', { className: 'list-row', dataset: { taskItem: task.id } },
         el('div', { className: 'row-between' },
           el('div', { className: 'meta-line' }, el('span', { className: `status-text ${stCls}` }, stLabel), el('strong', null, task.title)),
           el('div', { className: 'card-actions' },
             isActive ? el('button', { className: 'btn btn-sm btn-danger', type: 'button', onClick: async () => { await api.cancelTask(task.id); await actions.refreshAll() } }, '取消') : null,
+            isDone && actions.briefTask ? el('button', {
+              className: 'btn btn-ghost btn-xs', type: 'button', dataset: { briefTaskBtn: task.id },
+              onClick: async (e) => {
+                const btn = e.currentTarget
+                btn.disabled = true
+                try { await actions.briefTask(task.id) }
+                finally { btn.disabled = false }
+              },
+            }, '解读') : null,
             el('button', {
               className: 'btn btn-sm', type: 'button', dataset: { toggleTrace: task.id },
               onClick: () => {
@@ -455,7 +511,7 @@ export function renderTasksDrawer(container, state, actions) {
                 if (!expanded) void loadTrace(task.id, rerender)
                 else rerender()
               },
-            }, expanded ? '收起轨迹' : '查看轨迹'),
+            }, expanded ? '收起' : (task.delivery?.patches?.length ? '审 Diff' : '详情')),
           ),
         ),
         el('div', { className: 'meta-line mono' },

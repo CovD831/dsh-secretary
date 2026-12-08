@@ -26,7 +26,7 @@ const emptyDraft = () => ({
 
 const draft = {
   ...emptyDraft(),
-  roleBanner: null, confirmProv: null, roleDirty: false, approvalMode: '', maxTaskTokens: '', roleModels: {},
+  roleBanner: null, confirmProv: null, roleDirty: false, approvalMode: '', briefingMode: 'receipt', maxTaskTokens: '', roleModels: {},
   harnessDirty: false, harnessBanner: null, harnessDefaults: {}, harnessOverrides: {},
 }
 
@@ -189,6 +189,7 @@ function renderRolesSection(state, actions, rerender) {
   const opts = state.providers.flatMap(p => (p.models ?? []).map(m => ({ value: `${p.id}::${m.id}`, label: `${p.id} / ${m.id}` })))
   if (!draft.roleDirty) {
     draft.approvalMode = state.settings.approvalMode || 'smart-auto'
+    draft.briefingMode = state.settings.briefingMode || 'receipt'
     draft.maxTaskTokens = state.settings.maxTaskTokens ? String(state.settings.maxTaskTokens) : ''
     draft.roleModels = {}
     for (const [k] of ROLES) {
@@ -200,6 +201,10 @@ function renderRolesSection(state, actions, rerender) {
     el('option', { value: 'always-ask', selected: draft.approvalMode === 'always-ask' }, 'always-ask（写/命令每次审批）'),
     el('option', { value: 'smart-auto', selected: draft.approvalMode === 'smart-auto' }, 'smart-auto（风险动作触发审批）'),
     el('option', { value: 'full-trust', selected: draft.approvalMode === 'full-trust' }, 'full-trust（仅硬红线拦截）'),
+  )
+  const briefingSel = el('select', { className: 'select', id: 'setting-briefing-mode', onChange: e => { draft.roleDirty = true; draft.briefingMode = e.target.value } },
+    el('option', { value: 'receipt', selected: draft.briefingMode !== 'auto' }, '精简回执卡 + 静默同步上下文（推荐，不打断主对话）'),
+    el('option', { value: 'auto', selected: draft.briefingMode === 'auto' }, '完工后自动流式简报'),
   )
   const budgetIn = el('input', {
     className: 'input mono', id: 'setting-max-tokens', type: 'number', placeholder: '留空不限，如 120000',
@@ -224,9 +229,9 @@ function renderRolesSection(state, actions, rerender) {
       const parsedMax = Number(draft.maxTaskTokens)
       const maxTaskTokens = (draft.maxTaskTokens.trim() !== '' && Number.isFinite(parsedMax) && parsedMax > 0) ? Math.floor(parsedMax) : null
       try {
-        await api.patchSettings({ approvalMode: draft.approvalMode, models, maxTaskTokens })
+        await api.patchSettings({ approvalMode: draft.approvalMode, briefingMode: draft.briefingMode, models, maxTaskTokens })
         draft.roleDirty = false
-        draft.roleBanner = { kind: 'ok', text: '已保存角色模型路由、审批档位与预算配置' }
+        draft.roleBanner = { kind: 'ok', text: '已保存角色模型路由、汇报模式、审批档位与预算配置' }
         await actions.refreshAll()
       } catch (err) { draft.roleBanner = { kind: 'error', text: `保存失败：${err.message}` } }
       rerender()
@@ -234,8 +239,9 @@ function renderRolesSection(state, actions, rerender) {
   }, '保存路由与档位')
 
   return el('section', { className: 'drawer-section' },
-    el('div', { className: 'section-head' }, el('h2', null, '角色路由、审批档位与预算')),
+    el('div', { className: 'section-head' }, el('h2', null, '角色路由、汇报方式与审批档位')),
     el('div', { className: 'field-row' }, field('全局审批档位', approvalSel), field('单任务 Token 熔断上限', budgetIn)),
+    field('子进程完工汇报方式', briefingSel),
     grid, el('div', { className: 'card-actions' }, saveBtn), banner(draft.roleBanner),
   )
 }

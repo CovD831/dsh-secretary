@@ -1,5 +1,5 @@
-/** Calm Atelier 单主焦前端协调根：全量快照、SSE 增量流、微缩像素沙盘只读投影与右侧治理面板。 */
-import { api, EventStreamClient } from './api.js'
+/** Calm Atelier v3.1 前端协调根：主对话 + 右侧纯净工作室与子进程台 + 顶栏宽幅治理浮层 + 反强抢滚动条。 */
+import { api, el, EventStreamClient } from './api.js'
 import { renderChatFeed } from './chat-feed.js'
 import { StudioDioramaEngine } from './diorama-canvas.js'
 import { projectLiveStudioState } from './diorama-plans.js'
@@ -12,6 +12,7 @@ import { expandPendingRuling, renderRulingStrip } from './ruling-strip.js'
 const APPROVAL_ORDER = ['smart-auto', 'always-ask', 'full-trust']
 const APPROVAL_LABELS = { 'always-ask': '每次审批', 'smart-auto': '智能自动', 'full-trust': '完全信任' }
 const CONN_LABELS = { connecting: '连接中', live: '已连接', reconnecting: '重连中', offline: '已断开' }
+const HARNESS_LABELS = { claude: 'Claude', codex: 'Codex', dsh: 'DSH', opencode: 'OpenCode', agy: 'agy', gemini: 'Gemini' }
 const THEME_KEY = 'dsh-secretary-theme'
 const RAIL_KEY = 'dsh-secretary-rail'
 const $ = (id) => document.getElementById(id)
@@ -20,13 +21,17 @@ const dom = {
   connDot: $('conn-dot'), connLabel: $('conn-label'),
   badgeRulings: $('badge-rulings'), badgeTasks: $('badge-tasks'),
   setupBanner: $('setup-banner'), btnOpenSetup: $('btn-open-setup'),
-  feedList: $('feed-list'), chatError: $('chat-error'), rulingStrip: $('ruling-strip'),
+  feedScroll: $('feed-scroll'), feedList: $('feed-list'),
+  newActivityPill: $('new-activity-pill'), workerDock: $('worker-dock'),
+  chatError: $('chat-error'), rulingStrip: $('ruling-strip'),
   chatInput: $('chat-input'), chatSubmit: $('chat-submit'), chatAbort: $('chat-abort'),
   btnResetChat: $('btn-reset-chat'),
   metaModel: $('meta-model'), metaApproval: $('meta-approval'), metaWs: $('meta-ws'), metaRules: $('meta-rules'),
   routeModel: $('route-model'), routeApproval: $('route-approval'), routeWs: $('route-ws'), routeRules: $('route-rules'),
-  studioRail: $('studio-rail'), drawerBody: $('drawer-body'),
-  tabButtons: [...document.querySelectorAll('[data-drawer-tab]')],
+  studioRail: $('studio-rail'), cockpitSub: $('cockpit-sub'), drawerBody: $('drawer-body'),
+  topSheetButtons: [...document.querySelectorAll('[data-sheet-tab]')],
+  sheetBackdrop: $('sheet-backdrop'), sheetBody: $('sheet-body'), sheetClose: $('sheet-close'),
+  sheetPanelButtons: [...document.querySelectorAll('[data-sheet-panel]')],
   btnTheme: $('btn-theme'), themeLabel: $('theme-label'),
   btnToggleRail: $('btn-toggle-rail'), railBtnLabel: $('rail-btn-label'),
   collapsedStamp: $('collapsed-stamp'), collapsedPortrait: $('collapsed-portrait'), collapsedText: $('collapsed-text'),
@@ -42,8 +47,9 @@ const state = {
   connStatus: 'connecting',
   theme: localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light',
   railOpen: localStorage.getItem(RAIL_KEY) !== 'closed' && window.innerWidth > 960,
-  drawerTab: 'tasks',
+  sheetTab: null,
   selectedTaskId: null,
+  unreadDeliveryLabel: '',
   chatInFlight: false,
   streaming: null,
   feed: [],
@@ -52,7 +58,7 @@ const state = {
   harnesses: [],
   taskTools: new Map(),
   rulings: [],
-  settings: { approvalMode: 'smart-auto', models: {}, workspaces: [] },
+  settings: { approvalMode: 'smart-auto', briefingMode: 'receipt', models: {}, workspaces: [] },
   providers: [],
   providerPresets: [],
   modules: [],
@@ -64,7 +70,7 @@ const state = {
   studio: null,
 }
 
-const drawerRenderers = { tasks: renderTasksDrawer, modules: renderModulesDrawer, memory: renderMemoryDrawer, settings: renderSettingsDrawer }
+const sheetRenderers = { modules: renderModulesDrawer, memory: renderMemoryDrawer, settings: renderSettingsDrawer }
 const getActiveTasks = () => state.tasks.filter(t => t.status === 'running' || t.status === 'queued' || t.status === 'waiting_approval')
 
 function showChatError(msg) {
@@ -79,13 +85,60 @@ function applyTheme(next) {
   try { localStorage.setItem(THEME_KEY, next) } catch { /* ignore */ }
 }
 
+function renderWorkerDock() {
+  const active = getActiveTasks()
+  if (state.railOpen || active.length === 0) {
+    dom.workerDock.hidden = true
+    dom.workerDock.replaceChildren()
+    return
+  }
+  const first = active[0]
+  const liveTool = state.taskTools.get(first.id)
+  const tag = (first.harness && HARNESS_LABELS[first.harness]) || (first.mode === 'readonly' ? '只读' : '编码')
+  const toolNote = liveTool ? ` · ${liveTool.phase === 'start' ? '执行' : '完成'} ${liveTool.toolName}` : ''
+  const extra = active.length > 1 ? ` 等 ${active.length} 个子进程` : ''
+  dom.workerDock.hidden = false
+  dom.workerDock.replaceChildren(
+    el('div', { className: 'worker-dock-left' },
+      el('span', { className: 'status-dot dot-ok' }),
+      el('span', { className: 'harness-tag is-dsh' }, tag),
+      el('span', { className: 'worker-dock-text' }, `${first.title || first.id}${extra}${toolNote}`),
+    ),
+    el('button', {
+      className: 'btn btn-ghost btn-xs', type: 'button',
+      onClick: () => { state.railOpen = true; syncRailVisibility(); renderRail() },
+    }, '查看子进程台'),
+  )
+}
+
+function renderActivityPill() {
+  if (!state.unreadDeliveryLabel) {
+    dom.newActivityPill.hidden = true
+    return
+  }
+  dom.newActivityPill.hidden = false
+  dom.newActivityPill.textContent = `${state.unreadDeliveryLabel} · 查看 ↓`
+}
+
 function syncRailVisibility() {
   dom.studioRail.hidden = !state.railOpen
   dom.collapsedStamp.hidden = state.railOpen
   dom.railBtnLabel.textContent = state.railOpen ? '收起工作室' : '展开工作室'
   dom.btnToggleRail.classList.toggle('active', state.railOpen)
   miniDiorama.setPaused(!state.railOpen)
+  renderWorkerDock()
   try { localStorage.setItem(RAIL_KEY, state.railOpen ? 'open' : 'closed') } catch { /* ignore */ }
+}
+
+function syncSheetVisibility() {
+  const open = Boolean(state.sheetTab)
+  dom.sheetBackdrop.hidden = !open
+  for (const btn of dom.topSheetButtons) btn.classList.toggle('active', state.sheetTab === btn.dataset.sheetTab)
+  for (const btn of dom.sheetPanelButtons) {
+    const active = state.sheetTab === btn.dataset.sheetPanel
+    btn.classList.toggle('active', active)
+    btn.setAttribute('aria-selected', active ? 'true' : 'false')
+  }
 }
 
 function syncStudioProjection() {
@@ -104,6 +157,7 @@ function syncStudioProjection() {
 
   dom.dioStat.textContent = summary
   dom.dioDot.className = `status-dot ${studio.pendingCount > 0 ? 'dot-warn' : 'dot-ok'}`
+  dom.cockpitSub.textContent = summary
   dom.collapsedPortrait.src = studio.portrait
   dom.collapsedText.textContent = summary
 }
@@ -132,38 +186,47 @@ function renderChrome() {
   dom.metaWs.textContent = String(state.settings.workspaces?.length ?? 0)
   dom.metaRules.textContent = String(state.modules.filter(m => m.stage === 'active' || m.stage === 'enforce').length)
 
-  for (const btn of dom.tabButtons) {
-    const active = state.drawerTab === btn.dataset.drawerTab
-    btn.classList.toggle('active', active)
-    btn.setAttribute('aria-selected', active ? 'true' : 'false')
-  }
+  syncSheetVisibility()
   syncStudioProjection()
+  renderWorkerDock()
+  renderActivityPill()
 }
 
-function renderFeedOnly() {
+function renderFeedOnly(opts = {}) {
   renderChrome()
   renderRulingStrip(dom.rulingStrip, state, feedActions)
-  renderChatFeed(dom.feedList, { ...state, activeTasks: getActiveTasks() }, feedActions)
+  return renderChatFeed(dom.feedList, state, feedActions, opts)
 }
 
-function renderDrawer() {
+function renderRail(opts = {}) {
   renderChrome()
   if (!state.railOpen) return
-  drawerRenderers[state.drawerTab]?.(dom.drawerBody, state, appActions)
+  if (opts.preserveFocus && document.activeElement && dom.drawerBody.contains(document.activeElement)) return
+  renderTasksDrawer(dom.drawerBody, state, appActions)
+}
+
+function renderSheet(opts = {}) {
+  syncSheetVisibility()
+  if (!state.sheetTab) return
+  if (opts.onlyTab && state.sheetTab !== opts.onlyTab) return
+  if (opts.preserveFocus && document.activeElement && dom.sheetBody.contains(document.activeElement)) return
+  sheetRenderers[state.sheetTab]?.(dom.sheetBody, state, appActions)
 }
 
 function renderAll(opts = {}) {
-  renderFeedOnly()
-  if (!state.railOpen) return
-  if (opts.onlyTab && state.drawerTab !== opts.onlyTab) return
-  if (opts.preserveFocus && document.activeElement && dom.drawerBody.contains(document.activeElement)) return
-  renderDrawer()
+  renderFeedOnly({ scrollPolicy: opts.scrollPolicy ?? 'auto' })
+  if (!opts.onlyTab || opts.onlyTab === 'tasks') renderRail({ preserveFocus: opts.preserveFocus })
+  if (!opts.onlyTab || opts.onlyTab !== 'tasks') renderSheet({ onlyTab: opts.onlyTab, preserveFocus: opts.preserveFocus })
 }
 
 function upsertById(list, item) {
   const idx = list.findIndex(x => x.id === item.id)
   if (idx >= 0) list[idx] = { ...list[idx], ...item }
   else list.push(item)
+}
+
+function isUserTyping() {
+  return document.activeElement === dom.chatInput && dom.chatInput.value.trim().length > 0
 }
 
 function handleStreamEvent(ev) {
@@ -173,50 +236,62 @@ function handleStreamEvent(ev) {
     const src = data.source === 'briefing' ? 'briefing' : 'boss'
     if (src === 'boss') state.chatInFlight = true
     state.streaming = { attemptId: data.attemptId, text: '', source: src }
-    renderFeedOnly()
+    renderFeedOnly({ scrollPolicy: src === 'boss' ? 'force' : 'auto' })
   } else if (type === 'chat.delta') {
     const src = data.source === 'briefing' ? 'briefing' : 'boss'
     if (src === 'boss') state.chatInFlight = true
     if (!state.streaming || state.streaming.attemptId !== data.attemptId) state.streaming = { attemptId: data.attemptId, text: '', source: src }
     state.streaming.text += String(data.delta ?? '')
-    renderFeedOnly()
+    renderFeedOnly({ scrollPolicy: 'auto' })
   } else if (type === 'chat.aborted' || type === 'chat.error') {
     if (data.source !== 'briefing') state.chatInFlight = false
     if (!data.attemptId || state.streaming?.attemptId === data.attemptId) state.streaming = null
     if (type === 'chat.error' && data.error) showChatError(`对话出错：${data.error}`)
-    renderFeedOnly()
+    renderFeedOnly({ scrollPolicy: 'preserve' })
   } else if (type === 'feed.appended') {
-    if (!state.feed.some(f => f.id === data.id)) state.feed.push(data)
+    const isNew = !state.feed.some(f => f.id === data.id)
+    if (isNew) state.feed.push(data)
+    const isAsyncDelivery = data.kind === 'delivery'
     if (data.kind === 'message' && (data.role === 'secretary' || data.role === 'system')) {
       if (!data.meta?.briefing && !data.meta?.rulingFollowup) state.chatInFlight = false
       if (!state.streaming || !data.meta?.attemptId || state.streaming.attemptId === data.meta.attemptId) state.streaming = null
       if (data.role === 'secretary') void syncModulesQuietly()
     }
-    renderFeedOnly()
+    const policy = isAsyncDelivery
+      ? 'preserve'
+      : (data.role === 'boss' ? 'force' : 'auto')
+    const res = renderFeedOnly({ scrollPolicy: policy })
+    if (isNew && isAsyncDelivery && !res.scrolledToBottom) {
+      const title = (data.meta && typeof data.meta === 'object' && data.meta.title) ? String(data.meta.title) : '后台任务'
+      state.unreadDeliveryLabel = `新交付：${title}`
+      renderActivityPill()
+    }
   } else if (type === 'task.started' || type === 'task.completed' || type === 'task.failed' || type === 'task.cancelled') {
     upsertById(state.tasks, data)
     if (type !== 'task.started') state.taskTools.delete(data.id)
-    renderAll({ onlyTab: 'tasks', preserveFocus: true })
+    renderRail({ preserveFocus: true })
   } else if (type === 'task.updated') {
     upsertById(state.tasks, data)
-    renderAll({ onlyTab: 'tasks', preserveFocus: true })
+    renderRail({ preserveFocus: true })
   } else if (type === 'task.tool') {
     state.taskTools.set(data.id, data)
-    renderFeedOnly()
+    renderRail({ preserveFocus: true })
   } else if (type === 'workitem.updated') {
     upsertById(state.workItems, data)
-    renderAll({ onlyTab: 'tasks', preserveFocus: true })
+    renderRail({ preserveFocus: true })
   } else if (type === 'ruling.queued' || type === 'ruling.decided' || type === 'ruling.cancelled') {
     upsertById(state.rulings, data)
-    renderFeedOnly()
+    renderFeedOnly({ scrollPolicy: 'preserve' })
   } else if (type === 'settings.updated') {
     const prevHarnesses = state.settings?.harnesses
     state.settings = data
-    renderAll({ onlyTab: 'settings', preserveFocus: true })
+    renderChrome()
+    renderSheet({ onlyTab: 'settings', preserveFocus: true })
     if (JSON.stringify(prevHarnesses) !== JSON.stringify(data?.harnesses)) {
       void api.harnesses().then(r => {
         state.harnesses = r.items ?? []
-        renderAll({ onlyTab: 'settings', preserveFocus: true })
+        renderSheet({ onlyTab: 'settings', preserveFocus: true })
+        renderRail({ preserveFocus: true })
       }).catch(() => undefined)
     }
   }
@@ -228,7 +303,7 @@ async function syncModulesQuietly() {
     state.modules = mods.items ?? state.modules
     state.moduleDirs = mods.moduleDirs ?? state.moduleDirs
     renderChrome()
-    if (state.railOpen && state.drawerTab === 'modules') renderAll({ onlyTab: 'modules', preserveFocus: true })
+    if (state.sheetTab === 'modules') renderSheet({ onlyTab: 'modules', preserveFocus: true })
   } catch { /* ignore background sync error */ }
 }
 
@@ -257,9 +332,10 @@ async function sendChat() {
   const text = dom.chatInput.value.trim()
   if (!text || state.chatInFlight) return
   showChatError('')
+  state.unreadDeliveryLabel = ''
   state.chatInFlight = true
-  state.streaming = { attemptId: 'pending', text: '' }
-  renderFeedOnly()
+  state.streaming = { attemptId: 'pending', text: '', source: 'boss' }
+  renderFeedOnly({ scrollPolicy: 'force' })
   try {
     dom.chatInput.value = ''
     await api.chat(text)
@@ -268,7 +344,7 @@ async function sendChat() {
     state.chatInFlight = false
     state.streaming = null
     showChatError(err instanceof Error ? err.message : String(err))
-    renderFeedOnly()
+    renderFeedOnly({ scrollPolicy: 'preserve' })
   }
 }
 
@@ -279,45 +355,75 @@ function focusRulingStrip() {
   setTimeout(() => dom.rulingStrip.classList.remove('pulse'), 800)
 }
 
+function openSheet(tab) {
+  state.sheetTab = tab
+  syncSheetVisibility()
+  renderSheet()
+}
+
+function closeSheet() {
+  state.sheetTab = null
+  syncSheetVisibility()
+}
+
 const feedActions = {
   fillPrompt: (text) => { dom.chatInput.value = text; dom.chatInput.focus() },
   openTaskTrace: (taskId) => {
+    closeSheet()
     state.selectedTaskId = taskId
     state.railOpen = true
-    state.drawerTab = 'tasks'
     syncRailVisibility()
-    renderDrawer()
+    renderRail()
     requestAnimationFrame(() => {
       dom.drawerBody.querySelector(`[data-task-item="${CSS.escape(taskId)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
     })
+  },
+  briefTask: async (taskId) => {
+    showChatError('')
+    try {
+      await api.briefTask(taskId)
+    } catch (err) {
+      showChatError(err instanceof Error ? err.message : String(err))
+      throw err
+    }
   },
   cancelTask: async (taskId) => { try { await api.cancelTask(taskId) } catch (err) { showChatError(err instanceof Error ? err.message : String(err)) } },
   resolveRuling: async (id, payload) => {
     const resolved = await api.resolveRuling(id, payload)
     upsertById(state.rulings, resolved)
-    renderAll()
+    renderAll({ scrollPolicy: 'preserve' })
   },
   mergeWorktree: async (taskId) => {
     const res = await api.mergeTaskWorktree(taskId)
     if (res.task) upsertById(state.tasks, res.task)
-    renderAll()
+    renderAll({ scrollPolicy: 'preserve' })
     return res
   },
   cleanupWorktree: async (taskId, discardUnmerged = false) => {
     const res = await api.cleanupTaskWorktree(taskId, discardUnmerged)
     if (res.task) upsertById(state.tasks, res.task)
-    renderAll()
+    renderAll({ scrollPolicy: 'preserve' })
     return res
   },
-  rerender: () => renderFeedOnly(),
+  rerender: () => renderFeedOnly({ scrollPolicy: 'preserve' }),
 }
 
 const appActions = {
-  openDrawer: (tab) => { state.railOpen = true; state.drawerTab = tab; syncRailVisibility(); renderDrawer() },
+  openDrawer: (tab) => {
+    if (tab === 'tasks') {
+      closeSheet()
+      state.railOpen = true
+      syncRailVisibility()
+      renderRail()
+      return
+    }
+    if (tab === 'modules' || tab === 'memory' || tab === 'settings') openSheet(tab)
+  },
   closeDrawer: () => { state.railOpen = false; syncRailVisibility() },
-  refreshAll: async () => { await refreshSnapshot(); renderAll() },
-  setSelectedTask: (id) => { state.selectedTaskId = id; renderDrawer() },
-  renderDrawer,
+  briefTask: feedActions.briefTask,
+  refreshAll: async () => { await refreshSnapshot(); renderAll({ scrollPolicy: 'preserve' }) },
+  setSelectedTask: (id) => { state.selectedTaskId = id; renderRail() },
+  renderDrawer: () => { renderRail(); renderSheet() },
   renderAll,
 }
 
@@ -326,7 +432,7 @@ const handleDioramaPick = (hit) => {
   modalDiorama.setPaused(true)
   if (hit.actionType === 'focus-ruling') focusRulingStrip()
   else if (hit.actionType === 'open-task' && hit.taskId) feedActions.openTaskTrace(hit.taskId)
-  else if (hit.actionType === 'open-memory') appActions.openDrawer('memory')
+  else if (hit.actionType === 'open-memory') openSheet('memory')
   else dom.chatInput.focus()
 }
 
@@ -358,25 +464,49 @@ const filterCmdk = (q) => {
   }
 }
 
-dom.btnOpenSetup.addEventListener('click', () => appActions.openDrawer('settings'))
+dom.feedScroll.addEventListener('scroll', () => {
+  if (!state.unreadDeliveryLabel) return
+  const atBottom = dom.feedScroll.scrollHeight - dom.feedScroll.scrollTop - dom.feedScroll.clientHeight < 64
+  if (atBottom) { state.unreadDeliveryLabel = ''; renderActivityPill() }
+})
+dom.newActivityPill.addEventListener('click', () => {
+  state.unreadDeliveryLabel = ''
+  renderActivityPill()
+  dom.feedScroll.scrollTo({ top: dom.feedScroll.scrollHeight, behavior: 'smooth' })
+})
+
+dom.btnOpenSetup.addEventListener('click', () => openSheet('settings'))
 dom.badgeTasks.addEventListener('click', () => appActions.openDrawer('tasks'))
 dom.badgeRulings.addEventListener('click', () => focusRulingStrip())
-dom.routeModel.addEventListener('click', () => appActions.openDrawer('settings'))
-dom.routeWs.addEventListener('click', () => appActions.openDrawer('settings'))
-dom.routeRules.addEventListener('click', () => appActions.openDrawer('modules'))
+dom.routeModel.addEventListener('click', () => openSheet('settings'))
+dom.routeWs.addEventListener('click', () => openSheet('settings'))
+dom.routeRules.addEventListener('click', () => openSheet('modules'))
 dom.routeApproval.addEventListener('click', async () => {
   const cur = APPROVAL_ORDER.indexOf(state.settings.approvalMode)
   const next = APPROVAL_ORDER[(cur + 1) % APPROVAL_ORDER.length]
   try {
     state.settings = await api.patchSettings({ approvalMode: next })
-    renderAll({ onlyTab: 'settings', preserveFocus: true })
+    renderChrome()
+    renderSheet({ onlyTab: 'settings', preserveFocus: true })
   } catch (err) { showChatError(err instanceof Error ? err.message : String(err)) }
 })
 
-for (const btn of dom.tabButtons) btn.addEventListener('click', () => appActions.openDrawer(btn.dataset.drawerTab))
+for (const btn of dom.topSheetButtons) {
+  btn.addEventListener('click', () => {
+    const target = btn.dataset.sheetTab
+    if (state.sheetTab === target) closeSheet()
+    else openSheet(target)
+  })
+}
+for (const btn of dom.sheetPanelButtons) {
+  btn.addEventListener('click', () => openSheet(btn.dataset.sheetPanel))
+}
+dom.sheetClose.addEventListener('click', () => closeSheet())
+dom.sheetBackdrop.addEventListener('click', (e) => { if (e.target === dom.sheetBackdrop) closeSheet() })
+
 dom.btnTheme.addEventListener('click', () => applyTheme(state.theme === 'dark' ? 'light' : 'dark'))
-dom.btnToggleRail.addEventListener('click', () => { state.railOpen = !state.railOpen; syncRailVisibility(); if (state.railOpen) renderDrawer() })
-dom.collapsedStamp.addEventListener('click', () => { state.railOpen = true; syncRailVisibility(); renderDrawer() })
+dom.btnToggleRail.addEventListener('click', () => { state.railOpen = !state.railOpen; syncRailVisibility(); if (state.railOpen) renderRail() })
+dom.collapsedStamp.addEventListener('click', () => { state.railOpen = true; syncRailVisibility(); renderRail() })
 
 dom.dioZ1.addEventListener('click', () => { miniDiorama.setZoom(1); dom.dioZ1.classList.add('active'); dom.dioZ2.classList.remove('active') })
 dom.dioZ2.addEventListener('click', () => { miniDiorama.setZoom(2); dom.dioZ2.classList.add('active'); dom.dioZ1.classList.remove('active') })
@@ -395,7 +525,7 @@ for (const item of dom.cmdkList.querySelectorAll('.cmdk-item')) {
     const cmd = item.dataset.cmd
     if (cmd === 'tasks' || cmd === 'modules' || cmd === 'memory' || cmd === 'settings') appActions.openDrawer(cmd)
     else if (cmd === 'expand-dio') { dom.modalBackdrop.hidden = false; modalDiorama.setPaused(false) }
-    else if (cmd === 'toggle-rail') { state.railOpen = !state.railOpen; syncRailVisibility(); if (state.railOpen) renderDrawer() }
+    else if (cmd === 'toggle-rail') { state.railOpen = !state.railOpen; syncRailVisibility(); if (state.railOpen) renderRail() }
     else if (cmd === 'theme') applyTheme(state.theme === 'dark' ? 'light' : 'dark')
     else if (cmd === 'reset') dom.btnResetChat.click()
   })
@@ -405,7 +535,7 @@ dom.chatSubmit.addEventListener('click', () => { void sendChat() })
 dom.chatAbort.addEventListener('click', () => { void api.abortChat().catch(e => showChatError(e.message)) })
 dom.btnResetChat.addEventListener('click', async () => {
   showChatError('')
-  try { await api.resetChat(); await refreshSnapshot(); renderAll() }
+  try { await api.resetChat(); await refreshSnapshot(); renderAll({ scrollPolicy: 'force' }) }
   catch (err) { showChatError(err instanceof Error ? err.message : String(err)) }
 })
 dom.chatInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); void sendChat() } })
@@ -413,6 +543,7 @@ document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); toggleCmdk(dom.cmdkBackdrop.hidden) }
   if (e.key === 'Escape') {
     if (!dom.cmdkBackdrop.hidden) toggleCmdk(false)
+    else if (state.sheetTab) closeSheet()
     else if (!dom.modalBackdrop.hidden) { dom.modalBackdrop.hidden = true; modalDiorama.setPaused(true) }
   }
 })
@@ -420,14 +551,15 @@ document.addEventListener('keydown', (e) => {
 async function boot() {
   applyTheme(state.theme)
   syncRailVisibility()
+  syncSheetVisibility()
   try {
     const latestSeq = await refreshSnapshot()
-    renderAll()
+    renderAll({ scrollPolicy: 'force' })
     const stream = new EventStreamClient({
       sinceSeq: latestSeq,
       onEvent: handleStreamEvent,
       onStatus: (s) => { state.connStatus = s; renderChrome() },
-      onReconnect: async () => { await refreshSnapshot(); renderAll({ preserveFocus: true }) },
+      onReconnect: async () => { await refreshSnapshot(); renderAll({ preserveFocus: true, scrollPolicy: 'preserve' }) },
     })
     stream.start()
   } catch (err) {

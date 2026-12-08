@@ -87,6 +87,21 @@ export function createStage4Routes(host: SecretaryHost): ExtraRouteHandler {
       return true
     }
 
+    const briefMatch = /^\/api\/tasks\/([^/]+)\/brief$/.exec(path)
+    if (method === 'POST' && briefMatch) {
+      const id = safeDecode(briefMatch[1]!)
+      if (!id) { sendJson(400, { error: 'URL 参数编码非法' }); return true }
+      const rec = host.tasks.get(id)
+      if (!rec) { sendJson(404, { error: `未找到任务: ${id}` }); return true }
+      if (host.isChatInFlight()) { sendJson(409, { error: '秘书正在回复中，请稍候再解读' }); return true }
+      if (!host.providers.resolveRoleModel('secretary', host.getSettings())) {
+        sendJson(400, { error: '尚未配置可用秘书模型接口' }); return true
+      }
+      void host.briefTask(id).catch(() => undefined)
+      sendJson(202, { ok: true, taskId: id })
+      return true
+    }
+
     if (method === 'GET' && path === '/api/harnesses') {
       const items = await probeHarnesses(host.getSettings().harnesses?.overrides)
       sendJson(200, { items })

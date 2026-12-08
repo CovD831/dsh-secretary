@@ -9,15 +9,9 @@ import {
 } from '@earendil-works/pi-coding-agent'
 import { createJudgementRegistry, type ExtendedJudgementRegistry } from '../judgement/registry.ts'
 import { KV } from '../kv.ts'
-import {
-  createSecretaryMemoryPolicy, createTextDreamExtractor,
-  EpochMemoryInjector, MemoryDreamer, MemoryFtsIndex, MemoryWriter, TranscriptFtsIndex,
-} from '../memory/index.ts'
+import { createSecretaryMemoryPolicy, createTextDreamExtractor, EpochMemoryInjector, MemoryDreamer, MemoryFtsIndex, MemoryWriter, TranscriptFtsIndex } from '../memory/index.ts'
 import { SettingsSchema, type Settings } from '../policy.ts'
-import {
-  createGitShardSink, createSpineAppender, createSpineFlusher, ensureSpineSchema, GitRepoLock,
-  type SpineAppender, type SpineFlusher,
-} from '../spine/index.ts'
+import { createGitShardSink, createSpineAppender, createSpineFlusher, ensureSpineSchema, GitRepoLock, type SpineAppender, type SpineFlusher } from '../spine/index.ts'
 import { StateStore } from '../storage/state-store.ts'
 import { createTraceRecorderExtension, PiSessionTraceStore } from '../trace/index.ts'
 import { registerWorkspaceGcGate } from '../workspaces/gc.ts'
@@ -29,7 +23,7 @@ import { buildSecretaryTools } from './secretary-tools.ts'
 import { BriefingExecutor, promptSessionStreaming, SECRETARY_SYSTEM, TaskBriefingScheduler } from './task-briefing.ts'
 import { WorkItemManager } from './work-items.ts'
 import { TaskRunner, type TaskMode, type ToolRiskOracle } from './workers.ts'
-import { attachHostEventWiring, createOwedBriefingStore } from './workitem-wiring.ts'
+import { attachHostEventWiring, clearPendingTaskContext, consumePendingTaskContextPrompt, createOwedBriefingStore, enqueuePendingTaskContext, removePendingTaskContext } from './workitem-wiring.ts'
 
 export interface FeedEntry {
   readonly id: string; readonly at: string
@@ -131,7 +125,8 @@ export class SecretaryHost {
     })
     attachHostEventWiring({
       bus: this.bus, tasks: this.tasks, rulings: this.rulings, workItems: this.workItems,
-      briefing: this.briefing, appendFeed: e => this.appendFeed(e),
+      briefing: this.briefing, getBriefingMode: () => this.getSettings().briefingMode,
+      onReceiptContext: id => enqueuePendingTaskContext(this.store, id), appendFeed: e => this.appendFeed(e),
     })
   }
 
@@ -208,7 +203,8 @@ export class SecretaryHost {
           const delta = userText ? await this.epochInjector.prepareTurnDelta(userText) : { text: '' }
           const wsList = this.getSettings().workspaces
           const wsNote = wsList.length ? `已配置工作区：${wsList.map(w => `${w.id}(${w.editMode ?? 'worktree'}@${w.baseBranch}:${w.repository})`).join('；')}` : '当前尚未配置工作区。'
-          return { systemPrompt: [SECRETARY_SYSTEM, wsNote, resident, delta.text].filter(Boolean).join('\n\n') }
+          const pendingTasks = userText ? consumePendingTaskContextPrompt(this.store, this.tasks) : ''
+          return { systemPrompt: [SECRETARY_SYSTEM, wsNote, resident, delta.text, pendingTasks].filter(Boolean).join('\n\n') }
         })
       },
     }
@@ -247,7 +243,7 @@ export class SecretaryHost {
 
   async resetSecretarySession(): Promise<{ readonly ok: true; readonly previousSessionFile?: string }> {
     if (this.bossChatInFlight) throw Object.assign(new Error('秘书正在回复中，请先停止当前回复再新建会话'), { statusCode: 409 })
-    this.briefing.resetSessionEpoch()
+    this.briefing.resetSessionEpoch(); clearPendingTaskContext(this.store)
     await this.briefingExec.preempt()
     const prev = this.secretarySessionManager?.getSessionFile() ?? this.store.getRaw<{ sessionFile?: string }>(KV_SECRETARY_SESSION)?.sessionFile
     this.secretarySession?.dispose(); this.secretarySession = undefined; this.secretarySessionManager = undefined; this.secretaryModelKey = ''
@@ -258,6 +254,14 @@ export class SecretaryHost {
 
   getSecretaryActiveTools(): string[] { return this.secretarySession?.getActiveToolNames() ?? [] }
   isChatInFlight(): boolean { return this.bossChatInFlight }
+
+  async briefTask(taskId: string): Promise<'done' | 'preempted' | 'skipped'> {
+    const rec = this.tasks.get(taskId)
+    if (!rec) throw Object.assign(new Error(`未找到任务: ${taskId}`), { statusCode: 404 })
+    if (this.bossChatInFlight || this.briefingExec.isInFlight()) throw Object.assign(new Error('秘书正在回复中，请稍候再解读'), { statusCode: 409 })
+    removePendingTaskContext(this.store, taskId)
+    return this.briefingExec.run([rec])
+  }
 
   async abortChat(): Promise<boolean> {
     if (!this.bossChatInFlight && !this.briefingExec.isInFlight()) return false

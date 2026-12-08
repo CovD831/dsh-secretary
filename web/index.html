@@ -23,6 +23,20 @@
         <button id="badge-rulings" class="live-counter counter-warn" type="button" hidden>待裁 0</button>
         <button id="badge-tasks" class="live-counter counter-accent" type="button" hidden>运行中 0</button>
       </div>
+      <nav class="top-nav" aria-label="后台治理与配置">
+        <button class="quiet-btn" type="button" data-sheet-tab="modules">
+          <img class="px-icon" src="/assets/office-ui/icon_chart.png" width="13" height="13" alt="">
+          <span>工作流</span>
+        </button>
+        <button class="quiet-btn" type="button" data-sheet-tab="memory">
+          <img class="px-icon" src="/assets/office-ui/icon_star.png" width="13" height="13" alt="">
+          <span>记忆</span>
+        </button>
+        <button class="quiet-btn" type="button" data-sheet-tab="settings">
+          <img class="px-icon" src="/assets/office-ui/icon_gear.png" width="13" height="13" alt="">
+          <span>设置</span>
+        </button>
+      </nav>
       <div class="topbar-right">
         <button id="btn-cmdk" class="quiet-btn" type="button">跳转 <span class="top-kbd">⌘K</span></button>
         <button id="btn-theme" class="quiet-btn" type="button">
@@ -48,6 +62,8 @@
 
         <footer class="composer-wrap">
           <div class="composer-inner">
+            <button id="new-activity-pill" class="activity-pill" type="button" hidden></button>
+            <section id="worker-dock" class="worker-dock" aria-label="运行中的子进程" hidden></section>
             <div id="chat-error" class="inline-banner banner-error" role="alert" hidden></div>
             <section id="ruling-strip" class="ruling-strip" aria-label="待你拍板" hidden></section>
             <div class="composer-sheet">
@@ -70,7 +86,7 @@
         </footer>
       </main>
 
-      <aside id="studio-rail" class="studio-rail" aria-label="工作室与工作抽屉">
+      <aside id="studio-rail" class="studio-rail" aria-label="工作室与子进程工作台">
         <div class="maquette-wrap">
           <div class="maquette-box">
             <div class="maquette-head">
@@ -95,24 +111,13 @@
           </div>
         </div>
 
-        <nav class="rail-tabs" role="tablist" aria-label="工作台面板">
-          <button class="rail-tab active" type="button" role="tab" data-drawer-tab="tasks">
+        <div class="cockpit-head">
+          <div class="cockpit-head-left">
             <img class="px-icon" src="/assets/office-ui/icon_checklist.png" width="13" height="13" alt="">
-            <span>任务</span>
-          </button>
-          <button class="rail-tab" type="button" role="tab" data-drawer-tab="modules">
-            <img class="px-icon" src="/assets/office-ui/icon_chart.png" width="13" height="13" alt="">
-            <span>工作流</span>
-          </button>
-          <button class="rail-tab" type="button" role="tab" data-drawer-tab="memory">
-            <img class="px-icon" src="/assets/office-ui/icon_star.png" width="13" height="13" alt="">
-            <span>记忆</span>
-          </button>
-          <button class="rail-tab" type="button" role="tab" data-drawer-tab="settings">
-            <img class="px-icon" src="/assets/office-ui/icon_gear.png" width="13" height="13" alt="">
-            <span>设置</span>
-          </button>
-        </nav>
+            <span class="cockpit-title">子进程与事项台</span>
+          </div>
+          <span id="cockpit-sub" class="muted mono">待命</span>
+        </div>
 
         <div id="drawer-body" class="drawer-body"></div>
       </aside>
@@ -122,6 +127,29 @@
       <img id="collapsed-portrait" src="/assets/f1-proof/portrait_neutral.png" alt="秘书">
       <span id="collapsed-text">工作室</span>
     </button>
+
+    <div id="sheet-backdrop" class="modal-backdrop" hidden>
+      <div class="sheet-frame" role="dialog" aria-modal="true" aria-label="后台治理与系统设置">
+        <div class="sheet-head">
+          <nav class="sheet-tabs" role="tablist" aria-label="配置与治理页签">
+            <button class="rail-tab" type="button" role="tab" data-sheet-panel="modules">
+              <img class="px-icon" src="/assets/office-ui/icon_chart.png" width="13" height="13" alt="">
+              <span>工作流</span>
+            </button>
+            <button class="rail-tab" type="button" role="tab" data-sheet-panel="memory">
+              <img class="px-icon" src="/assets/office-ui/icon_star.png" width="13" height="13" alt="">
+              <span>记忆</span>
+            </button>
+            <button class="rail-tab" type="button" role="tab" data-sheet-panel="settings">
+              <img class="px-icon" src="/assets/office-ui/icon_gear.png" width="13" height="13" alt="">
+              <span>设置</span>
+            </button>
+          </nav>
+          <button id="sheet-close" class="quiet-btn" type="button">完成 <span class="top-kbd">Esc</span></button>
+        </div>
+        <div id="sheet-body" class="sheet-body"></div>
+      </div>
+    </div>
 
     <div id="modal-backdrop" class="modal-backdrop" hidden>
       <div class="modal-frame">
@@ -149,12 +177,12 @@
 
     <div id="cmdk-backdrop" class="modal-backdrop" hidden>
       <div class="cmdk-box">
-        <input id="cmdk-input" class="cmdk-input" type="text" placeholder="跳转到任务、工作流、记忆、设置或切换主题…">
+        <input id="cmdk-input" class="cmdk-input" type="text" placeholder="跳转到子进程台、工作流、记忆、设置或切换主题…">
         <div id="cmdk-list" class="cmdk-list">
-          <button class="cmdk-item" data-cmd="tasks" type="button"><span>任务与 Diff / 无损轨迹</span><span class="cmdk-hint">右栏</span></button>
-          <button class="cmdk-item" data-cmd="modules" type="button"><span>工作流、M0 账本与回放评估</span><span class="cmdk-hint">工作流</span></button>
-          <button class="cmdk-item" data-cmd="memory" type="button"><span>M1–M6 长期记忆与 Dreamer</span><span class="cmdk-hint">记忆</span></button>
-          <button class="cmdk-item" data-cmd="settings" type="button"><span>BYOK 模型与工作区设置</span><span class="cmdk-hint">设置</span></button>
+          <button class="cmdk-item" data-cmd="tasks" type="button"><span>子进程、事项与 Diff / 无损轨迹</span><span class="cmdk-hint">工作室</span></button>
+          <button class="cmdk-item" data-cmd="modules" type="button"><span>工作流、M0 账本与回放评估</span><span class="cmdk-hint">浮层</span></button>
+          <button class="cmdk-item" data-cmd="memory" type="button"><span>M1–M6 长期记忆与 Dreamer</span><span class="cmdk-hint">浮层</span></button>
+          <button class="cmdk-item" data-cmd="settings" type="button"><span>BYOK 模型、异构 CLI 与工作区设置</span><span class="cmdk-hint">浮层</span></button>
           <button class="cmdk-item" data-cmd="expand-dio" type="button"><span>展开 2x 全园像素工作室</span><span class="cmdk-hint">沙盘</span></button>
           <button class="cmdk-item" data-cmd="toggle-rail" type="button"><span>收起 / 展开右侧工作室</span><span class="cmdk-hint">专注</span></button>
           <button class="cmdk-item" data-cmd="theme" type="button"><span>切换暖宣纸 / 胡桃夜灯暗色</span><span class="cmdk-hint">主题</span></button>

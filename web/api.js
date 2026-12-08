@@ -47,6 +47,7 @@ export const api = {
   mergeTaskWorktree: (id) => apiRequest('POST', `/api/tasks/${encodeURIComponent(id)}/merge`),
   cleanupTaskWorktree: (id, discardUnmerged = false) => apiRequest('POST', `/api/tasks/${encodeURIComponent(id)}/cleanup`, { discardUnmerged }),
   commentTaskDiff: (id, body) => apiRequest('POST', `/api/tasks/${encodeURIComponent(id)}/comment`, body),
+  briefTask: (id) => apiRequest('POST', `/api/tasks/${encodeURIComponent(id)}/brief`),
   workItems: () => apiRequest('GET', '/api/work-items'),
   createWorkItem: (body) => apiRequest('POST', '/api/work-items', body),
   closeWorkItem: (id, body) => apiRequest('POST', `/api/work-items/${encodeURIComponent(id)}/close`, body),

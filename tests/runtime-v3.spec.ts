@@ -175,6 +175,7 @@ describe('M2 v3 后端核心：沙箱、双轨执行、审批上浮与 HTTP+SSE'
       expect((listedProviders.body['items'] as Array<{ keyMasked?: string }>)[0]?.keyMasked).toBe('sk-t***9999')
 
       await api('PATCH', '/api/settings', {
+        briefingMode: 'auto',
         models: {
           secretary: { provider: 'local', model: 'mock-sec' },
           fastWorker: { provider: 'local', model: 'mock-fast' },

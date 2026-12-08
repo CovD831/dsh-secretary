@@ -381,6 +381,7 @@ describe('M5.0 极简 Web 后端补口验收', () => {
         models: [{ id: 'sec-model', name: 'Sec' }, { id: 'ro-model', name: 'RO' }],
       })
       await api('PATCH', '/api/settings', {
+        briefingMode: 'auto',
         models: { secretary: { provider: 'local', model: 'sec-model' }, fastWorker: { provider: 'local', model: 'ro-model' } },
         workspaces: [{ id: 'demo', repository: workDir, baseBranch: 'main', editMode: 'in-place' }],
       })
@@ -477,6 +478,7 @@ describe('M5.0 极简 Web 后端补口验收', () => {
         models: [{ id: 'sec', name: 'Sec' }, { id: 'fast', name: 'Fast' }],
       })
       await api('PATCH', '/api/settings', {
+        briefingMode: 'auto',
         models: { secretary: { provider: 'local', model: 'sec' }, fastWorker: { provider: 'local', model: 'fast' } },
         workspaces: [{ id: 'demo', repository: workDir, baseBranch: 'main', editMode: 'in-place' }],
       })
@@ -504,6 +506,97 @@ describe('M5.0 极简 Web 后端补口验收', () => {
       }
       expect(feed.some(f => f.meta?.briefing && f.text.includes('补发简报成功'))).toBe(true)
       expect(feed.some(f => f.text.includes('正在整理简报前半句'))).toBe(false)
+    } finally {
+      await app.close()
+    }
+  }, 15_000)
+
+  it('默认 receipt 模式：子进程完工只落 1 张精简回执（零主动刷屏）、下轮对话静默同步上下文，并支持按需 POST /api/tasks/:id/brief 解读', async () => {
+    const dir = mkTmp('v3-receipt-mode-')
+    const stateDir = join(dir, 'state')
+    const workDir = join(dir, 'repo')
+    mkdirSync(workDir, { recursive: true })
+
+    let sawSystemWithTaskDigest = false
+    let autoBriefingCalled = false
+    const srv = createServer((req, res) => {
+      let raw = ''
+      req.on('data', c => { raw += c })
+      req.on('end', () => {
+        const body = JSON.parse(raw || '{}') as { model?: string; messages?: Array<{ role?: string; content?: unknown }> }
+        const messages = body.messages ?? []
+        const sys = messages.filter(m => m.role === 'system').map(m => typeof m.content === 'string' ? m.content : JSON.stringify(m.content)).join('\n')
+        const lastUser = JSON.stringify(messages.filter(m => m.role === 'user').at(-1)?.content ?? '')
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        const emit = (delta: Record<string, unknown>, finish: string | null = null) => {
+          if (!res.writableEnded) res.write(`data: ${JSON.stringify({ id: 'r', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`)
+        }
+        const done = () => { if (!res.writableEnded) { res.write('data: [DONE]\n\n'); res.end() } }
+
+        if (body.model === 'sec') {
+          if (sys.includes('DISCOVERY_FACT_42')) sawSystemWithTaskDigest = true
+          if (lastUser.includes('后台任务已完成')) {
+            autoBriefingCalled = true
+            emit({ role: 'assistant', content: '按需解读：确认发现 DISCOVERY_FACT_42。' })
+            emit({}, 'stop'); done(); return
+          }
+          emit({ role: 'assistant', content: '收到，我在主对话继续陪你聊。' })
+          emit({}, 'stop'); done(); return
+        }
+        emit({ role: 'assistant', content: '只读结论：DISCOVERY_FACT_42 一切正常。' })
+        emit({}, 'stop'); done()
+      })
+    })
+    servers.push(srv)
+    const mockPort = await new Promise<number>(r => srv.listen(0, '127.0.0.1', () => r((srv.address() as { port: number }).port)))
+    const app = await createBackendApp({ stateDir })
+    await app.start(0)
+    const base = app.server.baseUrl()
+    const api = async (method: string, path: string, body?: unknown) => {
+      const res = await fetch(`${base}${path}`, {
+        method,
+        headers: body !== undefined ? { 'content-type': 'application/json' } : {},
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      })
+      return { status: res.status, body: await res.json() as Record<string, unknown> }
+    }
+
+    try {
+      await api('PUT', '/api/providers/local', {
+        name: 'Local', api: 'openai-completions', baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: 'sk-test-1234',
+        models: [{ id: 'sec', name: 'Sec' }, { id: 'fast', name: 'Fast' }],
+      })
+      await api('PATCH', '/api/settings', {
+        models: { secretary: { provider: 'local', model: 'sec' }, fastWorker: { provider: 'local', model: 'fast' } },
+        workspaces: [{ id: 'demo', repository: workDir, baseBranch: 'main', editMode: 'in-place' }],
+      })
+
+      // 1) 跑完一个只读任务，默认 receipt 模式下只落 1 张 delivery 回执卡，绝不自动调用秘书流式刷屏
+      const started = await api('POST', '/api/tasks', { mode: 'readonly', title: '查健康度', prompt: '查一下', workspaceId: 'demo' })
+      expect(started.status).toBe(202)
+      const taskId = String(started.body['id'])
+      await app.host.tasks.waitFor(taskId)
+      await new Promise(r => setTimeout(r, 200))
+      const feed1 = (await api('GET', '/api/feed')).body['items'] as Array<{ kind: string; taskId?: string; meta?: { briefing?: boolean } }>
+      expect(feed1.filter(f => f.kind === 'delivery' && f.taskId === taskId)).toHaveLength(1)
+      expect(feed1.some(f => f.meta?.briefing)).toBe(false)
+      expect(autoBriefingCalled).toBe(false)
+
+      // 2) 下一轮老板发消息时，系统静默把刚完成任务摘要注入秘书系统上下文
+      const chatRes = await api('POST', '/api/chat', { text: '顺便问下刚才那个结果怎样？' })
+      expect(chatRes.status).toBe(200)
+      expect(sawSystemWithTaskDigest).toBe(true)
+
+      // 3) 显式点击「让秘书解读」调 POST /api/tasks/:id/brief 才触发秘书解读
+      const briefRes = await api('POST', `/api/tasks/${taskId}/brief`)
+      expect(briefRes.status).toBe(202)
+      let feed2: Array<{ text: string; meta?: { briefing?: boolean } }> = []
+      for (let i = 0; i < 40; i++) {
+        feed2 = (await api('GET', '/api/feed')).body['items'] as typeof feed2
+        if (feed2.some(f => f.meta?.briefing && f.text.includes('按需解读'))) break
+        await new Promise(r => setTimeout(r, 50))
+      }
+      expect(feed2.some(f => f.meta?.briefing && f.text.includes('按需解读'))).toBe(true)
     } finally {
       await app.close()
     }
