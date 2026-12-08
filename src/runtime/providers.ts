@@ -1,12 +1,13 @@
 /** 隔离态 BYOK 模型与厂商管理器（基于 Pi 1.8.0 ModelRuntime，正交分离模型发现与真实探活）。 */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Api, Model } from '@earendil-works/pi-ai'
+import type { Api, Model, ModelCost } from '@earendil-works/pi-ai'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import type { ExternalHarnessId } from './cli-adapters/types.ts'
 import type { TextCompletionFn } from '../memory/dreamer-llm.ts'
 import type { RoleModel, Settings } from '../policy.ts'
 import { redactValue } from '../spine/redact.ts'
+import { hydrateByokModelMetadata } from './model-catalog.ts'
 
 export type ProviderApiProtocol = 'openai-completions' | 'openai-responses' | 'anthropic-messages' | 'google-generative-ai'
 
@@ -16,6 +17,7 @@ export interface StoredProviderModel {
   readonly reasoning?: boolean
   readonly contextWindow?: number
   readonly maxTokens?: number
+  readonly cost?: ModelCost
 }
 
 export interface StoredProviderConfig {
@@ -111,15 +113,20 @@ export class ProviderManager {
       baseUrl: normUrl(cfg.baseUrl),
       apiKey: cfg.apiKey?.trim() || 'local-no-key',
       api: cfg.api,
-      models: cfg.models.map(m => ({
-        id: m.id,
-        name: m.name || m.id,
-        reasoning: inferModelReasoning(m.id, m.reasoning),
-        input: ['text'],
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        contextWindow: m.contextWindow ?? 128_000,
-        maxTokens: m.maxTokens ?? 6144,
-      })),
+      models: cfg.models.map(m => {
+        const h = hydrateByokModelMetadata(cfg, m)
+        return {
+          id: m.id,
+          name: h.name,
+          reasoning: m.reasoning !== undefined ? Boolean(m.reasoning) : (h.reasoning ?? inferModelReasoning(m.id)),
+          input: h.input,
+          cost: h.cost,
+          contextWindow: h.contextWindow,
+          maxTokens: h.maxTokens,
+          ...(h.compat ? { compat: h.compat } : {}),
+          ...(h.promptCache ? { promptCache: h.promptCache } : {}),
+        }
+      }),
     })
   }
 

@@ -46,6 +46,7 @@ export interface ExternalTokenUsage {
   readonly input?: number
   readonly output?: number
   readonly cachedInput?: number
+  readonly cacheWrite?: number
   readonly total?: number
 }
 
@@ -63,6 +64,7 @@ export interface ExternalWorkerRunInput {
   readonly config?: CliHarnessConfig
   readonly onTool?: (event: ExternalToolEvent) => void
   readonly onText?: (delta: string) => void
+  readonly onSessionId?: (sessionId: string) => void
 }
 
 export interface ExternalWorkerRunResult {

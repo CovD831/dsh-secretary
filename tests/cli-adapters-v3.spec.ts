@@ -83,7 +83,7 @@ describe('cli-adapters v3', () => {
     expect(res1.externalSessionId).toBe('cl-sess-1')
     expect(res1.summary).toBe('done-fresh')
     expect(res1.costTotal).toBe(0.012)
-    expect(res1.tokens).toEqual({ input: 100, output: 40, cachedInput: 10, total: 140 })
+    expect(res1.tokens).toEqual({ input: 100, output: 40, cachedInput: 10, total: 150 })
     expect(res1.preToolGuardStatus).toBe('unmeasured')
     expect(tools).toEqual([{ phase: 'start', name: 'Read', summary: 'README.md' }])
     expect(texts.join('')).toBe('hello ro')
@@ -154,7 +154,7 @@ describe('cli-adapters v3', () => {
     expect(res1.exitCode).toBe(0)
     expect(res1.externalSessionId).toBe('th-123')
     expect(res1.summary).toBe('ro:fresh')
-    expect(res1.tokens).toEqual({ input: 55, output: 20, cachedInput: 5, total: 75 })
+    expect(res1.tokens).toEqual({ input: 50, output: 20, cachedInput: 5, total: 75 })
     expect(tools).toEqual([
       { phase: 'start', name: 'command_execution', summary: 'ls -la', isError: false },
       { phase: 'end', name: 'command_execution', summary: 'ls -la', isError: false },

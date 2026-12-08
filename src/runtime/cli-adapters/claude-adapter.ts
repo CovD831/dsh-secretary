@@ -21,13 +21,17 @@ function parseClaudeUsage(raw: unknown): ExternalTokenUsage | undefined {
   if (!isRec(raw)) return undefined
   const input = asNum(raw.input_tokens)
   const output = asNum(raw.output_tokens)
-  const cached = (asNum(raw.cache_read_input_tokens) ?? 0) + (asNum(raw.cache_creation_input_tokens) ?? 0)
-  if (input === undefined && output === undefined) return undefined
+  const cacheRead = asNum(raw.cache_read_input_tokens)
+  const cacheCreation = asNum(raw.cache_creation_input_tokens)
+  if (input === undefined && output === undefined && cacheRead === undefined && cacheCreation === undefined) return undefined
+  const cachedInput = cacheRead !== undefined && cacheRead > 0 ? cacheRead : undefined
+  const cacheWrite = cacheCreation !== undefined && cacheCreation > 0 ? cacheCreation : undefined
   return {
     input,
     output,
-    cachedInput: cached > 0 ? cached : undefined,
-    total: (input ?? 0) + (output ?? 0),
+    ...(cachedInput !== undefined ? { cachedInput } : {}),
+    ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+    total: (input ?? 0) + (output ?? 0) + (cachedInput ?? 0) + (cacheWrite ?? 0),
   }
 }
 
@@ -54,6 +58,7 @@ export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<E
   args.push('--', input.prompt)
 
   let externalSessionId: string | undefined
+  const seenSessionIds = new Set<string>()
   let finalResult: string | undefined
   let streamedText = ''
   let tokens: ExternalTokenUsage | undefined
@@ -69,7 +74,13 @@ export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<E
     if (!isRec(ev)) return
 
     const sid = asStr(ev.session_id)
-    if (sid && !externalSessionId) externalSessionId = sid
+    if (sid) {
+      externalSessionId = sid
+      if (!seenSessionIds.has(sid)) {
+        seenSessionIds.add(sid)
+        input.onSessionId?.(sid)
+      }
+    }
 
     if (ev.type === 'system' && ev.subtype === 'api_retry') {
       const attempt = asNum(ev.attempt) ?? 0

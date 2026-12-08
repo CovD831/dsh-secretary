@@ -192,6 +192,7 @@ export async function runAcpAdapter(input: ExternalWorkerRunInput): Promise<Exte
       ? await sendRequest('session/load', { sessionId: input.resumeSessionId, cwd: input.workDir, mcpServers: [] })
       : await sendRequest('session/new', { cwd: input.workDir, mcpServers: [] })
     externalSessionId = (isRec(sessRes) ? asStr(sessRes.sessionId) : undefined) ?? input.resumeSessionId
+    if (externalSessionId) input.onSessionId?.(externalSessionId)
 
     await sendRequest('session/prompt', {
       sessionId: externalSessionId,

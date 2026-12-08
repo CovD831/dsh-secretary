@@ -20,15 +20,35 @@ function extractItemText(item: Record<string, unknown>): string | undefined {
 
 function parseCodexUsage(raw: unknown): ExternalTokenUsage | undefined {
   if (!isRec(raw)) return undefined
-  const input = asNum(raw.input_tokens)
+  const rawInput = asNum(raw.input_tokens)
   const output = asNum(raw.output_tokens)
   const cached = asNum(raw.cached_input_tokens)
-  if (input === undefined && output === undefined) return undefined
+  if (rawInput === undefined && output === undefined && cached === undefined) return undefined
+  const cachedVal = cached ?? 0
+  const input = rawInput !== undefined ? Math.max(0, rawInput - cachedVal) : undefined
   return {
     input,
     output,
-    cachedInput: cached,
-    total: (input ?? 0) + (output ?? 0),
+    ...(cached !== undefined ? { cachedInput: cached } : {}),
+    total: (input ?? 0) + (output ?? 0) + cachedVal,
+  }
+}
+
+function accumulateCodexUsage(
+  prev: ExternalTokenUsage | undefined,
+  next: ExternalTokenUsage | undefined,
+): ExternalTokenUsage | undefined {
+  if (!next) return prev
+  if (!prev) return next
+  const input = (prev.input ?? 0) + (next.input ?? 0)
+  const output = (prev.output ?? 0) + (next.output ?? 0)
+  const hasCached = prev.cachedInput !== undefined || next.cachedInput !== undefined
+  const cachedInput = hasCached ? (prev.cachedInput ?? 0) + (next.cachedInput ?? 0) : undefined
+  return {
+    input,
+    output,
+    ...(cachedInput !== undefined ? { cachedInput } : {}),
+    total: input + output + (cachedInput ?? 0),
   }
 }
 
@@ -45,6 +65,7 @@ export async function runCodexAdapter(input: ExternalWorkerRunInput): Promise<Ex
   args.push('--', input.prompt)
 
   let externalSessionId: string | undefined
+  const seenThreadIds = new Set<string>()
   let streamedText = ''
   let tokens: ExternalTokenUsage | undefined
   let errorMsg: string | undefined
@@ -56,11 +77,15 @@ export async function runCodexAdapter(input: ExternalWorkerRunInput): Promise<Ex
     try { ev = JSON.parse(trimmed) } catch { return }
     if (!isRec(ev)) return
 
-    if (ev.type === 'thread.started') {
-      const tid = asStr(ev.thread_id)
-      if (tid) externalSessionId = tid
-      return
+    const tid = asStr(ev.thread_id)
+    if (tid) {
+      externalSessionId = tid
+      if (!seenThreadIds.has(tid)) {
+        seenThreadIds.add(tid)
+        input.onSessionId?.(tid)
+      }
     }
+    if (ev.type === 'thread.started') return
 
     if ((ev.type === 'item.started' || ev.type === 'item.completed') && isRec(ev.item)) {
       const phase = ev.type === 'item.started' ? 'start' : 'end'
@@ -87,7 +112,7 @@ export async function runCodexAdapter(input: ExternalWorkerRunInput): Promise<Ex
     }
 
     if (ev.type === 'turn.completed') {
-      tokens = parseCodexUsage(ev.usage) ?? tokens
+      tokens = accumulateCodexUsage(tokens, parseCodexUsage(ev.usage))
       return
     }
 
