@@ -8,6 +8,7 @@ import type { Settings } from '../policy.ts'
 import { SecretaryHost } from '../runtime/secretary-host.ts'
 import { SecretaryHttpServer } from './http-server.ts'
 import { createMemoryRoutes } from './memory-routes.ts'
+import { createStage4Routes } from './stage4-routes.ts'
 import { createWebStaticRoute } from './web-static.ts'
 import { createWorkspaceExtrasRoutes } from './workspace-extras.ts'
 
@@ -92,6 +93,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       createWorkspaceExtrasRoutes(host),
       createModuleRoutes(modules),
       createEvalRoutes(host, modules),
+      createStage4Routes(host),
       createWebStaticRoute(options.webDir ? { webDir: options.webDir } : undefined),
     ],
     ...(options.onError ? { onError: options.onError } : {}),

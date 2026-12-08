@@ -48,6 +48,8 @@ const state = {
   streaming: null,
   feed: [],
   tasks: [],
+  workItems: [],
+  harnesses: [],
   taskTools: new Map(),
   rulings: [],
   settings: { approvalMode: 'smart-auto', models: {}, workspaces: [] },
@@ -201,12 +203,22 @@ function handleStreamEvent(ev) {
   } else if (type === 'task.tool') {
     state.taskTools.set(data.id, data)
     renderFeedOnly()
+  } else if (type === 'workitem.updated') {
+    upsertById(state.workItems, data)
+    renderAll({ onlyTab: 'tasks', preserveFocus: true })
   } else if (type === 'ruling.queued' || type === 'ruling.decided' || type === 'ruling.cancelled') {
     upsertById(state.rulings, data)
     renderFeedOnly()
   } else if (type === 'settings.updated') {
+    const prevHarnesses = state.settings?.harnesses
     state.settings = data
     renderAll({ onlyTab: 'settings', preserveFocus: true })
+    if (JSON.stringify(prevHarnesses) !== JSON.stringify(data?.harnesses)) {
+      void api.harnesses().then(r => {
+        state.harnesses = r.items ?? []
+        renderAll({ onlyTab: 'settings', preserveFocus: true })
+      }).catch(() => undefined)
+    }
   }
 }
 
@@ -221,13 +233,17 @@ async function syncModulesQuietly() {
 }
 
 async function refreshSnapshot() {
-  const [health, feed, tasks, rulings, settings, providers, mods, presets] = await Promise.all([
+  const [health, feed, tasks, rulings, settings, providers, mods, presets, workItems, harnesses] = await Promise.all([
     api.health(), api.feed(120), api.tasks(), api.rulings(), api.settings(), api.providers(), api.modules(),
     api.providerPresets().catch(() => ({ items: [] })),
+    api.workItems().catch(() => ({ items: [] })),
+    api.harnesses().catch(() => ({ items: [] })),
   ])
   state.chatInFlight = Boolean(health.chatInFlight)
   state.feed = feed.items ?? []
   state.tasks = tasks.items ?? []
+  state.workItems = workItems.items ?? []
+  state.harnesses = harnesses.items ?? []
   state.rulings = rulings.items ?? []
   state.settings = settings
   state.providers = providers.items ?? []

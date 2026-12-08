@@ -3,7 +3,7 @@ import type { ExternalHarnessId, ExternalWorkerRunInput, ExternalWorkerRunResult
 
 const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v))
 const asStr = (v: unknown): string | undefined => (typeof v === 'string' && v.length > 0 ? v : undefined)
-const READONLY_KINDS = new Set(['read', 'search', 'fetch'])
+const READONLY_KINDS = new Set(['read', 'search', 'think'])
 
 function defaultAcpArgs(harness: ExternalHarnessId, extra?: readonly string[]): string[] {
   const base: Record<ExternalHarnessId, string[]> = {
@@ -44,6 +44,7 @@ async function runDshHeadlessFallback(input: ExternalWorkerRunInput): Promise<Ex
     command: input.config?.command ?? 'dsh',
     args: ['headless', input.prompt, ...(input.config?.extraArgs ?? [])],
     workDir: input.workDir,
+    readonly: input.mode === 'readonly',
     tempDir: input.tempDir,
     isolatedHome: input.config?.isolatedHome,
     signal: input.signal,
@@ -147,6 +148,7 @@ export async function runAcpAdapter(input: ExternalWorkerRunInput): Promise<Exte
     command: input.config?.command ?? input.harness,
     args: defaultAcpArgs(input.harness, input.config?.extraArgs),
     workDir: input.workDir,
+    readonly: input.mode === 'readonly',
     tempDir: input.tempDir,
     isolatedHome: input.config?.isolatedHome,
     signal: input.signal,
@@ -156,17 +158,23 @@ export async function runAcpAdapter(input: ExternalWorkerRunInput): Promise<Exte
   })
   writeRaw = s => proc.writeStdin(s)
 
+  let exited = false
+  let exitError: Error | undefined
   const waitPromise = proc.wait().then(res => {
-    rejectAll(new Error(res.stderr.trim() || `ACP process exited with code ${res.exitCode}`))
+    exited = true
+    exitError = new Error(res.stderr.trim() || `ACP process exited with code ${res.exitCode}`)
+    rejectAll(exitError)
     return res
   })
 
-  const sendRequest = (method: string, params: Record<string, unknown>) =>
-    new Promise<unknown>((resolve, reject) => {
+  const sendRequest = (method: string, params: Record<string, unknown>) => {
+    if (exited) return Promise.reject(exitError ?? new Error('ACP process exited'))
+    return new Promise<unknown>((resolve, reject) => {
       const id = nextId++
       pending.set(id, { resolve, reject })
       proc.writeStdin(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
     })
+  }
 
   let rpcError: string | undefined
   let rpcCompleted = false

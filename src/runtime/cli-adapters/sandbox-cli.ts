@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdirSync, realpathSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { buildSandboxChildEnv, isOsSandboxAvailable } from '../sandbox.ts'
 import type { ExternalHarnessId } from './types.ts'
@@ -24,6 +24,7 @@ function canonicalPath(p: string): string {
 }
 
 function escapeSbpl(p: string): string {
+  if (/[\r\n\0]/.test(p)) throw new Error('SBPL path contains forbidden control characters')
   return p.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
 }
 
@@ -38,32 +39,36 @@ function harnessStateDirs(harness: ExternalHarnessId, home: string): readonly st
   }
 }
 
-/** 构造异构 CLI 专属 macOS Seatbelt 策略：按客户端最小化放行状态目录，对非 dsh 硬禁读 ~/.dsh。 */
+/** 构造异构 CLI 专属 macOS Seatbelt 策略：按客户端最小化放行状态目录，硬禁读写 ~/.ssh、~/.aws、~/.dsh。 */
 export function buildCliSandboxProfile(
   harness: ExternalHarnessId,
   workDir: string,
   extraWriteDirs: readonly string[] = [],
+  opts?: { readonly readonly?: boolean },
 ): string {
   const home = canonicalPath(homedir())
-  const denyDirs = ['.ssh', '.aws']
-  if (harness !== 'dsh') denyDirs.push('.dsh')
-  const denyLines = denyDirs
-    .map(d => `(deny file-read* (subpath "${escapeSbpl(join(home, d))}"))`)
-    .join('\n')
+  const denyDirs = ['.ssh', '.aws', '.dsh'].map(d => canonicalPath(join(home, d)))
+  const denyLines = denyDirs.flatMap(d => [
+    `(deny file-read* (subpath "${escapeSbpl(d)}"))`,
+    `(deny file-write* (subpath "${escapeSbpl(d)}"))`,
+  ])
 
   const writeDirs = new Set<string>([
-    canonicalPath(workDir),
+    ...(opts?.readonly ? [] : [canonicalPath(workDir)]),
     ...harnessStateDirs(harness, home).map(canonicalPath),
     ...extraWriteDirs.filter(Boolean).map(canonicalPath),
   ])
   const writeRules = [...writeDirs].map(p => `(subpath "${escapeSbpl(p)}")`).join(' ')
+  const claudeCfgRule = harness === 'claude' ? ` (literal "${escapeSbpl(join(home, '.claude.json'))}")` : ''
+  const roDeny = opts?.readonly ? [`(deny file-write* (subpath "${escapeSbpl(canonicalPath(workDir))}"))`] : []
 
   return [
     '(version 1)',
     '(allow default)',
     '(deny file-write*)',
-    `(allow file-write* ${writeRules} (literal "/dev/null") (literal "/dev/tty"))`,
-    denyLines,
+    `(allow file-write* ${writeRules}${claudeCfgRule} (literal "/dev/null") (literal "/dev/tty"))`,
+    ...denyLines,
+    ...roDeny,
   ].join('\n')
 }
 
@@ -75,6 +80,7 @@ export interface SpawnSandboxedCliOptions {
   readonly tempDir?: string
   readonly isolatedHome?: string
   readonly extraWriteDirs?: readonly string[]
+  readonly readonly?: boolean
   readonly env?: NodeJS.ProcessEnv
   readonly signal?: AbortSignal
   readonly timeoutMs?: number
@@ -140,16 +146,21 @@ export function spawnSandboxedCli(opts: SpawnSandboxedCliOptions): SandboxedCliH
   if (realTmp) extraDirs.push(realTmp)
 
   const env = buildSandboxChildEnv(opts.env ?? process.env, realTmp)
-  if (opts.harness === 'dsh' && opts.isolatedHome) {
-    mkdirSync(opts.isolatedHome, { recursive: true, mode: 0o700 })
-    const realIso = canonicalPath(opts.isolatedHome)
+  if (opts.harness === 'dsh') {
+    const rawIso = opts.isolatedHome ?? (realTmp ? join(realTmp, 'dsh-home') : mkdtempSync(join(tmpdir(), 'dsh-iso-')))
+    const realIso = canonicalPath(rawIso)
+    const prodDshHome = canonicalPath(join(homedir(), '.dsh'))
+    if (realIso === prodDshHome || realIso.startsWith(`${prodDshHome}/`)) {
+      throw new Error(`Refusing to use production ~/.dsh as isolatedHome: ${realIso}`)
+    }
+    mkdirSync(realIso, { recursive: true, mode: 0o700 })
     extraDirs.push(realIso)
     env.DSH_HOME = realIso
   }
 
   const spawnCmd = useSandbox ? SANDBOX_EXEC_BIN : opts.command
   const spawnArgs = useSandbox
-    ? ['-p', buildCliSandboxProfile(opts.harness, opts.workDir, extraDirs), opts.command, ...opts.args]
+    ? ['-p', buildCliSandboxProfile(opts.harness, opts.workDir, extraDirs, { readonly: opts.readonly }), opts.command, ...opts.args]
     : [...opts.args]
 
   const child = spawn(spawnCmd, spawnArgs, {
@@ -157,6 +168,7 @@ export function spawnSandboxedCli(opts: SpawnSandboxedCliOptions): SandboxedCliH
     env,
     stdio: [opts.stdin ?? 'ignore', 'pipe', 'pipe'],
   })
+  child.stdin?.on('error', () => {})
 
   let stderrBuf = ''
   let timedOut = false
@@ -225,7 +237,9 @@ export function spawnSandboxedCli(opts: SpawnSandboxedCliOptions): SandboxedCliH
     sandboxMode,
     wait: () => waitPromise,
     writeStdin: (data: string) => {
-      if (child.stdin && !child.stdin.destroyed) child.stdin.write(data)
+      try {
+        if (child.stdin && !child.stdin.destroyed && child.stdin.writable) child.stdin.write(data)
+      } catch { /* ignore EPIPE */ }
     },
     closeStdin: () => {
       if (child.stdin && !child.stdin.destroyed) child.stdin.end()

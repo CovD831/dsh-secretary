@@ -24,10 +24,12 @@ import { registerWorkspaceGcGate } from '../workspaces/gc.ts'
 import { RuntimeEventBus } from './event-bus.ts'
 import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
 import { ProviderManager } from './providers.ts'
-import { RulingManager, type RulingRecord } from './rulings.ts'
+import { RulingManager } from './rulings.ts'
 import { buildSecretaryTools } from './secretary-tools.ts'
 import { BriefingExecutor, promptSessionStreaming, SECRETARY_SYSTEM, TaskBriefingScheduler } from './task-briefing.ts'
-import { TaskRunner, type TaskMode, type TaskRecord, type ToolRiskOracle } from './workers.ts'
+import { WorkItemManager } from './work-items.ts'
+import { TaskRunner, type TaskMode, type ToolRiskOracle } from './workers.ts'
+import { attachHostEventWiring, createOwedBriefingStore } from './workitem-wiring.ts'
 
 export interface FeedEntry {
   readonly id: string; readonly at: string
@@ -59,7 +61,7 @@ export class SecretaryHost {
   readonly memory: MemoryWriter; readonly ftsIndex: MemoryFtsIndex; readonly transcriptFts: TranscriptFtsIndex
   readonly epochInjector: EpochMemoryInjector; readonly dreamer: MemoryDreamer
   readonly traceStore: PiSessionTraceStore; readonly providers: ProviderManager
-  readonly rulings: RulingManager; readonly tasks: TaskRunner; readonly registry: ExtendedJudgementRegistry
+  readonly rulings: RulingManager; readonly tasks: TaskRunner; readonly workItems: WorkItemManager; readonly registry: ExtendedJudgementRegistry
 
   private readonly now: () => Date; private readonly releaseLock: () => void; private readonly opts: SecretaryHostOptions
   private readonly briefingExec: BriefingExecutor; private readonly briefing: TaskBriefingScheduler
@@ -103,6 +105,7 @@ export class SecretaryHost {
       onUpdated: () => { void this.epochInjector.refreshResidentCache().catch(() => undefined) },
     })
     this.rulings = new RulingManager(this.store, this.appender, this.bus, this.now)
+    this.workItems = new WorkItemManager(this.store, this.bus, this.now)
     this.tasks = new TaskRunner({
       stateDir: this.stateDir, sessionsDir: this.sessionsDir, store: this.store, appender: this.appender,
       bus: this.bus, providers: this.providers, rulings: this.rulings, getSettings: () => this.getSettings(),
@@ -124,20 +127,11 @@ export class SecretaryHost {
       getTask: id => this.tasks.get(id), isBossChatBusy: () => this.bossChatInFlight,
       runBriefing: records => this.briefingExec.run(records),
       runRulingFollowup: ruling => this.briefingExec.runRulingFollowup(ruling),
+      owedStore: createOwedBriefingStore(this.store),
     })
-    this.bus.subscribe(ev => {
-      if (ev.type === 'task.started') { this.briefing.trackTask((ev.data as TaskRecord).id); return }
-      if (ev.type === 'ruling.queued') { this.briefing.trackRuling((ev.data as RulingRecord).id); return }
-      if (ev.type === 'ruling.decided') { this.briefing.onRulingDecided(ev.data as RulingRecord); return }
-      if (ev.type !== 'task.completed' && ev.type !== 'task.failed') return
-      const rec = ev.data as TaskRecord
-      if (rec.mode === 'coding') {
-        const text = ev.type === 'task.completed'
-          ? `【交付】${rec.title || rec.id}：${rec.delivery?.summary ?? '已完成'}${rec.delivery?.changedFiles?.length ? `（改动 ${rec.delivery.changedFiles.length} 个文件）` : ''}`
-          : `【失败】${rec.title || rec.id}：${rec.error ?? '未知错误'}`
-        this.appendFeed({ id: `deliv-${rec.id}-${ev.seq}`, at: ev.at, role: 'system', kind: 'delivery', text, taskId: rec.id, meta: rec as unknown as Record<string, unknown> })
-      }
-      this.briefing.onTaskFinished(rec)
+    attachHostEventWiring({
+      bus: this.bus, tasks: this.tasks, rulings: this.rulings, workItems: this.workItems,
+      briefing: this.briefing, appendFeed: e => this.appendFeed(e),
     })
   }
 
@@ -150,8 +144,10 @@ export class SecretaryHost {
       const host = new SecretaryHost(stateDir, release, providers, options)
       host.tasks.reconcileStaleOnBoot()
       host.rulings.reconcileStaleOnBoot()
+      host.workItems.syncFromState(host.tasks.list(), host.rulings.list())
       await host.memory.init(); await host.ftsIndex.open(); await host.transcriptFts.open()
       await host.epochInjector.refreshResidentCache().catch(() => undefined)
+      host.briefing.restoreOwed()
       return host
     } catch (err) { try { release() } catch { /* ignore */ } throw err }
   }
@@ -227,7 +223,7 @@ export class SecretaryHost {
     await loader.reload()
 
     const tools = [...buildSecretaryTools({
-      memoryDir: this.memoryDir, tasks: this.tasks, rulings: this.rulings, memory: this.memory,
+      memoryDir: this.memoryDir, tasks: this.tasks, rulings: this.rulings, workItems: this.workItems, memory: this.memory,
       ftsIndex: this.ftsIndex, transcriptFts: this.transcriptFts, epochInjector: this.epochInjector,
       appender: this.appender, now: this.now,
       getSessionFile: () => this.secretarySessionManager?.getSessionFile(),

@@ -1,6 +1,7 @@
 /** Worker 运行时守卫扩展与任务/交付卡核心类型：tool_call 风险拦截审批上浮、diff 收集与结单前验证。 */
 import type { BashOperations, InlineExtension } from '@earendil-works/pi-coding-agent'
 import type { ApprovalMode } from '../policy.ts'
+import type { WorkerHarnessId } from './cli-adapters/types.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import type { RulingManager } from './rulings.ts'
 import { checkReadonlyToolGuard, classifyToolRisk, isHardRedline, SAFE_READ_TOOLS } from './sandbox.ts'
@@ -24,6 +25,16 @@ export interface DeliveryCard {
   readonly costTotal: number
   readonly sandboxMode?: string
   readonly sessionId?: string
+  readonly preToolGuardStatus?: 'enforced' | 'unmeasured'
+  readonly harness?: WorkerHarnessId
+}
+
+export interface DiffLineComment {
+  readonly id: string
+  readonly path: string
+  readonly line: number
+  readonly comment: string
+  readonly at: string
 }
 
 export interface TaskTokenUsage {
@@ -51,6 +62,11 @@ export interface TaskRecord {
   readonly editMode: 'readonly' | 'worktree' | 'in-place'
   readonly branch?: string
   readonly status: TaskStatus
+  readonly workItemId?: string
+  readonly harness?: WorkerHarnessId
+  readonly externalSessionId?: string
+  readonly reworkCount?: number
+  readonly comments?: readonly DiffLineComment[]
   readonly sessionId?: string
   readonly sessionFile?: string
   readonly createdAt: string

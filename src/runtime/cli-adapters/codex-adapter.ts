@@ -40,7 +40,7 @@ export async function runCodexAdapter(input: ExternalWorkerRunInput): Promise<Ex
     : ['exec', '--json']
   if (input.mode === 'readonly') args.push('--sandbox', 'read-only')
   if (input.config?.extraArgs?.length) args.push(...input.config.extraArgs)
-  args.push(input.prompt)
+  args.push('--', input.prompt)
 
   let externalSessionId: string | undefined
   let streamedText = ''
@@ -100,6 +100,7 @@ export async function runCodexAdapter(input: ExternalWorkerRunInput): Promise<Ex
     command,
     args,
     workDir: input.workDir,
+    readonly: input.mode === 'readonly',
     tempDir: input.tempDir,
     signal: input.signal,
     timeoutMs: input.timeoutMs,
@@ -115,7 +116,7 @@ export async function runCodexAdapter(input: ExternalWorkerRunInput): Promise<Ex
 
   return {
     summary: streamedText.trim(),
-    exitCode: waitRes.exitCode,
+    exitCode: errorMsg && waitRes.exitCode === 0 ? 1 : waitRes.exitCode,
     externalSessionId,
     sandboxMode: proc.sandboxMode,
     tokens,

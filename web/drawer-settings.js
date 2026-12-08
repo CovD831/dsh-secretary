@@ -246,7 +246,7 @@ function renderHarnessesSection(state, actions, rerender) {
     }
     draft.harnessCommands = {}
     for (const h of harnesses) {
-      draft.harnessCommands[h.id] = saved.overrides?.[h.id]?.command ?? ''
+      if (h.id !== 'pi') draft.harnessCommands[h.id] = saved.overrides?.[h.id]?.command ?? ''
     }
   }
 
@@ -256,7 +256,7 @@ function renderHarnessesSection(state, actions, rerender) {
         const stText = h.available
           ? `已就绪${h.version ? ` (${h.version})` : ''}`
           : `未检出${h.reason ? `：${h.reason}` : ''}`
-        const cmdIn = el('input', {
+        const cmdIn = h.id === 'pi' ? null : el('input', {
           className: 'input mono',
           id: `harness-cmd-${h.id}`,
           placeholder: h.command || `${h.id} 可执行路径（留空用默认）`,
@@ -272,7 +272,7 @@ function renderHarnessesSection(state, actions, rerender) {
             ),
             el('span', { className: `status-text ${stCls}` }, stText),
           ),
-          field('自定义二进制路径覆盖', cmdIn),
+          cmdIn ? field('自定义二进制路径覆盖', cmdIn) : null,
         )
       }))
     : el('div', { className: 'muted' }, '尚未探测到外部 CLI 客户端。')
@@ -303,9 +303,20 @@ function renderHarnessesSection(state, actions, rerender) {
         if (draft.harnessDefaults[role]) defaults[role] = draft.harnessDefaults[role]
       }
       const overrides = {}
-      for (const [id, cmd] of Object.entries(draft.harnessCommands)) {
-        const trimmed = (cmd ?? '').trim()
-        if (trimmed) overrides[id] = { command: trimmed }
+      const allIds = new Set([
+        ...Object.keys(saved.overrides ?? {}),
+        ...Object.keys(draft.harnessCommands),
+      ])
+      for (const id of allIds) {
+        const prev = saved.overrides?.[id] && typeof saved.overrides[id] === 'object'
+          ? { ...saved.overrides[id] }
+          : {}
+        if (Object.prototype.hasOwnProperty.call(draft.harnessCommands, id)) {
+          const trimmed = (draft.harnessCommands[id] ?? '').trim()
+          if (trimmed) prev.command = trimmed
+          else delete prev.command
+        }
+        if (Object.keys(prev).length > 0) overrides[id] = prev
       }
       try {
         await api.patchSettings({ harnesses: { defaults, overrides } })

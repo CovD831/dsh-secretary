@@ -2,18 +2,24 @@
 
 > 更新日期：2026-12-08 ｜ 当前分支：`v3-pi-core`（回滚基线 `v2-superagent` @ `47d0a0b`；v2 WIP 存档分支 `v2-pixel-office-archive` @ `2734a72`）
 
-## 当前基线（Plan A 阶段 1–3 + Calm Atelier v3 零构建前端已落地）
+## 当前基线（Plan A 阶段 1–3 + Calm Atelier v3 前端 + 阶段 4A & 4B 已落地）
 
-- **M1–M5.4 & Plan A 阶段 1–3 (`fa0bc97`..`4e98ef7`)**：`@earendil-works/pi-coding-agent@1.8.0` 底座、物理零执行秘书、双轨 Worker、`macos-seatbelt` 沙箱、7 层 Git 记忆、M0 事件脊、14 套内置 `deposits/`（6 可执行 + 8 宿主域）、在线 5 指标账本、RSI 1-hop 提案、结单前异上下文对抗 Diff 复核（[isolated-verifier.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/isolated-verifier.ts) 实测 `C5` 拦截返工闭环与 `T07` 0 误拦）、以及 `TaskRunner`/`briefing` 诚实错误与断流续跑加固全部合入。
-- **Calm Atelier v3 零构建前端正式落地（本次提交）**：
-  1. 冻结根目录 [DESIGN.md](file:///Users/abab/Desktop/dsh-secretary/DESIGN.md) 并在 [AGENTS.md](file:///Users/abab/Desktop/dsh-secretary/AGENTS.md) 挂载跨会话防漂移指针（暖宣纸 / 胡桃夜灯双主题、零左侧多 Session 栏、零内联 `style=` 严守 `style-src 'self'` CSP）。
-  2. 从 `v2-pixel-office-archive` 精准复用 40 张 38 色归档 PNG（200 KB）并在 [web-static.ts](file:///Users/abab/Desktop/dsh-secretary/src/server/web-static.ts) 放行 `.png` 静态白名单；以纯零构建原生 Canvas2D 实现 6 层等距微缩像素沙盘（[diorama-canvas.js](file:///Users/abab/Desktop/dsh-secretary/web/diorama-canvas.js)、[diorama-plans.js](file:///Users/abab/Desktop/dsh-secretary/web/diorama-plans.js)），严格只读投影 `tasks/rulings/streaming`，支持 `1x/2x/全园/收起` 与点小人直达。
-  3. 重构 [index.html](file:///Users/abab/Desktop/dsh-secretary/web/index.html)、[styles.css](file:///Users/abab/Desktop/dsh-secretary/web/styles.css)、[app.js](file:///Users/abab/Desktop/dsh-secretary/web/app.js)、[chat-feed.js](file:///Users/abab/Desktop/dsh-secretary/web/chat-feed.js) 与单行待拍板条 [ruling-strip.js](file:///Users/abab/Desktop/dsh-secretary/web/ruling-strip.js)，完整保留 4 大治理抽屉全部功能并通过真实后端 + `ego-browser` 桌面/暗色/窄屏 `390×844` 视觉验收。
+- **M1–M5.4 & Plan A 阶段 1–3 (`fa0bc97`..`4e98ef7`)**：`@earendil-works/pi-coding-agent@1.8.0` 底座、物理零执行秘书、双轨 Worker、`macos-seatbelt` 沙箱、7 层 Git 记忆、M0 事件脊、14 套内置 `deposits/`、在线 5 指标账本、RSI 1-hop 提案与结单前异上下文对抗 Diff 复核（[isolated-verifier.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/isolated-verifier.ts)）。
+- **Calm Atelier v3 零构建前端 (`03a1991`)**：冻结 [DESIGN.md](file:///Users/abab/Desktop/dsh-secretary/DESIGN.md)、40 张 38 色像素素材 + 零构建原生 Canvas2D 6 层微缩沙盘（[diorama-canvas.js](file:///Users/abab/Desktop/dsh-secretary/web/diorama-canvas.js)）、单行浮动待拍板条与 4 大治理抽屉。
+- **阶段 4A（一等 `WorkItem` + 行级 Diff 批注返工 + 持久 `owedBriefing`）**：
+  1. [work-items.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/work-items.ts) + [workitem-wiring.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/workitem-wiring.ts)：聚合多轨任务与拍板、自动推导 `working / needs_you / ready_to_merge / done / cancelled`、结单硬闸 `closeGuard`（未合并 worktree / 活跃任务 / 待裁决一律拒关返回 409 + `blockers`），全总线事件含 `ruling.cancelled` 实时同步。
+  2. [task-briefing.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/task-briefing.ts)：持久化 `owedBriefing` 队列，重启后在记忆与 FTS 初始化就绪后经 `restoreOwed()` 自动补报，不漏交付。
+  3. [workers.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/workers.ts) + [stage4-routes.ts](file:///Users/abab/Desktop/dsh-secretary/src/server/stage4-routes.ts)：新增 `GET/POST /api/work-items`、`POST /api/work-items/:id/close`、`POST /api/tasks/:id/comment`（复用原 worktree 目录与原分支原地返工并续接会话，拒绝路径穿越与并发写）与 `GET /api/harnesses`。
+- **阶段 4B（5 款异构 CLI Worker 适配器）**：
+  1. [cli-adapters/](file:///Users/abab/Desktop/dsh-secretary/src/runtime/cli-adapters/registry.ts)：支持 `Claude Code`（`stream-json` + `--resume`）、`Codex CLI`（`exec --json` / `exec resume`）、`DSH`（`headless` / ACP，强制自动隔离 `DSH_HOME` 且拒收 `~/.dsh`）、`OpenCode` / `Antigravity agy` / `Gemini CLI`（JSON-RPC 2.0 ACP over stdio，带 RPC 退出防死锁守卫）。
+  2. [sandbox-cli.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/cli-adapters/sandbox-cli.ts) + [external-worker-exec.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/external-worker-exec.ts)：macOS Seatbelt 始终在末尾硬禁 `.ssh`/`.aws`/`.dsh` 读写并在 `readonly` 模式下内核级禁写 `workDir`；无事前工具钩子时诚实标记 `preToolGuardStatus: 'unmeasured'`，统一走 `verifyCommands`（失败严禁洗白为 `completed`）与 `runDiffReview` 事后复核返工闭环，累计首轮与返工轮 Token/费用。
+  3. 前端接入事项看板（409 原地阻塞条）、交互式真实文件名行级 Diff 批注返工、像素工位客户端标签与「设置 → 异构 CLI 客户端」实时探活及自定义路径覆盖。
 
 ## 验证真值与未提交状态
 
-- **全量类型、单测与构建**：`pnpm check` 退出码 `0` — **23/23 测试文件、231/231 用例全绿**，`tsdown` 构建通过。
-- **受保护核心目录**：`src/judgement|spine|memory|rsi|workspaces` 零改动。
+- **全量类型、单测与构建**：`pnpm check` 退出码 `0` — **26/26 测试文件、244/244 用例全绿**，`tsdown` 构建 6 files (1.15 MB) 通过。
+- **独立验证与红绿变异 + 审查终审**：`verifier`（含 `closeGuard` 与 `readonly` Seatbelt 双变异真红验证、实机 215ms `GET /api/harnesses` 探针、`ego-browser` 1440×900 浅/深主题无报错截图复验）与 `reviewer`（`Neon High`，3 P0 + 7 P1 全部关闭，终审 0 P0 / 0 P1）双通过。
+- **硬红线核验**：`src/judgement|spine|memory|rsi|workspaces` 与 `src/server/http-server.ts` 零改动；全部 17 个新增/变更 `src/**/*.ts` ≤ 296 非空行、注释 ≤ 2.1%；`web/` 零内联 `style=`、零 `alert/confirm`、零 `transition: all`。
 - **未提交状态**：提交后仅保留未追踪 `.DS_Store`（永不提交）。
 
 ## 已证伪 / 明确不做项
@@ -24,8 +30,7 @@
 
 ## 下一步（≤ 5 条）
 
-1. **阶段 4A（架构待拍板）**：后端轻量一等对象 `WorkItem`（`doneMeans` + 聚合多轨任务/拍板 + `closeGuard`）与 **Worktree 行级 Diff 批注返工接口** + 前端右侧接入事项卡与行级批注。
-2. **阶段 4B（异构 CLI Worker 适配器）**：在 `WorkerRuntimeAdapter` 下接入 5 家无头/ACP 客户端（`Claude Code`、`Codex`、`DSH`、`OpenCode`、`Antigravity agy / Gemini ACP`），保持 `worktree` + `macos-seatbelt` + `verify.diff-review` 统一硬底线。
-3. **后端稳定性加固**：Worker 完工持久 `owed` 标志防重启漏简报、限流 `waiting_quota` 自动续跑、Dreamer 防僵尸记忆回写守卫。
-4. **评估内置 `verify.command-contract / rerun / diff-review` 晋级 `active/enforce`**（依真实账本数据由老板拍板）。
-5. **多端 IM 适配（微信 / QQ / 飞书，放最后）**。
+1. **真实外部 CLI 端到端冒烟**：在临时隔离工作区用本机已安装的 `claude` / `dsh` 跑一次真实编码任务（`worktree` + 行内 Diff 批注 `--resume` 返工 + 合并结单），核验真实登录态与流式事件表现。
+2. **后端稳定性加固**：限流 `waiting_quota` 自动续跑、Dreamer 防僵尸记忆回写守卫、回收 `sandbox-cli.ts` 无 `tempDir` 时创建的临时 `dsh-home` 目录。
+3. **评估内置 `verify.command-contract / rerun / diff-review` 晋级 `active/enforce`**（依真实账本数据由老板拍板）。
+4. **多端 IM 适配（微信 / QQ / 飞书，放最后）**。

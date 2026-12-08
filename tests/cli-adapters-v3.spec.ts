@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
-import { buildCliSandboxProfile } from '../src/runtime/cli-adapters/sandbox-cli.ts'
+import { buildCliSandboxProfile, spawnSandboxedCli } from '../src/runtime/cli-adapters/sandbox-cli.ts'
 import { probeHarnesses, runExternalWorker } from '../src/runtime/cli-adapters/registry.ts'
 import type { ExternalToolEvent } from '../src/runtime/cli-adapters/types.ts'
 
@@ -300,7 +300,13 @@ describe('cli-adapters v3', () => {
     expect(claudeProfile).toContain(`(subpath "${realpathSync(workDir)}")`)
     expect(claudeProfile).toContain(`(subpath "${realpathSync(tmp)}")`)
     expect(claudeProfile).toContain(`(subpath "${join(home, '.claude')}")`)
+    expect(claudeProfile).toContain(`(literal "${join(home, '.claude.json')}")`)
     expect(claudeProfile).toContain('(literal "/dev/null") (literal "/dev/tty")')
+
+    const roClaudeProfile = buildCliSandboxProfile('claude', workDir, [], { readonly: true })
+    const allowWriteLine = roClaudeProfile.split('\n').find(l => l.startsWith('(allow file-write*')) ?? ''
+    expect(allowWriteLine).not.toContain(realpathSync(workDir))
+    expect(allowWriteLine).toContain(`(literal "${join(home, '.claude.json')}")`)
 
     const opencodeProfile = buildCliSandboxProfile('opencode', workDir)
     expect(opencodeProfile).toContain(join(home, '.local/share/opencode'))
@@ -310,7 +316,25 @@ describe('cli-adapters v3', () => {
     const dshProfile = buildCliSandboxProfile('dsh', workDir, [tmp])
     expect(dshProfile).toContain(`(deny file-read* (subpath "${join(home, '.ssh')}"))`)
     expect(dshProfile).toContain(`(deny file-read* (subpath "${join(home, '.aws')}"))`)
-    expect(dshProfile).not.toContain(`(deny file-read* (subpath "${join(home, '.dsh')}"))`)
+    expect(dshProfile).toContain(`(deny file-read* (subpath "${join(home, '.dsh')}"))`)
+    expect(dshProfile).toContain(`(deny file-write* (subpath "${join(home, '.dsh')}"))`)
+    const dshLines = dshProfile.split('\n')
+    const allowIdx = dshLines.findIndex(l => l.startsWith('(allow file-write*'))
+    const dshDenyReadIdx = dshLines.findIndex(l => l === `(deny file-read* (subpath "${join(home, '.dsh')}"))`)
+    const dshDenyWriteIdx = dshLines.findIndex(l => l === `(deny file-write* (subpath "${join(home, '.dsh')}"))`)
+    expect(allowIdx).toBeGreaterThan(-1)
+    expect(dshDenyReadIdx).toBeGreaterThan(allowIdx)
+    expect(dshDenyWriteIdx).toBeGreaterThan(allowIdx)
+
+    expect(roClaudeProfile).toContain(`(deny file-write* (subpath "${realpathSync(workDir)}"))`)
+
+    expect(() => spawnSandboxedCli({
+      harness: 'dsh',
+      command: 'echo',
+      args: [],
+      workDir,
+      isolatedHome: join(home, '.dsh'),
+    })).toThrow(/\.dsh/)
   })
 
   it('probeHarnesses: 返回全部 7 项，pi 恒可用，真实探针区分可用/缺失/禁用', async () => {
@@ -333,5 +357,85 @@ describe('cli-adapters v3', () => {
     expect(byId.codex?.reason).toContain('command not found')
     expect(byId.gemini?.available).toBe(false)
     expect(byId.gemini?.reason).toBe('disabled by config')
+  })
+
+  it('回归: claude/codex 退出码 0 但协议报错时规范化 exitCode=1、dsh 缺省自动分配隔离 DSH_HOME、acp 响应 initialize 后立即退出不挂起', async () => {
+    const dir = makeTempDir('reg-cli-')
+    const workDir = join(dir, 'work')
+    mkdirSync(workDir, { recursive: true })
+
+    const mockClaudeZeroErr = writeMockCli(dir, 'mock-cl-zero', `
+      const args = process.argv.slice(2);
+      if (args[args.length - 2] !== '--') process.exit(9);
+      console.log(JSON.stringify({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['soft fail'] }));
+      process.exit(0);
+    `)
+    const clRes = await runExternalWorker({
+      harness: 'claude',
+      taskId: 't-reg-cl',
+      mode: 'readonly',
+      workDir,
+      prompt: '-dash-prompt',
+      config: { command: mockClaudeZeroErr },
+    })
+    expect(clRes.exitCode).toBe(1)
+    expect(clRes.error).toBe('soft fail')
+
+    const mockCodexZeroErr = writeMockCli(dir, 'mock-cx-zero', `
+      const args = process.argv.slice(2);
+      if (args[args.length - 2] !== '--') process.exit(9);
+      console.log(JSON.stringify({ type: 'turn.failed', error: { message: 'codex soft fail' } }));
+      process.exit(0);
+    `)
+    const cxRes = await runExternalWorker({
+      harness: 'codex',
+      taskId: 't-reg-cx',
+      mode: 'readonly',
+      workDir,
+      prompt: '-dash-prompt',
+      config: { command: mockCodexZeroErr },
+    })
+    expect(cxRes.exitCode).toBe(1)
+    expect(cxRes.error).toBe('codex soft fail')
+
+    const mockDshAuto = writeMockCli(dir, 'mock-dsh-auto', `
+      console.log('iso=' + (process.env.DSH_HOME || ''));
+    `)
+    const dshAutoRes = await runExternalWorker({
+      harness: 'dsh',
+      taskId: 't-reg-dsh-auto',
+      mode: 'readonly',
+      workDir,
+      prompt: 'hi',
+      tempDir: join(dir, 'tmp-dsh'),
+      config: { command: mockDshAuto },
+    })
+    expect(dshAutoRes.exitCode).toBe(0)
+    expect(dshAutoRes.summary).toBe(`iso=${realpathSync(join(dir, 'tmp-dsh'))}/dsh-home`)
+
+    const mockAcpCrash = writeMockCli(dir, 'mock-acp-crash', `
+      const readline = require('node:readline');
+      const rl = readline.createInterface({ input: process.stdin });
+      rl.on('line', line => {
+        const msg = JSON.parse(line);
+        if (msg.method === 'initialize') {
+          console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } }));
+          setTimeout(() => process.exit(2), 10);
+        }
+      });
+    `)
+    const t0 = Date.now()
+    const acpRes = await runExternalWorker({
+      harness: 'opencode',
+      taskId: 't-reg-acp',
+      mode: 'readonly',
+      workDir,
+      prompt: 'hello',
+      timeoutMs: 5000,
+      config: { command: mockAcpCrash },
+    })
+    expect(Date.now() - t0).toBeLessThan(2000)
+    expect(acpRes.exitCode).not.toBe(0)
+    expect(acpRes.error).toBeDefined()
   })
 })

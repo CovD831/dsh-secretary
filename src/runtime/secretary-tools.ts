@@ -5,12 +5,19 @@ import { Type } from 'typebox'
 import { assembleMemoryPrompt, type EpochMemoryInjector, type MemoryFtsIndex, type MemoryWriter, type TranscriptFtsIndex } from '../memory/index.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import type { RulingManager } from './rulings.ts'
+import type { WorkItemManager } from './work-items.ts'
 import type { TaskRunner } from './workers.ts'
+
+const HarnessParam = Type.Optional(Type.Union([
+  Type.Literal('pi'), Type.Literal('claude'), Type.Literal('codex'),
+  Type.Literal('dsh'), Type.Literal('opencode'), Type.Literal('agy'), Type.Literal('gemini'),
+]))
 
 export interface SecretaryToolsHost {
   readonly memoryDir: string
   readonly tasks: TaskRunner
   readonly rulings: RulingManager
+  readonly workItems?: WorkItemManager
   readonly memory: MemoryWriter
   readonly ftsIndex: MemoryFtsIndex
   readonly transcriptFts: TranscriptFtsIndex
@@ -41,6 +48,8 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
         title: Type.String(),
         prompt: Type.String(),
         workspace: Type.Optional(Type.String()),
+        harness: HarnessParam,
+        workItemId: Type.Optional(Type.String()),
       }),
       execute: async (_id, params) => {
         const parentFile = host.getSessionFile()
@@ -49,6 +58,8 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
           title: params.title,
           prompt: params.prompt,
           ...(params.workspace ? { workspaceId: params.workspace } : {}),
+          ...(params.harness ? { harness: params.harness } : {}),
+          ...(params.workItemId ? { workItemId: params.workItemId } : {}),
           ...(parentFile ? { parentSessionFile: parentFile } : {}),
         })
         host.onTaskDispatched?.(rec.id)
@@ -57,6 +68,7 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
             type: 'text',
             text: JSON.stringify({
               taskId: rec.id, status: rec.status, mode: 'readonly', workDir: rec.workDir, dispatched: true,
+              harness: rec.harness, ...(rec.workItemId ? { workItemId: rec.workItemId } : {}),
               hint: '已在后台启动，请立即用 1–2 句简短告知老板即可结束本轮；完成后系统会自动通知你做精炼简报。',
             }),
           }],
@@ -73,23 +85,47 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
         prompt: Type.String(),
         workspace: Type.Optional(Type.String()),
         verifyCommands: Type.Optional(Type.Array(Type.String())),
+        harness: HarnessParam,
+        workItemId: Type.Optional(Type.String()),
+        doneMeans: Type.Optional(Type.String()),
       }),
       execute: async (_id, params) => {
         const parentFile = host.getSessionFile()
-        const rec = await host.tasks.start({
-          mode: 'coding',
-          title: params.title,
-          prompt: params.prompt,
-          ...(params.workspace ? { workspaceId: params.workspace } : {}),
-          ...(params.verifyCommands ? { verifyCommands: params.verifyCommands } : {}),
-          ...(parentFile ? { parentSessionFile: parentFile } : {}),
-        })
+        let createdId: string | undefined
+        let workItemId = params.workItemId
+        if (!workItemId && params.doneMeans?.trim() && host.workItems) {
+          createdId = host.workItems.create({
+            title: params.title,
+            doneMeans: params.doneMeans.trim(),
+            ...(params.workspace ? { workspaceId: params.workspace } : {}),
+          }).id
+          workItemId = createdId
+        }
+        let rec: Awaited<ReturnType<typeof host.tasks.start>>
+        try {
+          rec = await host.tasks.start({
+            mode: 'coding',
+            title: params.title,
+            prompt: params.prompt,
+            ...(params.workspace ? { workspaceId: params.workspace } : {}),
+            ...(params.verifyCommands ? { verifyCommands: params.verifyCommands } : {}),
+            ...(params.harness ? { harness: params.harness } : {}),
+            ...(workItemId ? { workItemId } : {}),
+            ...(parentFile ? { parentSessionFile: parentFile } : {}),
+          })
+        } catch (err) {
+          if (createdId) {
+            try { host.workItems?.close(createdId, { tasks: [], rulings: [], cancel: true, note: '任务启动失败自动取消' }) } catch { /* ignore */ }
+          }
+          throw err
+        }
         host.onTaskDispatched?.(rec.id)
         return {
           content: [{
             type: 'text',
             text: JSON.stringify({
               taskId: rec.id, status: rec.status, mode: 'coding', workDir: rec.workDir, branch: rec.branch, dispatched: true,
+              harness: rec.harness, ...(workItemId ? { workItemId } : {}),
               hint: '已在后台启动，请立即简短告知老板即可结束本轮；完成后系统会自动通知你汇报。',
             }),
           }],

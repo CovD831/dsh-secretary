@@ -19,7 +19,9 @@ const ui = {
   captureDrafts: new Map(),
   wtBanners: new Map(),
   workItemBanners: new Map(),
+  closingWorkItems: new Set(),
   diffComment: null,
+  submittingDiffComment: false,
   diffCommentBanner: new Map(),
   startBanner: null,
   dispatchOpen: false,
@@ -33,11 +35,11 @@ const ui = {
 }
 
 const WORK_ITEM_STATUS = {
-  open: ['进行中', 'status-accent'],
-  in_progress: ['推进中', 'status-accent'],
-  blocked: ['受阻', 'status-warn'],
-  closed: ['已结单', 'status-ok'],
-  done: ['已完成', 'status-ok'],
+  working: ['推进中', 'status-accent'],
+  needs_you: ['待拍板', 'status-warn'],
+  ready_to_merge: ['待合并', 'status-ok'],
+  done: ['已结单', 'status-ok'],
+  cancelled: ['已取消', 'status-muted'],
 }
 
 function summarizeTraceEvent(ev) {
@@ -125,47 +127,63 @@ function renderManualDispatch(state, actions, rerender) {
   return details
 }
 
-function parseDiffLines(patchText) {
+function parseDiffLines(patchText, fallbackPath) {
   const lines = String(patchText ?? '').replace(/\r\n/g, '\n').split('\n')
   let oldLine = 0, newLine = 0
-  return lines.map((text) => {
+  let currentPath = fallbackPath || 'patch'
+  return lines.map((text, rowIdx) => {
+    const diffGit = /^diff --git a\/(.+?)\s+b\/(.+)$/.exec(text)
+    if (diffGit) {
+      currentPath = diffGit[2]
+      return { text, cls: 'diff-line', lineNo: null, interactive: false, filePath: currentPath, rowIdx }
+    }
+    if (text.startsWith('--- a/')) {
+      const p = text.slice(6).trim()
+      if (p && p !== '/dev/null') currentPath = p
+      return { text, cls: 'diff-line', lineNo: null, interactive: false, filePath: currentPath, rowIdx }
+    }
+    if (text.startsWith('+++ b/')) {
+      const p = text.slice(6).trim()
+      if (p && p !== '/dev/null') currentPath = p
+      return { text, cls: 'diff-line', lineNo: null, interactive: false, filePath: currentPath, rowIdx }
+    }
     const hunk = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/.exec(text)
     if (hunk) {
       oldLine = Number(hunk[1])
       newLine = Number(hunk[2])
-      return { text, cls: 'diff-line diff-hunk', lineNo: null, interactive: false }
+      return { text, cls: 'diff-line diff-hunk', lineNo: null, interactive: false, filePath: currentPath, rowIdx }
     }
     if (text.startsWith('+') && !text.startsWith('+++')) {
       const lineNo = newLine
       newLine += 1
-      return { text, cls: 'diff-line diff-add', lineNo, interactive: true }
+      return { text, cls: 'diff-line diff-add', lineNo, interactive: true, filePath: currentPath, rowIdx }
     }
     if (text.startsWith('-') && !text.startsWith('---')) {
       const lineNo = oldLine
       oldLine += 1
-      return { text, cls: 'diff-line diff-del', lineNo, interactive: true }
+      return { text, cls: 'diff-line diff-del', lineNo, interactive: true, filePath: currentPath, rowIdx }
     }
     if (text.startsWith('+++') || text.startsWith('---') || text.startsWith('diff ') || text.startsWith('index ')) {
-      return { text, cls: 'diff-line', lineNo: null, interactive: false }
+      return { text, cls: 'diff-line', lineNo: null, interactive: false, filePath: currentPath, rowIdx }
     }
     if (newLine > 0) { oldLine += 1; newLine += 1 }
-    return { text, cls: 'diff-line', lineNo: null, interactive: false }
+    return { text, cls: 'diff-line', lineNo: null, interactive: false, filePath: currentPath, rowIdx }
   })
 }
 
-function renderInteractiveDiff(taskId, filePath, patchText, actions, rerender) {
+function renderInteractiveDiff(taskId, patchIdx, fallbackPath, patchText, actions, rerender) {
   const pre = el('pre', { className: 'diff-block diff-interactive' })
-  for (const row of parseDiffLines(patchText)) {
+  for (const row of parseDiffLines(patchText, fallbackPath)) {
     if (!row.interactive || !row.lineNo) {
       pre.append(el('div', { className: row.cls }, row.text || ' '))
       continue
     }
-    const isActive = ui.diffComment?.taskId === taskId && ui.diffComment?.path === filePath && ui.diffComment?.line === row.lineNo
+    const isActive = ui.diffComment?.taskId === taskId && ui.diffComment?.patchIdx === patchIdx && ui.diffComment?.rowIdx === row.rowIdx
     pre.append(el('button', {
       className: `${row.cls} diff-line-btn${isActive ? ' active' : ''}`,
       type: 'button',
       onClick: () => {
-        ui.diffComment = isActive ? null : { taskId, path: filePath, line: row.lineNo, text: '' }
+        ui.diffComment = isActive ? null : { taskId, patchIdx, rowIdx: row.rowIdx, path: row.filePath, line: row.lineNo, text: '' }
         rerender()
       },
     }, el('span', { className: 'diff-lineno mono' }, `L${row.lineNo}`), el('span', null, row.text || ' ')))
@@ -173,29 +191,35 @@ function renderInteractiveDiff(taskId, filePath, patchText, actions, rerender) {
     if (isActive) {
       const noteIn = el('textarea', {
         className: 'textarea',
-        placeholder: `针对 ${filePath}:${row.lineNo} 填写修改意见…`,
+        placeholder: `针对 ${row.filePath}:${row.lineNo} 填写修改意见...`,
         value: ui.diffComment.text,
         onInput: e => { if (ui.diffComment) ui.diffComment.text = e.target.value },
       })
       const sendBtn = el('button', {
         className: 'btn btn-primary btn-sm',
         type: 'button',
+        disabled: ui.submittingDiffComment,
         onClick: async () => {
+          if (ui.submittingDiffComment) return
           const comment = (ui.diffComment?.text ?? '').trim()
           if (!comment) {
             ui.diffCommentBanner.set(taskId, { kind: 'warn', text: '请先填写批注内容' })
             rerender()
             return
           }
+          ui.submittingDiffComment = true
+          sendBtn.disabled = true
           try {
-            await api.commentTaskDiff(taskId, { path: filePath, line: row.lineNo, comment })
+            await api.commentTaskDiff(taskId, { path: row.filePath, line: row.lineNo, comment })
             ui.diffComment = null
-            ui.diffCommentBanner.set(taskId, { kind: 'ok', text: `已发回修改：${filePath}:${row.lineNo}` })
+            ui.diffCommentBanner.set(taskId, { kind: 'ok', text: `已发回修改：${row.filePath}:${row.lineNo}` })
             await actions.refreshAll()
           } catch (err) {
             ui.diffCommentBanner.set(taskId, { kind: 'error', text: `发回失败：${err.message}` })
+          } finally {
+            ui.submittingDiffComment = false
+            rerender()
           }
-          rerender()
         },
       }, '发回修改')
       const cancelBtn = el('button', {
@@ -211,7 +235,11 @@ function renderInteractiveDiff(taskId, filePath, patchText, actions, rerender) {
 function renderTaskDeliveryExtras(task, actions, rerender) {
   const delivery = task.delivery
   const blocks = []
-  const canComment = task.editMode === 'worktree' && Boolean(task.branch) && !task.worktreeMergedAt && !task.worktreeCleanedAt
+  if (delivery?.preToolGuardStatus === 'unmeasured') {
+    blocks.push(el('div', { className: 'muted' }, '外部 CLI（Seatbelt + 事后复核）'))
+  }
+  const isTerminal = task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled'
+  const canComment = isTerminal && task.editMode === 'worktree' && Boolean(task.branch) && !task.worktreeMergedAt && !task.worktreeCleanedAt
   if (delivery?.changedFiles?.length) {
     blocks.push(el('div', { className: 'meta-line' }, '改动文件：', el('span', { className: 'mono' }, delivery.changedFiles.join(', '))))
   }
@@ -221,10 +249,12 @@ function renderTaskDeliveryExtras(task, actions, rerender) {
     )
     const commentNote = ui.diffCommentBanner.get(task.id)
     if (commentNote) det.append(el('div', { className: `inline-banner banner-${commentNote.kind}` }, commentNote.text))
-    for (const p of delivery.patches) {
-      det.append(el('div', { className: 'muted mono' }, p.path || 'patch'))
+    for (let patchIdx = 0; patchIdx < delivery.patches.length; patchIdx += 1) {
+      const p = delivery.patches[patchIdx]
+      const fallbackPath = p.path || 'patch'
+      det.append(el('div', { className: 'muted mono' }, fallbackPath))
       det.append(canComment
-        ? renderInteractiveDiff(task.id, p.path || 'patch', p.patch, actions, rerender)
+        ? renderInteractiveDiff(task.id, patchIdx, fallbackPath, p.patch, actions, rerender)
         : renderUnifiedDiff(p.patch))
     }
     blocks.push(det)
@@ -334,12 +364,17 @@ function renderWorkItemsSection(state, actions, rerender) {
   const list = el('div', { className: 'row-list' })
   for (const item of items) {
     const [stLabel, stCls] = WORK_ITEM_STATUS[item.status] ?? [item.status || 'open', 'status-muted']
-    const isClosed = item.status === 'closed' || item.status === 'done'
+    const isClosed = item.status === 'done' || item.status === 'cancelled'
     const bannerInfo = ui.workItemBanners.get(item.id)
     const numLabel = item.number !== undefined ? `#${item.number}` : `#${item.id}`
+    const isClosing = ui.closingWorkItems.has(item.id)
     const closeBtn = isClosed ? null : el('button', {
       className: 'btn btn-sm', type: 'button', dataset: { closeWorkItem: item.id },
+      disabled: isClosing,
       onClick: async () => {
+        if (ui.closingWorkItems.has(item.id)) return
+        ui.closingWorkItems.add(item.id)
+        closeBtn.disabled = true
         try {
           await api.closeWorkItem(item.id, {})
           ui.workItemBanners.set(item.id, { kind: 'ok', text: `事项 ${numLabel} 已结单` })
@@ -348,8 +383,10 @@ function renderWorkItemsSection(state, actions, rerender) {
           const blockers = Array.isArray(err.body?.blockers) ? err.body.blockers.join('；') : ''
           const detail = blockers || err.message
           ui.workItemBanners.set(item.id, { kind: err.status === 409 ? 'warn' : 'error', text: detail })
+        } finally {
+          ui.closingWorkItems.delete(item.id)
+          rerender()
         }
-        rerender()
       },
     }, '结单')
     list.append(el('article', { className: 'workitem-card list-row', dataset: { workItem: item.id } },
@@ -365,8 +402,9 @@ function renderWorkItemsSection(state, actions, rerender) {
       bannerInfo ? el('div', { className: `inline-banner banner-${bannerInfo.kind}` }, bannerInfo.text) : null,
     ))
   }
+  const active = items.filter(i => i.status !== 'done' && i.status !== 'cancelled').length
   return el('div', { className: 'drawer-section' },
-    el('div', { className: 'section-head' }, el('h3', null, `活跃事项（${items.length}）`)),
+    el('div', { className: 'section-head' }, el('h3', null, `事项看板（进行中 ${active} / 共 ${items.length}）`)),
     list,
   )
 }
@@ -421,6 +459,8 @@ export function renderTasksDrawer(container, state, actions) {
           ),
         ),
         el('div', { className: 'meta-line mono' },
+          task.harness && task.harness !== 'pi' ? el('span', { className: 'mono muted' }, `[${task.harness}]`) : null,
+          task.reworkCount > 0 ? el('span', { className: 'status-text status-warn' }, `返工 ×${task.reworkCount}`) : null,
           [task.id, task.mode, task.editMode, task.delivery?.durationMs !== undefined ? formatDuration(task.delivery.durationMs) : '', formatTime(task.createdAt)].filter(Boolean).join(' · '),
         ),
       )

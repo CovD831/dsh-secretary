@@ -10,6 +10,15 @@ export type EditMode = z.infer<typeof EditModeSchema>
 
 export const IsolationTierSchema = z.enum(['I1', 'I2', 'I3', 'I4', 'I5'])
 
+export const WorkerHarnessIdSchema = z.enum(['pi', 'claude', 'codex', 'dsh', 'opencode', 'agy', 'gemini'])
+
+export const CliHarnessOverrideSchema = z.object({
+  command: z.string().trim().min(1).optional(),
+  extraArgs: z.array(z.string()).optional(),
+  enabled: z.boolean().optional(),
+  isolatedHome: z.string().trim().min(1).optional(),
+})
+
 export const RoleModelSchema = z.object({
   provider: z.string().trim().min(1),
   model: z.string().trim().min(1),
@@ -44,6 +53,14 @@ export const SettingsSchema = z.object({
     codingWorker: RoleModelSchema.optional(),
     dreamer: RoleModelSchema.optional(),
   }).default({}),
+  harnesses: z.object({
+    defaults: z.object({
+      readonly: WorkerHarnessIdSchema.optional(),
+      coding: WorkerHarnessIdSchema.optional(),
+      diffReview: WorkerHarnessIdSchema.optional(),
+    }).optional(),
+    overrides: z.record(z.string(), CliHarnessOverrideSchema).optional(),
+  }).optional(),
   workspaces: z.array(WorkspaceDefSchema).default([]).superRefine((list, ctx) => {
     const seen = new Set<string>()
     for (const item of list) {

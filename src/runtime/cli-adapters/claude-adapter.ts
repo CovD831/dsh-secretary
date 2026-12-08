@@ -32,10 +32,10 @@ function parseClaudeUsage(raw: unknown): ExternalTokenUsage | undefined {
 export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<ExternalWorkerRunResult> {
   const command = input.config?.command ?? 'claude'
   const args: string[] = ['-p', '--output-format', 'stream-json', '--verbose']
-  if (input.mode === 'readonly') args.push('--permission-mode', 'plan')
+  args.push('--permission-mode', input.mode === 'readonly' ? 'plan' : 'acceptEdits')
   if (input.resumeSessionId) args.push('--resume', input.resumeSessionId)
   if (input.config?.extraArgs?.length) args.push(...input.config.extraArgs)
-  args.push(input.prompt)
+  args.push('--', input.prompt)
 
   let externalSessionId: string | undefined
   let finalResult: string | undefined
@@ -92,6 +92,7 @@ export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<E
     command,
     args,
     workDir: input.workDir,
+    readonly: input.mode === 'readonly',
     tempDir: input.tempDir,
     signal: input.signal,
     timeoutMs: input.timeoutMs,
@@ -107,7 +108,7 @@ export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<E
 
   return {
     summary: finalResult ?? streamedText.trim(),
-    exitCode: waitRes.exitCode,
+    exitCode: errorMsg && waitRes.exitCode === 0 ? 1 : waitRes.exitCode,
     externalSessionId,
     sandboxMode: proc.sandboxMode,
     tokens,
