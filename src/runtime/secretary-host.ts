@@ -19,12 +19,13 @@ import { RuntimeEventBus } from './event-bus.ts'
 import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
 import { ProviderManager } from './providers.ts'
 import { RulingManager } from './rulings.ts'
+import { buildStaticSecretaryAppendPrompt, createSecretaryMemoryExtension, formatWorkspaceSnapshot } from './secretary-context.ts'
 import { buildSecretaryTools } from './secretary-tools.ts'
 import { BriefingExecutor, promptSessionStreaming, SECRETARY_SYSTEM, TaskBriefingScheduler } from './task-briefing.ts'
 import { TaskBriefDistiller } from './task-distiller.ts'
 import { WorkItemManager } from './work-items.ts'
 import { TaskRunner, type TaskMode, type ToolRiskOracle } from './workers.ts'
-import { attachHostEventWiring, clearPendingTaskContext, consumePendingTaskContextAsync, createOwedBriefingStore, enqueuePendingTaskContext, removePendingTaskContext } from './workitem-wiring.ts'
+import { attachHostEventWiring, clearPendingTaskContext, createOwedBriefingStore, enqueuePendingTaskContext, removePendingTaskContext } from './workitem-wiring.ts'
 
 export interface FeedEntry {
   readonly id: string; readonly at: string
@@ -97,7 +98,7 @@ export class SecretaryHost {
       extractFn: createTextDreamExtractor(this.providers.createTextCompletionFn(() => this.getSettings(), 'dreamer')),
       getCursors: () => this.store.get(KV.governance.dreamCursors) ?? {},
       saveCursors: c => this.store.set(KV.governance.dreamCursors, c), now: this.now,
-      onUpdated: () => { void this.epochInjector.refreshResidentCache().catch(() => undefined) },
+      onUpdated: ids => { this.epochInjector.markResidentDirty(ids) },
     })
     this.rulings = new RulingManager(this.store, this.appender, this.bus, this.now)
     this.workItems = new WorkItemManager(this.store, this.bus, this.now)
@@ -197,26 +198,25 @@ export class SecretaryHost {
     const agentDir = join(this.stateDir, 'agent')
     mkdirSync(agentDir, { recursive: true })
     const piSettings = SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: true, maxRetries: 3 } })
-    const memoryHook: InlineExtension = {
-      name: 'v3-secretary-memory', hidden: true,
-      factory: pi => {
-        pi.on('before_agent_start', async ev => {
-          const resident = this.epochInjector.residentSection()
-          const userText = ev.messageType === 'user' ? ev.prompt : ''
-          const delta = userText ? await this.epochInjector.prepareTurnDelta(userText) : { text: '' }
-          const wsList = this.getSettings().workspaces
-          const wsNote = wsList.length ? `已配置工作区：${wsList.map(w => `${w.id}(${w.editMode ?? 'worktree'}@${w.baseBranch}:${w.repository})`).join('；')}` : '当前尚未配置工作区。'
-          const pendingTasks = userText ? await consumePendingTaskContextAsync(this.store, this.tasks, (ids, ms) => this.distiller.waitForPending(ids, ms)) : ''
-          return { systemPrompt: [SECRETARY_SYSTEM, wsNote, resident, delta.text, pendingTasks].filter(Boolean).join('\n\n') }
-        })
-      },
-    }
+    if (this.epochInjector.isResidentDirty) await this.epochInjector.refreshResidentCache().catch(() => undefined)
+    const wsList = this.getSettings().workspaces
+    const initialWsSnapshot = formatWorkspaceSnapshot(wsList)
+    const initialResident = this.epochInjector.residentSection()
+    const staticAppend = buildStaticSecretaryAppendPrompt(wsList, initialResident)
+    const memoryHook = createSecretaryMemoryExtension({
+      epochInjector: this.epochInjector, store: this.store, tasks: this.tasks, rulings: this.rulings,
+      waitForPendingDistill: (ids, ms) => this.distiller.waitForPending(ids, ms),
+      getWorkspaces: () => this.getSettings().workspaces,
+      getSessionId: () => this.getActiveSecretarySessionId(),
+      onCompactionDream: sid => { if (!this.closed) void this.dreamer.onCompactionEnded(sid).catch(() => undefined) },
+      initialWorkspaceSnapshot: initialWsSnapshot, initialResidentSection: initialResident,
+    })
 
     const extraExts = this.opts.getExtraExtensions?.({ mode: 'secretary', workDir: this.stateDir }) ?? []
     const loader = new DefaultResourceLoader({
       cwd: this.stateDir, agentDir, settingsManager: piSettings,
       noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
-      systemPrompt: SECRETARY_SYSTEM,
+      systemPrompt: SECRETARY_SYSTEM, appendSystemPrompt: staticAppend,
       extensionFactories: [createTraceRecorderExtension({ appender: this.appender, streamId: 'session:secretary' }), memoryHook, ...extraExts],
     })
     await loader.reload()
@@ -251,6 +251,7 @@ export class SecretaryHost {
     const prev = this.secretarySessionManager?.getSessionFile() ?? this.store.getRaw<{ sessionFile?: string }>(KV_SECRETARY_SESSION)?.sessionFile
     this.secretarySession?.dispose(); this.secretarySession = undefined; this.secretarySessionManager = undefined; this.secretaryModelKey = ''
     this.store.setRaw(KV_SECRETARY_SESSION, {})
+    await this.epochInjector.resetSession().catch(() => undefined)
     this.appendFeed({ id: `sys-reset-${randomUUID().slice(0, 8)}`, at: this.now().toISOString(), role: 'system', kind: 'message', text: '已开启新对话上下文（历史会话已无损归档，长期记忆 M1–M6 保持生效）。' })
     return { ok: true, ...(prev ? { previousSessionFile: prev } : {}) }
   }

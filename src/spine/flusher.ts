@@ -7,16 +7,25 @@ import type { FlushReport, ShardSink, SpineFlusher } from './types.ts'
 export interface SpineFlusherOptions {
   onError?: (error: unknown) => void
   now?: () => Date
+  debounceMs?: number
 }
 
 interface SpineRow { seq: number; id: string; value: string }
 interface RangeRow { minSeq: number | null; maxSeq: number | null }
 
-export function createSpineFlusher(db: DatabaseSync, sink: ShardSink, options: SpineFlusherOptions = {}): SpineFlusher {
-  const { onError = () => {}, now = () => new Date() } = options
+export function createSpineFlusher(
+  db: DatabaseSync,
+  sink: ShardSink,
+  options: SpineFlusherOptions = {},
+): SpineFlusher & { flushNow(): Promise<FlushReport>; stop(): Promise<FlushReport> } {
+  const { onError = () => {}, now = () => new Date(), debounceMs = 1000 } = options
+  const maxWaitMs = debounceMs > 0 ? debounceMs * 5 : 0
   let running: Promise<FlushReport> | undefined
   let again: Promise<FlushReport> | undefined
   let scheduled = false
+  let debounceTimer: ReturnType<typeof setTimeout> | undefined
+  let firstKickAt: number | undefined
+  let stopped = false
   let pendingSettle = false
 
   async function flushOnce(settleHead: boolean): Promise<FlushReport> {
@@ -80,14 +89,52 @@ export function createSpineFlusher(db: DatabaseSync, sink: ShardSink, options: S
     return again ??= running.then(next, next)
   }
 
-  function kick(): void {
-    if (scheduled) return
-    scheduled = true
-    queueMicrotask(() => {
-      scheduled = false
-      void schedule(false).catch(onError)
-    })
+  function cancelDebounce(): void {
+    if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = undefined }
+    firstKickAt = undefined
   }
 
-  return { kick, recover: () => schedule(true), flush: () => schedule(false) }
+  function kick(): void {
+    if (stopped) return
+    if (debounceMs <= 0) {
+      if (scheduled) return
+      scheduled = true
+      queueMicrotask(() => {
+        scheduled = false
+        if (!stopped) void schedule(false).catch(onError)
+      })
+      return
+    }
+    const nowMs = Date.now()
+    if (firstKickAt === undefined) firstKickAt = nowMs
+    const remainingMax = maxWaitMs - (nowMs - firstKickAt)
+    if (remainingMax <= 0) {
+      cancelDebounce()
+      void schedule(false).catch(onError)
+      return
+    }
+    if (debounceTimer) clearTimeout(debounceTimer)
+    debounceTimer = setTimeout(() => {
+      cancelDebounce()
+      if (!stopped) void schedule(false).catch(onError)
+    }, Math.min(debounceMs, remainingMax))
+    debounceTimer.unref?.()
+  }
+
+  function flushNow(): Promise<FlushReport> {
+    cancelDebounce()
+    return schedule(false)
+  }
+
+  function recover(): Promise<FlushReport> {
+    cancelDebounce()
+    return schedule(true)
+  }
+
+  function stop(): Promise<FlushReport> {
+    stopped = true
+    return flushNow()
+  }
+
+  return { kick, recover, flush: flushNow, flushNow, stop }
 }

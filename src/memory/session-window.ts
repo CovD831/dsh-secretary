@@ -28,6 +28,10 @@ const SELF_INJECT_PREFIXES = [
   '[Epoch state anchor',
   '[dsh-superagent prompt revision',
   '[系统通知：',
+  '[系统硬校验拦截：',
+  '[后台刚完成任务',
+  '[工作区变动]',
+  '[本轮动态上下文]',
 ]
 
 export function extractSessionText(content: unknown): string {

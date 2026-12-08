@@ -91,7 +91,7 @@ export function createMemoryRoutes(host: SecretaryHost): ExtraRouteHandler {
         trigger: 'manual',
       })
       await host.ftsIndex.rebuild().catch(() => undefined)
-      await host.epochInjector.refreshResidentCache().catch(() => undefined)
+      host.epochInjector.markResidentDirty()
       sendJson(200, { ok: true, report, dreamer: host.dreamer.status() })
       return true
     }

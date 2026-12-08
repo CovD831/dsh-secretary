@@ -123,6 +123,23 @@ export class EpochMemoryInjector {
     return { text: this.staticResidentBlock, overflowIds, includedIds: res.receipt.resident.includedIds }
   }
 
+  /** 标记常驻缓存已过期（Mid-Epoch 禁刷新 KV 前缀，延迟到 compaction 或新会话重置时生效）。 */
+  markResidentDirty(modifiedIds?: readonly string[]): void {
+    if (modifiedIds) {
+      for (const id of modifiedIds) this.invalidateEntry(id)
+    }
+    this.residentDirty = true
+  }
+
+  /** 会话重置开启新 Epoch：清空去重集合并刷新静态常驻块。 */
+  async resetSession(): Promise<{ text: string; overflowIds: readonly string[]; includedIds: readonly string[]; epoch: number }> {
+    this.epochNumber += 1
+    this.epochTurn = 0
+    this.injectedAtTurn.clear()
+    const refreshed = await this.refreshResidentCache()
+    return { ...refreshed, epoch: this.epochNumber }
+  }
+
   /** 由 MemoryWriter 审计事件触发（同步、禁持锁）：仅标脏常驻并在同 Epoch 去重集中剔除新/改条目以允许增量递送。 */
   onMemoryWritten(draft: SpineDraft<Record<string, unknown>>): void {
     const p = draft.payload as Record<string, unknown> | undefined

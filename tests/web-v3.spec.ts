@@ -534,7 +534,7 @@ describe('M5.0 极简 Web 后端补口验收', () => {
         const done = () => { if (!res.writableEnded) { res.write('data: [DONE]\n\n'); res.end() } }
 
         if (body.model === 'sec') {
-          if (sys.includes('DISCOVERY_FACT_42')) sawSystemWithTaskDigest = true
+          if (lastUser.includes('DISCOVERY_FACT_42') && !sys.includes('DISCOVERY_FACT_42')) sawSystemWithTaskDigest = true
           if (lastUser.includes('后台任务已完成')) {
             autoBriefingCalled = true
             emit({ role: 'assistant', content: '按需解读：确认发现 DISCOVERY_FACT_42。' })
@@ -620,6 +620,7 @@ describe('M5.0 极简 Web 后端补口验收', () => {
     ].join('\n')
 
     const secSystems: string[] = []
+    const secTails: string[] = []
     let distillCalls = 0
     const srv = createServer((req, res) => {
       let raw = ''
@@ -643,6 +644,7 @@ describe('M5.0 极简 Web 后端补口验收', () => {
         }
         if (body.model === 'sec') {
           secSystems.push(sys)
+          secTails.push(lastUser)
           emit({ role: 'assistant', content: '已收到提炼简报，直接基于两条要点继续聊。' })
           emit({}, 'stop'); done(); return
         }
@@ -695,8 +697,9 @@ describe('M5.0 极简 Web 后端补口验收', () => {
       // 下一轮老板发消息：主秘书系统上下文注入的是提炼简报，绝不是原始 5 列表格
       const chatRes = await api('POST', '/api/chat', { text: '两条里哪条先修？' })
       expect(chatRes.status).toBe(200)
-      expect(secSystems.at(-1)).toContain('DISTILLED_VERDICT_99')
-      expect(secSystems.at(-1)).not.toContain('RAW_TABLE_CELL_ALPHA')
+      expect(secTails.at(-1)).toContain('DISTILLED_VERDICT_99')
+      expect(secTails.at(-1)).not.toContain('RAW_TABLE_CELL_ALPHA')
+      expect(secSystems.at(-1)).not.toContain('DISTILLED_VERDICT_99')
     } finally {
       await app.close()
     }
