@@ -13,12 +13,12 @@
 - **阶段 4B（5 款异构 CLI Worker 适配器）**：
   1. [cli-adapters/](file:///Users/abab/Desktop/dsh-secretary/src/runtime/cli-adapters/registry.ts)：支持 `Claude Code`（`stream-json` + `--resume`）、`Codex CLI`（`exec --json` / `exec resume`）、`DSH`（`headless` / ACP，强制自动隔离 `DSH_HOME` 且拒收 `~/.dsh`）、`OpenCode` / `Antigravity agy` / `Gemini CLI`（JSON-RPC 2.0 ACP over stdio，带 RPC 退出防死锁守卫）。
   2. [sandbox-cli.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/cli-adapters/sandbox-cli.ts) + [external-worker-exec.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/external-worker-exec.ts)：macOS Seatbelt 始终在末尾硬禁 `.ssh`/`.aws`/`.dsh` 读写并在 `readonly` 模式下内核级禁写 `workDir`；无事前工具钩子时诚实标记 `preToolGuardStatus: 'unmeasured'`，统一走 `verifyCommands`（失败严禁洗白为 `completed`）与 `runDiffReview` 事后复核返工闭环，累计首轮与返工轮 Token/费用。
-  3. 前端接入事项看板（409 原地阻塞条）、交互式真实文件名行级 Diff 批注返工、像素工位客户端标签与「设置 → 异构 CLI 客户端」实时探活及自定义路径覆盖。
+  3. **Orca 模式异构配置继承 + 进程级 Overlay（绝不改写本机全局配置）**：[local-config.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/cli-adapters/local-config.ts) 只读探测本机 `~/.claude/settings.json` / `~/.codex/config.toml` 非敏感摘要与候选模型列表（绝不碰 `~/.dsh` 与密钥）；[providers.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/providers.ts) + [claude-adapter.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/cli-adapters/claude-adapter.ts) 支持按客户端配置 `model` / `effort` / `providerId`（Claude 用完即焚的 `0600` `--settings` 临时覆写绕过宿主 `settings.json` 的 `env` 覆盖，Codex 用 `-m` + `-c model_reasoning_effort=...`）；前端 [drawer-settings.js](file:///Users/abab/Desktop/dsh-secretary/web/drawer-settings.js) 在每行展示只读本机默认配置并折叠收纳进程级覆写。
 
 ## 验证真值与未提交状态
 
-- **全量类型、单测与构建**：`pnpm check` 退出码 `0` — **26/26 测试文件、244/244 用例全绿**，`tsdown` 构建 6 files (1.15 MB) 通过。
-- **真实 `/opt/homebrew/bin/claude` (`2.1.333`) 二进制端到端冒烟**：在隔离 worktree + 真实 macOS Seatbelt 下首跑暴露并立刻修复 3 项真机摩擦（Claude 硬编码 `/tmp/claude-<uid>` 与 `CLAUDE_CODE_TMPDIR` 放行、`readonly` 模式外部 CLI 独立 `taskTempDir`、上游本地代理未启动导致 5 次无状态码 `api_retry` 快速止损 + 自动回收临时 `dsh-home`）；修复后实测真机 `claude` + Seatbelt + `Read/Edit` + `node --test` + WorkItem 409/200 + `POST /api/tasks/:id/comment` 真实 `--resume <uuid>` 原分支续聊返工（`resumeSawPriorContext: true`）+ `readonly` 禁写保护全部跑通。注：本机 `~/.claude` 所指 `sixoner/claude-opus-5-5` 上游网关当前未启动（1ms Connection refused），真机二进制工具执行与 `--resume` 闭环通过本机 loopback Anthropic SSE 桩驱动，未消耗外部付费额度。
+- **全量类型、单测与构建**：`pnpm check` 退出码 `0` — **26/26 测试文件、245/245 用例全绿**，`tsdown` 构建 6 files (1.16 MB) 通过。
+- **真实 `/opt/homebrew/bin/claude` (`2.1.333`) 二进制端到端与 Orca Overlay 实测**：在隔离 worktree + 真实 macOS Seatbelt 下验证 `Read/Edit` + `node --test` + WorkItem 409/200 + `POST /api/tasks/:id/comment` 真实 `--resume <uuid>` 原分支续聊返工（`resumeSawPriorContext: true`）+ `readonly` 禁写保护；并实测 `GET /api/harnesses` 本机配置探测（`40` 个候选模型、`dsh` 零触碰）以及绑定 `providerId` + `model: deepseek-v4.1-flash` 走临时 `0600` `--settings` 成功覆盖本机 `127.0.0.1:3425` 且 `~/.claude/settings.json` SHA-256 零字节变动。
 - **硬红线核验**：`src/judgement|spine|memory|rsi|workspaces` 与 `src/server/http-server.ts` 零改动；全部 17 个新增/变更 `src/**/*.ts` ≤ 296 非空行、注释 ≤ 2.1%；`web/` 零内联 `style=`、零 `alert/confirm`、零 `transition: all`。
 - **未提交状态**：提交后仅保留未追踪 `.DS_Store`（永不提交）。
 

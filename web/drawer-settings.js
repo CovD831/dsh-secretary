@@ -14,6 +14,10 @@ const HARNESS_ROLES = [
   ['coding', '编码实施 (coding)'],
   ['diffReview', 'Diff 审查 (diffReview)'],
 ]
+const HARNESS_EFFORTS = ['', 'low', 'medium', 'high', 'xhigh', 'max']
+const EFFORT_HARNESSES = new Set(['claude', 'codex'])
+const PROVIDER_BIND_HARNESSES = new Set(['claude', 'codex', 'gemini'])
+const MODEL_HARNESSES = new Set(['claude', 'codex', 'gemini', 'opencode'])
 
 const emptyDraft = () => ({
   editingId: null, id: '', name: '', api: 'openai-completions', baseUrl: '', apiKey: '',
@@ -23,7 +27,7 @@ const emptyDraft = () => ({
 const draft = {
   ...emptyDraft(),
   roleBanner: null, confirmProv: null, roleDirty: false, approvalMode: '', maxTaskTokens: '', roleModels: {},
-  harnessDirty: false, harnessBanner: null, harnessDefaults: {}, harnessCommands: {},
+  harnessDirty: false, harnessBanner: null, harnessDefaults: {}, harnessOverrides: {},
 }
 
 const banner = (info) => info ? el('div', { className: `inline-banner banner-${info.kind}` }, info.text) : null
@@ -244,25 +248,84 @@ function renderHarnessesSection(state, actions, rerender) {
     for (const [role] of HARNESS_ROLES) {
       draft.harnessDefaults[role] = saved.defaults?.[role] ?? saved[role] ?? ''
     }
-    draft.harnessCommands = {}
+    draft.harnessOverrides = {}
     for (const h of harnesses) {
-      if (h.id !== 'pi') draft.harnessCommands[h.id] = saved.overrides?.[h.id]?.command ?? ''
+      if (h.id === 'pi') continue
+      const ov = saved.overrides?.[h.id] ?? {}
+      draft.harnessOverrides[h.id] = {
+        command: ov.command ?? '',
+        model: ov.model ?? '',
+        effort: ov.effort ?? '',
+        providerId: ov.providerId ?? '',
+      }
     }
   }
 
+  const providers = state.providers ?? []
   const rows = harnesses.length
     ? el('div', { className: 'row-list' }, ...harnesses.map(h => {
         const stCls = h.available ? 'status-ok' : 'status-muted'
         const stText = h.available
           ? `已就绪${h.version ? ` (${h.version})` : ''}`
           : `未检出${h.reason ? `：${h.reason}` : ''}`
-        const cmdIn = h.id === 'pi' ? null : el('input', {
-          className: 'input mono',
-          id: `harness-cmd-${h.id}`,
-          placeholder: h.command || `${h.id} 可执行路径（留空用默认）`,
-          value: draft.harnessCommands[h.id] ?? '',
-          onInput: e => { draft.harnessDirty = true; draft.harnessCommands[h.id] = e.target.value },
-        })
+        const dc = h.detectedConfig
+        const detectedSummary = dc
+          ? [dc.model ? `模型 ${dc.model}` : '', dc.effort ? `强度 ${dc.effort}` : '', dc.baseUrl ? `端点 ${dc.baseUrl}` : ''].filter(Boolean).join(' · ')
+          : ''
+
+        let overrideBox = null
+        if (h.id !== 'pi') {
+          const cur = draft.harnessOverrides[h.id] ?? (draft.harnessOverrides[h.id] = { command: '', model: '', effort: '', providerId: '' })
+          const hasOverride = Boolean(cur.command || cur.model || cur.effort || cur.providerId)
+          const boundProv = providers.find(p => p.id === cur.providerId)
+          const suggestedModels = [...new Set([
+            ...(boundProv?.models?.map(m => m.id) ?? []),
+            ...(dc?.availableModels ?? []),
+          ])]
+          const listId = `harness-models-${h.id}`
+          const modelList = suggestedModels.length
+            ? el('datalist', { id: listId }, ...suggestedModels.map(m => el('option', { value: m })))
+            : null
+          const modelIn = MODEL_HARNESSES.has(h.id) ? el('input', {
+            className: 'input mono',
+            id: `harness-model-${h.id}`,
+            list: modelList ? listId : undefined,
+            placeholder: dc?.model ? `继承本机（${dc.model}）` : '留空继承本机默认',
+            value: cur.model,
+            onInput: e => { draft.harnessDirty = true; cur.model = e.target.value },
+          }) : null
+          const effortSel = EFFORT_HARNESSES.has(h.id) ? el('select', {
+            className: 'select mono', id: `harness-effort-${h.id}`,
+            onChange: e => { draft.harnessDirty = true; cur.effort = e.target.value },
+          }, ...HARNESS_EFFORTS.map(lv => el('option', { value: lv, selected: cur.effort === lv }, lv || '继承本机默认'))) : null
+          const provSel = PROVIDER_BIND_HARNESSES.has(h.id) ? el('select', {
+            className: 'select mono', id: `harness-prov-${h.id}`,
+            onChange: e => { draft.harnessDirty = true; cur.providerId = e.target.value; rerender() },
+          },
+            el('option', { value: '', selected: !cur.providerId }, '跟随本机登录态 / 配置'),
+            ...providers.map(p => el('option', { value: p.id, selected: cur.providerId === p.id }, `${p.name} (${p.id})`)),
+          ) : null
+          const cmdIn = el('input', {
+            className: 'input mono',
+            id: `harness-cmd-${h.id}`,
+            placeholder: h.command || `${h.id} 可执行路径（留空用默认）`,
+            value: cur.command,
+            onInput: e => { draft.harnessDirty = true; cur.command = e.target.value },
+          })
+          overrideBox = el('details', { className: 'details-box', open: hasOverride },
+            el('summary', null, hasOverride ? '已配置进程级覆写（不改写本机全局配置）' : '进程级覆写（可选，留空沿用本机默认）'),
+            el('div', { className: 'drawer-section' },
+              modelIn || effortSel ? el('div', { className: 'field-row' },
+                modelIn ? field('模型覆写', modelIn) : null,
+                effortSel ? field('思考强度 (effort)', effortSel) : null,
+              ) : null,
+              modelList,
+              provSel ? field('绑定 BYOK 端点覆写（仅子进程生效）', provSel) : null,
+              field('自定义二进制路径覆盖', cmdIn),
+            ),
+          )
+        }
+
         return el('div', { className: 'harness-row list-row', dataset: { harnessItem: h.id } },
           el('div', { className: 'row-between' },
             el('div', { className: 'meta-line' },
@@ -272,7 +335,8 @@ function renderHarnessesSection(state, actions, rerender) {
             ),
             el('span', { className: `status-text ${stCls}` }, stText),
           ),
-          cmdIn ? field('自定义二进制路径覆盖', cmdIn) : null,
+          detectedSummary ? el('div', { className: 'contract-copy muted mono' }, `本机默认：${detectedSummary}`) : null,
+          overrideBox,
         )
       }))
     : el('div', { className: 'muted' }, '尚未探测到外部 CLI 客户端。')
@@ -305,23 +369,26 @@ function renderHarnessesSection(state, actions, rerender) {
       const overrides = {}
       const allIds = new Set([
         ...Object.keys(saved.overrides ?? {}),
-        ...Object.keys(draft.harnessCommands),
+        ...Object.keys(draft.harnessOverrides),
       ])
       for (const id of allIds) {
         const prev = saved.overrides?.[id] && typeof saved.overrides[id] === 'object'
           ? { ...saved.overrides[id] }
           : {}
-        if (Object.prototype.hasOwnProperty.call(draft.harnessCommands, id)) {
-          const trimmed = (draft.harnessCommands[id] ?? '').trim()
-          if (trimmed) prev.command = trimmed
-          else delete prev.command
+        const edited = draft.harnessOverrides[id]
+        if (edited) {
+          for (const key of ['command', 'model', 'effort', 'providerId']) {
+            const trimmed = (edited[key] ?? '').trim()
+            if (trimmed) prev[key] = trimmed
+            else delete prev[key]
+          }
         }
         if (Object.keys(prev).length > 0) overrides[id] = prev
       }
       try {
         await api.patchSettings({ harnesses: { defaults, overrides } })
         draft.harnessDirty = false
-        draft.harnessBanner = { kind: 'ok', text: '已保存异构 CLI 客户端路由与路径覆盖' }
+        draft.harnessBanner = { kind: 'ok', text: '已保存异构 CLI 客户端路由与进程级覆写' }
         await actions.refreshAll()
       } catch (err) {
         draft.harnessBanner = { kind: 'error', text: `保存失败：${err.message}` }

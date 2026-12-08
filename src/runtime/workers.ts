@@ -195,7 +195,7 @@ export class TaskRunner {
       const rev = this.deps.getSettings().harnesses?.defaults?.diffReview
       return executeExternalTask({
         task: initial, prompt: opts.resumePrompt ?? initial.prompt, verifyCommands: opts.verifyCommands, signal: opts.signal,
-        stateDir: this.deps.stateDir, bus: this.deps.bus, appender: this.deps.appender, getSettings: this.deps.getSettings,
+        stateDir: this.deps.stateDir, bus: this.deps.bus, appender: this.deps.appender, getSettings: this.deps.getSettings, providers: this.deps.providers,
         getTask: id => this.get(id), upsert: r => this.upsert(r), finishFailed: (...a) => this.finishFailed(...a),
         isClosed: () => this.closed, now: this.now,
         ...(opts.resumeExternalSessionId ? { resumeSessionId: opts.resumeExternalSessionId } : {}),

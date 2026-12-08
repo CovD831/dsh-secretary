@@ -1,10 +1,12 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
+import { inspectLocalHarnessConfig } from '../src/runtime/cli-adapters/local-config.ts'
 import { buildCliSandboxProfile, spawnSandboxedCli } from '../src/runtime/cli-adapters/sandbox-cli.ts'
 import { probeHarnesses, runExternalWorker } from '../src/runtime/cli-adapters/registry.ts'
 import type { ExternalToolEvent } from '../src/runtime/cli-adapters/types.ts'
+import { ProviderManager } from '../src/runtime/providers.ts'
 
 const tempRoots: string[] = []
 
@@ -463,5 +465,96 @@ describe('cli-adapters v3', () => {
     expect(Date.now() - tRetry).toBeLessThan(3000)
     expect(retryRes.exitCode).not.toBe(0)
     expect(retryRes.error).toContain('upstream connection error')
+  })
+
+  it('Orca 模式: 只读探测本机配置（绝不泄密/绝不读 ~/.dsh）+ 进程级 model/effort/BYOK overlay（--settings 事后清理）', async () => {
+    const dir = makeTempDir('orca-overlay-')
+    const fakeHome = join(dir, 'home')
+    mkdirSync(join(fakeHome, '.claude'), { recursive: true })
+    mkdirSync(join(fakeHome, '.codex'), { recursive: true })
+    mkdirSync(join(fakeHome, '.dsh'), { recursive: true })
+    writeFileSync(join(fakeHome, '.claude', 'settings.json'), JSON.stringify({
+      model: 'opus[1m]',
+      env: {
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+        ANTHROPIC_AUTH_TOKEN: 'sk-super-secret-must-not-leak',
+        ANTHROPIC_DEFAULT_OPUS_MODEL: 'sixoner/claude-opus-5-5[1m]',
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: 'pinhaozhan/deepseek-v4.1-flash[1m]',
+      },
+    }))
+    writeFileSync(join(fakeHome, '.codex', 'config.toml'), 'model = "gpt-5.4"\nmodel_reasoning_effort = "high"\nbase_url = "https://relay.example/v1"\n')
+    writeFileSync(join(fakeHome, '.dsh', 'config.yml'), 'model: secret\n')
+
+    const clCfg = inspectLocalHarnessConfig('claude', fakeHome)
+    expect(clCfg?.model).toBe('opus[1m] -> sixoner/claude-opus-5-5[1m]')
+    expect(clCfg?.baseUrl).toBe('http://127.0.0.1:3425')
+    expect(clCfg?.availableModels).toContain('pinhaozhan/deepseek-v4.1-flash[1m]')
+    expect(JSON.stringify(clCfg)).not.toContain('sk-super-secret')
+
+    const cxCfg = inspectLocalHarnessConfig('codex', fakeHome)
+    expect(cxCfg?.model).toBe('gpt-5.4')
+    expect(cxCfg?.effort).toBe('high')
+    expect(cxCfg?.baseUrl).toBe('https://relay.example/v1')
+    expect(inspectLocalHarnessConfig('dsh', fakeHome)).toBeUndefined()
+
+    const pm = await ProviderManager.create(join(dir, 'state'))
+    pm.upsertProvider({
+      id: 'pinhaozhan',
+      name: 'Pinhaozhan',
+      api: 'anthropic-messages',
+      baseUrl: 'https://pinhaozhan.vip/v1',
+      apiKey: 'sk-byok-overlay-test',
+      models: [{ id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' }],
+    })
+    const clEnv = pm.resolveExternalCliEnv('pinhaozhan', 'claude')
+    expect(clEnv).toEqual({ ANTHROPIC_BASE_URL: 'https://pinhaozhan.vip', ANTHROPIC_AUTH_TOKEN: 'sk-byok-overlay-test' })
+
+    const workDir = join(dir, 'work')
+    const tmpDir = join(dir, 'tmp')
+    mkdirSync(workDir, { recursive: true })
+    let seenSettingsPath = ''
+    const mockClOverlay = writeMockCli(dir, 'mock-cl-overlay', `
+      const fs = require('node:fs');
+      const args = process.argv.slice(2);
+      const sIdx = args.indexOf('--settings');
+      const mIdx = args.indexOf('--model');
+      const eIdx = args.indexOf('--effort');
+      const sPath = sIdx >= 0 ? args[sIdx + 1] : '';
+      const sData = sPath ? JSON.parse(fs.readFileSync(sPath, 'utf8')) : {};
+      console.log(JSON.stringify({ type: 'result', result: JSON.stringify({ model: args[mIdx + 1], effort: args[eIdx + 1], baseUrl: sData.env?.ANTHROPIC_BASE_URL, hasTok: Boolean(sData.env?.ANTHROPIC_AUTH_TOKEN), sPath }) }));
+    `)
+    const clRun = await runExternalWorker({
+      harness: 'claude',
+      taskId: 't-overlay-cl',
+      mode: 'readonly',
+      workDir,
+      tempDir: tmpDir,
+      prompt: 'hi',
+      env: clEnv,
+      config: { command: mockClOverlay, model: 'deepseek-v4.1-flash', effort: 'medium' },
+    })
+    expect(clRun.exitCode).toBe(0)
+    const parsedCl = JSON.parse(clRun.summary) as { model: string; effort: string; baseUrl: string; hasTok: boolean; sPath: string }
+    seenSettingsPath = parsedCl.sPath
+    expect(parsedCl.model).toBe('deepseek-v4.1-flash')
+    expect(parsedCl.effort).toBe('medium')
+    expect(parsedCl.baseUrl).toBe('https://pinhaozhan.vip')
+    expect(parsedCl.hasTok).toBe(true)
+    expect(existsSync(seenSettingsPath)).toBe(false)
+
+    const mockCxOverlay = writeMockCli(dir, 'mock-cx-overlay', `
+      console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: process.argv.slice(2).join('|') } }));
+    `)
+    const cxRun = await runExternalWorker({
+      harness: 'codex',
+      taskId: 't-overlay-cx',
+      mode: 'readonly',
+      workDir,
+      prompt: 'hi',
+      config: { command: mockCxOverlay, model: 'gpt-6.2-astra', effort: 'high' },
+    })
+    expect(cxRun.exitCode).toBe(0)
+    expect(cxRun.summary).toContain('-m|gpt-6.2-astra')
+    expect(cxRun.summary).toContain('-c|model_reasoning_effort=high')
   })
 })

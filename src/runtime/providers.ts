@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Api, Model } from '@earendil-works/pi-ai'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
+import type { ExternalHarnessId } from './cli-adapters/types.ts'
 import type { TextCompletionFn } from '../memory/dreamer-llm.ts'
 import type { RoleModel, Settings } from '../policy.ts'
 import { redactValue } from '../spine/redact.ts'
@@ -230,6 +231,23 @@ export class ProviderManager {
   }
 
   /** 正交动作②：向目标端点发送最小 1-token 真实对话探活并返回实测毫秒延迟。 */
+  /** 为外部 CLI 子进程构造进程级环境变量增量覆写（绝不落盘、绝不改写本机 ~/.claude / ~/.codex 全局配置）。 */
+  resolveExternalCliEnv(providerId: string, harness: ExternalHarnessId): Record<string, string> | undefined {
+    const p = this.providers.get(providerId)
+    if (!p) return undefined
+    const key = p.apiKey?.trim()
+    const base = normUrl(p.baseUrl)
+    if (harness === 'claude') {
+      const anthropicBase = base.replace(/\/v1(?:\/messages)?$/i, '')
+      return { ANTHROPIC_BASE_URL: anthropicBase, ...(key ? { ANTHROPIC_AUTH_TOKEN: key } : {}) }
+    }
+    if (harness === 'codex') {
+      return { OPENAI_BASE_URL: base, ...(key ? { OPENAI_API_KEY: key } : {}) }
+    }
+    if (harness === 'gemini' && key) return { GEMINI_API_KEY: key }
+    return undefined
+  }
+
   async probeModel(input: {
     readonly providerId?: string
     readonly baseUrl: string

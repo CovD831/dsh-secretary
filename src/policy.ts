@@ -12,8 +12,13 @@ export const IsolationTierSchema = z.enum(['I1', 'I2', 'I3', 'I4', 'I5'])
 
 export const WorkerHarnessIdSchema = z.enum(['pi', 'claude', 'codex', 'dsh', 'opencode', 'agy', 'gemini'])
 
+export const HarnessEffortSchema = z.enum(['low', 'medium', 'high', 'xhigh', 'max'])
+
 export const CliHarnessOverrideSchema = z.object({
   command: z.string().trim().min(1).optional(),
+  model: z.string().trim().min(1).optional(),
+  effort: HarnessEffortSchema.optional(),
+  providerId: z.string().trim().min(1).optional(),
   extraArgs: z.array(z.string()).optional(),
   enabled: z.boolean().optional(),
   isolatedHome: z.string().trim().min(1).optional(),

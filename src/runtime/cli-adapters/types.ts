@@ -4,11 +4,24 @@ export type ExternalHarnessId = Exclude<WorkerHarnessId, 'pi'>
 
 export type HarnessProtocol = 'embedded' | 'stream-json' | 'codex-json' | 'acp'
 
+export type HarnessEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+
 export interface CliHarnessConfig {
   readonly command?: string
+  readonly model?: string
+  readonly effort?: HarnessEffort
+  readonly providerId?: string
   readonly extraArgs?: readonly string[]
   readonly enabled?: boolean
   readonly isolatedHome?: string
+}
+
+export interface HarnessDetectedConfig {
+  readonly model?: string
+  readonly baseUrl?: string
+  readonly effort?: string
+  readonly availableModels?: readonly string[]
+  readonly source?: string
 }
 
 export interface HarnessProbeInfo {
@@ -19,6 +32,7 @@ export interface HarnessProbeInfo {
   readonly command: string
   readonly version?: string
   readonly reason?: string
+  readonly detectedConfig?: HarnessDetectedConfig
 }
 
 export interface ExternalToolEvent {
@@ -43,6 +57,7 @@ export interface ExternalWorkerRunInput {
   readonly prompt: string
   readonly resumeSessionId?: string
   readonly tempDir?: string
+  readonly env?: NodeJS.ProcessEnv
   readonly signal?: AbortSignal
   readonly timeoutMs?: number
   readonly config?: CliHarnessConfig

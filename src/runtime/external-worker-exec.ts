@@ -10,6 +10,7 @@ import { runExternalWorker } from './cli-adapters/registry.ts'
 import type { ExternalHarnessId, ExternalTokenUsage } from './cli-adapters/types.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
+import type { ProviderManager } from './providers.ts'
 import { createSandboxedBashOperations } from './sandbox.ts'
 import {
   computeBillableTaskTokens,
@@ -97,6 +98,7 @@ export interface ExecuteExternalTaskContext {
   readonly bus: RuntimeEventBus
   readonly appender: SpineAppender
   readonly getSettings: () => Settings
+  readonly providers?: Pick<ProviderManager, 'resolveExternalCliEnv'>
   readonly getTask: (id: string) => TaskRecord | undefined
   readonly upsert: (rec: TaskRecord) => TaskRecord
   readonly finishFailed: (initial: TaskRecord, error: string, sessionId?: string, sessionFile?: string, tokens?: TaskTokenUsage) => TaskRecord
@@ -109,6 +111,7 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
   const t0 = Date.now()
   const harness = ctx.task.harness as ExternalHarnessId
   const override = ctx.getSettings().harnesses?.overrides?.[harness]
+  const overrideEnv = override?.providerId ? ctx.providers?.resolveExternalCliEnv(override.providerId, harness) : undefined
   const taskTempDir = join(ctx.stateDir, 'task-tmp', ctx.task.id)
   const sandbox = ctx.task.mode === 'coding'
     ? createSandboxedBashOperations(ctx.task.workDir, { tempDir: taskTempDir })
@@ -125,6 +128,7 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
       ...(resumeSessionId ? { resumeSessionId } : {}),
       tempDir: taskTempDir,
       timeoutMs: defaultTimeoutMs,
+      ...(overrideEnv ? { env: overrideEnv } : {}),
       signal: ctx.signal,
       ...(override ? { config: override } : {}),
       onTool: ev => ctx.bus.emit('task.tool', {

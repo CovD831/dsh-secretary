@@ -1,3 +1,6 @@
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { spawnSandboxedCli } from './sandbox-cli.ts'
 import type { ExternalTokenUsage, ExternalWorkerRunInput, ExternalWorkerRunResult } from './types.ts'
 
@@ -33,7 +36,20 @@ export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<E
   const command = input.config?.command ?? 'claude'
   const args: string[] = ['-p', '--output-format', 'stream-json', '--verbose']
   args.push('--permission-mode', input.mode === 'readonly' ? 'plan' : 'acceptEdits')
+  if (input.config?.model?.trim()) args.push('--model', input.config.model.trim())
+  if (input.config?.effort) args.push('--effort', input.config.effort)
   if (input.resumeSessionId) args.push('--resume', input.resumeSessionId)
+  let overlaySettingsFile: string | undefined
+  if (input.env && (input.env.ANTHROPIC_BASE_URL || input.env.ANTHROPIC_AUTH_TOKEN)) {
+    const dir = input.tempDir ?? tmpdir()
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    overlaySettingsFile = join(dir, `claude-overlay-${input.taskId}-${Date.now()}.json`)
+    const envOverlay: Record<string, string> = {}
+    if (input.env.ANTHROPIC_BASE_URL) envOverlay.ANTHROPIC_BASE_URL = input.env.ANTHROPIC_BASE_URL
+    if (input.env.ANTHROPIC_AUTH_TOKEN) envOverlay.ANTHROPIC_AUTH_TOKEN = input.env.ANTHROPIC_AUTH_TOKEN
+    writeFileSync(overlaySettingsFile, JSON.stringify({ env: envOverlay }), { mode: 0o600 })
+    args.push('--settings', overlaySettingsFile)
+  }
   if (input.config?.extraArgs?.length) args.push(...input.config.extraArgs)
   args.push('--', input.prompt)
 
@@ -97,20 +113,27 @@ export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<E
     }
   }
 
-  const proc = spawnSandboxedCli({
-    harness: 'claude',
-    command,
-    args,
-    workDir: input.workDir,
-    readonly: input.mode === 'readonly',
-    tempDir: input.tempDir,
-    signal: input.signal,
-    timeoutMs: input.timeoutMs,
-    onStdoutLine: handleLine,
-  })
-  terminateProc = () => proc.terminate()
-
-  const waitRes = await proc.wait()
+  let waitRes
+  let sandboxMode: 'macos-seatbelt' | 'local-fallback' = 'local-fallback'
+  try {
+    const proc = spawnSandboxedCli({
+      harness: 'claude',
+      command,
+      args,
+      workDir: input.workDir,
+      readonly: input.mode === 'readonly',
+      tempDir: input.tempDir,
+      env: input.env,
+      signal: input.signal,
+      timeoutMs: input.timeoutMs,
+      onStdoutLine: handleLine,
+    })
+    sandboxMode = proc.sandboxMode
+    terminateProc = () => proc.terminate()
+    waitRes = await proc.wait()
+  } finally {
+    if (overlaySettingsFile) { try { rmSync(overlaySettingsFile, { force: true }) } catch { /* ignore */ } }
+  }
   if (waitRes.timedOut && !errorMsg) errorMsg = `claude timed out after ${input.timeoutMs}ms`
   else if (waitRes.aborted && !errorMsg) errorMsg = 'claude aborted'
   else if (waitRes.exitCode !== 0 && !errorMsg) {
@@ -121,7 +144,7 @@ export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<E
     summary: finalResult ?? streamedText.trim(),
     exitCode: errorMsg && waitRes.exitCode === 0 ? 1 : waitRes.exitCode,
     externalSessionId,
-    sandboxMode: proc.sandboxMode,
+    sandboxMode,
     tokens,
     costTotal,
     error: errorMsg,

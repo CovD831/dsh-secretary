@@ -39,6 +39,8 @@ export async function runCodexAdapter(input: ExternalWorkerRunInput): Promise<Ex
     ? ['exec', 'resume', input.resumeSessionId, '--json']
     : ['exec', '--json']
   if (input.mode === 'readonly') args.push('--sandbox', 'read-only')
+  if (input.config?.model?.trim()) args.push('-m', input.config.model.trim())
+  if (input.config?.effort) args.push('-c', `model_reasoning_effort=${input.config.effort}`)
   if (input.config?.extraArgs?.length) args.push(...input.config.extraArgs)
   args.push('--', input.prompt)
 
@@ -102,6 +104,7 @@ export async function runCodexAdapter(input: ExternalWorkerRunInput): Promise<Ex
     workDir: input.workDir,
     readonly: input.mode === 'readonly',
     tempDir: input.tempDir,
+    env: input.env,
     signal: input.signal,
     timeoutMs: input.timeoutMs,
     onStdoutLine: handleLine,

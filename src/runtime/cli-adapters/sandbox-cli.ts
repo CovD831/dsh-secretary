@@ -148,7 +148,8 @@ export function spawnSandboxedCli(opts: SpawnSandboxedCliOptions): SandboxedCliH
   const extraDirs = [...(opts.extraWriteDirs ?? [])]
   if (realTmp) extraDirs.push(realTmp)
 
-  const env = buildSandboxChildEnv(opts.env ?? process.env, realTmp)
+  const mergedBaseEnv = opts.env ? { ...process.env, ...opts.env } : process.env
+  const env = buildSandboxChildEnv(mergedBaseEnv, realTmp)
   let autoCleanupDir: string | undefined
   if (opts.harness === 'claude') {
     if (realTmp) env.CLAUDE_CODE_TMPDIR = realTmp

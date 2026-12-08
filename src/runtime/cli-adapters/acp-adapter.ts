@@ -5,7 +5,7 @@ const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof 
 const asStr = (v: unknown): string | undefined => (typeof v === 'string' && v.length > 0 ? v : undefined)
 const READONLY_KINDS = new Set(['read', 'search', 'think'])
 
-function defaultAcpArgs(harness: ExternalHarnessId, extra?: readonly string[]): string[] {
+function defaultAcpArgs(harness: ExternalHarnessId, model?: string, extra?: readonly string[]): string[] {
   const base: Record<ExternalHarnessId, string[]> = {
     opencode: ['acp'],
     agy: ['acp'],
@@ -14,7 +14,10 @@ function defaultAcpArgs(harness: ExternalHarnessId, extra?: readonly string[]): 
     claude: [],
     codex: [],
   }
-  return [...base[harness], ...(extra ?? [])]
+  const out = [...base[harness]]
+  if (model?.trim() && (harness === 'gemini' || harness === 'opencode')) out.push('-m', model.trim())
+  if (extra?.length) out.push(...extra)
+  return out
 }
 
 function hasAcpFlag(args?: readonly string[]): boolean {
@@ -47,6 +50,7 @@ async function runDshHeadlessFallback(input: ExternalWorkerRunInput): Promise<Ex
     readonly: input.mode === 'readonly',
     tempDir: input.tempDir,
     isolatedHome: input.config?.isolatedHome,
+    env: input.env,
     signal: input.signal,
     timeoutMs: input.timeoutMs,
     onStdoutLine: line => {
@@ -146,11 +150,12 @@ export async function runAcpAdapter(input: ExternalWorkerRunInput): Promise<Exte
   const proc = spawnSandboxedCli({
     harness: input.harness,
     command: input.config?.command ?? input.harness,
-    args: defaultAcpArgs(input.harness, input.config?.extraArgs),
+    args: defaultAcpArgs(input.harness, input.config?.model, input.config?.extraArgs),
     workDir: input.workDir,
     readonly: input.mode === 'readonly',
     tempDir: input.tempDir,
     isolatedHome: input.config?.isolatedHome,
+    env: input.env,
     signal: input.signal,
     timeoutMs: input.timeoutMs,
     stdin: 'pipe',

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { runAcpAdapter } from './acp-adapter.ts'
 import { runClaudeAdapter } from './claude-adapter.ts'
 import { runCodexAdapter } from './codex-adapter.ts'
+import { inspectLocalHarnessConfig } from './local-config.ts'
 import type {
   CliHarnessConfig,
   ExternalHarnessId,
@@ -33,6 +34,7 @@ const HARNESS_CATALOG: readonly HarnessMeta[] = [
 
 function probeExternalBinary(meta: HarnessMeta, cfg?: CliHarnessConfig): Promise<HarnessProbeInfo> {
   const command = cfg?.command ?? meta.defaultCommand
+  const detectedConfig = inspectLocalHarnessConfig(meta.id)
   if (cfg?.enabled === false) {
     return Promise.resolve({
       id: meta.id,
@@ -41,6 +43,7 @@ function probeExternalBinary(meta: HarnessMeta, cfg?: CliHarnessConfig): Promise
       available: false,
       command,
       reason: 'disabled by config',
+      ...(detectedConfig ? { detectedConfig } : {}),
     })
   }
 
@@ -54,7 +57,7 @@ function probeExternalBinary(meta: HarnessMeta, cfg?: CliHarnessConfig): Promise
           : killed
             ? `probe timeout (${PROBE_TIMEOUT_MS}ms)`
             : (stderr?.trim() || err.message)
-        resolve({ id: meta.id, label: meta.label, protocol: meta.protocol, available: false, command, reason })
+        resolve({ id: meta.id, label: meta.label, protocol: meta.protocol, available: false, command, reason, ...(detectedConfig ? { detectedConfig } : {}) })
         return
       }
       const rawVer = (stdout || stderr || '').trim().split(/\r?\n/)[0]?.trim()
@@ -65,6 +68,7 @@ function probeExternalBinary(meta: HarnessMeta, cfg?: CliHarnessConfig): Promise
         available: true,
         command,
         version: rawVer || undefined,
+        ...(detectedConfig ? { detectedConfig } : {}),
       })
     })
   })
