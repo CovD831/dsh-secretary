@@ -300,6 +300,9 @@ describe('cli-adapters v3', () => {
     expect(claudeProfile).toContain(`(subpath "${realpathSync(workDir)}")`)
     expect(claudeProfile).toContain(`(subpath "${realpathSync(tmp)}")`)
     expect(claudeProfile).toContain(`(subpath "${join(home, '.claude')}")`)
+    if (typeof process.getuid === 'function') {
+      expect(claudeProfile).toContain(`claude-${process.getuid()}`)
+    }
     expect(claudeProfile).toContain(`(literal "${join(home, '.claude.json')}")`)
     expect(claudeProfile).toContain('(literal "/dev/null") (literal "/dev/tty")')
 
@@ -437,5 +440,28 @@ describe('cli-adapters v3', () => {
     expect(Date.now() - t0).toBeLessThan(2000)
     expect(acpRes.exitCode).not.toBe(0)
     expect(acpRes.error).toBeDefined()
+
+    const mockClaudeRetry = writeMockCli(dir, 'mock-cl-retry', `
+      const tmp = process.env.CLAUDE_CODE_TMPDIR || '';
+      if (!tmp) process.exit(8);
+      for (let i = 1; i <= 6; i++) {
+        console.log(JSON.stringify({ type: 'system', subtype: 'api_retry', attempt: i, error_status: null, error: 'unknown' }));
+      }
+      setTimeout(() => {}, 10000);
+    `)
+    const tRetry = Date.now()
+    const retryRes = await runExternalWorker({
+      harness: 'claude',
+      taskId: 't-reg-cl-retry',
+      mode: 'readonly',
+      workDir,
+      tempDir: join(dir, 'tmp-cl-retry'),
+      prompt: 'hi',
+      timeoutMs: 8000,
+      config: { command: mockClaudeRetry },
+    })
+    expect(Date.now() - tRetry).toBeLessThan(3000)
+    expect(retryRes.exitCode).not.toBe(0)
+    expect(retryRes.error).toContain('upstream connection error')
   })
 })

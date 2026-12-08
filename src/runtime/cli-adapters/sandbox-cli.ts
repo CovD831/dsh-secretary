@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { buildSandboxChildEnv, isOsSandboxAvailable } from '../sandbox.ts'
@@ -30,7 +30,10 @@ function escapeSbpl(p: string): string {
 
 function harnessStateDirs(harness: ExternalHarnessId, home: string): readonly string[] {
   switch (harness) {
-    case 'claude': return [join(home, '.claude')]
+    case 'claude': {
+      const uid = typeof process.getuid === 'function' ? process.getuid() : undefined
+      return uid !== undefined ? [join(home, '.claude'), join('/tmp', `claude-${uid}`)] : [join(home, '.claude')]
+    }
     case 'codex': return [join(home, '.codex')]
     case 'opencode': return [join(home, '.local/share/opencode'), join(home, '.cache/opencode')]
     case 'agy':
@@ -146,8 +149,16 @@ export function spawnSandboxedCli(opts: SpawnSandboxedCliOptions): SandboxedCliH
   if (realTmp) extraDirs.push(realTmp)
 
   const env = buildSandboxChildEnv(opts.env ?? process.env, realTmp)
+  let autoCleanupDir: string | undefined
+  if (opts.harness === 'claude') {
+    if (realTmp) env.CLAUDE_CODE_TMPDIR = realTmp
+    if (env.CLAUDE_CONFIG_DIR) {
+      mkdirSync(env.CLAUDE_CONFIG_DIR, { recursive: true, mode: 0o700 })
+      extraDirs.push(canonicalPath(env.CLAUDE_CONFIG_DIR))
+    }
+  }
   if (opts.harness === 'dsh') {
-    const rawIso = opts.isolatedHome ?? (realTmp ? join(realTmp, 'dsh-home') : mkdtempSync(join(tmpdir(), 'dsh-iso-')))
+    const rawIso = opts.isolatedHome ?? (realTmp ? join(realTmp, 'dsh-home') : (autoCleanupDir = mkdtempSync(join(tmpdir(), 'dsh-iso-'))))
     const realIso = canonicalPath(rawIso)
     const prodDshHome = canonicalPath(join(homedir(), '.dsh'))
     if (realIso === prodDshHome || realIso.startsWith(`${prodDshHome}/`)) {
@@ -203,6 +214,7 @@ export function spawnSandboxedCli(opts: SpawnSandboxedCliOptions): SandboxedCliH
       opts.signal?.removeEventListener('abort', onAbort)
       flushStdout()
       flushStderr()
+      if (autoCleanupDir) { try { rmSync(autoCleanupDir, { recursive: true, force: true }) } catch { /* ignore */ } }
       resolveWait({ exitCode, timedOut, aborted, stderr: stderrBuf.slice(0, MAX_STDERR_CHARS) })
     }
 

@@ -109,10 +109,11 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
   const t0 = Date.now()
   const harness = ctx.task.harness as ExternalHarnessId
   const override = ctx.getSettings().harnesses?.overrides?.[harness]
-  const taskTempDir = ctx.task.mode === 'coding' ? join(ctx.stateDir, 'task-tmp', ctx.task.id) : undefined
+  const taskTempDir = join(ctx.stateDir, 'task-tmp', ctx.task.id)
   const sandbox = ctx.task.mode === 'coding'
-    ? createSandboxedBashOperations(ctx.task.workDir, { ...(taskTempDir ? { tempDir: taskTempDir } : {}) })
+    ? createSandboxedBashOperations(ctx.task.workDir, { tempDir: taskTempDir })
     : undefined
+  const defaultTimeoutMs = ctx.task.mode === 'readonly' ? 180_000 : 600_000
 
   try {
     const runOnce = (prompt: string, resumeSessionId?: string) => runExternalWorker({
@@ -122,7 +123,8 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
       workDir: ctx.task.workDir,
       prompt,
       ...(resumeSessionId ? { resumeSessionId } : {}),
-      ...(taskTempDir ? { tempDir: taskTempDir } : {}),
+      tempDir: taskTempDir,
+      timeoutMs: defaultTimeoutMs,
       signal: ctx.signal,
       ...(override ? { config: override } : {}),
       onTool: ev => ctx.bus.emit('task.tool', {

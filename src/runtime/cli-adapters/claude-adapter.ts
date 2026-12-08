@@ -43,6 +43,7 @@ export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<E
   let tokens: ExternalTokenUsage | undefined
   let costTotal: number | undefined
   let errorMsg: string | undefined
+  let terminateProc: () => void = () => {}
 
   const handleLine = (line: string) => {
     const trimmed = line.trim()
@@ -53,6 +54,15 @@ export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<E
 
     const sid = asStr(ev.session_id)
     if (sid && !externalSessionId) externalSessionId = sid
+
+    if (ev.type === 'system' && ev.subtype === 'api_retry') {
+      const attempt = asNum(ev.attempt) ?? 0
+      if ((ev.error_status === null || ev.error_status === undefined) && attempt >= 5 && !errorMsg) {
+        errorMsg = `claude upstream connection error after ${attempt} retries (check ANTHROPIC_BASE_URL / proxy)`
+        terminateProc()
+      }
+      return
+    }
 
     if (ev.type === 'assistant' && isRec(ev.message) && Array.isArray(ev.message.content)) {
       for (const block of ev.message.content) {
@@ -98,6 +108,7 @@ export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<E
     timeoutMs: input.timeoutMs,
     onStdoutLine: handleLine,
   })
+  terminateProc = () => proc.terminate()
 
   const waitRes = await proc.wait()
   if (waitRes.timedOut && !errorMsg) errorMsg = `claude timed out after ${input.timeoutMs}ms`

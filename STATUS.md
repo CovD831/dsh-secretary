@@ -18,7 +18,7 @@
 ## 验证真值与未提交状态
 
 - **全量类型、单测与构建**：`pnpm check` 退出码 `0` — **26/26 测试文件、244/244 用例全绿**，`tsdown` 构建 6 files (1.15 MB) 通过。
-- **独立验证与红绿变异 + 审查终审**：`verifier`（含 `closeGuard` 与 `readonly` Seatbelt 双变异真红验证、实机 215ms `GET /api/harnesses` 探针、`ego-browser` 1440×900 浅/深主题无报错截图复验）与 `reviewer`（`Neon High`，3 P0 + 7 P1 全部关闭，终审 0 P0 / 0 P1）双通过。
+- **真实 `/opt/homebrew/bin/claude` (`2.1.333`) 二进制端到端冒烟**：在隔离 worktree + 真实 macOS Seatbelt 下首跑暴露并立刻修复 3 项真机摩擦（Claude 硬编码 `/tmp/claude-<uid>` 与 `CLAUDE_CODE_TMPDIR` 放行、`readonly` 模式外部 CLI 独立 `taskTempDir`、上游本地代理未启动导致 5 次无状态码 `api_retry` 快速止损 + 自动回收临时 `dsh-home`）；修复后实测真机 `claude` + Seatbelt + `Read/Edit` + `node --test` + WorkItem 409/200 + `POST /api/tasks/:id/comment` 真实 `--resume <uuid>` 原分支续聊返工（`resumeSawPriorContext: true`）+ `readonly` 禁写保护全部跑通。注：本机 `~/.claude` 所指 `sixoner/claude-opus-5-5` 上游网关当前未启动（1ms Connection refused），真机二进制工具执行与 `--resume` 闭环通过本机 loopback Anthropic SSE 桩驱动，未消耗外部付费额度。
 - **硬红线核验**：`src/judgement|spine|memory|rsi|workspaces` 与 `src/server/http-server.ts` 零改动；全部 17 个新增/变更 `src/**/*.ts` ≤ 296 非空行、注释 ≤ 2.1%；`web/` 零内联 `style=`、零 `alert/confirm`、零 `transition: all`。
 - **未提交状态**：提交后仅保留未追踪 `.DS_Store`（永不提交）。
 
@@ -30,7 +30,7 @@
 
 ## 下一步（≤ 5 条）
 
-1. **真实外部 CLI 端到端冒烟**：在临时隔离工作区用本机已安装的 `claude` / `dsh` 跑一次真实编码任务（`worktree` + 行内 Diff 批注 `--resume` 返工 + 合并结单），核验真实登录态与流式事件表现。
-2. **后端稳定性加固**：限流 `waiting_quota` 自动续跑、Dreamer 防僵尸记忆回写守卫、回收 `sandbox-cli.ts` 无 `tempDir` 时创建的临时 `dsh-home` 目录。
+1. **按需拉起本机模型网关后做真机模型实跑**：启动你本地 `claude` 所指上游网关（或配置官方/中转 Key），直接在前端派发一次真实 `claude` 任务走完整人工评审与合并。
+2. **后端稳定性加固**：限流 `waiting_quota` 自动续跑、Dreamer 防僵尸记忆回写守卫。
 3. **评估内置 `verify.command-contract / rerun / diff-review` 晋级 `active/enforce`**（依真实账本数据由老板拍板）。
 4. **多端 IM 适配（微信 / QQ / 飞书，放最后）**。
