@@ -1,12 +1,11 @@
 /** 隔离态对抗 diff 复核内核：高风险分级、独立无历史只读 Pi 会话审阅与三态诚实 JSON 解析。 */
-import { execFile } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { promisify } from 'node:util'
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type InlineExtension } from '@earendil-works/pi-coding-agent'
 import type { DiffReviewFinding, DiffReviewOutcome, DiffReviewSeverity } from '../judgement/gates/diff-review.ts'
 import type { Settings } from '../policy.ts'
 import { redactValue } from '../spine/redact.ts'
+import { collectForkPointDiffSummary } from './git-diff.ts'
 import type { ProviderManager } from './providers.ts'
 import { checkReadonlyToolGuard } from './sandbox.ts'
 import { computeBillableTaskTokens } from './worker-guard.ts'
@@ -18,6 +17,7 @@ export interface IsolatedDiffReviewRequest {
   readonly changedPaths: readonly string[]
   readonly changedCodeLines: number
   readonly verifySummary?: string
+  readonly baseBranch?: string
 }
 
 export type IsolatedDiffReviewer = (input: IsolatedDiffReviewRequest) => Promise<DiffReviewOutcome>
@@ -33,7 +33,6 @@ export interface IsolatedDiffReviewInput extends IsolatedDiffReviewRequest {
   readonly role?: keyof Settings['models']
 }
 
-const execFileAsync = promisify(execFile)
 const MAX_DIFF_CHARS = 16_000, DEFAULT_TIMEOUT_MS = 120_000, DEFAULT_MAX_TURNS = 6, DEFAULT_MAX_TOKENS = 100_000
 const HIGH_RISK_FILE_RE = /(?:^|\/)(?:sandbox|worker-guard|policy|auth|rulings|secretary-tools|deposit-runtime|http-server)\.[a-z0-9]+$/i
 const VALID_SEVERITIES = new Set<DiffReviewSeverity>(['critical', 'high', 'medium', 'low'])
@@ -123,15 +122,14 @@ export function parseDiffReviewOutcome(rawText: string, reviewerModel?: string):
   return { status: 'ok', verdict, findings, ...(summary ? { summary } : {}), ...(reviewerModel ? { reviewerModel } : {}) }
 }
 
-async function collectDiffText(workDir: string): Promise<string> {
-  try {
-    const { stdout } = await execFileAsync('git', ['diff', 'HEAD', '--no-color'], {
-      cwd: workDir, encoding: 'utf8', timeout: 10_000, maxBuffer: 4 * 1024 * 1024,
-    })
-    const trimmed = stdout.trim()
-    if (!trimmed) return '(git diff HEAD 为空；如涉及新增未跟踪文件请用只读工具核查)'
-    return trimmed.length > MAX_DIFF_CHARS ? `${trimmed.slice(0, MAX_DIFF_CHARS - 20)}\n…(Diff 已截断)` : trimmed
-  } catch { return '(无法采集 git diff HEAD，请使用只读工具核查改动路径)' }
+export async function collectReviewDiffText(workDir: string, baseBranch?: string): Promise<string> {
+  const summary = await collectForkPointDiffSummary(workDir, {
+    ...(baseBranch ? { baseBranch } : {}),
+    maxDiffBytes: MAX_DIFF_CHARS,
+  })
+  if (summary.forkPoint === null) return '(无法采集 git diff，请使用只读工具核查改动路径)'
+  if (!summary.diffText) return '(git diff 为空；如涉及新增未跟踪文件请用只读工具核查)'
+  return summary.diffText
 }
 
 function buildReviewPrompt(input: IsolatedDiffReviewRequest, diffText: string): string {
@@ -140,7 +138,7 @@ function buildReviewPrompt(input: IsolatedDiffReviewRequest, diffText: string): 
     `## 原始任务诉求\n${input.taskPrompt}`,
     `## 改动清单（阻断项 findings[].file 必须取自下列真实相对路径）\n代码文件 (${input.codeChangedPaths.length} 个，约 ${input.changedCodeLines} 行): ${input.codeChangedPaths.join(', ') || '(无)'}\n全部改动 (${allChanged.length} 个): ${allChanged.join(', ') || '(无)'}`,
     ...(input.verifySummary?.trim() ? [`## 确定性验证摘要\n${input.verifySummary.trim().slice(0, 2000)}`] : []),
-    `## git diff HEAD\n\`\`\`diff\n${diffText}\n\`\`\``,
+    `## git diff\n\`\`\`diff\n${diffText}\n\`\`\``,
     '请按需用只读工具查证主运行时入口调用链，最终只输出严格 JSON。',
   ].join('\n')
 }
@@ -152,7 +150,7 @@ export async function runIsolatedDiffReview(input: IsolatedDiffReviewInput): Pro
 
   const reviewerModel = `${resolved.model.provider}/${resolved.model.id}`
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS, maxTurns = input.maxTurns ?? DEFAULT_MAX_TURNS, maxTokens = input.maxTokens ?? DEFAULT_MAX_TOKENS
-  const diffText = await collectDiffText(input.workDir)
+  const diffText = await collectReviewDiffText(input.workDir, input.baseBranch)
   if (input.signal?.aborted) return { status: 'unavailable', detail: '独立对抗 diff 复核已取消' }
 
   let session: Awaited<ReturnType<typeof createAgentSession>>['session'] | undefined

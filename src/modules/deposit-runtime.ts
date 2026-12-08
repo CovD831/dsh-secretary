@@ -1,21 +1,19 @@
 /** 将 DEPOSIT.md 沉淀包真实绑定到 Pi 1.8.0 Worker 生命周期钩子（支持声明式规则、内置编码闸门与 Playbook，诚实标注作用域能力）。 */
-import { execFile } from 'node:child_process'
-import { readFileSync } from 'node:fs'
 import { isAbsolute, relative, resolve } from 'node:path'
-import { promisify } from 'node:util'
 import type { InlineExtension } from '@earendil-works/pi-coding-agent'
 import { compileDeclarativeEntry, evaluateCompiledEntry } from '../judgement/declarative.ts'
 import type { loadDepositPackage } from '../judgement/deposit.ts'
 export type LoadedDepositPackage = Awaited<ReturnType<typeof loadDepositPackage>>
+import type { DiffReviewOutcome } from '../judgement/gates/diff-review.ts'
 import {
   evaluateChangeTestCoverage, evaluateChangedPaths, evaluateCommandContract, evaluateDiffReview, inspectVerifyCommand,
 } from '../judgement/gates/index.ts'
 import type { DepositManifest, Verdict } from '../judgement/types.ts'
+import { collectForkPointDiffSummary, type ForkPointDiffSummary } from '../runtime/git-diff.ts'
 import { classifyDiffRiskTier, type IsolatedDiffReviewer } from '../runtime/isolated-verifier.ts'
 import { FILE_WRITE_TOOLS, SHELL_TOOLS } from '../runtime/sandbox.ts'
 import type { LoadedModuleInfo, ModuleInvocationMetric, ModuleRuntimeCapability } from './types.ts'
 
-const execFileAsync = promisify(execFile)
 const TEST_PATH_RE = /(?:^|\/)(?:tests?|__tests__|spec)\/|\.(?:spec|test)\.[a-z0-9]+$/i
 const DOC_PATH_RE = /\.(?:md|mdx|txt|rst)$/i
 export const VERIFY_LIKE_CMD_RE = /\b(?:test|vitest|jest|pytest|mocha|ava|tap|tsc|typecheck|check|build|lint|eslint|biome|mypy|ruff|phpunit|rspec|cargo\s+test|go\s+test|npm\s+run\s+(?:test|check|build|lint)|pnpm\s+(?:test|check|build|lint))\b/i
@@ -23,116 +21,66 @@ const EXECUTABLE_BUILTIN_GATES = new Set([
   'verify.command-contract', 'verify.change-test-coverage', 'verify.changed-paths', 'verify.rerun', 'verify.diff-review',
 ])
 
-export interface DepositCapabilityInfo {
-  readonly capability: ModuleRuntimeCapability
-  readonly hooks: readonly string[]
-  readonly note: string
-}
+export interface DepositCapabilityInfo { readonly capability: ModuleRuntimeCapability; readonly hooks: readonly string[]; readonly note: string }
 
 const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v))
 
 export function toRelWorkPath(rawPath: string, workDir?: string): string {
   const clean = rawPath.trim().replace(/\\/g, '/')
   if (!workDir || !clean) return clean
-  if (isAbsolute(clean)) {
-    const rel = relative(resolve(workDir), resolve(clean)).replace(/\\/g, '/')
-    return rel || clean
-  }
+  if (isAbsolute(clean)) return relative(resolve(workDir), resolve(clean)).replace(/\\/g, '/') || clean
   return clean.replace(/^\.\//, '')
 }
 
-function extractPathArg(input: unknown): string | undefined {
-  if (!isRec(input)) return undefined
-  for (const k of ['path', 'file_path', 'filePath', 'target']) {
-    if (typeof input[k] === 'string' && input[k].trim()) return input[k].trim()
-  }
-  return undefined
-}
-
-function extractCommandArg(input: unknown): string {
+function pickStringArg(input: unknown, keys: readonly string[]): string {
   if (!isRec(input)) return ''
-  for (const k of ['command', 'cmd', 'script']) {
-    if (typeof input[k] === 'string' && input[k].trim()) return input[k].trim()
-  }
+  for (const k of keys) if (typeof input[k] === 'string' && input[k].trim()) return input[k].trim()
   return ''
 }
 
 /** 诚实分类每个 DEPOSIT.md 在当前 Pi Worker 运行时的真实可执行能力，严禁把未接通的作用域洗白为可拦截。 */
 export function classifyDepositCapability(manifest: DepositManifest, hasPlaybook: boolean): DepositCapabilityInfo {
-  if (manifest.rule?.kind === 'path_rules') {
-    return { capability: 'executable', hooks: ['tool_call', 'agent_before_settle'], note: '声明式路径规则：实时拦截违规写入并在结单前复核改动路径' }
-  }
-  if (manifest.rule?.kind === 'command_check') {
-    return { capability: 'executable', hooks: ['tool_call', 'agent_before_settle'], note: '声明式命令规则：实时拦截禁用命令并在结单前核验必跑验证命令' }
-  }
+  if (manifest.rule?.kind === 'path_rules') return { capability: 'executable', hooks: ['tool_call', 'agent_before_settle'], note: '声明式路径规则：实时拦截违规写入并在结单前复核改动路径' }
+  if (manifest.rule?.kind === 'command_check') return { capability: 'executable', hooks: ['tool_call', 'agent_before_settle'], note: '声明式命令规则：实时拦截禁用命令并在结单前核验必跑验证命令' }
   if (EXECUTABLE_BUILTIN_GATES.has(manifest.id)) {
-    if (manifest.id === 'verify.diff-review') {
-      return { capability: 'executable', hooks: ['agent_before_settle'], note: '内置异上下文对抗 diff 复核门：高风险代码改动在结单前由独立只读会话审阅' }
-    }
-    const hooks = manifest.id === 'verify.command-contract'
-      ? ['before_agent_start', 'tool_call', 'agent_before_settle']
-      : ['tool_call', 'agent_before_settle']
+    if (manifest.id === 'verify.diff-review') return { capability: 'executable', hooks: ['agent_before_settle'], note: '内置异上下文对抗 diff 复核门：高风险代码改动在结单前由独立只读会话审阅' }
+    const hooks = manifest.id === 'verify.command-contract' ? ['before_agent_start', 'tool_call', 'agent_before_settle'] : ['tool_call', 'agent_before_settle']
     return { capability: 'executable', hooks, note: '内置编码验证闸门：已接入 Worker 运行时并在结单前自动校验' }
   }
-  if (hasPlaybook) {
-    return { capability: 'playbook', hooks: ['before_agent_start'], note: '已附带操作手册步骤，自动注入 Worker 提示词' }
-  }
-  const scopeNote = manifest.kind === 'evaluator'
-    ? '离线评估器（用于回放/CI 评测，非单次 Worker 钩子）'
-    : manifest.kind === 'counter-rule'
-      ? 'RSI 摩擦提案计数器（用于全局摩擦聚合，非 Worker 钩子）'
-      : manifest.kind === 'standing-order'
-        ? '巡逻常驻指令（需定时巡逻触发，非 Worker 钩子）'
+  if (hasPlaybook) return { capability: 'playbook', hooks: ['before_agent_start'], note: '已附带操作手册步骤，自动注入 Worker 提示词' }
+  const scopeNote = manifest.kind === 'evaluator' ? '离线评估器（用于回放/CI 评测，非单次 Worker 钩子）'
+    : manifest.kind === 'counter-rule' ? 'RSI 摩擦提案计数器（用于全局摩擦聚合，非 Worker 钩子）'
+      : manifest.kind === 'standing-order' ? '巡逻常驻指令（需定时巡逻触发，非 Worker 钩子）'
         : `依赖宿主编排或外部源上下文（point=${manifest.point ?? manifest.kind}），尚未绑定到单次 Worker 工具流`
   return { capability: 'host_scope_only', hooks: manifest.point ? [manifest.point] : [manifest.kind], note: scopeNote }
 }
 
-async function gitWorktreeDiffSummary(cwd: string): Promise<{
-  readonly gitDirty: string[] | null
-  readonly untracked: string[] | null
-  readonly codePaths: string[]
-  readonly testPaths: string[]
-  readonly changedCodeLines: number
-}> {
-  try {
-    const { stdout } = await execFileAsync('git', ['status', '--porcelain'], { cwd, encoding: 'utf8', timeout: 5000 })
-    const dirty: string[] = []
-    const untracked: string[] = []
-    for (const line of stdout.split(/\r?\n/)) {
-      if (!line.trim()) continue
-      const p = line.slice(3).trim().replace(/^"(.*)"$/, '$1')
-      if (line.startsWith('??')) untracked.push(p)
-      else dirty.push(p)
-    }
-    const all = [...new Set([...dirty, ...untracked])]
-    const testPaths = all.filter(p => TEST_PATH_RE.test(p))
-    const codePaths = all.filter(p => !TEST_PATH_RE.test(p) && !DOC_PATH_RE.test(p))
-    let changedCodeLines = 0
-    try {
-      const { stdout: numstat } = await execFileAsync('git', ['diff', 'HEAD', '--numstat'], { cwd, encoding: 'utf8', timeout: 5000 })
-      for (const line of numstat.split(/\r?\n/)) {
-        const [add, del, file] = line.split('\t')
-        if (!file || TEST_PATH_RE.test(file) || DOC_PATH_RE.test(file)) continue
-        const a = Number(add), d = Number(del)
-        if (Number.isFinite(a)) changedCodeLines += a; if (Number.isFinite(d)) changedCodeLines += d
-      }
-    } catch { /* ignore numstat on unborn repo */ }
-    for (const p of untracked) if (!TEST_PATH_RE.test(p) && !DOC_PATH_RE.test(p)) try { changedCodeLines += readFileSync(resolve(cwd, p), 'utf8').split(/\r?\n/).length } catch { /* ignore */ }
-    return { gitDirty: dirty, untracked, codePaths, testPaths, changedCodeLines }
-  } catch {
-    return { gitDirty: null, untracked: null, codePaths: [], testPaths: [], changedCodeLines: 0 }
-  }
+const EMPTY_DIFF_SUMMARY: ForkPointDiffSummary = Object.freeze({
+  forkPoint: null, gitDirty: null, untracked: null, changedFiles: [], codePaths: [], testPaths: [],
+  addedLines: 0, deletedLines: 0, changedCodeLines: 0, diffText: '',
+})
+const pendingObserveReviews = new Set<Promise<void>>()
+const taskRunGenerations = new Map<string, { gen: number; ids: Set<string> }>()
+
+export async function waitForPendingObserveReviews(): Promise<void> {
+  while (pendingObserveReviews.size > 0) await Promise.allSettled([...pendingObserveReviews])
 }
 
-function toOutcome(v: Verdict): ModuleInvocationMetric['outcome'] {
-  return v.kind === 'allow' ? 'allow' : v.kind === 'deny' ? 'deny' : 'unmeasured'
+function allocateRunKey(taskId: string | undefined, moduleId: string): string | undefined {
+  if (!taskId) return undefined
+  let entry = taskRunGenerations.get(taskId)
+  if (!entry) {
+    if (taskRunGenerations.size >= 128) taskRunGenerations.delete(taskRunGenerations.keys().next().value!)
+    entry = { gen: 1, ids: new Set([moduleId]) }
+    taskRunGenerations.set(taskId, entry)
+  } else if (entry.ids.has(moduleId)) {
+    entry.gen += 1; entry.ids = new Set([moduleId])
+  } else entry.ids.add(moduleId)
+  return `${taskId}#${entry.gen}`
 }
 
-function verdictReason(v: Verdict): string | undefined {
-  if (v.kind === 'deny') return v.blockers.join('；')
-  if (v.kind === 'unmeasured') return `${v.cause}: ${v.detail ?? ''}`
-  return undefined
-}
+const toOutcome = (v: Verdict): ModuleInvocationMetric['outcome'] => (v.kind === 'allow' ? 'allow' : v.kind === 'deny' ? 'deny' : 'unmeasured')
+const verdictReason = (v: Verdict): string | undefined => (v.kind === 'deny' ? v.blockers.join('；') : v.kind === 'unmeasured' ? `${v.cause}: ${v.detail ?? ''}` : undefined)
 
 /** 为可执行 DEPOSIT.md 构造 Pi 1.8.0 内联扩展（含 M0 遥测、observe 不阻断、active/enforce 真实阻断与有限结单重试）。 */
 export function buildDepositExtension(
@@ -149,6 +97,7 @@ export function buildDepositExtension(
 
   const isBlocking = info.stage === 'active' || info.stage === 'enforce'
   const compiled = manifest.rule ? compileDeclarativeEntry(manifest) : undefined
+  const runKey = allocateRunKey(ctx.taskId, info.id)
 
   const emit = (hook: string, v: Verdict, durationMs: number) => {
     recordMetric({
@@ -168,13 +117,14 @@ export function buildDepositExtension(
       const pendingCmds = new Map<string, string>()
       const observedTools: Array<{ tool: string; hasDiff?: boolean }> = []
       const baselineDirty = new Set<string>()
-      let baselineCaptured = false, writeEpoch = 0, settleRetries = 0, diffReviewRejects = 0
+      let baselineCaptured = false, writeEpoch = 0, diffEpoch = 0, settleRetries = 0, diffReviewRejects = 0
+      const cacheKeyFor = (phase: 'start' | 'settle'): string | undefined => (runKey ? `${runKey}:${phase}:${diffEpoch}` : undefined)
 
       pi.on('before_agent_start', async ev => {
         if (!baselineCaptured && ctx.workDir) {
           baselineCaptured = true
-          const snap = await gitWorktreeDiffSummary(ctx.workDir)
-          for (const p of [...(snap.gitDirty ?? []), ...(snap.untracked ?? [])]) baselineDirty.add(p)
+          const snap = await collectForkPointDiffSummary(ctx.workDir, { cacheKey: cacheKeyFor('start') })
+          for (const p of snap.changedFiles) baselineDirty.add(p)
         }
         if (playbookSteps.length === 0) return undefined
         const t0 = Date.now()
@@ -191,7 +141,7 @@ export function buildDepositExtension(
       pi.on('tool_call', async ev => {
         const t0 = Date.now()
         if (FILE_WRITE_TOOLS.has(ev.toolName)) {
-          const raw = extractPathArg(ev.input)
+          const raw = pickStringArg(ev.input, ['path', 'file_path', 'filePath', 'target'])
           const rel = raw ? toRelWorkPath(raw, ctx.workDir) : ''
           if (compiled && manifest.rule?.kind === 'path_rules' && rel) {
             const candidatePaths = [...new Set([...observedWrites, rel])]
@@ -205,7 +155,7 @@ export function buildDepositExtension(
           return undefined
         }
         if (SHELL_TOOLS.has(ev.toolName)) {
-          const cmd = extractCommandArg(ev.input)
+          const cmd = pickStringArg(ev.input, ['command', 'cmd', 'script'])
           if (cmd) pendingCmds.set(ev.toolCallId, cmd)
           observedTools.push({ tool: ev.toolName, hasDiff: false })
           if (compiled && manifest.rule?.kind === 'command_check' && cmd && manifest.rule.forbidPatterns?.length) {
@@ -228,7 +178,9 @@ export function buildDepositExtension(
       })
 
       pi.on('tool_result', ev => {
+        if (FILE_WRITE_TOOLS.has(ev.toolName)) { if (!ev.isError) diffEpoch += 1; return }
         if (!SHELL_TOOLS.has(ev.toolName)) return
+        diffEpoch += 1
         const cmd = pendingCmds.get(ev.toolCallId)
         pendingCmds.delete(ev.toolCallId)
         if (!cmd) return
@@ -240,8 +192,10 @@ export function buildDepositExtension(
 
       pi.on('agent_before_settle', async () => {
         const t0 = Date.now()
-        const diff = ctx.workDir ? await gitWorktreeDiffSummary(ctx.workDir) : { gitDirty: null, untracked: null, codePaths: [], testPaths: [], changedCodeLines: 0 }
-        const freshGit = [...(diff.gitDirty ?? []), ...(diff.untracked ?? [])].filter(p => !baselineDirty.has(p))
+        const diff = ctx.workDir
+          ? await collectForkPointDiffSummary(ctx.workDir, { cacheKey: cacheKeyFor('settle') })
+          : EMPTY_DIFF_SUMMARY
+        const freshGit = diff.changedFiles.filter(p => !baselineDirty.has(p))
         const allChanged = [...new Set([...observedWrites, ...freshGit])]
         const codeChanged = allChanged.filter(p => !TEST_PATH_RE.test(p) && !DOC_PATH_RE.test(p))
         const postEditShells = observedShells.filter(s => s.writeEpoch === writeEpoch)
@@ -287,12 +241,28 @@ export function buildDepositExtension(
             v = evaluateDiffReview({ workflowRiskTier: 'elevated', codeChangedPaths: codeChanged, changedPaths: allChanged, review: { status: 'unavailable', detail: '宿主未挂载独立复核执行器' } })
           } else {
             const verifySummary = postEditShells.slice(-4).map(s => `$ ${s.command} => exit ${s.exitCode}`).join('\n')
-            const review = await ctx.runDiffReview({
+            const req = {
               taskPrompt: ctx.taskPrompt ?? '', workDir: ctx.workDir ?? '',
               codeChangedPaths: codeChanged, changedPaths: allChanged, changedCodeLines: diff.changedCodeLines, verifySummary,
-            }).catch((err: unknown) => ({ status: 'unavailable' as const, detail: err instanceof Error ? err.message : String(err) }))
-            v = evaluateDiffReview({ workflowRiskTier: 'elevated', codeChangedPaths: codeChanged, changedPaths: allChanged, review, rejectedRounds: diffReviewRejects })
-            if (v.kind === 'deny') diffReviewRejects += 1
+            }
+            const finishReview = (review: DiffReviewOutcome): Verdict => {
+              const res = evaluateDiffReview({ workflowRiskTier: 'elevated', codeChangedPaths: codeChanged, changedPaths: allChanged, review, rejectedRounds: diffReviewRejects })
+              if (res.kind === 'deny') diffReviewRejects += 1
+              return res
+            }
+            if (!isBlocking) {
+              let reviewPromise: Promise<DiffReviewOutcome>
+              try { reviewPromise = ctx.runDiffReview(req) } catch (err) { reviewPromise = Promise.reject(err) }
+              const bg: Promise<void> = reviewPromise.then(
+                review => { emit('agent_before_settle', finishReview(review), Date.now() - t0) },
+                err => { emit('agent_before_settle', finishReview({ status: 'unavailable', detail: err instanceof Error ? err.message : String(err) }), Date.now() - t0) },
+              ).catch(() => undefined).finally(() => { pendingObserveReviews.delete(bg) })
+              pendingObserveReviews.add(bg)
+              return undefined
+            }
+            const review = await ctx.runDiffReview(req)
+              .catch((err: unknown) => ({ status: 'unavailable' as const, detail: err instanceof Error ? err.message : String(err) }))
+            v = finishReview(review)
           }
         }
 

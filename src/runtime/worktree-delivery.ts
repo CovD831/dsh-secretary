@@ -1,13 +1,12 @@
 /** Worktree 编码任务交付补全（git diff 兜底、显式安全合并回主分支与隔离目录清理）。 */
 import { execFile } from 'node:child_process'
-import { existsSync, readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync } from 'node:fs'
 import { promisify } from 'node:util'
 import type { WorkspaceDef } from '../workspaces/types.ts'
+import { collectForkPointPatches } from './git-diff.ts'
 import type { TaskRecord } from './worker-guard.ts'
 
 const execFileAsync = promisify(execFile)
-const MAX_DIFF_CHARS = 24_000
 
 async function git(args: readonly string[], cwd: string): Promise<string> {
   const { stdout } = await execFileAsync('git', [...args], { cwd, encoding: 'utf8', timeout: 15_000, maxBuffer: 4 * 1024 * 1024 })
@@ -18,45 +17,12 @@ function badRequest(msg: string, statusCode = 400): Error & { statusCode: number
   return Object.assign(new Error(msg), { statusCode })
 }
 
-/** 采集真实 git diff（含未跟踪纯文本新文件兜底），避免 Worker 通过 bash/write 改文件时交付卡缺少 Diff。 */
-export async function collectGitDeliveryPatches(cwd: string): Promise<Array<{ path: string; patch: string }>> {
-  try {
-    const inside = (await git(['rev-parse', '--is-inside-work-tree'], cwd)).trim()
-    if (inside !== 'true') return []
-  } catch {
-    return []
-  }
-
-  const out: Array<{ path: string; patch: string }> = []
-  let budget = MAX_DIFF_CHARS
-  try {
-    const tracked = (await git(['diff', 'HEAD', '--no-color'], cwd)).trim()
-    if (tracked) {
-      const clipped = tracked.length > budget ? `${tracked.slice(0, budget)}\n…(Diff 已截断)` : tracked
-      out.push({ path: 'git diff HEAD', patch: clipped })
-      budget -= clipped.length
-    }
-  } catch { /* ignore */ }
-
-  if (budget > 512) {
-    try {
-      const untracked = (await git(['ls-files', '--others', '--exclude-standard'], cwd))
-        .split(/\r?\n/).map(s => s.trim()).filter(Boolean).slice(0, 12)
-      for (const rel of untracked) {
-        if (budget <= 256) break
-        const full = join(cwd, rel)
-        if (!existsSync(full) || !statSync(full).isFile() || statSync(full).size > 64_000) continue
-        const raw = readFileSync(full, 'utf8')
-        if (raw.includes('\0')) continue
-        const lines = raw.split(/\r?\n/).slice(0, 80)
-        const patch = `--- /dev/null\n+++ b/${rel}\n@@ -0,0 +1,${lines.length} @@\n${lines.map(l => `+${l}`).join('\n')}`
-        const clipped = patch.length > budget ? `${patch.slice(0, budget)}\n…` : patch
-        out.push({ path: rel, patch: clipped })
-        budget -= clipped.length
-      }
-    } catch { /* ignore */ }
-  }
-  return out
+/** 采集自 fork-point（merge-base）以来的真实 git diff（含已提交改动与未跟踪纯文本新文件兜底）。 */
+export async function collectGitDeliveryPatches(
+  cwd: string,
+  baseBranch?: string,
+): Promise<Array<{ path: string; patch: string }>> {
+  return collectForkPointPatches(cwd, baseBranch)
 }
 
 export interface MergeWorktreeOutcome {
