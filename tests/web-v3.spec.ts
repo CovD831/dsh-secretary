@@ -603,4 +603,102 @@ describe('M5.0 极简 Web 后端补口验收', () => {
       await app.close()
     }
   }, 15_000)
+
+  it('单次无状态提炼双端复用：宽表长报告自动提炼进 delivery.brief，主上下文只注入 brief（不含宽表原文）且 task_status 列表态瘦身', async () => {
+    const dir = mkTmp('v3-distill-dual-')
+    const stateDir = join(dir, 'state')
+    const workDir = join(dir, 'repo')
+    mkdirSync(workDir, { recursive: true })
+
+    const rawLongTable = [
+      '侦察结论（基于实际读取）',
+      '',
+      '| # | 问题 | 证据 | 影响 | 修复方向 |',
+      '| --- | --- | --- | --- | --- |',
+      '| 1 | RAW_TABLE_CELL_ALPHA | lib.rs:1560 | 健康路径 O(N) | 拆锁先采样 |',
+      '| 2 | RAW_TABLE_CELL_BETA | lib.rs:95 | per-slot 锁竞争 | 合并状态机 |',
+    ].join('\n')
+
+    const secSystems: string[] = []
+    let distillCalls = 0
+    const srv = createServer((req, res) => {
+      let raw = ''
+      req.on('data', c => { raw += c })
+      req.on('end', () => {
+        const body = JSON.parse(raw || '{}') as { model?: string; messages?: Array<{ role?: string; content?: unknown }> }
+        const messages = body.messages ?? []
+        const sys = messages.filter(m => m.role === 'system').map(m => typeof m.content === 'string' ? m.content : JSON.stringify(m.content)).join('\n')
+        const lastUser = JSON.stringify(messages.filter(m => m.role === 'user').at(-1)?.content ?? '')
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        const emit = (delta: Record<string, unknown>, finish: string | null = null) => {
+          if (!res.writableEnded) res.write(`data: ${JSON.stringify({ id: 'd', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`)
+        }
+        const done = () => { if (!res.writableEnded) { res.write('data: [DONE]\n\n'); res.end() } }
+
+        if (sys.includes('后台任务结果提炼器')) {
+          distillCalls += 1
+          const hasGoal = lastUser.includes('锁粒度与采样瓶颈')
+          emit({ role: 'assistant', content: `DISTILLED_VERDICT_99（目标对齐=${hasGoal}）\n- lib.rs:1560 健康路径退化为 O(N)\n- lib.rs:95 三把锁竞争需合并` })
+          emit({}, 'stop'); done(); return
+        }
+        if (body.model === 'sec') {
+          secSystems.push(sys)
+          emit({ role: 'assistant', content: '已收到提炼简报，直接基于两条要点继续聊。' })
+          emit({}, 'stop'); done(); return
+        }
+        emit({ role: 'assistant', content: rawLongTable })
+        emit({}, 'stop'); done()
+      })
+    })
+    servers.push(srv)
+    const mockPort = await new Promise<number>(r => srv.listen(0, '127.0.0.1', () => r((srv.address() as { port: number }).port)))
+    const app = await createBackendApp({ stateDir })
+    await app.start(0)
+    const base = app.server.baseUrl()
+    const api = async (method: string, path: string, body?: unknown) => {
+      const res = await fetch(`${base}${path}`, {
+        method,
+        headers: body !== undefined ? { 'content-type': 'application/json' } : {},
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      })
+      return { status: res.status, body: await res.json() as Record<string, unknown> }
+    }
+
+    try {
+      await api('PUT', '/api/providers/local', {
+        name: 'Local', api: 'openai-completions', baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: 'sk-test-1234',
+        models: [{ id: 'sec', name: 'Sec' }, { id: 'fast', name: 'Fast' }],
+      })
+      await api('PATCH', '/api/settings', {
+        models: { secretary: { provider: 'local', model: 'sec' }, fastWorker: { provider: 'local', model: 'fast' } },
+        workspaces: [{ id: 'demo', repository: workDir, baseBranch: 'main', editMode: 'in-place' }],
+      })
+
+      const started = await api('POST', '/api/tasks', { mode: 'readonly', title: '调度评审', prompt: '请排查锁粒度与采样瓶颈', workspaceId: 'demo' })
+      expect(started.status).toBe(202)
+      const taskId = String(started.body['id'])
+      await app.host.tasks.waitFor(taskId)
+
+      // 等待后台无状态提炼完成
+      let taskRec: { delivery?: { summary?: string; brief?: string; briefStatus?: string } } | undefined
+      for (let i = 0; i < 60; i++) {
+        const list = (await api('GET', '/api/tasks')).body['items'] as Array<{ id: string; delivery?: { summary?: string; brief?: string; briefStatus?: string } }>
+        taskRec = list.find(t => t.id === taskId)
+        if (taskRec?.delivery?.briefStatus === 'ready') break
+        await new Promise(r => setTimeout(r, 40))
+      }
+      expect(distillCalls).toBe(1)
+      expect(taskRec?.delivery?.briefStatus).toBe('ready')
+      expect(taskRec?.delivery?.brief).toContain('DISTILLED_VERDICT_99（目标对齐=true）')
+      expect(taskRec?.delivery?.summary).toContain('RAW_TABLE_CELL_ALPHA')
+
+      // 下一轮老板发消息：主秘书系统上下文注入的是提炼简报，绝不是原始 5 列表格
+      const chatRes = await api('POST', '/api/chat', { text: '两条里哪条先修？' })
+      expect(chatRes.status).toBe(200)
+      expect(secSystems.at(-1)).toContain('DISTILLED_VERDICT_99')
+      expect(secSystems.at(-1)).not.toContain('RAW_TABLE_CELL_ALPHA')
+    } finally {
+      await app.close()
+    }
+  }, 15_000)
 })

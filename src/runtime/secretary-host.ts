@@ -21,9 +21,10 @@ import { ProviderManager } from './providers.ts'
 import { RulingManager } from './rulings.ts'
 import { buildSecretaryTools } from './secretary-tools.ts'
 import { BriefingExecutor, promptSessionStreaming, SECRETARY_SYSTEM, TaskBriefingScheduler } from './task-briefing.ts'
+import { TaskBriefDistiller } from './task-distiller.ts'
 import { WorkItemManager } from './work-items.ts'
 import { TaskRunner, type TaskMode, type ToolRiskOracle } from './workers.ts'
-import { attachHostEventWiring, clearPendingTaskContext, consumePendingTaskContextPrompt, createOwedBriefingStore, enqueuePendingTaskContext, removePendingTaskContext } from './workitem-wiring.ts'
+import { attachHostEventWiring, clearPendingTaskContext, consumePendingTaskContextAsync, createOwedBriefingStore, enqueuePendingTaskContext, removePendingTaskContext } from './workitem-wiring.ts'
 
 export interface FeedEntry {
   readonly id: string; readonly at: string
@@ -58,7 +59,7 @@ export class SecretaryHost {
   readonly rulings: RulingManager; readonly tasks: TaskRunner; readonly workItems: WorkItemManager; readonly registry: ExtendedJudgementRegistry
 
   private readonly now: () => Date; private readonly releaseLock: () => void; private readonly opts: SecretaryHostOptions
-  private readonly briefingExec: BriefingExecutor; private readonly briefing: TaskBriefingScheduler
+  private readonly briefingExec: BriefingExecutor; private readonly briefing: TaskBriefingScheduler; private readonly distiller: TaskBriefDistiller
   private secretarySession?: AgentSession; private secretarySessionManager?: SessionManager
   private secretaryModelKey = ''; private bossChatInFlight = false; private bossChatAborted = false
   private activeTurnId?: string; private lastBossText = ''; private closed = false
@@ -123,9 +124,11 @@ export class SecretaryHost {
       runRulingFollowup: ruling => this.briefingExec.runRulingFollowup(ruling),
       owedStore: createOwedBriefingStore(this.store),
     })
+    this.distiller = new TaskBriefDistiller({ complete: this.providers.createTextCompletionFn(() => this.getSettings(), 'fastWorker'), getTask: id => this.tasks.get(id), patchTask: (id, p) => this.tasks.patchRecord(id, p), isClosed: () => this.closed })
     attachHostEventWiring({
       bus: this.bus, tasks: this.tasks, rulings: this.rulings, workItems: this.workItems,
       briefing: this.briefing, getBriefingMode: () => this.getSettings().briefingMode,
+      onTaskDistill: rec => { void this.distiller.distill(rec) },
       onReceiptContext: id => enqueuePendingTaskContext(this.store, id), appendFeed: e => this.appendFeed(e),
     })
   }
@@ -203,7 +206,7 @@ export class SecretaryHost {
           const delta = userText ? await this.epochInjector.prepareTurnDelta(userText) : { text: '' }
           const wsList = this.getSettings().workspaces
           const wsNote = wsList.length ? `已配置工作区：${wsList.map(w => `${w.id}(${w.editMode ?? 'worktree'}@${w.baseBranch}:${w.repository})`).join('；')}` : '当前尚未配置工作区。'
-          const pendingTasks = userText ? consumePendingTaskContextPrompt(this.store, this.tasks) : ''
+          const pendingTasks = userText ? await consumePendingTaskContextAsync(this.store, this.tasks, (ids, ms) => this.distiller.waitForPending(ids, ms)) : ''
           return { systemPrompt: [SECRETARY_SYSTEM, wsNote, resident, delta.text, pendingTasks].filter(Boolean).join('\n\n') }
         })
       },
@@ -307,8 +310,7 @@ export class SecretaryHost {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
-    this.dreamer.shutdown()
-    this.briefing.dispose()
+    this.dreamer.shutdown(); this.distiller.dispose(); this.briefing.dispose()
     await this.briefingExec.preempt()
     this.rulings.dispose(); this.secretarySession?.dispose()
     await this.tasks.shutdown()

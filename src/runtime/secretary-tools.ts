@@ -5,6 +5,7 @@ import { Type } from 'typebox'
 import { assembleMemoryPrompt, type EpochMemoryInjector, type MemoryFtsIndex, type MemoryWriter, type TranscriptFtsIndex } from '../memory/index.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import type { RulingManager } from './rulings.ts'
+import { buildFallbackBrief } from './task-distiller.ts'
 import type { WorkItemManager } from './work-items.ts'
 import type { TaskRunner } from './workers.ts'
 
@@ -136,11 +137,32 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
     defineTool({
       name: 'task_status',
       label: 'Task Status',
-      description: '查询最近任务状态与持久化交付摘要卡（零延迟非阻塞）。',
+      description: '查询后台任务状态与交付简报（不传 taskId 仅返回精简列表与提炼简报；传入具体 taskId 返回完整原始底稿、改动补丁与验证结果）。',
       parameters: Type.Object({ taskId: Type.Optional(Type.String()), limit: Type.Optional(Type.Number()) }),
       execute: async (_id, params) => {
-        const list = params.taskId ? [host.tasks.get(params.taskId)].filter(Boolean) : host.tasks.list().slice(-(params.limit ?? 10))
-        return { content: [{ type: 'text', text: JSON.stringify(list) }], details: list }
+        if (params.taskId) {
+          const rec = host.tasks.get(params.taskId)
+          const list: readonly unknown[] = rec ? [rec] : []
+          return { content: [{ type: 'text', text: JSON.stringify(list) }], details: list }
+        }
+        const compact: readonly unknown[] = host.tasks.list().slice(-(params.limit ?? 10)).map(rec => ({
+          id: rec.id,
+          title: rec.title,
+          mode: rec.mode,
+          status: rec.status,
+          ...(rec.harness ? { harness: rec.harness } : {}),
+          ...(rec.workItemId ? { workItemId: rec.workItemId } : {}),
+          createdAt: rec.createdAt,
+          ...(rec.endedAt ? { endedAt: rec.endedAt } : {}),
+          ...(rec.error ? { error: rec.error } : {}),
+          ...(rec.delivery ? {
+            changedFiles: rec.delivery.changedFiles,
+            durationMs: rec.delivery.durationMs,
+            briefStatus: rec.delivery.briefStatus,
+            brief: rec.delivery.brief?.trim() || buildFallbackBrief(rec),
+          } : {}),
+        }))
+        return { content: [{ type: 'text', text: JSON.stringify(compact) }], details: compact }
       },
     }),
     defineTool({

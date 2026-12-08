@@ -130,9 +130,9 @@
     </button>
 
     <div id="sheet-backdrop" class="modal-backdrop" hidden>
-      <div class="sheet-frame" role="dialog" aria-modal="true" aria-label="后台治理与系统设置">
+      <div class="sheet-frame" role="dialog" aria-modal="true" aria-label="后台治理与完整报告">
         <div class="sheet-head">
-          <nav class="sheet-tabs" role="tablist" aria-label="配置与治理页签">
+          <nav id="sheet-tabs" class="sheet-tabs" role="tablist" aria-label="配置与治理页签">
             <button class="rail-tab" type="button" role="tab" data-sheet-panel="modules">
               <img class="px-icon" src="/assets/office-ui/icon_chart.png" width="13" height="13" alt="">
               <span>工作流</span>
@@ -146,7 +146,15 @@
               <span>设置</span>
             </button>
           </nav>
-          <button id="sheet-close" class="quiet-btn" type="button">完成 <span class="top-kbd">Esc</span></button>
+          <div id="sheet-report-head" class="sheet-report-head" hidden>
+            <span id="sheet-report-tag" class="harness-tag"></span>
+            <strong id="sheet-report-title" class="sheet-report-title"></strong>
+            <span id="sheet-report-meta" class="muted mono"></span>
+          </div>
+          <div class="sheet-head-actions">
+            <button id="sheet-report-read" class="btn btn-primary btn-xs" type="button" hidden>标为已阅</button>
+            <button id="sheet-close" class="quiet-btn" type="button">完成 <span class="top-kbd">Esc</span></button>
+          </div>
         </div>
         <div id="sheet-body" class="sheet-body"></div>
       </div>

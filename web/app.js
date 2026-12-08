@@ -6,7 +6,7 @@ import { projectLiveStudioState } from './diorama-plans.js'
 import { renderMemoryDrawer } from './drawer-memory.js'
 import { renderModulesDrawer } from './drawer-modules.js'
 import { renderSettingsDrawer } from './drawer-settings.js'
-import { renderTasksDrawer } from './drawer-tasks.js'
+import { renderTaskReportSheet, renderTasksDrawer } from './drawer-tasks.js'
 import { expandPendingRuling, renderRulingStrip } from './ruling-strip.js'
 
 const APPROVAL_ORDER = ['smart-auto', 'always-ask', 'full-trust']
@@ -42,7 +42,10 @@ const dom = {
   routeModel: $('route-model'), routeApproval: $('route-approval'), routeWs: $('route-ws'), routeRules: $('route-rules'),
   studioRail: $('studio-rail'), cockpitSub: $('cockpit-sub'), drawerBody: $('drawer-body'),
   topSheetButtons: [...document.querySelectorAll('[data-sheet-tab]')],
-  sheetBackdrop: $('sheet-backdrop'), sheetBody: $('sheet-body'), sheetClose: $('sheet-close'),
+  sheetBackdrop: $('sheet-backdrop'), sheetTabs: $('sheet-tabs'), sheetBody: $('sheet-body'), sheetClose: $('sheet-close'),
+  sheetReportHead: $('sheet-report-head'), sheetReportTag: $('sheet-report-tag'),
+  sheetReportTitle: $('sheet-report-title'), sheetReportMeta: $('sheet-report-meta'),
+  sheetReportRead: $('sheet-report-read'),
   sheetPanelButtons: [...document.querySelectorAll('[data-sheet-panel]')],
   btnTheme: $('btn-theme'), themeLabel: $('theme-label'),
   btnToggleRail: $('btn-toggle-rail'), railBtnLabel: $('rail-btn-label'),
@@ -60,6 +63,7 @@ const state = {
   theme: localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light',
   railOpen: localStorage.getItem(RAIL_KEY) !== 'closed' && window.innerWidth > 960,
   sheetTab: null,
+  reportTaskId: null,
   selectedTaskId: null,
   unreadDeliveryLabel: '',
   readTaskIds: loadReadTaskIds(),
@@ -145,11 +149,27 @@ function syncRailVisibility() {
 }
 
 function syncSheetVisibility() {
-  const open = Boolean(state.sheetTab)
+  const reportTask = state.reportTaskId ? state.tasks.find(t => t.id === state.reportTaskId) : null
+  if (state.reportTaskId && !reportTask) state.reportTaskId = null
+  const isReport = Boolean(reportTask)
+  const open = Boolean(state.sheetTab || isReport)
   dom.sheetBackdrop.hidden = !open
-  for (const btn of dom.topSheetButtons) btn.classList.toggle('active', state.sheetTab === btn.dataset.sheetTab)
+  dom.sheetTabs.hidden = isReport
+  dom.sheetReportHead.hidden = !isReport
+  if (reportTask) {
+    const isFailed = reportTask.status === 'failed'
+    const tagBase = (reportTask.harness && HARNESS_LABELS[reportTask.harness]) || (reportTask.mode === 'readonly' ? '只读' : '编码')
+    dom.sheetReportTag.className = `harness-tag ${isFailed ? 'is-err' : (reportTask.mode === 'readonly' ? 'is-dsh' : 'is-codex')}`
+    dom.sheetReportTag.textContent = isFailed ? '失败' : tagBase
+    dom.sheetReportTitle.textContent = reportTask.title || reportTask.id
+    dom.sheetReportMeta.textContent = reportTask.id
+    dom.sheetReportRead.hidden = !state.unreadTaskIds.has(reportTask.id)
+  } else {
+    dom.sheetReportRead.hidden = true
+  }
+  for (const btn of dom.topSheetButtons) btn.classList.toggle('active', !isReport && state.sheetTab === btn.dataset.sheetTab)
   for (const btn of dom.sheetPanelButtons) {
-    const active = state.sheetTab === btn.dataset.sheetPanel
+    const active = !isReport && state.sheetTab === btn.dataset.sheetPanel
     btn.classList.toggle('active', active)
     btn.setAttribute('aria-selected', active ? 'true' : 'false')
   }
@@ -225,6 +245,13 @@ function renderRail(opts = {}) {
 
 function renderSheet(opts = {}) {
   syncSheetVisibility()
+  if (state.reportTaskId) {
+    if (opts.onlyTab && opts.onlyTab !== 'report') return
+    if (opts.preserveFocus && document.activeElement && dom.sheetBody.contains(document.activeElement)) return
+    const task = state.tasks.find(t => t.id === state.reportTaskId)
+    if (task) renderTaskReportSheet(dom.sheetBody, task, state, appActions)
+    return
+  }
   if (!state.sheetTab) return
   if (opts.onlyTab && state.sheetTab !== opts.onlyTab) return
   if (opts.preserveFocus && document.activeElement && dom.sheetBody.contains(document.activeElement)) return
@@ -293,9 +320,11 @@ function handleStreamEvent(ev) {
       saveReadTaskIds(state.readTaskIds)
     }
     renderRail({ preserveFocus: true })
+    if (state.reportTaskId === data.id) renderSheet({ onlyTab: 'report', preserveFocus: true })
   } else if (type === 'task.updated') {
     upsertById(state.tasks, data)
     renderRail({ preserveFocus: true })
+    if (state.reportTaskId === data.id) renderSheet({ onlyTab: 'report', preserveFocus: true })
   } else if (type === 'task.tool') {
     state.taskTools.set(data.id, data)
     renderRail({ preserveFocus: true })
@@ -387,28 +416,28 @@ function focusRulingStrip() {
 }
 
 function openSheet(tab) {
+  state.reportTaskId = null
   state.sheetTab = tab
+  syncSheetVisibility()
+  renderSheet()
+}
+
+function openTaskReport(taskId) {
+  state.sheetTab = null
+  state.reportTaskId = taskId
   syncSheetVisibility()
   renderSheet()
 }
 
 function closeSheet() {
   state.sheetTab = null
+  state.reportTaskId = null
   syncSheetVisibility()
 }
 
 const feedActions = {
   fillPrompt: (text) => { dom.chatInput.value = text; dom.chatInput.focus() },
-  openTaskTrace: (taskId) => {
-    closeSheet()
-    state.selectedTaskId = taskId
-    state.railOpen = true
-    syncRailVisibility()
-    renderRail()
-    requestAnimationFrame(() => {
-      dom.drawerBody.querySelector(`[data-task-item="${CSS.escape(taskId)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-    })
-  },
+  openTaskTrace: (taskId) => openTaskReport(taskId),
   briefTask: async (taskId) => {
     showChatError('')
     try {
@@ -451,18 +480,13 @@ const appActions = {
     if (tab === 'modules' || tab === 'memory' || tab === 'settings') openSheet(tab)
   },
   closeDrawer: () => { state.railOpen = false; syncRailVisibility() },
-  briefTask: feedActions.briefTask,
+  openTaskReport,
   markTaskRead: (taskId) => {
     state.unreadTaskIds.delete(taskId)
     state.readTaskIds.add(taskId)
     saveReadTaskIds(state.readTaskIds)
     renderRail()
-  },
-  replyAboutTask: (task) => {
-    const title = task.title || task.id
-    if (!dom.chatInput.value.trim()) dom.chatInput.value = `关于「${title}」：`
-    dom.chatInput.focus()
-    dom.chatInput.setSelectionRange(dom.chatInput.value.length, dom.chatInput.value.length)
+    if (state.reportTaskId === taskId) syncSheetVisibility()
   },
   refreshAll: async () => { await refreshSnapshot(); renderAll({ scrollPolicy: 'preserve' }) },
   setSelectedTask: (id) => { state.selectedTaskId = id; renderRail() },
@@ -548,6 +572,9 @@ for (const btn of dom.topSheetButtons) {
 for (const btn of dom.sheetPanelButtons) {
   btn.addEventListener('click', () => openSheet(btn.dataset.sheetPanel))
 }
+dom.sheetReportRead.addEventListener('click', () => {
+  if (state.reportTaskId) appActions.markTaskRead(state.reportTaskId)
+})
 dom.sheetClose.addEventListener('click', () => closeSheet())
 dom.sheetBackdrop.addEventListener('click', (e) => { if (e.target === dom.sheetBackdrop) closeSheet() })
 
@@ -590,7 +617,7 @@ document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); toggleCmdk(dom.cmdkBackdrop.hidden) }
   if (e.key === 'Escape') {
     if (!dom.cmdkBackdrop.hidden) toggleCmdk(false)
-    else if (state.sheetTab) closeSheet()
+    else if (state.sheetTab || state.reportTaskId) closeSheet()
     else if (!dom.modalBackdrop.hidden) { dom.modalBackdrop.hidden = true; modalDiorama.setPaused(true) }
   }
 })

@@ -20,7 +20,6 @@ const ui = {
   wtBanners: new Map(),
   workItemBanners: new Map(),
   closingWorkItems: new Set(),
-  expandedReports: new Set(),
   diffComment: null,
   submittingDiffComment: false,
   diffCommentBanner: new Map(),
@@ -295,7 +294,7 @@ function renderTaskDeliveryExtras(task, actions, rerender) {
   return blocks
 }
 
-function renderTracePanel(task, state, actions, rerender) {
+function renderTracePanel(task, state, actions, rerender, opts = {}) {
   const cached = ui.traces.get(task.id)
   if (!cached && ui.loadingTrace !== task.id) { void loadTrace(task.id, rerender); return el('div', { className: 'muted' }, '正在读取无损轨迹…') }
   if (ui.loadingTrace === task.id) return el('div', { className: 'muted' }, '正在读取无损轨迹…')
@@ -339,15 +338,16 @@ function renderTracePanel(task, state, actions, rerender) {
     }
   }
 
-  const rawOutput = task.delivery?.summary
+  const includeRaw = opts.includeRaw !== false
+  const rawOutput = includeRaw && task.delivery?.summary
     ? el('details', { className: 'details-box', open: true, dataset: { rawOutput: task.id } },
         el('summary', null, '完整分析输出'), renderMarkdown(task.delivery.summary),
       )
-    : (task.error ? el('div', { className: 'inline-banner banner-error' }, `任务错误：${task.error}`) : null)
+    : (includeRaw && task.error ? el('div', { className: 'inline-banner banner-error' }, `任务错误：${task.error}`) : null)
 
   return el('div', { className: 'drawer-section', dataset: { tracePanel: task.id } }, ...[
     rawOutput,
-    ...renderTaskDeliveryExtras(task, actions, rerender),
+    ...(includeRaw ? renderTaskDeliveryExtras(task, actions, rerender) : []),
     el('div', { className: 'row-between' },
       el('strong', null, `无损轨迹（${events.length} 条）`),
       el('button', { className: 'btn btn-sm', type: 'button', onClick: () => { void loadTrace(task.id, rerender) } }, '刷新轨迹'),
@@ -435,7 +435,7 @@ function renderLiveWorkersSection(state, actions, rerender) {
         el('div', { className: 'card-actions' },
           el('button', {
             className: 'btn btn-ghost btn-xs', type: 'button',
-            onClick: () => { state.selectedTaskId = t.id; void loadTrace(t.id, rerender) },
+            onClick: () => { actions.openTaskReport?.(t.id) },
           }, '轨迹'),
           el('button', {
             className: 'btn btn-danger-ghost btn-xs', type: 'button',
@@ -455,6 +455,49 @@ function renderLiveWorkersSection(state, actions, rerender) {
   )
 }
 
+const LEGACY_TABLE_SEP_RE = /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/
+
+function buildLegacyBriefPreview(task) {
+  const raw = String(task.delivery?.summary ?? '').trim()
+  if (!raw) return '任务已完成（暂无文字摘要）。'
+  const rawLines = raw.split(/\r?\n/)
+  const out = []
+  let inFence = false
+  for (let i = 0; i < rawLines.length && out.length < 5; i += 1) {
+    const s = rawLines[i].trim()
+    if (s.startsWith('```')) { inFence = !inFence; continue }
+    if (inFence || !s || LEGACY_TABLE_SEP_RE.test(s)) continue
+    if (s.includes('|') && i + 1 < rawLines.length && LEGACY_TABLE_SEP_RE.test(rawLines[i + 1])) { i += 1; continue }
+    if (s.startsWith('|') && s.endsWith('|')) {
+      const cells = s.slice(1, -1).split('|').map(c => c.trim()).filter(Boolean)
+      if (cells.length >= 2) out.push(`- ${cells.slice(0, 2).join('：')}`)
+      continue
+    }
+    out.push(s.replace(/^#{1,4}\s+/, ''))
+  }
+  const text = out.join('\n').trim() || raw
+  return text.length > 260 ? `${text.slice(0, 260)}…` : text
+}
+
+function renderReportWorktreeActions(task, actions, rerender) {
+  if (task.editMode !== 'worktree' || !task.branch) return null
+  const note = ui.wtBanners.get(task.id)
+  if (task.worktreeMergedAt) {
+    return el('div', { className: 'meta-line' }, el('span', { className: 'status-text status-ok' }, '已合并回主分支'), note ? el('span', null, note.text) : null)
+  }
+  if (task.worktreeCleanedAt) return el('div', { className: 'muted' }, 'Worktree 已清理')
+  const runWt = async (fn, fmt) => {
+    try { ui.wtBanners.set(task.id, { kind: 'ok', text: fmt(await fn()) }); await actions.refreshAll() }
+    catch (err) { ui.wtBanners.set(task.id, { kind: 'error', text: err instanceof Error ? err.message : String(err) }) }
+    rerender()
+  }
+  return el('div', { className: 'card-actions', dataset: { worktreeActions: task.id } },
+    el('button', { className: 'btn btn-xs btn-primary', type: 'button', dataset: { mergeTask: task.id }, onClick: () => { void runWt(() => api.mergeTaskWorktree(task.id), r => `已合并 ${r.branch} -> ${r.baseBranch} (${r.mergedCommit})`) } }, '合并回主分支'),
+    el('button', { className: 'btn btn-xs', type: 'button', dataset: { cleanupTask: task.id }, onClick: () => { void runWt(() => api.cleanupTaskWorktree(task.id, true), () => '已清理 Worktree 与临时分支') } }, '丢弃清理'),
+    note ? el('div', { className: `inline-banner banner-${note.kind}` }, note.text) : null,
+  )
+}
+
 function renderUnreadReportsSection(state, actions, rerender) {
   const unreadIds = state.unreadTaskIds
   if (!unreadIds || unreadIds.size === 0) return null
@@ -467,23 +510,45 @@ function renderUnreadReportsSection(state, actions, rerender) {
     const isFailed = task.status === 'failed'
     const tagBase = (task.harness && HARNESS_LABELS[task.harness]) || (task.mode === 'readonly' ? '只读' : '编码')
     const tagCls = isFailed ? 'is-err' : (task.mode === 'readonly' ? 'is-dsh' : 'is-codex')
-    const bodyText = isFailed
-      ? (task.error || task.delivery?.summary || '任务执行失败')
-      : (task.delivery?.summary || '任务已完成（暂无文字摘要）')
-    const isLong = bodyText.length > 320 || bodyText.split('\n').length > 8
-    const isFull = ui.expandedReports.has(task.id)
+    const delivery = task.delivery
+    const briefStatus = delivery?.briefStatus
+    const hasBrief = Boolean(delivery?.brief?.trim())
 
-    const bodyNode = el('div', { className: `report-body${isFull ? ' is-expanded' : ''}` },
-      isFailed ? el('div', { className: 'inline-banner banner-error' }, bodyText) : renderMarkdown(bodyText),
-    )
+    let bodyNode
+    let footnote = null
+    if (isFailed) {
+      const errText = (task.error || delivery?.summary || '任务执行失败').trim()
+      const clippedErr = errText.length > 300 ? `${errText.slice(0, 300)}…` : errText
+      bodyNode = el('div', { className: 'inline-banner banner-error' }, clippedErr)
+    } else if (briefStatus === 'pending') {
+      bodyNode = el('div', { className: 'report-pending' },
+        el('span', { className: 'status-dot dot-warn' }),
+        el('span', null, '正在结合任务目标提炼核心结论…'),
+      )
+    } else if (hasBrief) {
+      bodyNode = el('div', { className: 'report-body' }, renderMarkdown(delivery.brief))
+      if (briefStatus === 'fallback') {
+        footnote = el('div', { className: 'muted' }, `自动提炼已降级${delivery.briefError ? `（${delivery.briefError}）` : ''}，完整内容见「完整报告」`)
+      }
+    } else {
+      bodyNode = el('div', { className: 'report-body' }, renderMarkdown(buildLegacyBriefPreview(task)))
+      footnote = el('div', { className: 'muted' }, '历史任务未生成提炼简报，完整表格与原文请点「完整报告」')
+    }
 
-    const extraBlocks = renderTaskDeliveryExtras(task, actions, rerender)
+    const facts = []
+    if (delivery?.changedFiles?.length) facts.push(`改动 ${delivery.changedFiles.length} 个文件`)
+    if (delivery?.verifyResults?.length) {
+      const passed = delivery.verifyResults.filter(v => v.exitCode === 0).length
+      facts.push(`验证 ${passed}/${delivery.verifyResults.length} 通过`)
+    }
+    const wtActions = renderReportWorktreeActions(task, actions, rerender)
+
     return el('article', { className: `report-card${isFailed ? ' is-failed' : ''}`, dataset: { unreadReport: task.id } },
       el('div', { className: 'row-between' },
         el('div', { className: 'meta-line' },
           el('span', { className: `harness-tag ${tagCls}` }, isFailed ? '失败' : tagBase),
           el('strong', null, task.title || task.id),
-          task.delivery?.durationMs !== undefined ? el('span', { className: 'muted mono' }, formatDuration(task.delivery.durationMs)) : null,
+          delivery?.durationMs !== undefined ? el('span', { className: 'muted mono' }, formatDuration(delivery.durationMs)) : null,
         ),
         el('button', {
           className: 'btn btn-ghost btn-xs', type: 'button', dataset: { markRead: task.id },
@@ -491,36 +556,14 @@ function renderUnreadReportsSection(state, actions, rerender) {
         }, '已阅'),
       ),
       bodyNode,
-      ...extraBlocks,
+      facts.length ? el('div', { className: 'meta-line mono' }, facts.join(' · ')) : null,
+      footnote,
+      wtActions,
       el('div', { className: 'card-actions' },
-        actions.replyAboutTask ? el('button', {
-          className: 'btn btn-primary btn-xs', type: 'button', dataset: { replyTask: task.id },
-          onClick: () => actions.replyAboutTask(task),
-        }, '在左栏接着聊') : null,
-        actions.briefTask ? el('button', {
-          className: 'btn btn-ghost btn-xs', type: 'button', dataset: { briefReport: task.id },
-          onClick: async (e) => {
-            const btn = e.currentTarget
-            btn.disabled = true
-            try { await actions.briefTask(task.id) }
-            finally { btn.disabled = false }
-          },
-        }, '让秘书提炼') : null,
-        isLong ? el('button', {
-          className: 'btn btn-ghost btn-xs', type: 'button',
-          onClick: () => {
-            if (isFull) ui.expandedReports.delete(task.id)
-            else ui.expandedReports.add(task.id)
-            rerender()
-          },
-        }, isFull ? '收起正文' : '展开全文') : null,
         el('button', {
-          className: 'btn btn-ghost btn-xs', type: 'button',
-          onClick: () => {
-            state.selectedTaskId = task.id
-            void loadTrace(task.id, rerender)
-          },
-        }, '轨迹'),
+          className: 'btn btn-sm', type: 'button', dataset: { openReport: task.id },
+          onClick: () => actions.openTaskReport?.(task.id),
+        }, delivery?.patches?.length ? '完整报告与 Diff' : '完整报告'),
       ),
     )
   })
@@ -535,6 +578,51 @@ function renderUnreadReportsSection(state, actions, rerender) {
     ),
     ...cards,
   )
+}
+
+/** 920px 宽幅完整报告弹窗渲染器：展示提炼简报、完整原始 Markdown 表格/正文、交互式 Diff 与无损轨迹。 */
+export function renderTaskReportSheet(container, task, state, actions) {
+  const rerender = () => {
+    const latest = state.tasks.find(t => t.id === task.id) ?? task
+    renderTaskReportSheet(container, latest, state, actions)
+  }
+  const delivery = task.delivery
+  const sections = []
+
+  if (delivery?.brief?.trim() && delivery.briefStatus === 'ready') {
+    sections.push(el('section', { className: 'report-callout', dataset: { reportBrief: task.id } },
+      el('div', { className: 'meta-line' }, el('strong', null, '提炼简报')),
+      renderMarkdown(delivery.brief),
+    ))
+  } else if (delivery?.briefStatus === 'pending') {
+    sections.push(el('div', { className: 'inline-banner banner-info' }, '正在后台提炼简报，下方可先阅读完整原始输出…'))
+  }
+
+  if (task.prompt?.trim()) {
+    sections.push(el('details', { className: 'details-box' },
+      el('summary', null, '查看原始任务目标'),
+      el('pre', { className: 'diff-block' }, task.prompt.trim()),
+    ))
+  }
+
+  if (task.error) {
+    sections.push(el('div', { className: 'inline-banner banner-error' }, `任务失败：${task.error}`))
+  }
+
+  if (delivery?.summary?.trim()) {
+    sections.push(el('section', { className: 'drawer-section', dataset: { rawOutput: task.id } },
+      el('div', { className: 'section-head' }, el('h3', null, '完整原始报告')),
+      renderMarkdown(delivery.summary),
+    ))
+  }
+
+  const extras = renderTaskDeliveryExtras(task, actions, rerender)
+  if (extras.length) {
+    sections.push(el('section', { className: 'drawer-section' }, ...extras))
+  }
+
+  sections.push(renderTracePanel(task, state, actions, rerender, { includeRaw: false }))
+  container.replaceChildren(...sections)
 }
 
 export function renderTasksDrawer(container, state, actions) {
@@ -572,30 +660,15 @@ export function renderTasksDrawer(container, state, actions) {
     for (const task of filtered) {
       const [stLabel, stCls] = STATUS_STYLE[task.status] ?? [task.status, 'status-muted']
       const isActive = task.status === 'running' || task.status === 'queued' || task.status === 'waiting_approval'
-      const isDone = task.status === 'completed' || task.status === 'failed'
-      const expanded = state.selectedTaskId === task.id
       const row = el('article', { className: 'list-row', dataset: { taskItem: task.id } },
         el('div', { className: 'row-between' },
           el('div', { className: 'meta-line' }, el('span', { className: `status-text ${stCls}` }, stLabel), el('strong', null, task.title)),
           el('div', { className: 'card-actions' },
             isActive ? el('button', { className: 'btn btn-sm btn-danger', type: 'button', onClick: async () => { await api.cancelTask(task.id); await actions.refreshAll() } }, '取消') : null,
-            isDone && actions.briefTask ? el('button', {
-              className: 'btn btn-ghost btn-xs', type: 'button', dataset: { briefTaskBtn: task.id },
-              onClick: async (e) => {
-                const btn = e.currentTarget
-                btn.disabled = true
-                try { await actions.briefTask(task.id) }
-                finally { btn.disabled = false }
-              },
-            }, '解读') : null,
             el('button', {
-              className: 'btn btn-sm', type: 'button', dataset: { toggleTrace: task.id },
-              onClick: () => {
-                state.selectedTaskId = expanded ? null : task.id
-                if (!expanded) void loadTrace(task.id, rerender)
-                else rerender()
-              },
-            }, expanded ? '收起' : (task.delivery?.patches?.length ? '审 Diff' : '详情')),
+              className: 'btn btn-sm', type: 'button', dataset: { openReport: task.id },
+              onClick: () => { actions.openTaskReport?.(task.id) },
+            }, task.delivery?.patches?.length ? '审 Diff' : '完整报告'),
           ),
         ),
         el('div', { className: 'meta-line mono' },
@@ -604,7 +677,6 @@ export function renderTasksDrawer(container, state, actions) {
           [task.id, task.mode, task.editMode, task.delivery?.durationMs !== undefined ? formatDuration(task.delivery.durationMs) : '', formatTime(task.createdAt)].filter(Boolean).join(' · '),
         ),
       )
-      if (expanded) row.append(renderTracePanel(task, state, actions, rerender))
       list.append(row)
     }
     sec.append(list)

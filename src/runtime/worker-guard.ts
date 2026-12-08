@@ -17,6 +17,9 @@ export interface VerifyCommandOutcome {
 
 export interface DeliveryCard {
   readonly summary: string
+  readonly brief?: string
+  readonly briefStatus?: 'pending' | 'ready' | 'fallback'
+  readonly briefError?: string
   readonly changedFiles: readonly string[]
   readonly patches: readonly { readonly path: string; readonly patch: string }[]
   readonly verifyResults: readonly VerifyCommandOutcome[]

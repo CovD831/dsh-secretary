@@ -4,13 +4,13 @@ import type { StateStore } from '../storage/state-store.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import type { RulingManager, RulingRecord } from './rulings.ts'
 import type { TaskBriefingScheduler } from './task-briefing.ts'
+import { buildFallbackBrief } from './task-distiller.ts'
 import type { TaskRecord } from './worker-guard.ts'
 import type { WorkItemManager } from './work-items.ts'
 
 const KV_OWED_BRIEFINGS = 'v3-owed-briefings'
 const KV_PENDING_CONTEXT = 'v3-pending-task-context'
 const MAX_PENDING_CONTEXT = 12
-const MAX_DIGEST_SUMMARY = 600
 
 export function createOwedBriefingStore(store: StateStore): {
   readonly load: () => string[]
@@ -37,7 +37,23 @@ export function clearPendingTaskContext(store: StateStore): void {
   store.setRaw(KV_PENDING_CONTEXT, [])
 }
 
-/** 在老板下一轮发言边界静默消费已完工后台任务摘要并注入秘书上下文（零打断、不主动刷屏）。 */
+export function peekPendingTaskContext(store: StateStore): string[] {
+  return store.getRaw<string[]>(KV_PENDING_CONTEXT) ?? []
+}
+
+export async function consumePendingTaskContextAsync(
+  store: StateStore,
+  tasks: { get(id: string): TaskRecord | undefined },
+  waitForPending: (ids: readonly string[], maxWaitMs?: number) => Promise<void>,
+  maxWaitMs = 2500,
+): Promise<string> {
+  const ids = peekPendingTaskContext(store)
+  if (ids.length === 0) return ''
+  await waitForPending(ids, maxWaitMs)
+  return consumePendingTaskContextPrompt(store, tasks)
+}
+
+/** 在老板下一轮发言边界静默消费已完工后台任务的提炼简报并注入秘书上下文（零打断、不塞整篇原文）。 */
 export function consumePendingTaskContextPrompt(
   store: StateStore,
   tasks: { get(id: string): TaskRecord | undefined },
@@ -52,12 +68,13 @@ export function consumePendingTaskContextPrompt(
     const modeTag = rec.mode === 'readonly' ? '只读' : '编码'
     const stTag = rec.status === 'completed' ? '已完成' : '失败'
     const files = rec.delivery?.changedFiles?.length ? ` · 改动: ${rec.delivery.changedFiles.join(', ')}` : ''
-    const raw = (rec.status === 'failed' ? (rec.error || rec.delivery?.summary || '') : (rec.delivery?.summary || '')).trim()
-    const summary = raw.length > MAX_DIGEST_SUMMARY ? `${raw.slice(0, MAX_DIGEST_SUMMARY)}…` : raw
-    lines.push(`- [${modeTag}·${stTag}] ${rec.title} (${rec.id})${files}${summary ? `：${summary}` : ''}`)
+    const brief = rec.status === 'completed'
+      ? (rec.delivery?.brief?.trim() || buildFallbackBrief(rec))
+      : buildFallbackBrief(rec)
+    lines.push(`- [${modeTag}·${stTag}] ${rec.title} (${rec.id})${files}\n${brief}`)
   }
   if (lines.length === 0) return ''
-  return `[后台刚完成任务（系统已静默同步结果并向老板发送精简回执卡片；无需主动长篇复述，仅当老板问起或与本轮直接相关时自然引用）]\n${lines.join('\n')}`
+  return `[后台刚完成任务（提炼简报已同步至右侧汇报台；无需主动复述，仅当老板问起或与本轮直接相关时自然引用；如需完整原始表格或代码细节，请调 task_status(taskId) 查底稿）]\n${lines.join('\n\n')}`
 }
 
 export interface HostEventWiringDeps {
@@ -67,6 +84,7 @@ export interface HostEventWiringDeps {
   readonly workItems: WorkItemManager
   readonly briefing: TaskBriefingScheduler
   readonly getBriefingMode?: () => BriefingMode
+  readonly onTaskDistill?: (task: TaskRecord) => void
   readonly onReceiptContext?: (taskId: string) => void
   readonly appendFeed: (entry: {
     readonly id: string
@@ -116,6 +134,7 @@ export function attachHostEventWiring(deps: HostEventWiringDeps): () => void {
       deps.briefing.onRulingDecided(ev.data as RulingRecord)
     } else if (ev.type === 'task.completed' || ev.type === 'task.failed') {
       const rec = ev.data as TaskRecord
+      if (ev.type === 'task.completed') deps.onTaskDistill?.(rec)
       const mode = deps.getBriefingMode?.() ?? 'receipt'
       if (mode === 'auto') {
         if (rec.mode === 'coding') {

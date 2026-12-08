@@ -375,18 +375,21 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 }
 .report-card.is-failed { border-left-color: var(--rust); }
 .report-body {
-  font-size: var(--text-sm); line-height: 1.6; color: var(--ink);
-  max-height: 280px; overflow-y: auto; overflow-x: hidden; min-width: 0;
-  padding-bottom: 8px; border-bottom: 1px solid var(--line-soft);
+  font-size: var(--text-sm); line-height: 1.6; color: var(--ink); min-width: 0;
 }
-.report-body.is-expanded { max-height: none; }
 .report-body .md-body { font-size: var(--text-sm); min-width: 0; }
-.report-body .md-table-wrap { margin: 6px 0; overflow-x: auto; max-width: 100%; }
-.report-body .md-table { width: max-content; min-width: 100%; font-size: var(--text-xs); }
-.report-body .md-table th, .report-body .md-table td {
-  padding: 5px 8px; vertical-align: top; min-width: 120px; max-width: 240px; overflow-wrap: anywhere;
+.report-body .md-body ul, .report-body .md-body ol { margin: 5px 0 2px; padding-left: 18px; }
+.report-body .md-body p { margin: 0 0 6px; }
+.report-body .md-body > :last-child { margin-bottom: 0; }
+.report-pending {
+  display: flex; align-items: center; gap: 8px; padding: 6px 2px;
+  font-size: var(--text-sm); color: var(--ink-muted);
 }
-.report-body .md-table th:first-child, .report-body .md-table td:first-child { min-width: 28px; width: 32px; }
+.report-callout {
+  padding: 12px 14px; border-radius: var(--r-md); background: var(--bg-sheet);
+  border: 1px solid var(--line-mid); border-left: 3px solid var(--sage);
+  display: flex; flex-direction: column; gap: 6px;
+}
 
 .rail-tabs {
   display: flex; padding: 4px 14px 0; gap: 14px; border-bottom: 1px solid var(--line-soft);
@@ -519,10 +522,18 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.36); overflow: hidden;
 }
 .sheet-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  padding: 4px 16px 0 20px; background: var(--bg-desk); border-bottom: 1px solid var(--line-soft);
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px;
+  padding: 4px 16px 4px 20px; background: var(--bg-desk); border-bottom: 1px solid var(--line-soft);
 }
 .sheet-tabs { display: flex; gap: 18px; }
+.sheet-report-head {
+  display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; padding: 4px 0;
+}
+.sheet-report-title {
+  font-size: var(--text-sm); font-weight: 600; color: var(--ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sheet-head-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .sheet-body {
   flex: 1; overflow-y: auto; padding: 20px 24px 32px; display: flex; flex-direction: column; gap: 22px;
 }
