@@ -202,7 +202,7 @@ export class SecretaryHost {
 
     const agentDir = join(this.stateDir, 'agent')
     mkdirSync(agentDir, { recursive: true })
-    const piSettings = SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: true, maxRetries: 2 } })
+    const piSettings = SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: true, maxRetries: 3 } })
     const memoryHook: InlineExtension = {
       name: 'v3-secretary-memory', hidden: true,
       factory: pi => {

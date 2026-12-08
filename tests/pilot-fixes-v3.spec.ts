@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { createServer } from 'node:http'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,6 +12,7 @@ import { buildTaskBriefingPrompt, detectHallucinatedDispatch, promptSessionStrea
 import { RuntimeEventBus } from '../src/runtime/event-bus.ts'
 import { inferModelReasoning } from '../src/runtime/providers.ts'
 import type { RulingRecord } from '../src/runtime/rulings.ts'
+import { SecretaryHost } from '../src/runtime/secretary-host.ts'
 import { buildSecretaryTools } from '../src/runtime/secretary-tools.ts'
 import { TaskBriefingScheduler } from '../src/runtime/task-briefing.ts'
 import { buildCodingEnvPrompt, createWorkerGuardExtension, DEFAULT_READONLY_WRAPUP_TURN } from '../src/runtime/worker-guard.ts'
@@ -147,6 +149,7 @@ describe('Pilot dogfood waist fixes (v3)', () => {
   it('detectHallucinatedDispatch 与 promptSessionStreaming 拦截零工具调用的口头假派发并单次自动纠偏', async () => {
     expect(detectHallucinatedDispatch('已派发编码任务到 ws-2ed（taskId 见上）', new Set())).toBe(true)
     expect(detectHallucinatedDispatch('收到拍板「同意」。立刻派编码探针实测拦截。', new Set())).toBe(true)
+    expect(detectHallucinatedDispatch('已向老板发出决策卡，待您选定方案后即派编码任务实施。', new Set())).toBe(true)
     expect(detectHallucinatedDispatch('已派发编码任务到 ws-2ed', new Set(['run_task']))).toBe(false)
     expect(detectHallucinatedDispatch('任务已在后台启动运行中', new Set(['task_status']))).toBe(false)
     expect(detectHallucinatedDispatch('CLI 参数解析修复完成，214/214 通过', new Set())).toBe(false)
@@ -325,6 +328,68 @@ describe('Pilot dogfood waist fixes (v3)', () => {
       expect(explicitMetrics[0]!.outcome).toBe('unmeasured')
     } finally {
       rmSync(repo, { recursive: true, force: true })
+    }
+  })
+
+  it('promptSessionStreaming(briefing) 在瞬时断流时自动重试 1 次，持续失败仍抛 502', async () => {
+    const bus = new RuntimeEventBus()
+    let calls = 0
+    let listener: ((ev: unknown) => void) | undefined
+    const transientSession = {
+      subscribe: (fn: (ev: unknown) => void) => { listener = fn; return () => { listener = undefined } },
+      prompt: async () => {
+        calls += 1
+        if (calls === 1) {
+          listener?.({ type: 'message_end', message: { role: 'assistant', stopReason: 'error', errorMessage: 'OpenAI Responses stream ended before a terminal response event' } })
+        } else {
+          listener?.({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '简报已恢复' } })
+          listener?.({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [] } })
+        }
+      },
+    } as never
+    await expect(promptSessionStreaming(transientSession, 'brief', bus, 'att-brf', 'briefing', () => false)).resolves.toBe('简报已恢复')
+    expect(calls).toBe(2)
+
+    let permCalls = 0
+    const permSession = {
+      subscribe: (fn: (ev: unknown) => void) => { listener = fn; return () => { listener = undefined } },
+      prompt: async () => {
+        permCalls += 1
+        listener?.({ type: 'message_end', message: { role: 'assistant', stopReason: 'error', errorMessage: 'HTTP 401 unauthorized' } })
+      },
+    } as never
+    await expect(promptSessionStreaming(permSession, 'brief', bus, 'att-brf-401', 'briefing', () => false)).rejects.toMatchObject({ statusCode: 502 })
+    expect(permCalls).toBe(1)
+  })
+
+  it('TaskRunner 在 Worker 遭遇上游不可恢复 error 时诚实标 failed，绝不静默假成功 completed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'worker-err-honest-'))
+    const workDir = join(dir, 'repo')
+    const srv = createServer((_req, res) => {
+      res.writeHead(400, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ error: { message: 'bad upstream payload' } }))
+    })
+    await new Promise<void>(r => srv.listen(0, '127.0.0.1', () => r()))
+    const port = (srv.address() as { port: number }).port
+    let host: SecretaryHost | undefined
+    try {
+      execFileSync('git', ['init', '-q', workDir])
+      host = await SecretaryHost.create({ stateDir: join(dir, 'state') })
+      host.providers.upsertProvider({
+        id: 'mock-err', name: 'MockErr', api: 'openai-completions',
+        baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'sk-test', models: [{ id: 'm1', name: 'm1' }],
+      })
+      host.updateSettings({ models: { fastWorker: { provider: 'mock-err', model: 'm1' } } })
+      const started = await host.tasks.start({ mode: 'readonly', title: 'err-probe', prompt: 'hi', cwd: workDir })
+      const settled = await host.tasks.waitFor(started.id)
+      expect(settled?.status).toBe('failed')
+      expect(settled?.error).toContain('上游模型请求中断')
+      expect(buildCodingEnvPrompt(workDir)).toContain('sandbox-exec')
+    } finally {
+      await host?.close()
+      srv.closeAllConnections()
+      await new Promise<void>(r => srv.close(() => r()))
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 })

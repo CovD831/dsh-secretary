@@ -80,10 +80,12 @@ export const READONLY_SPEED_PROMPT = [
   '3. 按 80% ASD-STE100 输出客观事实清单（核心结论、模块职责与精确文件路径/行号、关键风险），禁止客套与整段源码粘贴。',
 ].join('\n')
 
+export const TRANSIENT_STREAM_ERR_RE = /stream ended|socket disconnected|ECONNRESET|ETIMEDOUT|fetch failed|premature close/i
+
 export const buildCodingEnvPrompt = (workDir: string): string => [
   `编码沙箱纪律：当前工作目录已锁定为隔离目录 ${workDir}，直接用相对路径执行 read/edit/write/bash，无需反复 cd。`,
   '短思考快落刀：每轮思考保持简短，先改最小核心文件再增量推进，禁止在单轮思考里一次性推演整仓；优先读仓库 src/ 与现有 tests/，严禁翻找 node_modules/ 源码；定位用 grep 与分段 read（单次 ≤150 行），确认根因后立即 edit/write。',
-  '定向验证即结单：改完后只跑本次改动对应的单个测试文件与类型检查，禁止将测试或类型检查命令通过 | tail / | head 管道或 ; echo 拼接吞掉非零退出码，必须直接运行命令（如 npx vitest run tests/<目标>.spec.ts、npx tsc --noEmit，或 pytest tests/<目标>.py）确保真实退出码可见，全绿即可立即结单汇报；严禁盲跑耗时全仓测试套件（除非任务明确要求），也严禁执行 git stash 或备份还原做手工红绿翻面。',
+  '定向验证即结单：改完后只跑本次改动对应的单个测试文件与类型检查，禁止将测试或类型检查命令通过 | tail / | head 管道或 ; echo 拼接吞掉非零退出码，必须直接运行命令（如 npx vitest run tests/<目标>.spec.ts、npx tsc --noEmit，或 pytest tests/<目标>.py）确保真实退出码可见，全绿即可立即结单汇报；严禁盲跑耗时全仓测试套件（除非任务明确要求），也严禁执行 git stash、git archive、sandbox-exec 或 rm -rf 临时目录做手工翻面或沙箱实验。',
   '严禁访问工作区外宿主路径或尝试绕过沙箱；若工具连续报错请立即停手汇报根因，禁止死循环重试。',
 ].join('\n')
 

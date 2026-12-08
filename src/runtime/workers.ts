@@ -19,7 +19,7 @@ import type { ProviderManager } from './providers.ts'
 import type { RulingManager } from './rulings.ts'
 import { createSandboxedBashOperations } from './sandbox.ts'
 import {
-  buildCodingEnvPrompt, computeBillableTaskTokens, createWorkerGuardExtension, READONLY_SPEED_PROMPT,
+  buildCodingEnvPrompt, computeBillableTaskTokens, createWorkerGuardExtension, READONLY_SPEED_PROMPT, TRANSIENT_STREAM_ERR_RE,
   type DeliveryCard, type TaskMode, type TaskRecord, type TaskTokenUsage, type ToolRiskOracle, type VerifyCommandOutcome,
 } from './worker-guard.ts'
 import { collectGitDeliveryPatches } from './worktree-delivery.ts'
@@ -210,7 +210,7 @@ export class TaskRunner {
     const agentDir = join(this.deps.stateDir, 'agent')
     mkdirSync(agentDir, { recursive: true })
     mkdirSync(this.deps.sessionsDir, { recursive: true })
-    const piSettings = SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: true, maxRetries: 2 } })
+    const piSettings = SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: true, maxRetries: 3 } })
     const runDiffReview: IsolatedDiffReviewer = req => runIsolatedDiffReview({
       ...req, stateDir: this.deps.stateDir, providers: this.deps.providers, getSettings: this.deps.getSettings, signal: opts.signal,
     })
@@ -245,9 +245,11 @@ export class TaskRunner {
 
     const onAbort = () => { void session.abort() }
     opts.signal.addEventListener('abort', onAbort, { once: true })
-    let assistantText = '', turns = 0, consecutiveErrors = 0, breakerReason: string | undefined
+    let assistantText = '', turns = 0, consecutiveErrors = 0, breakerReason: string | undefined, lastModelError: string | undefined
     session.subscribe(ev => {
       if (ev.type === 'message_update' && ev.assistantMessageEvent?.type === 'text_delta') assistantText += ev.assistantMessageEvent.delta
+      else if (ev.type === 'message_end' && ev.message.role === 'assistant') lastModelError = ev.message.stopReason === 'error' ? (ev.message.errorMessage?.trim() || '模型请求异常中断') : undefined
+      else if (ev.type === 'auto_retry_end' && !ev.success && ev.finalError) lastModelError = ev.finalError.trim()
       else if (ev.type === 'tool_execution_start') this.deps.bus.emit('task.tool', { id: initial.id, phase: 'start', toolName: ev.toolName, toolCallId: ev.toolCallId })
       else if (ev.type === 'tool_execution_end') {
         this.deps.bus.emit('task.tool', { id: initial.id, phase: 'end', toolName: ev.toolName, toolCallId: ev.toolCallId, isError: ev.isError, durationMs: ev.durationMs })
@@ -268,21 +270,24 @@ export class TaskRunner {
 
     try {
       await session.prompt(initial.prompt)
+      if (lastModelError && !breakerReason && !opts.signal.aborted && TRANSIENT_STREAM_ERR_RE.test(lastModelError) && turns < opts.maxTurns - 2) {
+        lastModelError = undefined
+        await session.prompt('[系统恢复] 上一轮上游模型连接意外中断，请基于当前工作区现状继续完成剩余修改、补单测并跑通验证后结单。')
+      }
       const sessionId = sm.getSessionId(), sessionFile = sm.getSessionFile(), stats = session.getSessionStats(), st = stats.tokens
       const tokenUsage: TaskTokenUsage = { input: st.input, output: st.output, cacheRead: st.cacheRead, cacheWrite: st.cacheWrite, billable: computeBillableTaskTokens(st), total: st.total }
       session.dispose()
       opts.signal.removeEventListener('abort', onAbort)
       if (this.closed) return { ...initial, status: 'cancelled', sessionId, ...(sessionFile ? { sessionFile } : {}), tokens: tokenUsage, endedAt: this.now().toISOString() }
       if (breakerReason) return this.finishFailed(initial, breakerReason, sessionId, sessionFile, tokenUsage)
+      if (lastModelError && !opts.signal.aborted) return this.finishFailed(initial, `上游模型请求中断：${lastModelError}`, sessionId, sessionFile, tokenUsage)
       if (opts.signal.aborted) {
         const cancelled = this.upsert({ ...this.get(initial.id)!, status: 'cancelled', sessionId, ...(sessionFile ? { sessionFile } : {}), tokens: tokenUsage, endedAt: this.now().toISOString() })
         this.deps.bus.emit('task.cancelled', cancelled)
         return cancelled
       }
       const changedFiles = initial.mode === 'coding' ? await gitChangedFiles(initial.workDir) : []
-      const finalPatches = initial.mode === 'coding' && patches.length === 0
-        ? await collectGitDeliveryPatches(initial.workDir)
-        : patches
+      const finalPatches = initial.mode === 'coding' && patches.length === 0 ? await collectGitDeliveryPatches(initial.workDir) : patches
       const delivery: DeliveryCard = {
         summary: assistantText.trim() || '任务已完成', changedFiles, patches: finalPatches, verifyResults, durationMs: Date.now() - t0,
         tokens: { input: stats.tokens.input, output: stats.tokens.output, total: stats.tokens.total }, costTotal: stats.cost,
