@@ -20,6 +20,7 @@ const ui = {
   wtBanners: new Map(),
   workItemBanners: new Map(),
   closingWorkItems: new Set(),
+  expandedReports: new Set(),
   diffComment: null,
   submittingDiffComment: false,
   diffCommentBanner: new Map(),
@@ -454,6 +455,88 @@ function renderLiveWorkersSection(state, actions, rerender) {
   )
 }
 
+function renderUnreadReportsSection(state, actions, rerender) {
+  const unreadIds = state.unreadTaskIds
+  if (!unreadIds || unreadIds.size === 0) return null
+  const reports = [...state.tasks]
+    .reverse()
+    .filter(t => unreadIds.has(t.id) && (t.status === 'completed' || t.status === 'failed'))
+  if (!reports.length) return null
+
+  const cards = reports.map(task => {
+    const isFailed = task.status === 'failed'
+    const tagBase = (task.harness && HARNESS_LABELS[task.harness]) || (task.mode === 'readonly' ? '只读' : '编码')
+    const tagCls = isFailed ? 'is-err' : (task.mode === 'readonly' ? 'is-dsh' : 'is-codex')
+    const bodyText = isFailed
+      ? (task.error || task.delivery?.summary || '任务执行失败')
+      : (task.delivery?.summary || '任务已完成（暂无文字摘要）')
+    const isLong = bodyText.length > 320 || bodyText.split('\n').length > 8
+    const isFull = ui.expandedReports.has(task.id)
+
+    const bodyNode = el('div', { className: `report-body${isFull ? ' is-expanded' : ''}` },
+      isFailed ? el('div', { className: 'inline-banner banner-error' }, bodyText) : renderMarkdown(bodyText),
+    )
+
+    const extraBlocks = renderTaskDeliveryExtras(task, actions, rerender)
+    return el('article', { className: `report-card${isFailed ? ' is-failed' : ''}`, dataset: { unreadReport: task.id } },
+      el('div', { className: 'row-between' },
+        el('div', { className: 'meta-line' },
+          el('span', { className: `harness-tag ${tagCls}` }, isFailed ? '失败' : tagBase),
+          el('strong', null, task.title || task.id),
+          task.delivery?.durationMs !== undefined ? el('span', { className: 'muted mono' }, formatDuration(task.delivery.durationMs)) : null,
+        ),
+        el('button', {
+          className: 'btn btn-ghost btn-xs', type: 'button', dataset: { markRead: task.id },
+          onClick: () => actions.markTaskRead?.(task.id),
+        }, '已阅'),
+      ),
+      bodyNode,
+      ...extraBlocks,
+      el('div', { className: 'card-actions' },
+        actions.replyAboutTask ? el('button', {
+          className: 'btn btn-primary btn-xs', type: 'button', dataset: { replyTask: task.id },
+          onClick: () => actions.replyAboutTask(task),
+        }, '在左栏接着聊') : null,
+        actions.briefTask ? el('button', {
+          className: 'btn btn-ghost btn-xs', type: 'button', dataset: { briefReport: task.id },
+          onClick: async (e) => {
+            const btn = e.currentTarget
+            btn.disabled = true
+            try { await actions.briefTask(task.id) }
+            finally { btn.disabled = false }
+          },
+        }, '让秘书提炼') : null,
+        isLong ? el('button', {
+          className: 'btn btn-ghost btn-xs', type: 'button',
+          onClick: () => {
+            if (isFull) ui.expandedReports.delete(task.id)
+            else ui.expandedReports.add(task.id)
+            rerender()
+          },
+        }, isFull ? '收起正文' : '展开全文') : null,
+        el('button', {
+          className: 'btn btn-ghost btn-xs', type: 'button',
+          onClick: () => {
+            state.selectedTaskId = task.id
+            void loadTrace(task.id, rerender)
+          },
+        }, '轨迹'),
+      ),
+    )
+  })
+
+  return el('div', { className: 'drawer-section unread-reports-zone' },
+    el('div', { className: 'section-head' },
+      el('h3', null, `最新汇报（${reports.length} 条待阅）`),
+      reports.length > 1 ? el('button', {
+        className: 'btn btn-ghost btn-xs', type: 'button',
+        onClick: () => { for (const r of reports) actions.markTaskRead?.(r.id) },
+      }, '全部已阅') : null,
+    ),
+    ...cards,
+  )
+}
+
 export function renderTasksDrawer(container, state, actions) {
   const rerender = () => renderTasksDrawer(container, state, actions)
   const filterTabs = el('div', { className: 'segmented', role: 'tablist' }, ...[
@@ -472,6 +555,7 @@ export function renderTasksDrawer(container, state, actions) {
 
   const sec = el('section', { className: 'drawer-section' },
     renderLiveWorkersSection(state, actions, rerender),
+    renderUnreadReportsSection(state, actions, rerender),
     renderWorkItemsSection(state, actions, rerender),
     el('div', { className: 'section-head' },
       el('h2', null, `交付与任务记录（${filtered.length}）`),

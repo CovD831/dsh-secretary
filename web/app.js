@@ -15,11 +15,23 @@ const CONN_LABELS = { connecting: '连接中', live: '已连接', reconnecting: 
 const HARNESS_LABELS = { claude: 'Claude', codex: 'Codex', dsh: 'DSH', opencode: 'OpenCode', agy: 'agy', gemini: 'Gemini' }
 const THEME_KEY = 'dsh-secretary-theme'
 const RAIL_KEY = 'dsh-secretary-rail'
+const READ_TASKS_KEY = 'dsh-secretary-read-tasks'
 const $ = (id) => document.getElementById(id)
+
+function loadReadTaskIds() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(READ_TASKS_KEY) || '[]')
+    return new Set(Array.isArray(raw) ? raw.map(String) : [])
+  } catch { return new Set() }
+}
+
+function saveReadTaskIds(set) {
+  try { localStorage.setItem(READ_TASKS_KEY, JSON.stringify([...set].slice(-200))) } catch { /* ignore */ }
+}
 
 const dom = {
   connDot: $('conn-dot'), connLabel: $('conn-label'),
-  badgeRulings: $('badge-rulings'), badgeTasks: $('badge-tasks'),
+  badgeRulings: $('badge-rulings'), badgeTasks: $('badge-tasks'), badgeReports: $('badge-reports'),
   setupBanner: $('setup-banner'), btnOpenSetup: $('btn-open-setup'),
   feedScroll: $('feed-scroll'), feedList: $('feed-list'),
   newActivityPill: $('new-activity-pill'), workerDock: $('worker-dock'),
@@ -50,6 +62,8 @@ const state = {
   sheetTab: null,
   selectedTaskId: null,
   unreadDeliveryLabel: '',
+  readTaskIds: loadReadTaskIds(),
+  unreadTaskIds: new Set(),
   chatInFlight: false,
   streaming: null,
   feed: [],
@@ -174,6 +188,10 @@ function renderChrome() {
   dom.badgeTasks.hidden = activeTasks === 0
   dom.badgeTasks.textContent = `运行中 ${activeTasks}`
 
+  const unreadReports = state.tasks.filter(t => state.unreadTaskIds.has(t.id) && (t.status === 'completed' || t.status === 'failed')).length
+  dom.badgeReports.hidden = unreadReports === 0
+  dom.badgeReports.textContent = `新汇报 ${unreadReports}`
+
   dom.setupBanner.hidden = state.providers.length > 0
   dom.chatSubmit.hidden = state.chatInFlight
   dom.chatAbort.hidden = !state.chatInFlight
@@ -269,6 +287,11 @@ function handleStreamEvent(ev) {
   } else if (type === 'task.started' || type === 'task.completed' || type === 'task.failed' || type === 'task.cancelled') {
     upsertById(state.tasks, data)
     if (type !== 'task.started') state.taskTools.delete(data.id)
+    if (type === 'task.completed' || type === 'task.failed') {
+      state.readTaskIds.delete(data.id)
+      state.unreadTaskIds.add(data.id)
+      saveReadTaskIds(state.readTaskIds)
+    }
     renderRail({ preserveFocus: true })
   } else if (type === 'task.updated') {
     upsertById(state.tasks, data)
@@ -317,6 +340,14 @@ async function refreshSnapshot() {
   state.chatInFlight = Boolean(health.chatInFlight)
   state.feed = feed.items ?? []
   state.tasks = tasks.items ?? []
+  // 首次加载或刷新时，若最新一条已完工/失败任务尚未标「已阅」，自动放入右侧待阅汇报区，确保开屏即见最新结果
+  const latestDone = [...state.tasks].reverse().find(t => t.status === 'completed' || t.status === 'failed')
+  if (latestDone && !state.readTaskIds.has(latestDone.id)) {
+    const endedMs = Date.parse(latestDone.endedAt || latestDone.createdAt || '')
+    if (!Number.isFinite(endedMs) || Date.now() - endedMs < 24 * 60 * 60 * 1000) {
+      state.unreadTaskIds.add(latestDone.id)
+    }
+  }
   state.workItems = workItems.items ?? []
   state.harnesses = harnesses.items ?? []
   state.rulings = rulings.items ?? []
@@ -421,6 +452,18 @@ const appActions = {
   },
   closeDrawer: () => { state.railOpen = false; syncRailVisibility() },
   briefTask: feedActions.briefTask,
+  markTaskRead: (taskId) => {
+    state.unreadTaskIds.delete(taskId)
+    state.readTaskIds.add(taskId)
+    saveReadTaskIds(state.readTaskIds)
+    renderRail()
+  },
+  replyAboutTask: (task) => {
+    const title = task.title || task.id
+    if (!dom.chatInput.value.trim()) dom.chatInput.value = `关于「${title}」：`
+    dom.chatInput.focus()
+    dom.chatInput.setSelectionRange(dom.chatInput.value.length, dom.chatInput.value.length)
+  },
   refreshAll: async () => { await refreshSnapshot(); renderAll({ scrollPolicy: 'preserve' }) },
   setSelectedTask: (id) => { state.selectedTaskId = id; renderRail() },
   renderDrawer: () => { renderRail(); renderSheet() },
@@ -477,6 +520,10 @@ dom.newActivityPill.addEventListener('click', () => {
 
 dom.btnOpenSetup.addEventListener('click', () => openSheet('settings'))
 dom.badgeTasks.addEventListener('click', () => appActions.openDrawer('tasks'))
+dom.badgeReports.addEventListener('click', () => {
+  appActions.openDrawer('tasks')
+  dom.drawerBody.scrollTo({ top: 0, behavior: 'smooth' })
+})
 dom.badgeRulings.addEventListener('click', () => focusRulingStrip())
 dom.routeModel.addEventListener('click', () => openSheet('settings'))
 dom.routeWs.addEventListener('click', () => openSheet('settings'))

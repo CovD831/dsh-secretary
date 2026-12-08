@@ -117,23 +117,25 @@ export function attachHostEventWiring(deps: HostEventWiringDeps): () => void {
     } else if (ev.type === 'task.completed' || ev.type === 'task.failed') {
       const rec = ev.data as TaskRecord
       const mode = deps.getBriefingMode?.() ?? 'receipt'
-      if (mode === 'receipt' || rec.mode === 'coding') {
-        const label = ev.type === 'task.completed' ? (rec.mode === 'readonly' ? '完成' : '交付') : '失败'
-        const text = ev.type === 'task.completed'
-          ? `【${label}】${rec.title || rec.id}：${rec.delivery?.summary ?? '已完成'}${rec.delivery?.changedFiles?.length ? `（改动 ${rec.delivery.changedFiles.length} 个文件）` : ''}`
-          : `【失败】${rec.title || rec.id}：${rec.error ?? '未知错误'}`
-        deps.appendFeed({
-          id: `deliv-${rec.id}-${ev.seq}`,
-          at: ev.at,
-          role: 'system',
-          kind: 'delivery',
-          text,
-          taskId: rec.id,
-          meta: rec as unknown as Record<string, unknown>,
-        })
+      if (mode === 'auto') {
+        if (rec.mode === 'coding') {
+          const text = ev.type === 'task.completed'
+            ? `【交付】${rec.title || rec.id}：${rec.delivery?.summary ?? '已完成'}${rec.delivery?.changedFiles?.length ? `（改动 ${rec.delivery.changedFiles.length} 个文件）` : ''}`
+            : `【失败】${rec.title || rec.id}：${rec.error ?? '未知错误'}`
+          deps.appendFeed({
+            id: `deliv-${rec.id}-${ev.seq}`,
+            at: ev.at,
+            role: 'system',
+            kind: 'delivery',
+            text,
+            taskId: rec.id,
+            meta: rec as unknown as Record<string, unknown>,
+          })
+        }
+        deps.briefing.onTaskFinished(rec)
+      } else {
+        deps.onReceiptContext?.(rec.id)
       }
-      if (mode === 'auto') deps.briefing.onTaskFinished(rec)
-      else deps.onReceiptContext?.(rec.id)
     }
 
     if (SYNC_EVENTS.has(ev.type)) {

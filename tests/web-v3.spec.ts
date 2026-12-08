@@ -571,16 +571,18 @@ describe('M5.0 极简 Web 后端补口验收', () => {
         workspaces: [{ id: 'demo', repository: workDir, baseBranch: 'main', editMode: 'in-place' }],
       })
 
-      // 1) 跑完一个只读任务，默认 receipt 模式下只落 1 张 delivery 回执卡，绝不自动调用秘书流式刷屏
+      // 1) 跑完一个只读任务，默认 receipt 模式下主对话流零异步插入（汇报归右侧栏），绝不自动刷屏挤飞对话
       const started = await api('POST', '/api/tasks', { mode: 'readonly', title: '查健康度', prompt: '查一下', workspaceId: 'demo' })
       expect(started.status).toBe(202)
       const taskId = String(started.body['id'])
       await app.host.tasks.waitFor(taskId)
       await new Promise(r => setTimeout(r, 200))
       const feed1 = (await api('GET', '/api/feed')).body['items'] as Array<{ kind: string; taskId?: string; meta?: { briefing?: boolean } }>
-      expect(feed1.filter(f => f.kind === 'delivery' && f.taskId === taskId)).toHaveLength(1)
+      expect(feed1.filter(f => f.kind === 'delivery')).toHaveLength(0)
       expect(feed1.some(f => f.meta?.briefing)).toBe(false)
       expect(autoBriefingCalled).toBe(false)
+      const tasksAfter = (await api('GET', '/api/tasks')).body['items'] as Array<{ id: string; status: string; delivery?: { summary?: string } }>
+      expect(tasksAfter.find(t => t.id === taskId)?.delivery?.summary).toContain('DISCOVERY_FACT_42')
 
       // 2) 下一轮老板发消息时，系统静默把刚完成任务摘要注入秘书系统上下文
       const chatRes = await api('POST', '/api/chat', { text: '顺便问下刚才那个结果怎样？' })

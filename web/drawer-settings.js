@@ -203,7 +203,7 @@ function renderRolesSection(state, actions, rerender) {
     el('option', { value: 'full-trust', selected: draft.approvalMode === 'full-trust' }, 'full-trust（仅硬红线拦截）'),
   )
   const briefingSel = el('select', { className: 'select', id: 'setting-briefing-mode', onChange: e => { draft.roleDirty = true; draft.briefingMode = e.target.value } },
-    el('option', { value: 'receipt', selected: draft.briefingMode !== 'auto' }, '精简回执卡 + 静默同步上下文（推荐，不打断主对话）'),
+    el('option', { value: 'receipt', selected: draft.briefingMode !== 'auto' }, '右侧汇报台自动展开 + 静默同步上下文（推荐，零打断主对话）'),
     el('option', { value: 'auto', selected: draft.briefingMode === 'auto' }, '完工后自动流式简报'),
   )
   const budgetIn = el('input', {

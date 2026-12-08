@@ -24,9 +24,10 @@ function renderDeliveryReceipt(entry, liveTask, actions) {
   const tagCls = isFailed ? 'is-err' : (harnessLabel ? 'is-claude' : baseCls)
   const note = taskId ? wtFeedback.get(taskId) : null
 
-  const summary = isFailed
-    ? (task.error || rec.error || entry.text).split('\n')[0].slice(0, 120)
-    : (delivery?.summary || entry.text).replace(/\s+/g, ' ').slice(0, 115)
+  const rawSummary = isFailed
+    ? (task.error || rec.error || entry.text).split('\n')[0]
+    : (delivery?.summary || entry.text).split('\n').find(l => l.trim() && !/^\s*\|[\s:-]+\|/.test(l)) || ''
+  const summary = rawSummary.replace(/^[#>*\-\s]+/, '').replace(/\|/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 115)
 
   const actionNodes = []
   if (taskId) {
