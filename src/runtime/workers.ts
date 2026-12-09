@@ -1,103 +1,126 @@
-/** 快慢双轨任务调度器：只读轻轨免 Worktree 秒启，编码重轨按策略开 Worktree 或原地修改并生成持久化交付卡。 */
+/** 快慢双轨任务调度器：SQLite TaskStore、异步 worktree/prepare、4 段 Diff 复核、steer 与限流恢复。 */
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import {
-  createAgentSession, createBashToolDefinition, DefaultResourceLoader, SessionManager, SettingsManager,
-  type InlineExtension, type ToolDefinition,
-} from '@earendil-works/pi-coding-agent'
+import type { AgentSession, InlineExtension } from '@earendil-works/pi-coding-agent'
+import { loadDepositPackage } from '../judgement/deposit.ts'
+import type { ModuleStage } from '../modules/types.ts'
 import type { ApprovalMode, Settings } from '../policy.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import type { StateStore } from '../storage/state-store.ts'
-import { createTraceRecorderExtension } from '../trace/recorder.ts'
-import { checkMandateIsolation, provisionWorktree, type WorkspaceDef } from '../workspaces/index.ts'
+import { TaskStore } from '../storage/task-store.ts'
+import { checkMandateIsolation, deriveBranchName, provisionWorktree, type WorkspaceDef } from '../workspaces/index.ts'
 import type { WorkerHarnessId } from './cli-adapters/types.ts'
+import {
+  classifyDiffRiskTier, collectCallerContextSlice, getStage3ReviewBudget, runDiffReviewPipeline, type PostHocDepositEntry,
+} from './diff-review-pipeline.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
-import { buildDiffCommentReworkPrompt, executeExternalTask, gitChangedFiles } from './external-worker-exec.ts'
+import { buildDiffCommentReworkPrompt, executeExternalTask } from './external-worker-exec.ts'
 import { runIsolatedDiffReview, type IsolatedDiffReviewer } from './isolated-verifier.ts'
-import { createInactivityWatchdog, DEFAULT_IDLE_TIMEOUT_MS, type InactivityWatchdog } from './process-control.ts'
+import { reapOrphanProcessGroups, runWorkspacePrepare } from './long-run-control.ts'
 import type { ProviderManager } from './providers.ts'
 import type { RulingManager } from './rulings.ts'
-import { createSandboxedBashOperations } from './sandbox.ts'
 import {
-  buildCodingEnvPrompt, computeBillableTaskTokens, createWorkerGuardExtension, READONLY_SPEED_PROMPT, TRANSIENT_STREAM_ERR_RE,
-  type DeliveryCard, type DiffLineComment, type TaskMode, type TaskRecord, type TaskTokenUsage, type ToolRiskOracle, type VerifyCommandOutcome,
+  DEFAULT_TASK_TOKEN_BUDGET, type DeliveryCard, type DiffLineComment, type TaskMode,
+  type TaskPhase, type TaskRecord, type TaskTokenUsage, type ToolRiskOracle,
 } from './worker-guard.ts'
-import { collectGitDeliveryPatches } from './worktree-delivery.ts'
+import { executePiTask } from './worker-pi-exec.ts'
 
 export { filterTransientChangedFiles, gitChangedFiles } from './external-worker-exec.ts'
-export { computeBillableTaskTokens, type DeliveryCard, type DiffLineComment, type TaskMode, type TaskRecord, type TaskStatus, type TaskTokenUsage, type ToolRiskOracle, type VerifyCommandOutcome } from './worker-guard.ts'
+export {
+  computeBillableTaskTokens, DEFAULT_TASK_TOKEN_BUDGET, type DeliveryCard, type DiffLineComment,
+  type TaskMode, type TaskPhase, type TaskRecord, type TaskStatus, type TaskTokenUsage,
+  type ToolRiskOracle, type VerifyCommandOutcome,
+} from './worker-guard.ts'
 
-const KV_TASKS = 'v3-tasks'
+const KV_MODULE_STAGES = 'v3-module-stages'
 const DEFAULT_MAX_TURNS = { readonly: 10, coding: 35 } as const
-const MAX_CONSECUTIVE_TOOL_ERRORS = 5
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
 
 export interface StartTaskInput {
-  readonly mode: TaskMode; readonly title: string; readonly prompt: string
-  readonly workspaceId?: string; readonly workItemId?: string; readonly harness?: WorkerHarnessId
-  readonly cwd?: string; readonly editMode?: 'worktree' | 'in-place'
-  readonly verifyCommands?: readonly string[]; readonly declaredPaths?: readonly string[]
-  readonly maxTokens?: number; readonly maxTurns?: number; readonly idleTimeoutMs?: number; readonly parentSessionFile?: string
+  readonly mode: TaskMode; readonly title: string; readonly prompt: string; readonly workspaceId?: string
+  readonly workItemId?: string; readonly harness?: WorkerHarnessId; readonly cwd?: string
+  readonly editMode?: 'worktree' | 'in-place'; readonly verifyCommands?: readonly string[]
+  readonly declaredPaths?: readonly string[]; readonly maxTokens?: number; readonly maxTurns?: number
+  readonly idleTimeoutMs?: number; readonly parentSessionFile?: string
 }
 
 export interface TaskRunnerDeps {
-  readonly stateDir: string; readonly sessionsDir: string; readonly store: StateStore
+  readonly stateDir: string; readonly sessionsDir: string; readonly memoryDir?: string; readonly store: StateStore
   readonly appender: SpineAppender; readonly bus: RuntimeEventBus
   readonly providers: ProviderManager; readonly rulings: RulingManager; readonly getSettings: () => Settings
   readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer }) => readonly InlineExtension[]
   readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: () => readonly string[]
   readonly getRiskOracle?: () => ToolRiskOracle | undefined; readonly idleTimeoutMs?: number; readonly now?: () => Date
+  readonly getDiffReviewStage?: () => ModuleStage; readonly getPostHocDeposits?: () => readonly PostHocDepositEntry[]
+  readonly quotaBackoffBaseMs?: number; readonly quotaBackoffMaxMs?: number
 }
 
 interface LaunchExtra {
-  readonly verifyCommands?: readonly string[]; readonly approvalMode?: ApprovalMode; readonly maxTokens?: number; readonly maxTurns?: number
+  readonly verifyCommands?: readonly string[]; readonly maxTokens?: number; readonly maxTurns?: number
   readonly idleTimeoutMs?: number; readonly parentSessionFile?: string; readonly declaredPaths?: readonly string[]
-  readonly resumePrompt?: string; readonly resumeExternalSessionId?: string
+  readonly resumePrompt?: string; readonly resumeExternalSessionId?: string; readonly isRework?: boolean
 }
-interface ExecuteOpts extends LaunchExtra { readonly approvalMode: ApprovalMode; readonly verifyCommands: readonly string[]; readonly signal: AbortSignal; readonly maxTurns: number }
+interface ExecuteOpts extends LaunchExtra { readonly approvalMode: ApprovalMode; readonly verifyCommands: readonly string[]; readonly signal: AbortSignal; readonly maxTurns: number; readonly maxTokens: number }
+
+async function loadPostHocDepositsFromState(stateDir: string, store: StateStore): Promise<readonly PostHocDepositEntry[]> {
+  const modDir = join(stateDir, 'modules')
+  if (!existsSync(modDir)) return []
+  const overrides = store.getRaw<Record<string, ModuleStage>>(KV_MODULE_STAGES) ?? {}, out: PostHocDepositEntry[] = []
+  for (const ent of readdirSync(modDir, { withFileTypes: true })) {
+    const dir = join(modDir, ent.name)
+    if (!ent.isDirectory() || !existsSync(join(dir, 'DEPOSIT.md'))) continue
+    try {
+      const pkg = await loadDepositPackage(dir)
+      if (!pkg.admission.admitted) continue
+      const m = pkg.admission.manifest, kind = m.rule?.kind
+      if (kind === 'path_rules' || kind === 'command_check') out.push({ id: m.id, stage: overrides[m.id] ?? (m.stage === 'retired' ? 'disabled' : (m.stage ?? 'shadow')), manifest: m })
+    } catch { /* ignore invalid deposit */ }
+  }
+  return out
+}
 
 export class TaskRunner {
+  private readonly taskStore: TaskStore
   private readonly activeControllers = new Map<string, AbortController>()
   private readonly activePromises = new Map<string, Promise<TaskRecord>>()
+  private readonly activePiSessions = new Map<string, AgentSession>()
+  private readonly pendingObserveReviews = new Set<Promise<void>>()
   private readonly shutdownCtrl = new AbortController()
   private readonly now: () => Date
+  private pendingReap?: Promise<unknown>
   private closed = false
 
-  constructor(private readonly deps: TaskRunnerDeps) { this.now = deps.now ?? (() => new Date()) }
-
-  private load(): TaskRecord[] { return this.closed ? [] : (this.deps.store.getRaw<TaskRecord[]>(KV_TASKS) ?? []) }
-  private save(items: readonly TaskRecord[]): void { if (!this.closed) this.deps.store.setRaw(KV_TASKS, items.length > 200 ? items.slice(items.length - 200) : items) }
-  private upsert(rec: TaskRecord): TaskRecord {
-    if (this.closed) return rec
-    const items = this.load(), idx = items.findIndex(t => t.id === rec.id)
-    if (idx >= 0) items[idx] = rec; else items.push(rec)
-    this.save(items); return rec
+  constructor(private readonly deps: TaskRunnerDeps) {
+    this.now = deps.now ?? (() => new Date())
+    this.taskStore = new TaskStore(deps.store, this.now)
   }
 
-  async shutdown(timeoutMs = 3000): Promise<void> {
-    this.closed = true
-    this.shutdownCtrl.abort()
-    for (const ctrl of this.activeControllers.values()) ctrl.abort()
-    const pending = [...this.activePromises.values()]
-    if (pending.length) await Promise.race([Promise.allSettled(pending), new Promise<void>(r => setTimeout(r, timeoutMs))])
-  }
-
-  list(): TaskRecord[] { return this.load() }
-  get(id: string): TaskRecord | undefined { return this.load().find(t => t.id === id) }
+  upsert(rec: TaskRecord): TaskRecord { return this.closed ? rec : this.taskStore.upsert(rec) }
+  list(): TaskRecord[] { return this.closed ? [] : this.taskStore.list() }
+  get(id: string): TaskRecord | undefined { return this.closed ? undefined : this.taskStore.get(id) }
   async waitFor(id: string): Promise<TaskRecord | undefined> { return this.activePromises.get(id) ?? this.get(id) }
   cancel(id: string): boolean { const c = this.activeControllers.get(id); if (!c) return false; c.abort(); return true }
   private resolveWorkspace(id?: string): WorkspaceDef | undefined { const list = this.deps.getSettings().workspaces; return id ? list.find(w => w.id === id) : list[0] }
 
-  /** 服务重启后将上一进程遗留的孤儿运行中/挂起任务标记为已取消，防止前端顶部徽章永久卡死。 */
+  async shutdown(timeoutMs = 3000): Promise<void> {
+    this.closed = true; this.shutdownCtrl.abort()
+    for (const ctrl of this.activeControllers.values()) ctrl.abort()
+    const pending = [...this.activePromises.values(), ...this.pendingObserveReviews, ...(this.pendingReap ? [this.pendingReap] : [])]
+    if (pending.length) await Promise.race([Promise.allSettled(pending), new Promise<void>(r => setTimeout(r, timeoutMs))])
+  }
+
+  /** 启动时先收割 SQLite 中遗留孤儿 PGID，再清理孤儿运行中/限流等待任务，保持兼容同步返回。 */
   reconcileStaleOnBoot(): number {
+    this.pendingReap = reapOrphanProcessGroups(this.taskStore).catch(() => undefined)
     const endedAt = this.now().toISOString()
     let changed = 0
-    const next = this.load().map(t => {
-      if ((t.status !== 'running' && t.status !== 'queued' && t.status !== 'waiting_approval') || this.activeControllers.has(t.id)) return t
-      changed += 1; return { ...t, status: 'cancelled' as const, endedAt, error: t.error ?? '服务重启，原后台任务已中断' }
-    })
-    if (changed > 0) this.save(next)
+    for (const t of this.taskStore.list()) {
+      if ((t.status !== 'running' && t.status !== 'queued' && t.status !== 'waiting_approval' && t.status !== 'waiting_quota') || this.activeControllers.has(t.id)) continue
+      changed += 1
+      this.taskStore.upsert({ ...t, status: 'cancelled', phase: undefined, nextRetryAt: undefined, endedAt, error: t.error ?? '服务重启，原后台任务已中断' })
+    }
+    this.taskStore.prune(200)
     return changed
   }
 
@@ -105,6 +128,19 @@ export class TaskRunner {
     const cur = this.get(id)
     if (!cur) return undefined
     const updated = this.upsert({ ...cur, ...patch }); this.deps.bus.emit('task.updated', updated); return updated
+  }
+
+  async steer(taskId: string, message: string, delivery: 'steer' | 'followUp' = 'steer'): Promise<{ readonly ok: boolean; readonly mode: 'steer' | 'followUp'; readonly taskId: string }> {
+    const rec = this.get(taskId)
+    if (!rec) throw httpErr(404, `未找到任务: ${taskId}`)
+    if (!message.trim()) throw httpErr(400, '引导消息不能为空')
+    const session = this.activePiSessions.get(taskId)
+    if (!session || !this.activeControllers.has(taskId) || (rec.status !== 'running' && rec.status !== 'waiting_approval')) {
+      throw httpErr(409, rec.harness && rec.harness !== 'pi' ? '仅运行中的 Pi 任务支持实时 steer/followUp' : '任务当前未在运行或会话尚未就绪')
+    }
+    if (delivery === 'followUp') await session.followUp(message)
+    else await session.steer(message)
+    return { ok: true, mode: delivery, taskId }
   }
 
   private appendTicketEvent(id: string, at: string, ticketId: string, type: 'ticket.created' | 'ticket.ended', payload: Record<string, unknown>, evidence: readonly { readonly kind: 'event'; readonly ref: string }[] = []): void {
@@ -119,28 +155,17 @@ export class TaskRunner {
     }
     const ws = this.resolveWorkspace(input.workspaceId), baseWorkDir = input.cwd ?? ws?.repository
     if (!baseWorkDir) throw httpErr(400, '未指定工作目录且尚未在「设置」中配置工作区')
-    if (input.mode === 'coding' && ws) {
-      const iso = checkMandateIsolation('local-write', ws)
-      if (iso.kind === 'deny') throw httpErr(403, iso.blockers.join('; '))
-    }
+    if (input.mode === 'coding' && ws) { const iso = checkMandateIsolation('local-write', ws); if (iso.kind === 'deny') throw httpErr(403, iso.blockers.join('; ')) }
     const id = `tk-${randomUUID().slice(0, 10)}`, createdAt = this.now().toISOString()
     const resolvedEditMode: TaskRecord['editMode'] = input.mode === 'readonly' ? 'readonly' : (input.editMode ?? ws?.editMode ?? 'worktree')
-    let workDir = baseWorkDir, branch: string | undefined
-    if (resolvedEditMode === 'worktree') {
-      if (!ws) throw httpErr(400, 'worktree 模式需要已注册的 Git 工作区')
-      const wtDir = join(this.deps.stateDir, 'worktrees', id)
-      const prov = await provisionWorktree({ ticketId: id, workspace: ws, executionName: id, targetDir: wtDir, appender: this.deps.appender })
-      workDir = wtDir; branch = prov.branch
-    }
+    if (resolvedEditMode === 'worktree' && !ws) throw httpErr(400, 'worktree 模式需要已注册的 Git 工作区')
+    const workDir = resolvedEditMode === 'worktree' ? join(this.deps.stateDir, 'worktrees', id) : baseWorkDir
+    const branch = resolvedEditMode === 'worktree' ? deriveBranchName(ws!.branchPrefix, id) : undefined
+    const phase: TaskPhase = resolvedEditMode === 'worktree' ? 'provisioning' : (input.mode === 'coding' && ws?.prepare?.trim() ? 'preparing' : 'running')
     const harness: WorkerHarnessId = input.harness ?? settings.harnesses?.defaults?.[input.mode] ?? 'pi'
-    const initial: TaskRecord = {
-      id, mode: input.mode, title: input.title, prompt: input.prompt, harness, workDir, editMode: resolvedEditMode, status: 'running', createdAt,
-      ...(input.workItemId ? { workItemId: input.workItemId } : {}), ...(ws ? { workspaceId: ws.id } : {}), ...(branch ? { branch } : {}),
-    }
-    this.upsert(initial)
-    this.appendTicketEvent(`task:started:${id}`, createdAt, id, 'ticket.created', { ticketId: id, mode: input.mode, editMode: resolvedEditMode, workspace: ws?.id })
-    this.deps.bus.emit('task.started', initial, createdAt)
-    return this.launchExecution(initial, ws, input)
+    const initial: TaskRecord = { id, mode: input.mode, title: input.title, prompt: input.prompt, harness, workDir, editMode: resolvedEditMode, status: 'running', phase, createdAt, ...(input.workItemId ? { workItemId: input.workItemId } : {}), ...(ws ? { workspaceId: ws.id } : {}), ...(branch ? { branch } : {}) }
+    this.upsert(initial); this.appendTicketEvent(`task:started:${id}`, createdAt, id, 'ticket.created', { ticketId: id, mode: input.mode, editMode: resolvedEditMode, workspace: ws?.id })
+    this.deps.bus.emit('task.started', initial, createdAt); return this.launchExecution(initial, ws, input)
   }
 
   async commentAndRework(taskId: string, input: { readonly path: string; readonly line: number; readonly comment: string }): Promise<TaskRecord> {
@@ -155,10 +180,10 @@ export class TaskRunner {
     if (this.activeControllers.has(taskId)) throw httpErr(409, '任务仍在运行中，请等待完成后再批注')
     const note: DiffLineComment = { id: `cmt-${randomUUID().slice(0, 8)}`, path: relPath, line: input.line, comment: text, at: this.now().toISOString() }
     const { endedAt: _e, error: _err, ...rest } = cur
-    const updated: TaskRecord = { ...rest, comments: [...(cur.comments ?? []), note], reworkCount: (cur.reworkCount ?? 0) + 1, status: 'running' }
+    const updated: TaskRecord = { ...rest, comments: [...(cur.comments ?? []), note], reworkCount: (cur.reworkCount ?? 0) + 1, status: 'running', phase: 'running' }
     this.upsert(updated); this.deps.bus.emit('task.updated', updated)
     return this.launchExecution(updated, this.resolveWorkspace(cur.workspaceId), {
-      resumePrompt: buildDiffCommentReworkPrompt(note, cur.prompt), ...(cur.externalSessionId ? { resumeExternalSessionId: cur.externalSessionId } : {}),
+      resumePrompt: buildDiffCommentReworkPrompt(note, cur.prompt), ...(cur.externalSessionId ? { resumeExternalSessionId: cur.externalSessionId } : {}), isRework: true,
     })
   }
 
@@ -166,143 +191,100 @@ export class TaskRunner {
     const settings = this.deps.getSettings(), ctrl = new AbortController()
     this.activeControllers.set(rec.id, ctrl)
     const verifyCommands = rec.mode === 'coding' ? (extra.verifyCommands?.length ? extra.verifyCommands : (ws?.verifyCommands ?? [])) : []
-    const maxTokens = extra.maxTokens ?? settings.maxTaskTokens
-    const promise = this.execute(rec, {
+    const maxTokens = extra.maxTokens ?? settings.maxTaskTokens ?? DEFAULT_TASK_TOKEN_BUDGET[rec.mode]
+    const promise = this.execute(rec, ws, {
       ...extra, approvalMode: ws?.approvalMode ?? settings.approvalMode, verifyCommands, signal: ctrl.signal,
-      maxTurns: extra.maxTurns ?? DEFAULT_MAX_TURNS[rec.mode], ...(maxTokens ? { maxTokens } : {}),
-    }).finally(() => { this.activeControllers.delete(rec.id); this.activePromises.delete(rec.id) })
+      maxTurns: extra.maxTurns ?? DEFAULT_MAX_TURNS[rec.mode], maxTokens,
+    }).finally(() => { this.activeControllers.delete(rec.id); this.activePromises.delete(rec.id); this.taskStore.prune(200) })
     this.activePromises.set(rec.id, promise); return rec
   }
 
-  private async execute(initial: TaskRecord, opts: ExecuteOpts): Promise<TaskRecord> {
-    const reviewSignal = AbortSignal.any([opts.signal, this.shutdownCtrl.signal])
-    const runDiffReview: IsolatedDiffReviewer = req => runIsolatedDiffReview({
-      ...req, stateDir: this.deps.stateDir, providers: this.deps.providers, getSettings: this.deps.getSettings, signal: reviewSignal,
-    })
-    const configuredIdleMs = opts.idleTimeoutMs ?? this.deps.idleTimeoutMs
-    if (initial.harness && initial.harness !== 'pi') {
-      const rev = this.deps.getSettings().harnesses?.defaults?.diffReview
-      return executeExternalTask({
-        task: initial, prompt: opts.resumePrompt ?? initial.prompt, verifyCommands: opts.verifyCommands, signal: opts.signal,
-        ...(configuredIdleMs !== undefined ? { idleTimeoutMs: configuredIdleMs } : {}),
-        stateDir: this.deps.stateDir, bus: this.deps.bus, appender: this.deps.appender, getSettings: this.deps.getSettings, providers: this.deps.providers,
-        getTask: id => this.get(id), upsert: r => this.upsert(r), finishFailed: (...a) => this.finishFailed(...a),
-        isClosed: () => this.closed, now: this.now,
-        ...(opts.resumeExternalSessionId ? { resumeSessionId: opts.resumeExternalSessionId } : {}),
-        ...(rev && this.deps.providers.resolveRoleModel('fastWorker', this.deps.getSettings()) ? { runDiffReview } : {}),
-      })
-    }
-    const t0 = Date.now()
-    const resolved = this.deps.providers.resolveRoleModel(initial.mode === 'readonly' ? 'fastWorker' : 'codingWorker', this.deps.getSettings())
-    if (!resolved) return this.finishFailed(initial, '未配置可用模型接口，请先通过 /api/providers 添加模型')
+  private setPhase(id: string, phase: TaskPhase): void {
+    const cur = this.get(id)
+    if (!cur || this.closed) return
+    const updated = this.upsert({ ...cur, phase })
+    this.deps.bus.emit('task.phase', { id, phase }); this.deps.bus.emit('task.updated', updated)
+  }
 
-    const patches: Array<{ path: string; patch: string }> = [], verifyResults: VerifyCommandOutcome[] = []
-    const taskTempDir = initial.mode === 'coding' ? join(this.deps.stateDir, 'task-tmp', initial.id) : undefined
-    const sandbox = initial.mode === 'coding' ? createSandboxedBashOperations(initial.workDir, { ...(taskTempDir ? { tempDir: taskTempDir } : {}) }) : undefined
-    const sandboxedBash = sandbox ? createBashToolDefinition(initial.workDir, { operations: sandbox.operations }) : undefined
-    let activeWatchdog: InactivityWatchdog | undefined
-    const guardExt = createWorkerGuardExtension({
-      task: initial, approvalMode: opts.approvalMode, verifyCommands: opts.verifyCommands,
-      ...(sandbox ? { sandboxOps: sandbox.operations } : {}), signal: opts.signal,
-      bus: this.deps.bus, rulings: this.deps.rulings, patches, verifyResults,
-      setStatus: status => { this.upsert({ ...this.get(initial.id)!, status }); if (status === 'waiting_approval') activeWatchdog?.pause(); else if (status === 'running') activeWatchdog?.touch() },
-      ...(this.deps.getRiskOracle ? { getRiskOracle: this.deps.getRiskOracle } : {}),
-    })
-
-    const agentDir = join(this.deps.stateDir, 'agent')
-    mkdirSync(agentDir, { recursive: true }); mkdirSync(this.deps.sessionsDir, { recursive: true })
-    const piSettings = SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: true, maxRetries: 3 } })
-    const extraExts = this.deps.getExtraExtensions?.({
-      mode: initial.mode, taskId: initial.id, workDir: initial.workDir,
-      ...(opts.declaredPaths ? { declaredPaths: opts.declaredPaths } : {}),
-      ...(initial.mode === 'coding' ? { taskPrompt: initial.prompt, runDiffReview } : {}),
-    }) ?? []
-    const extraExtPaths = [...(this.deps.getExtraExtensionPaths?.() ?? [])], extraSkillPaths = [...(this.deps.getExtraSkillPaths?.() ?? [])]
-    const hasSettleHooks = extraExts.length > 0 || (initial.mode === 'coding' && opts.verifyCommands.length > 0)
-    const settlePauseExt: InlineExtension = { name: 'v3-settle-pause', hidden: true, factory: pi => { pi.on('agent_before_settle', () => { activeWatchdog?.pause(); return undefined }) } }
-    const settleResumeExt: InlineExtension = { name: 'v3-settle-resume', hidden: true, factory: pi => { pi.on('agent_before_settle', () => { if (!opts.signal.aborted) activeWatchdog?.touch(); return undefined }) } }
-    const loader = new DefaultResourceLoader({
-      cwd: initial.workDir, agentDir, settingsManager: piSettings, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
-      ...(extraExtPaths.length ? { additionalExtensionPaths: extraExtPaths } : {}), ...(extraSkillPaths.length ? { additionalSkillPaths: extraSkillPaths } : {}),
-      appendSystemPrompt: [initial.mode === 'readonly' ? READONLY_SPEED_PROMPT : buildCodingEnvPrompt(initial.workDir)],
-      extensionFactories: [...(hasSettleHooks ? [settlePauseExt] : []), createTraceRecorderExtension({ appender: this.deps.appender, streamId: `ticket:${initial.id}` }), ...extraExts, guardExt, ...(hasSettleHooks ? [settleResumeExt] : [])],
-    })
-    await loader.reload()
-    const canResume = Boolean(opts.resumePrompt && initial.sessionFile && existsSync(initial.sessionFile))
-    const sm = canResume ? SessionManager.open(initial.sessionFile!, this.deps.sessionsDir) : SessionManager.create(initial.workDir, this.deps.sessionsDir)
-    if (!canResume) sm.newSession({ ...(opts.parentSessionFile ? { parentSession: opts.parentSessionFile } : {}) })
-    const thinkingLevel = resolved.roleConfig?.thinkingLevel ?? 'low'
-    const { session } = await createAgentSession({
-      cwd: initial.workDir, agentDir, modelRuntime: this.deps.providers.runtime, model: resolved.model, ...(thinkingLevel ? { thinkingLevel } : {}),
-      tools: initial.mode === 'readonly' ? ['read', 'grep', 'find', 'ls'] : ['read', 'edit', 'write', 'grep', 'find', 'ls', 'bash'],
-      ...(sandboxedBash ? { customTools: [sandboxedBash as unknown as ToolDefinition] } : {}),
-      resourceLoader: loader, sessionManager: sm, settingsManager: piSettings,
-    })
-    const onAbort = () => { void session.abort() }
-    opts.signal.addEventListener('abort', onAbort, { once: true })
-    let assistantText = '', turns = 0, consecutiveErrors = 0, breakerReason: string | undefined, lastModelError: string | undefined
-    const idleMs = configuredIdleMs ?? DEFAULT_IDLE_TIMEOUT_MS[initial.mode]
-    const watchdog = activeWatchdog = createInactivityWatchdog({
-      idleMs,
-      onTimeout: () => { if (!breakerReason && !opts.signal.aborted) { breakerReason = `任务静默无进展超过 ${idleMs}ms（inactivity timeout），已自动中止`; void session.abort() } },
-    })
-    session.subscribe(ev => {
-      if (ev.type === 'message_update' || ev.type === 'tool_execution_start' || ev.type === 'tool_execution_end' || ev.type === 'turn_end') watchdog.touch()
-      if (ev.type === 'message_update' && ev.assistantMessageEvent?.type === 'text_delta') assistantText += ev.assistantMessageEvent.delta
-      else if (ev.type === 'message_end' && ev.message.role === 'assistant') lastModelError = ev.message.stopReason === 'error' ? (ev.message.errorMessage?.trim() || '模型请求异常中断') : undefined
-      else if (ev.type === 'auto_retry_end' && !ev.success && ev.finalError) lastModelError = ev.finalError.trim()
-      else if (ev.type === 'tool_execution_start') this.deps.bus.emit('task.tool', { id: initial.id, phase: 'start', toolName: ev.toolName, toolCallId: ev.toolCallId })
-      else if (ev.type === 'tool_execution_end') {
-        this.deps.bus.emit('task.tool', { id: initial.id, phase: 'end', toolName: ev.toolName, toolCallId: ev.toolCallId, isError: ev.isError, durationMs: ev.durationMs })
-        consecutiveErrors = ev.isError ? consecutiveErrors + 1 : 0
-        if (!breakerReason && consecutiveErrors >= MAX_CONSECUTIVE_TOOL_ERRORS) { breakerReason = `连续 ${consecutiveErrors} 次工具调用报错或被拦截，已自动熔断防止死循环`; void session.abort() }
-      } else if (ev.type === 'turn_end' && !breakerReason) {
-        turns += 1
-        const tok = session.getSessionStats().tokens, billable = computeBillableTaskTokens(tok)
-        if (opts.maxTokens && billable > opts.maxTokens) breakerReason = `任务非缓存 Token 消耗 (${billable}，含缓存总计 ${tok.total}) 超过预算上限 (${opts.maxTokens})，已自动熔断止损`
-        else if (turns >= opts.maxTurns) breakerReason = `任务执行已达轮次上限 (${opts.maxTurns} 轮)，已自动熔断止损`
-        if (breakerReason) void session.abort()
-      }
-    })
-    let disposed = false
-    const cleanupSession = () => { if (!disposed) { disposed = true; watchdog.stop(); opts.signal.removeEventListener('abort', onAbort); session.dispose() } }
+  private async execute(initial: TaskRecord, ws: WorkspaceDef | undefined, opts: ExecuteOpts): Promise<TaskRecord> {
+    let active = initial
     try {
-      await session.prompt(opts.resumePrompt ?? initial.prompt)
-      if (lastModelError && !breakerReason && !opts.signal.aborted && TRANSIENT_STREAM_ERR_RE.test(lastModelError) && turns < opts.maxTurns - 2) {
-        lastModelError = undefined; watchdog.touch()
-        await session.prompt('[系统恢复] 上一轮上游模型连接意外中断，请基于当前工作区现状继续完成剩余修改、补单测并跑通验证后结单。')
+      if (active.editMode === 'worktree' && !opts.isRework) {
+        const prov = await provisionWorktree({ ticketId: active.id, workspace: ws!, executionName: active.id, targetDir: active.workDir, appender: this.deps.appender, signal: opts.signal })
+        if (this.closed || opts.signal.aborted) return this.finishCancelled(active)
+        active = this.patchRecord(active.id, { branch: prov.branch }) ?? { ...active, branch: prov.branch }
       }
-      const sessionId = sm.getSessionId(), sessionFile = sm.getSessionFile(), stats = session.getSessionStats(), st = stats.tokens
-      const tokenUsage: TaskTokenUsage = { input: st.input, output: st.output, cacheRead: st.cacheRead, cacheWrite: st.cacheWrite, billable: computeBillableTaskTokens(st), total: st.total }
-      cleanupSession()
-      if (this.closed) return { ...initial, status: 'cancelled', sessionId, ...(sessionFile ? { sessionFile } : {}), tokens: tokenUsage, endedAt: this.now().toISOString() }
-      if (breakerReason) return this.finishFailed(initial, breakerReason, sessionId, sessionFile, tokenUsage)
-      if (lastModelError && !opts.signal.aborted) return this.finishFailed(initial, `上游模型请求中断：${lastModelError}`, sessionId, sessionFile, tokenUsage)
-      if (opts.signal.aborted) {
-        const cancelled = this.upsert({ ...this.get(initial.id)!, status: 'cancelled', sessionId, ...(sessionFile ? { sessionFile } : {}), tokens: tokenUsage, endedAt: this.now().toISOString() })
-        this.deps.bus.emit('task.cancelled', cancelled); return cancelled
+      if (active.mode === 'coding' && ws?.prepare?.trim() && !opts.isRework) {
+        this.setPhase(active.id, 'preparing')
+        const prep = await runWorkspacePrepare({ prepare: ws.prepare, workDir: active.workDir, stateDir: this.deps.stateDir, signal: opts.signal })
+        if (this.closed || opts.signal.aborted) return this.finishCancelled(active, prep.output)
+        if (prep.output) active = this.patchRecord(active.id, { prepareOutput: prep.output }) ?? { ...active, prepareOutput: prep.output }
+        if (!prep.ok) return this.finishFailed(active, `workspace.prepare 执行失败：${prep.error ?? 'unknown error'}`)
       }
-      const changedFiles = initial.mode === 'coding' ? await gitChangedFiles(initial.workDir) : []
-      const finalPatches = initial.mode === 'coding' && patches.length === 0 ? await collectGitDeliveryPatches(initial.workDir) : patches
-      const delivery: DeliveryCard = {
-        summary: assistantText.trim() || '任务已完成', changedFiles, patches: finalPatches, verifyResults, durationMs: Date.now() - t0,
-        tokens: { input: st.input, output: st.output, total: st.total }, costTotal: stats.cost, ...(sandbox ? { sandboxMode: sandbox.mode } : {}), sessionId,
-      }
-      const endedAt = this.now().toISOString(), done = this.upsert({ ...this.get(initial.id)!, status: 'completed', sessionId, ...(sessionFile ? { sessionFile } : {}), tokens: tokenUsage, endedAt, delivery })
-      this.appendTicketEvent(`task:ended:${initial.id}${initial.reworkCount ? `:r${initial.reworkCount}` : ''}`, endedAt, initial.id, 'ticket.ended', { ticketId: initial.id, outcome: 'completed', mode: initial.mode, changedFiles, sessionId }, [{ kind: 'event', ref: `session:${sessionId}` }])
-      this.deps.bus.emit('task.completed', done, endedAt); return done
+      if (active.phase !== 'running') this.setPhase(active.id, 'running')
     } catch (err) {
-      cleanupSession()
-      return this.finishFailed(initial, breakerReason ?? (err instanceof Error ? err.message : String(err)), sm.getSessionId(), sm.getSessionFile())
-    } finally {
-      watchdog.stop(); cleanupSession()
-      if (taskTempDir) { try { rmSync(taskTempDir, { recursive: true, force: true }) } catch { /* ignore */ } }
+      return (this.closed || opts.signal.aborted) ? this.finishCancelled(active) : this.finishFailed(active, err instanceof Error ? err.message : String(err))
     }
+
+    const stages = this.deps.store.getRaw<Record<string, ModuleStage>>(KV_MODULE_STAGES)
+    const diffReviewStage: ModuleStage = this.deps.getDiffReviewStage?.() ?? stages?.['verify.diff-review'] ?? 'observe'
+    const deposits = active.mode === 'coding' ? (this.deps.getPostHocDeposits ? this.deps.getPostHocDeposits() : await loadPostHocDepositsFromState(this.deps.stateDir, this.deps.store)) : []
+    const trackBg = (p: Promise<void>) => { this.pendingObserveReviews.add(p); p.finally(() => this.pendingObserveReviews.delete(p)) }
+    const reviewSignal = AbortSignal.any([opts.signal, this.shutdownCtrl.signal])
+    const runDiffReview: IsolatedDiffReviewer = async req => {
+      const reviewHarness = this.deps.getSettings().harnesses?.defaults?.diffReview ?? 'pi'
+      if (diffReviewStage === 'active' || diffReviewStage === 'enforce') this.deps.bus.emit('task.phase', { id: active.id, phase: 'diff_review' })
+      if (reviewHarness !== 'pi') {
+        const res = await runDiffReviewPipeline({
+          taskId: active.id, taskPrompt: req.taskPrompt, workDir: req.workDir, stateDir: this.deps.stateDir, stage: 'active',
+          getSettings: this.deps.getSettings, providers: this.deps.providers, verifySummary: req.verifySummary, signal: reviewSignal,
+          ...(req.baseBranch ? { baseBranch: req.baseBranch } : {}),
+        })
+        if (res.review) return res.review
+        if (res.verdict.kind === 'allow') return { status: 'ok', verdict: 'approve', summary: 'fast tier skipped', findings: [] }
+        if (res.verdict.kind === 'deny') return { status: 'ok', verdict: 'request_changes', summary: res.verdict.blockers.join('; '), findings: [] }
+        return { status: 'unavailable', detail: res.verdict.detail ?? '复核不可用' }
+      }
+      const tier = classifyDiffRiskTier({ codeChangedPaths: req.codeChangedPaths, changedCodeLines: req.changedCodeLines, forceElevated: true })
+      const budget = getStage3ReviewBudget(tier === 'fast' ? 'elevated' : tier)
+      const callerContext = req.callerContext ?? await collectCallerContextSlice(req.workDir, req.codeChangedPaths)
+      return runIsolatedDiffReview({ ...req, ...(callerContext ? { callerContext } : {}), maxTurns: budget.maxTurns, maxTokens: budget.maxTokens, timeoutMs: budget.timeoutMs, zeroTools: budget.zeroTools, stateDir: this.deps.stateDir, providers: this.deps.providers, getSettings: this.deps.getSettings, signal: reviewSignal })
+    }
+    const common = {
+      stateDir: this.deps.stateDir, sessionsDir: this.deps.sessionsDir, memoryDir: this.deps.memoryDir ?? join(this.deps.stateDir, 'memory'),
+      bus: this.deps.bus, appender: this.deps.appender, providers: this.deps.providers, getSettings: this.deps.getSettings,
+      getTask: (id: string) => this.get(id), upsert: (r: TaskRecord) => this.upsert(r), finishFailed: (...a: Parameters<TaskRunner['finishFailed']>) => this.finishFailed(...a),
+      isClosed: () => this.closed, now: this.now, signal: opts.signal, shutdownSignal: this.shutdownCtrl.signal,
+      verifyCommands: opts.verifyCommands, maxTokens: opts.maxTokens, maxTurns: opts.maxTurns, diffReviewStage, deposits, onBackgroundReview: trackBg,
+      ...(opts.declaredPaths ? { declaredPaths: opts.declaredPaths } : {}),
+      ...((opts.idleTimeoutMs ?? this.deps.idleTimeoutMs) !== undefined ? { idleTimeoutMs: opts.idleTimeoutMs ?? this.deps.idleTimeoutMs } : {}),
+      ...(this.deps.quotaBackoffBaseMs !== undefined ? { quotaBackoffBaseMs: this.deps.quotaBackoffBaseMs } : {}),
+      ...(this.deps.quotaBackoffMaxMs !== undefined ? { quotaBackoffMaxMs: this.deps.quotaBackoffMaxMs } : {}),
+    }
+    if (active.harness && active.harness !== 'pi') {
+      return executeExternalTask({ ...common, task: active, prompt: opts.resumePrompt ?? active.prompt, setActivePgid: (id, pgid) => this.taskStore.setActivePgid(id, pgid), ...(opts.resumeExternalSessionId ? { resumeSessionId: opts.resumeExternalSessionId } : {}) })
+    }
+    return executePiTask({
+      ...common, task: active, prompt: active.prompt, approvalMode: opts.approvalMode, rulings: this.deps.rulings, runDiffReview,
+      ...(opts.resumePrompt ? { resumePrompt: opts.resumePrompt } : {}), ...(opts.parentSessionFile ? { parentSessionFile: opts.parentSessionFile } : {}),
+      ...(this.deps.getExtraExtensions ? { getExtraExtensions: this.deps.getExtraExtensions } : {}),
+      ...(this.deps.getExtraExtensionPaths ? { getExtraExtensionPaths: this.deps.getExtraExtensionPaths } : {}),
+      ...(this.deps.getExtraSkillPaths ? { getExtraSkillPaths: this.deps.getExtraSkillPaths } : {}),
+      ...(this.deps.getRiskOracle ? { getRiskOracle: this.deps.getRiskOracle } : {}),
+      registerPiSession: (id, s) => this.activePiSessions.set(id, s), unregisterPiSession: id => this.activePiSessions.delete(id),
+    })
+  }
+
+  private finishCancelled(initial: TaskRecord, prepareOutput?: string): TaskRecord {
+    const base = { ...(prepareOutput ? { prepareOutput } : {}), status: 'cancelled' as const, phase: undefined, nextRetryAt: undefined, endedAt: this.now().toISOString() }
+    if (this.closed) return { ...initial, ...base }
+    const cancelled = this.upsert({ ...(this.get(initial.id) ?? initial), ...base })
+    this.deps.bus.emit('task.cancelled', cancelled); return cancelled
   }
 
   private finishFailed(initial: TaskRecord, error: string, sessionId?: string, sessionFile?: string, tokens?: TaskTokenUsage): TaskRecord {
     const endedAt = this.now().toISOString()
-    const base = { ...(sessionId ? { sessionId } : {}), ...(sessionFile ? { sessionFile } : {}), ...(tokens ? { tokens } : {}), endedAt, error }
+    const base = { ...(sessionId ? { sessionId } : {}), ...(sessionFile ? { sessionFile } : {}), ...(tokens ? { tokens } : {}), phase: undefined, nextRetryAt: undefined, activePgid: undefined, endedAt, error }
     if (this.closed) return { ...initial, status: 'failed', ...base }
     const failed = this.upsert({ ...(this.get(initial.id) ?? initial), status: 'failed', ...base })
     this.appendTicketEvent(`task:failed:${initial.id}${initial.reworkCount ? `:r${initial.reworkCount}` : ''}`, endedAt, initial.id, 'ticket.ended', { ticketId: initial.id, outcome: 'failed', error, ...(sessionId ? { sessionId } : {}), ...(tokens ? { tokens } : {}) }, sessionId ? [{ kind: 'event', ref: `session:${sessionId}` }] : [])
