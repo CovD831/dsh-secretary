@@ -103,7 +103,7 @@ function isProcessAlive(killFn: (pid: number, signal: NodeJS.Signals | 0) => voi
   }
 }
 
-/** 启动时扫描 SQLite 中残留的 active_pgid，核对 lstart+comm 身份匹配后才向孤儿进程组发信号。 */
+/** 启动时扫描 SQLite 中残留的 active_pgid，核对 lstart 身份匹配后才向孤儿进程组发信号（execve 会改 comm 但不改 lstart）。 */
 export async function reapOrphanProcessGroups(
   taskStore: Pick<TaskStore, 'listActivePgidEntries' | 'setActivePgid'>,
   opts: ReapOrphanOptions = {},
@@ -120,7 +120,7 @@ export async function reapOrphanProcessGroups(
   const skippedMismatched: string[] = []
   const pendingKill: Array<{ readonly id: string; readonly pgid: number }> = []
 
-  for (const { id, pgid, lstart, comm } of entries) {
+  for (const { id, pgid, lstart } of entries) {
     if (!Number.isInteger(pgid) || pgid <= 1 || pgid === selfPid || pgid === selfPpid) {
       taskStore.setActivePgid(id, null)
       skipped.push(id)
@@ -133,7 +133,7 @@ export async function reapOrphanProcessGroups(
       continue
     }
     const live = lstart ? inspectFn(pgid) : undefined
-    if (!lstart || !live || live.lstart !== lstart || (comm && live.comm !== comm)) {
+    if (!lstart || !live || live.lstart !== lstart) {
       taskStore.setActivePgid(id, null)
       skippedMismatched.push(id)
       continue

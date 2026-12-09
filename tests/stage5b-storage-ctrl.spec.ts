@@ -145,17 +145,15 @@ describe('Stage 5B P1-5: PGID reaper, quota backoff & cancellable delay', () => 
     }
   })
 
-  it('B4: skips PID-reused (lstart/comm mismatch) and legacy records without lstart, never sending kill signals', async () => {
+  it('B4: skips PID-reused (lstart mismatch) and legacy records without lstart, never sending kill signals', async () => {
     const dir = makeTempDir('s5b-b4-')
     const store = new StateStore(join(dir, 'state.sqlite'))
     try {
       const tasks = new TaskStore(store)
       tasks.upsert(makeTask('legacy-no-meta', { status: 'running', activePgid: 4001 }))
       tasks.upsert(makeTask('reused-lstart', { status: 'running' }))
-      tasks.upsert(makeTask('reused-comm', { status: 'running' }))
       tasks.upsert(makeTask('matched', { status: 'running' }))
       tasks.setActivePgid('reused-lstart', 4002, { lstart: 'Wed Dec  9 09:00:00 2026', comm: 'sandbox-exec' })
-      tasks.setActivePgid('reused-comm', 4003, { lstart: 'Wed Dec  9 09:00:00 2026', comm: 'sandbox-exec' })
       tasks.setActivePgid('matched', 4004, { lstart: 'Wed Dec  9 09:00:00 2026', comm: 'sandbox-exec' })
 
       const calls: Array<{ pid: number; sig: NodeJS.Signals | 0 }> = []
@@ -166,15 +164,14 @@ describe('Stage 5B P1-5: PGID reaper, quota backoff & cancellable delay', () => 
         killFn: (pid, sig) => { calls.push({ pid, sig }) },
         inspectProcessFn: pgid => {
           if (pgid === 4002) return { pgid, lstart: 'Wed Dec  9 14:00:00 2026', comm: 'sandbox-exec' }
-          if (pgid === 4003) return { pgid, lstart: 'Wed Dec  9 09:00:00 2026', comm: 'node' }
           return { pgid, lstart: 'Wed Dec  9 09:00:00 2026', comm: 'sandbox-exec' }
         },
       })
 
-      expect(res.skippedMismatched).toEqual(['legacy-no-meta', 'reused-lstart', 'reused-comm'])
+      expect(res.skippedMismatched).toEqual(['legacy-no-meta', 'reused-lstart'])
       expect(res.reaped).toEqual(['matched'])
       expect(tasks.listActivePgidEntries()).toEqual([])
-      expect(calls.some(c => c.sig !== 0 && (Math.abs(c.pid) === 4001 || Math.abs(c.pid) === 4002 || Math.abs(c.pid) === 4003))).toBe(false)
+      expect(calls.some(c => c.sig !== 0 && (Math.abs(c.pid) === 4001 || Math.abs(c.pid) === 4002))).toBe(false)
       expect(calls).toContainEqual({ pid: -4004, sig: 'SIGTERM' })
 
       // 2-arg setActivePgid on a live PID auto-captures lstart + comm
@@ -183,6 +180,39 @@ describe('Stage 5B P1-5: PGID reaper, quota backoff & cancellable delay', () => 
       const entries = tasks.listActivePgidEntries()
       expect(entries[0]?.lstart).toBeTruthy()
       expect(entries[0]?.comm).toBeTruthy()
+    } finally {
+      store.close()
+    }
+  })
+
+  it('N1: reaps orphan PGID when lstart matches even if comm changed after sandbox-exec execve', async () => {
+    const dir = makeTempDir('s5b-n1-')
+    const store = new StateStore(join(dir, 'state.sqlite'))
+    try {
+      const tasks = new TaskStore(store)
+      tasks.upsert(makeTask('execve-cli', { status: 'running' }))
+      tasks.setActivePgid('execve-cli', 5001, {
+        lstart: 'Wed Dec 9 14:00:00 2026',
+        comm: '/usr/bin/sandbox-exec',
+      })
+
+      const calls: Array<{ pid: number; sig: NodeJS.Signals | 0 }> = []
+      const res = await reapOrphanProcessGroups(tasks, {
+        graceMs: 5,
+        selfPid: 1001,
+        selfPpid: 1000,
+        killFn: (pid, sig) => { calls.push({ pid, sig }) },
+        inspectProcessFn: pgid => ({
+          pgid,
+          lstart: 'Wed Dec 9 14:00:00 2026',
+          comm: 'node',
+        }),
+      })
+
+      expect(res.reaped).toHaveLength(1)
+      expect(res.reaped).toEqual(['execve-cli'])
+      expect(res.skippedMismatched).toEqual([])
+      expect(calls).toContainEqual({ pid: -5001, sig: 'SIGTERM' })
     } finally {
       store.close()
     }
