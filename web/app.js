@@ -114,7 +114,7 @@ function renderSheet(opts = {}) {
   if (state.reportTaskId) {
     if ((opts.onlyTab && opts.onlyTab !== 'report') || (opts.preserveFocus && isEditingInside(dom.sheetBody))) return
     const task = findTask(state.reportTaskId)
-    if (task) renderTaskInspector(dom.sheetBody, { task, state, api: inspectorApi, initialTab: state.inspectorTab, onTabChange: t => { state.inspectorTab = t }, onTaskUpdated: t => { if (t?.id) { upsertById(state.tasks, t); renderRail({ preserveFocus: true }) } else void appActions.refreshAll() }, onClose: closeSheet, onOpenTask: openTaskReport })
+    if (task) renderTaskInspector(dom.sheetBody, { task, state, api: inspectorApi, initialTab: state.inspectorTab, onTabChange: t => { state.inspectorTab = t }, onTaskUpdated: t => { if (t?.id) { upsertById(state.tasks, t); if (t.worktreeMergedAt) { state.unreadTaskIds.delete(t.id); state.readTaskIds.add(t.id); saveReadTaskIds(state.readTaskIds) } renderRail({ preserveFocus: true }) } else void appActions.refreshAll() }, onClose: closeSheet, onOpenTask: openTaskReport })
     return
   }
   if (state.sheetTab && (!opts.onlyTab || state.sheetTab === opts.onlyTab) && !(opts.preserveFocus && document.activeElement && dom.sheetBody.contains(document.activeElement))) sheetRenderers[state.sheetTab]?.(dom.sheetBody, state, appActions)
@@ -171,6 +171,7 @@ function handleStreamEvent(ev) {
       upsertById(state.tasks, data)
       if (type === 'task.completed' || type === 'task.failed' || type === 'task.cancelled') state.taskTools.delete(data.id)
       if (type === 'task.completed' || type === 'task.failed') { state.readTaskIds.delete(data.id); state.unreadTaskIds.add(data.id); saveReadTaskIds(state.readTaskIds); maybeNotify(type === 'task.failed' ? '任务失败' : '任务已完工', data.title || data.id) }
+      if (state.reportTaskId === data.id) renderSheet({ onlyTab: 'report', preserveFocus: true })
     }
     if (state.reportTaskId === data.id) updateInspectorLive(dom.sheetBody, { task: findTask(data.id), state, eventType: type, payload: data })
     renderRail({ preserveFocus: true })
@@ -211,7 +212,7 @@ const feedActions = {
   briefTask: async id => { showChatError(''); try { await api.briefTask(id) } catch (err) { showChatError(err.message); throw err } },
   cancelTask: async id => { try { await api.cancelTask(id) } catch (err) { showChatError(err.message) } },
   resolveRuling: async (id, payload) => { upsertById(state.rulings, await api.resolveRuling(id, payload)); renderAll({ scrollPolicy: 'preserve' }) },
-  mergeWorktree: async id => { const r = await api.mergeTaskWorktree(id); if (r.task) upsertById(state.tasks, r.task); renderAll({ scrollPolicy: 'preserve' }); return r },
+  mergeWorktree: async id => { const r = await api.mergeTaskWorktree(id); if (r.task) upsertById(state.tasks, r.task); state.unreadTaskIds.delete(id); state.readTaskIds.add(id); saveReadTaskIds(state.readTaskIds); renderAll({ scrollPolicy: 'preserve' }); return r },
   cleanupWorktree: async (id, d = false) => { const r = await api.cleanupTaskWorktree(id, d); if (r.task) upsertById(state.tasks, r.task); renderAll({ scrollPolicy: 'preserve' }); return r },
 }
 const appActions = {

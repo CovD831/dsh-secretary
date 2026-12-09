@@ -423,6 +423,45 @@ describe('Stage 6B Wave 2B: web/task-inspector.js', () => {
     renderTaskInspector(root, { task: oldTask, state, api, initialTab: 'report' })
     expect(root.querySelector('[data-inspector-pr="tk-old"]')?.findAll(n => n.tagName === 'A')).toHaveLength(0)
   })
+
+  it('BUG-6: open Inspector refreshes header metadata and re-runs ensureDiffLoaded when reworkCount or status updates', async () => {
+    setupDom()
+    const { renderTaskInspector, updateInspectorLive, resetInspectorState } = await webMod('web/task-inspector.js')
+    resetInspectorState()
+    const taskDiff = vi.fn(async (id: string) => ({
+      totalAdditions: taskState.reworkCount + 1, totalDeletions: 0,
+      files: [{ path: 'src/x.ts', status: 'M', additions: taskState.reworkCount + 1, deletions: 0, patch: `@@ -1,1 +1,1 @@\n-old\n+new_${id}_${taskState.reworkCount}`, truncated: false }],
+    }))
+    const taskState = { id: 'tk-rework-1', title: '返工任务', status: 'running', harness: 'codex', editMode: 'worktree', branch: 'dsh/rk', reworkCount: 0, delivery: { durationMs: 1200, changedFiles: ['src/x.ts'] } }
+    const state = { tasks: [taskState], taskStreamText: new Map(), taskToolHistory: new Map() }
+    const api = { taskDiff, mergeCheckTask: vi.fn(async () => ({ ok: true, canMerge: true, ahead: 1, behind: 0, conflicts: [] })) }
+
+    const root = new FakeNode('div')
+    renderTaskInspector(root, { task: taskState, state, api, initialTab: 'diff' })
+    await flush()
+    expect(taskDiff).toHaveBeenCalledTimes(1)
+    const bodyRef = root.querySelector('[data-inspector-body="tk-rework-1"]')!
+
+    // While user is editing inline comment, updateInspectorLive refreshes header rework/status without clobbering bodyRef
+    const updated1 = { ...taskState, reworkCount: 1, delivery: { ...taskState.delivery, durationMs: 2500 } }
+    updateInspectorLive(root, { task: updated1, state, eventType: 'task.updated', payload: updated1 })
+    expect(root.querySelector('[data-inspector-body="tk-rework-1"]')).toBe(bodyRef)
+    expect(root.querySelector('[data-inspector-rework="tk-rework-1"]')?.textContent).toBe('返工 ×1')
+    expect(root.querySelector('[data-live-elapsed="tk-rework-1"]')?.textContent).toBe('2.5s')
+
+    // Re-rendering Inspector on task.updated / task.completed preserves active diff tab and re-runs ensureDiffLoaded
+    taskState.reworkCount = 1
+    const updated2 = { ...updated1, status: 'completed' }
+    renderTaskInspector(root, { task: updated2, state: { ...state, tasks: [updated2] }, api, initialTab: 'diff' })
+    await flush()
+    expect(taskDiff).toHaveBeenCalledTimes(2)
+    expect(root.querySelector('[data-inspector-status="tk-rework-1"]')?.textContent).toBe('已完成')
+    expect(root.textContent).toContain('new_tk-rework-1_1')
+
+    // app.js triggers renderSheet on task terminal/updated events for open reportTaskId
+    const appSrc = readFileSync(join(ROOT, 'web/app.js'), 'utf8')
+    expect(appSrc).toContain("if (state.reportTaskId === data.id) renderSheet({ onlyTab: 'report', preserveFocus: true })")
+  })
 })
 
 describe('Stage 6B Wave 2B: web/rail-triage.js', () => {
@@ -562,6 +601,47 @@ describe('Stage 6B Wave 2B: web/rail-triage.js', () => {
     renderTriageRail(root, { state, api })
     const discardAfter = root.findFirst(n => n.tagName === 'BUTTON' && n.textContent === '确认丢弃？')
     expect(discardAfter).toBe(discardBtn)
+  })
+
+  it('BUG-7: shows 查看详情 for readonly/0-change cards, moves merged worktrees to archive with 已合并 badge, and closes truncated backticks', async () => {
+    setupDom()
+    const { classifyTriage, clipSummaryText, renderTriageRail } = await webMod('web/rail-triage.js')
+
+    const clipped = clipSummaryText(`${'a'.repeat(252)} \`multiply(0, 5)\` done`, 260)
+    expect((clipped.match(/`/g) || []).length % 2).toBe(0)
+    expect(clipped).not.toContain('`multiply(0,')
+    expect(clipSummaryText('修复了 `multiply(0, …')).toBe('修复了…')
+
+    const tasks = [
+      { id: 'tk-ro', mode: 'readonly', status: 'completed', title: '只读分析', delivery: { brief: '只读结论', changedFiles: [] } },
+      { id: 'tk-zero', mode: 'coding', status: 'completed', title: '零改动编码', delivery: { brief: '无需修改', changedFiles: [] } },
+      { id: 'tk-code', mode: 'coding', status: 'completed', title: '有改动编码', editMode: 'worktree', branch: 'dsh/c', delivery: { brief: '已改', changedFiles: ['a.ts'] } },
+      { id: 'tk-merged', mode: 'coding', status: 'completed', title: '已合并任务', workspaceId: 'ws1', editMode: 'worktree', branch: 'dsh/m', worktreeMergedAt: '2026-12-09T10:00:00Z', delivery: { changedFiles: ['b.ts'] } },
+    ]
+    const tri = classifyTriage({ tasks, unreadTaskIds: new Set(['tk-ro', 'tk-zero', 'tk-code', 'tk-merged']), rulings: [] })
+    expect(tri.review.map((t: { id: string }) => t.id)).toEqual(['tk-ro', 'tk-zero', 'tk-code'])
+    expect(tri.archive.map((t: { id: string }) => t.id)).toEqual(['tk-merged'])
+
+    const opened: unknown[] = []
+    const root = new FakeNode('div')
+    renderTriageRail(root, {
+      state: { tasks, unreadTaskIds: new Set(['tk-ro', 'tk-zero', 'tk-code', 'tk-merged']), rulings: [], workItems: [], settings: { workspaces: [{ id: 'ws1' }] } },
+      api: {},
+      onOpenInspector: (id: string, tab: string) => opened.push([id, tab]),
+    })
+
+    const roCard = root.querySelector('[data-task-id="tk-ro"]')!
+    const zeroCard = root.querySelector('[data-task-id="tk-zero"]')!
+    const codeCard = root.querySelector('[data-task-id="tk-code"]')!
+    expect(roCard.textContent).toContain('查看详情')
+    expect(roCard.textContent).not.toContain('审 Diff')
+    expect(zeroCard.textContent).toContain('查看详情')
+    expect(zeroCard.textContent).not.toContain('审 Diff')
+    expect(codeCard.textContent).toContain('审 Diff')
+    roCard.findFirst(n => n.dataset.viewDetail === 'tk-ro').dispatch('click')
+    expect(opened).toContainEqual(['tk-ro', 'report'])
+
+    expect(root.querySelector('[data-archive-task="tk-merged"]')?.textContent).toContain('已合并')
   })
 })
 

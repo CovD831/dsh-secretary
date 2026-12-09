@@ -15,13 +15,20 @@ const ui = {
   recallResult: null,
 }
 
-async function refreshMemory(state, rerender) {
+async function refreshRecallIfActive() {
+  const q = ui.recallQuery.trim()
+  if (!q || !ui.recallResult) return
+  try { ui.recallResult = await api.memoryRecall(q) } catch (err) { ui.recallResult = { error: err.message } }
+}
+
+async function refreshMemory(state, rerender, withRecall = false) {
   ui.lastFetch = Date.now()
   try {
     const [mem, metrics, history] = await Promise.all([
       api.memoryList(ui.includeInvalidated),
       api.memoryMetrics?.().catch(() => null) ?? Promise.resolve(null),
       api.memoryHistory?.(15).catch(() => null) ?? Promise.resolve(null),
+      withRecall ? refreshRecallIfActive() : Promise.resolve(),
     ])
     state.memoryData = mem
     if (metrics !== null) state.memoryMetrics = metrics
@@ -80,7 +87,7 @@ function renderHistorySection(state, rerender) {
                 try {
                   await api.revertMemoryCommit(c.hash, '老板在记忆治理面板回滚')
                   ui.banner = { kind: 'ok', text: `已通过 git revert 撤销 ${c.shortHash || c.hash}` }
-                  await refreshMemory(state, rerender)
+                  await refreshMemory(state, rerender, true)
                 } catch (err) {
                   ui.banner = { kind: 'error', text: `git revert 失败：${err.message}` }
                   rerender()
@@ -255,7 +262,7 @@ function renderEntriesSection(state, rerender) {
               try {
                 await api.memoryTombstone({ entryId: e.id, reason: '老板在记忆治理面板撤销' })
                 ui.banner = { kind: 'ok', text: `已撤销记忆条目 ${e.id}` }
-                await refreshMemory(state, rerender)
+                await refreshMemory(state, rerender, true)
               } catch (err) { ui.banner = { kind: 'error', text: `撤销失败：${err.message}` }; rerender() }
             },
           }, '确认撤销'),

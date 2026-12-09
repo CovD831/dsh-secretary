@@ -11,6 +11,15 @@ const railStateMap = new WeakMap()
 
 export const isUnmergedWorktree = (t) => t?.editMode === 'worktree' && Boolean(t?.branch) && !t?.worktreeMergedAt && !t?.worktreeCleanedAt
 
+export function clipSummaryText(raw, max = 260) {
+  const text = String(raw || '').trim()
+  if (!text) return ''
+  const clipped = text.length > max
+  let out = clipped ? text.slice(0, max) : text
+  if ((clipped || out.endsWith('…')) && (out.match(/`/g) || []).length % 2 === 1) { const i = out.lastIndexOf('`'); if (i >= 0) out = out.slice(0, i).trimEnd() }
+  return (clipped || out !== text) ? `${out.replace(/…+$/, '').trimEnd()}…` : out
+}
+
 export function computeDiffTotals(task) {
   const d = task?.delivery
   if (typeof d?.totalAdditions === 'number' || typeof d?.totalDeletions === 'number') return { additions: d.totalAdditions || 0, deletions: d.totalDeletions || 0 }
@@ -37,6 +46,7 @@ export function classifyTriage(state = {}) {
     else if (NEEDS_YOU_STATUSES.has(t.status) || (t.status === 'waiting_approval' && !rulingTaskIds.has(t.id))) needsYouTasks.push(t)
     else if (t.status === 'waiting_approval' && rulingTaskIds.has(t.id)) continue
     else if (ACTIVE_STATUSES.has(t.status)) working.push(t)
+    else if (Boolean(t.worktreeMergedAt)) archive.push(t)
     else if (unread.has(t.id) || isUnmergedWorktree(t)) review.push(t)
     else archive.push(t)
   }
@@ -63,11 +73,7 @@ export function parseWorkItemBlockers(blockers = [], item = {}, state = {}) {
   })
 }
 
-const fmtSec = (ms) => {
-  if (!Number.isFinite(ms) || ms <= 0) return '0s'
-  const s = Math.floor(ms / 1000)
-  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`
-}
+const fmtSec = (ms) => (!Number.isFinite(ms) || ms <= 0) ? '0s' : (ms < 60_000 ? `${Math.floor(ms / 1000)}s` : `${Math.floor(ms / 60_000)}m ${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}s`)
 
 function syncRailTicker(container, ui) {
   const doc = container.ownerDocument || (typeof document !== 'undefined' ? document : null)
@@ -84,15 +90,8 @@ function syncRailTicker(container, ui) {
   if (!hasLive && ui.timer) { clearInterval(ui.timer); ui.timer = null }
 }
 
-async function runCardAction(errMap, key, fn, ctx) {
-  errMap.delete(key)
-  try { await fn(); await ctx.onRefresh?.() }
-  catch (err) { errMap.set(key, err?.message || '操作失败'); ctx.rerender() }
-}
-const taskErrBanner = (ctx, id) => {
-  const msg = ctx.ui?.taskErrors?.get(id)
-  return msg ? el('div', { className: 'triage-inline-err inline-banner banner-error', dataset: { taskError: id } }, msg) : null
-}
+async function runCardAction(errMap, key, fn, ctx) { errMap.delete(key); try { await fn(); await ctx.onRefresh?.() } catch (err) { errMap.set(key, err?.message || '操作失败'); ctx.rerender() } }
+const taskErrBanner = (ctx, id) => { const m = ctx.ui?.taskErrors?.get(id); return m ? el('div', { className: 'triage-inline-err inline-banner banner-error', dataset: { taskError: id } }, m) : null }
 
 function makeNeedsYouCard(entry, ctx) {
   if (entry.kind === 'ruling') {
@@ -126,20 +125,23 @@ function makeNeedsYouCard(entry, ctx) {
 function makeReviewCard(t, ctx) {
   const unread = ctx.state?.unreadTaskIds instanceof Set ? ctx.state.unreadTaskIds.has(t.id) : (ctx.state?.unreadTaskIds || []).includes(t.id)
   const unmerged = isUnmergedWorktree(t), { additions, deletions } = computeDiffTotals(t)
-  const briefNode = t.delivery?.brief?.trim()
-    ? el('div', { className: 'report-body' }, renderMarkdown(t.delivery.brief, { highlighter: highlightCode }))
+  const changedLen = Array.isArray(t.delivery?.changedFiles) ? t.delivery.changedFiles.length : (t.delivery?.patches?.length ?? null)
+  const showDiffBtn = t.mode === 'coding' && ((changedLen ?? 0) > 0 || (unmerged && (!t.delivery || changedLen === null || changedLen > 0)))
+  const briefText = t.delivery?.brief?.trim() ? clipSummaryText(t.delivery.brief, 480) : ''
+  const summaryText = !briefText && t.delivery?.summary ? clipSummaryText(t.delivery.summary, 260) : ''
+  const briefNode = briefText
+    ? el('div', { className: 'report-body' }, renderMarkdown(briefText, { highlighter: highlightCode }))
     : (t.delivery?.briefStatus === 'pending' ? el('div', { className: 'muted' }, '正在提炼核心简报…')
-      : (t.delivery?.summary ? el('div', { className: 'report-body' }, renderMarkdown(t.delivery.summary, { highlighter: highlightCode })) : null))
+      : (summaryText ? el('div', { className: 'report-body' }, renderMarkdown(summaryText, { highlighter: highlightCode })) : null))
   const mergeFn = ctx.api?.mergeTask ?? ctx.api?.mergeTaskWorktree, cleanFn = ctx.api?.cleanupTask ?? ctx.api?.cleanupTaskWorktree
   return el('article', { className: 'triage-card report-card', dataset: { taskId: t.id } },
     el('div', { className: 'row-between' },
-      el('div', { className: 'meta-line' }, t.workspaceId ? el('span', { className: 'harness-tag' }, t.workspaceId) : null, el('strong', null, t.title || t.id), (additions > 0 || deletions > 0) ? el('span', { className: 'mono muted' }, `+${additions}/-${deletions}`) : null),
+      el('div', { className: 'meta-line' }, t.workspaceId ? el('span', { className: 'harness-tag' }, t.workspaceId) : null, el('strong', null, t.title || t.id), t.worktreeMergedAt ? el('span', { className: 'status-text status-ok', dataset: { mergedBadge: t.id } }, '已合并') : null, (additions > 0 || deletions > 0) ? el('span', { className: 'mono muted' }, `+${additions}/-${deletions}`) : null),
       unread ? el('button', { className: 'btn btn-ghost btn-xs', type: 'button', dataset: { markRead: t.id }, onClick: async () => { try { await ctx.api?.markTaskRead?.(t.id) } catch (err) { ctx.ui.taskErrors.set(t.id, err?.message || '标记已阅失败'); ctx.rerender() } } }, '已阅') : null,
     ),
     briefNode,
     el('div', { className: 'card-actions' },
-      el('button', { className: 'btn btn-sm', type: 'button', dataset: { reviewDiff: t.id }, onClick: () => ctx.onOpenInspector?.(t.id, 'diff') }, '审 Diff'),
-      el('button', { className: 'btn btn-ghost btn-xs', type: 'button', dataset: { fullReport: t.id }, onClick: () => ctx.onOpenInspector?.(t.id, 'report') }, '完整报告'),
+      ...(showDiffBtn ? [el('button', { className: 'btn btn-sm', type: 'button', dataset: { reviewDiff: t.id }, onClick: () => ctx.onOpenInspector?.(t.id, 'diff') }, '审 Diff'), el('button', { className: 'btn btn-ghost btn-xs', type: 'button', dataset: { fullReport: t.id }, onClick: () => ctx.onOpenInspector?.(t.id, 'report') }, '完整报告')] : [el('button', { className: 'btn btn-sm', type: 'button', dataset: { viewDetail: t.id }, onClick: () => ctx.onOpenInspector?.(t.id, 'report') }, '查看详情')]),
       unmerged && mergeFn ? el('button', { className: 'btn btn-primary btn-xs', type: 'button', dataset: { mergeTask: t.id }, onClick: () => void runCardAction(ctx.ui.taskErrors, t.id, () => mergeFn(t.id), ctx) }, '合并') : null,
       unmerged && cleanFn ? createConfirmButton({ label: '丢弃', confirmLabel: '确认丢弃？', className: 'btn btn-danger-ghost btn-xs', onConfirm: () => void runCardAction(ctx.ui.taskErrors, t.id, () => (ctx.api.cleanupTask ? ctx.api.cleanupTask(t.id, { discardUnmerged: true }) : ctx.api.cleanupTaskWorktree(t.id, true)), ctx) }) : null,
     ),
@@ -293,10 +295,8 @@ export function renderTriageRail(container, { state, api, onOpenInspector, onOpe
   }
   const filteredArch = archive.filter(t => (!ui.archWs || t.workspaceId === ui.archWs) && (!ui.archStatus || t.status === ui.archStatus))
   shell.archDet.hidden = archive.length === 0
-  keyedPatch(shell.archList, filteredArch, t => t.id, t => el('button', {
-    className: 'triage-arch-row row-between', type: 'button', dataset: { archiveTask: t.id }, onClick: () => ctx.onOpenInspector?.(t.id, 'report'),
-  }, el('span', null, t.title || t.id), el('span', { className: 'mono muted' }, `${t.workspaceId || ''} ${formatDuration(t.delivery?.durationMs)}`)),
-  (n, t) => { n.children[0].textContent = t.title || t.id; n.children[1].textContent = `${t.workspaceId || ''} ${formatDuration(t.delivery?.durationMs)}` })
+  const syncArch = (n, t) => n.replaceChildren(el('span', { className: 'meta-line' }, el('span', null, t.title || t.id), t.worktreeMergedAt ? el('span', { className: 'status-text status-ok', dataset: { mergedBadge: t.id } }, '已合并') : null), el('span', { className: 'mono muted' }, `${t.workspaceId || ''} ${formatDuration(t.delivery?.durationMs)}`))
+  keyedPatch(shell.archList, filteredArch, t => t.id, t => { const b = el('button', { className: 'triage-arch-row row-between', type: 'button', dataset: { archiveTask: t.id }, onClick: () => ctx.onOpenInspector?.(t.id, 'report') }); syncArch(b, t); return b }, syncArch)
 
   syncRailTicker(container, ui)
 }

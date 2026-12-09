@@ -28,9 +28,13 @@ function getUi(task, initialTab) {
   let ui = uiByTask.get(task.id)
   if (!ui) {
     const def = (task.delivery?.patches?.length || (task.editMode === 'worktree' && task.branch)) ? 'diff' : (ACTIVE_STATUSES.has(task.status) ? 'stream' : 'report')
-    ui = { activeTab: initialTab || def, trace: null, traceFetched: false, traceStale: false, traceLoading: false, traceError: '', steerText: '', steerMode: 'steer', retryHarness: '', banner: null, copiedCli: false }
+    ui = { activeTab: initialTab || def, task, lastStatus: task.status, trace: null, traceFetched: false, traceStale: false, traceLoading: false, traceError: '', steerText: '', steerMode: 'steer', retryHarness: '', banner: null, copiedCli: false }
     uiByTask.set(task.id, ui)
-  } else if (initialTab && TABS.some(([id]) => id === initialTab)) ui.activeTab = initialTab
+  } else {
+    if (ACTIVE_STATUSES.has(ui.lastStatus) && !ACTIVE_STATUSES.has(task.status)) ui.traceFetched = false
+    ui.task = task; ui.lastStatus = task.status
+    if (initialTab && TABS.some(([id]) => id === initialTab)) ui.activeTab = initialTab
+  }
   return ui
 }
 
@@ -216,33 +220,39 @@ function renderTraceTab(body, task, api, ui, rerender, isCurrent) {
   body.replaceChildren(head, list)
 }
 
+function buildHeadMeta(task) {
+  return [
+    el('span', { className: 'harness-tag' }, task.harness || task.mode || 'task'),
+    el('span', { className: 'status-text', dataset: { inspectorStatus: task.id } }, STATUS_LABELS[task.status] || task.status),
+    task.workspaceId ? el('span', { className: 'mono muted' }, task.workspaceId) : null,
+    task.delivery?.durationMs !== undefined ? el('span', { className: 'mono muted', dataset: { liveElapsed: task.id } }, formatDuration(task.delivery.durationMs)) : null,
+    task.reworkCount > 0 ? el('span', { className: 'status-text status-warn', dataset: { inspectorRework: task.id } }, `返工 ×${task.reworkCount}`) : null,
+  ]
+}
+
 export function renderTaskInspector(container, { task, state, api, initialTab, onTabChange, onTaskUpdated, onOpenTask } = {}) {
   if (!container || !task) return
   let curTask = task
   const ui = getUi(task, initialTab), isCurrent = () => container.dataset?.inspectorTaskId === curTask.id
+  const reuseDiffBody = container.dataset?.inspectorTaskId === task.id && container.dataset?.inspectorTab === 'diff' && ui.activeTab === 'diff'
+    ? container.querySelector?.(`[data-inspector-body="${task.id}"]`) : null
   container.dataset.inspectorTaskId = task.id
   container.dataset.inspectorTab = ui.activeTab
-  const resolveTask = (next) => { if (next && next.id === task.id) { curTask = next; return next } return state?.tasks?.find?.(t => t.id === task.id) || curTask }
+  const resolveTask = (next) => { if (next && next.id === task.id) { curTask = next; ui.task = next; return next } return state?.tasks?.find?.(t => t.id === task.id) || ui.task || curTask }
   const ctx = {
-    onTaskUpdated: async (u) => { if (u && u.id === task.id) curTask = u; return onTaskUpdated?.(u) },
+    onTaskUpdated: async (u) => { if (u && u.id === task.id) { curTask = u; ui.task = u } return onTaskUpdated?.(u) },
     onOpenTask,
     rerender: (next) => renderTaskInspector(container, { task: resolveTask(next), state, api, onTabChange, onTaskUpdated, onOpenTask }),
   }
 
   const head = el('header', { className: 'inspector-head', dataset: { inspectorHead: task.id } },
-    el('div', { className: 'meta-line' },
-      el('span', { className: 'harness-tag' }, task.harness || task.mode || 'task'),
-      el('span', { className: 'status-text', dataset: { inspectorStatus: task.id } }, STATUS_LABELS[task.status] || task.status),
-      task.workspaceId ? el('span', { className: 'mono muted' }, task.workspaceId) : null,
-      task.delivery?.durationMs !== undefined ? el('span', { className: 'mono muted', dataset: { liveElapsed: task.id } }, formatDuration(task.delivery.durationMs)) : null,
-      task.reworkCount > 0 ? el('span', { className: 'status-text status-warn' }, `返工 ×${task.reworkCount}`) : null,
-    ),
+    el('div', { className: 'meta-line', dataset: { inspectorMeta: task.id } }, ...buildHeadMeta(task)),
   )
   const tabBar = el('nav', { className: 'sheet-tabs', role: 'tablist' }, ...TABS.map(([id, label]) => el('button', {
     className: `rail-tab${ui.activeTab === id ? ' active' : ''}`, type: 'button', role: 'tab', dataset: { tab: id },
     onClick: () => { ui.activeTab = id; if (id === 'trace' && ui.traceStale) ui.traceFetched = false; onTabChange?.(id); ctx.rerender() },
   }, label)))
-  const body = el('div', { className: 'inspector-body', dataset: { inspectorBody: task.id } })
+  const body = reuseDiffBody || el('div', { className: 'inspector-body', dataset: { inspectorBody: task.id } })
   container.replaceChildren(head, tabBar, body)
 
   if (ui.activeTab === 'diff') renderDiffViewer(body, { task, state, api, onTaskUpdated: ctx.onTaskUpdated })
@@ -253,8 +263,12 @@ export function renderTaskInspector(container, { task, state, api, initialTab, o
 
 export function updateInspectorLive(container, { task, state, eventType, payload } = {}) {
   if (!container || !task || container.dataset?.inspectorTaskId !== task.id) return
-  const statusEl = container.querySelector?.(`[data-inspector-status="${task.id}"]`)
-  if (statusEl) statusEl.textContent = STATUS_LABELS[task.status] || task.status
+  const metaEl = container.querySelector?.(`[data-inspector-meta="${task.id}"]`)
+  if (metaEl) metaEl.replaceChildren(...buildHeadMeta(task).filter(Boolean))
+  else {
+    const statusEl = container.querySelector?.(`[data-inspector-status="${task.id}"]`)
+    if (statusEl) statusEl.textContent = STATUS_LABELS[task.status] || task.status
+  }
   // 绝不销毁或折起用户正在看的 Diff 审查页签
   if (container.dataset?.inspectorTab !== 'stream') return
   const phaseEl = container.querySelector?.(`[data-stream-phases="${task.id}"]`)

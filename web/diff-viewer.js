@@ -75,8 +75,8 @@ function getUi(task) {
 
 async function ensureDiffLoaded(task, api, rerender, isCurrent, force = false) {
   const ui = getUi(task), key = `${task.reworkCount ?? 0}:${task.worktreeMergedAt ?? ''}:${task.worktreeCleanedAt ?? ''}:${task.status}`
-  if (!force && (ui.loading || ui.loadedKey === key)) return
-  ui.loading = true; ui.error = ''
+  if (!force && (ui.loading || ui.loadedKey === key)) { if (ui.loading && ui.loadingKey !== key) ui.pendingTask = task; return }
+  ui.loading = true; ui.loadingKey = key; ui.pendingTask = null; ui.error = ''
   const activeWt = task.editMode === 'worktree' && Boolean(task.branch) && !task.worktreeMergedAt && !task.worktreeCleanedAt
   try {
     const [diffRes, mcRes] = await Promise.all([
@@ -85,9 +85,8 @@ async function ensureDiffLoaded(task, api, rerender, isCurrent, force = false) {
     ])
     ui.diff = diffRes || getFallbackDiff(task); ui.mergeCheck = mcRes; ui.loadedKey = key
     if (!ui.activePath || !ui.diff.files?.some(f => f.path === ui.activePath)) ui.activePath = ui.diff.files?.[0]?.path || ''
-  } catch (err) {
-    ui.error = err?.message || '读取 Diff 失败'; ui.diff = ui.diff || getFallbackDiff(task)
-  } finally { ui.loading = false; if (isCurrent()) rerender() }
+  } catch (err) { ui.error = err?.message || '读取 Diff 失败'; ui.diff = ui.diff || getFallbackDiff(task) }
+  finally { ui.loading = false; const next = ui.pendingTask; ui.pendingTask = null; if (next) void ensureDiffLoaded(next, api, rerender, isCurrent); else if (isCurrent()) rerender() }
 }
 
 export function jumpDiffHunk(container, direction = 1) {
@@ -265,7 +264,7 @@ export function renderDiffViewer(container, { task, state, api, onTaskUpdated } 
   const ui = getUi(task)
   const resolveTask = (next) => (next && next.id === task.id ? next : state?.tasks?.find?.(t => t.id === task.id)) || task
   const rerender = (next) => renderDiffViewer(container, { task: resolveTask(next), state, api, onTaskUpdated })
-  void ensureDiffLoaded(task, api, () => rerender(), () => container.dataset?.diffTaskId === task.id)
+  void ensureDiffLoaded(task, api, () => rerender(), () => container.dataset?.diffTaskId === task.id && container.isConnected !== false)
 
   const files = ui.diff?.files || [], drafts = getDrafts(task.id, state)
   const isActiveWt = task.editMode === 'worktree' && Boolean(task.branch) && !task.worktreeMergedAt && !task.worktreeCleanedAt

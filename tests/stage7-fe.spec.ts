@@ -417,6 +417,49 @@ describe('Stage 7 Wave 2B Frontend', () => {
     expect(reverted).toEqual([{ commitHash: '1111111aaaaaaa', reason: '老板在记忆治理面板回滚' }])
   })
 
+  it('BUG-9: drawer-memory.js automatically refreshes active recall result after git revert and tombstone', async () => {
+    vi.resetModules()
+    setupFakeEnv()
+    let recallCount = 0
+    vi.stubGlobal('fetch', (async (url: string | URL) => {
+      const u = String(url)
+      if (u.startsWith('/api/memory/recall')) {
+        recallCount++
+        const entries = recallCount === 1 ? [{ id: 'm-1', statement: '旧偏好：使用 spaces' }] : []
+        return new Response(JSON.stringify({ entries, transcriptHits: [], text: '' }), { status: 200 })
+      }
+      if (u.startsWith('/api/memory/history')) {
+        return new Response(JSON.stringify({ items: [{ hash: 'aaaa111', shortHash: 'aaaa111', subject: 'add m-1', revertable: true }] }), { status: 200 })
+      }
+      if (u === '/api/memory/revert' || u === '/api/memory/tombstone') return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      if (u.startsWith('/api/memory/metrics')) return new Response(JSON.stringify({}), { status: 200 })
+      return new Response(JSON.stringify({ entries: [{ id: 'm-2', layer: 'm2', statement: '条目二' }], attention: [], dreamer: { running: false } }), { status: 200 })
+    }) as typeof fetch)
+
+    const { renderMemoryDrawer } = await importWeb('drawer-memory.js')
+    const box = new FakeNode('div')
+    renderMemoryDrawer(box, {}, {})
+    await flush()
+
+    const qIn = box.findFirst(n => n.id === 'memory-recall-input')
+    qIn.value = 'spaces'; qIn.dispatch('input')
+    box.findFirst(n => n.id === 'btn-memory-recall').dispatch('click')
+    await flush()
+    expect(recallCount).toBe(1)
+    expect(box.textContent).toContain('旧偏好：使用 spaces')
+
+    box.findFirst(n => n.dataset.revertCommit === 'aaaa111').dispatch('click')
+    box.findFirst(n => n.dataset.confirmRevertCommit === 'aaaa111').dispatch('click')
+    await flush()
+    expect(recallCount).toBe(2)
+    expect(box.textContent).not.toContain('旧偏好：使用 spaces')
+
+    box.findFirst(n => n.dataset.tombstone === 'm-2').dispatch('click')
+    box.findFirst(n => n.dataset.confirmTombstone === 'm-2').dispatch('click')
+    await flush()
+    expect(recallCount).toBe(3)
+  })
+
   it('drawer-settings-p3.js & drawer-settings.js render Web Search & Patrol controls and run actions', async () => {
     setupFakeEnv()
     const calls: Array<{ url: string; method: string; body?: unknown }> = []
@@ -505,6 +548,71 @@ describe('Stage 7 Wave 2B Frontend', () => {
     await flush()
     expect(calls.filter(c => c.url === '/api/patrol' && c.method === 'GET').length).toBeGreaterThan(patrolGetsBefore)
     expect(box.textContent).toContain('总闸状态：暂停中')
+  })
+
+  it('BUG-8: pre-hydration web-search disable, patrol pause toggle, idle error suppression, and role save banner', async () => {
+    vi.resetModules()
+    setupFakeEnv()
+    let resolveWs!: (res: Response) => void
+    let serverPaused = false
+    const calls: Array<{ url: string; method: string; body?: unknown }> = []
+    vi.stubGlobal('fetch', ((url: string | URL, init?: RequestInit) => {
+      const u = String(url), m = init?.method ?? 'GET', b = init?.body ? JSON.parse(String(init.body)) : undefined
+      calls.push({ url: u, method: m, body: b })
+      if (u === '/api/web-search' && m === 'GET') return new Promise<Response>(r => { resolveWs = r })
+      if (u === '/api/patrol' && m === 'GET') {
+        return Promise.resolve(new Response(JSON.stringify({
+          running: true, paused: serverPaused,
+          jobs: [
+            { jobId: 'j-idle', kind: 'builtin', name: 'Idle Job', lastPrecheckResult: 'idle', lastError: 'stale error should hide', runCount: 1, triggerCount: 0 },
+            { jobId: 'j-skip', kind: 'builtin', name: 'Skip Job', lastPrecheckResult: 'skipped_paused', lastError: 'stale paused error', runCount: 1, triggerCount: 0 },
+            { jobId: 'j-err', kind: 'builtin', name: 'Err Job', lastPrecheckResult: 'error', lastError: 'real error shown', runCount: 1, triggerCount: 0 },
+          ],
+          customJobs: [],
+        }), { status: 200 }))
+      }
+      if (u === '/api/settings' && m === 'PATCH') {
+        if (typeof b?.paused === 'boolean') serverPaused = b.paused
+        return Promise.resolve(new Response(JSON.stringify({ approvalMode: 'smart-auto', briefingMode: 'receipt', models: {}, workspaces: [], paused: serverPaused, ...b }), { status: 200 }))
+      }
+      return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    }) as typeof fetch)
+
+    const { renderSettingsDrawer } = await importWeb('drawer-settings.js')
+    const state: Record<string, unknown> = { providers: [], harnesses: [], settings: { approvalMode: 'smart-auto', briefingMode: 'receipt', models: {}, workspaces: [] } }
+    const box = new FakeNode('div')
+    renderSettingsDrawer(box, state, { refreshAll: async () => {} })
+
+    // Pre-hydration: #ws-web-enabled must be disabled & unchecked (no checked:true flash)
+    const wsChkPre = box.findFirst(n => n.id === 'ws-web-enabled')
+    expect(wsChkPre.disabled).toBe(true)
+    expect(wsChkPre.checked).toBe(false)
+    expect(box.textContent).toContain('读取中…')
+
+    resolveWs(new Response(JSON.stringify({ enabled: false, provider: 'auto' }), { status: 200 }))
+    await flush()
+    const wsChkPost = box.findFirst(n => n.id === 'ws-web-enabled')
+    expect(wsChkPost.disabled).toBe(false)
+    expect(wsChkPost.checked).toBe(false)
+
+    // Patrol stale lastError hidden on idle/skipped_paused, shown on error
+    expect(box.textContent).not.toContain('stale error should hide')
+    expect(box.textContent).not.toContain('stale paused error')
+    expect(box.textContent).toContain('real error shown')
+
+    // Patrol pause toggle button
+    const pauseBtn = box.findFirst(n => n.id === 'btn-patrol-pause-toggle')
+    expect(pauseBtn.textContent).toBe('暂停总闸')
+    pauseBtn.dispatch('click')
+    await flush()
+    expect(calls.find(c => c.url === '/api/settings' && c.method === 'PATCH')?.body).toEqual({ paused: true })
+    expect(box.findFirst(n => n.id === 'btn-patrol-pause-toggle').textContent).toBe('恢复运行')
+    expect(box.textContent).toContain('已暂停巡检总闸')
+
+    // Role save banner renders inline green banner-ok right next to save button
+    box.findFirst(n => n.id === 'btn-save-roles').dispatch('click')
+    await flush()
+    expect(box.findAll(n => n.classList.contains('banner-ok')).some(b => b.textContent.includes('已保存角色模型路由'))).toBe(true)
   })
 
   it('enforces Stage 7 DESIGN.md hygiene and strict <= 300 non-blank line budgets', () => {

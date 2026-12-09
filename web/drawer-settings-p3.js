@@ -11,8 +11,8 @@ const WEB_PROVIDERS = [
 ]
 
 const draft = {
-  fetching: false, lastFetch: 0, lastPaused: null,
-  wsDirty: false, wsEnabled: true, wsProvider: 'auto', wsBaseUrl: '', wsApiKey: '', clearApiKey: false, wsBanner: null,
+  fetching: false, lastFetch: 0, lastPaused: null, webLoaded: false,
+  wsDirty: false, wsEnabled: false, wsProvider: 'auto', wsBaseUrl: '', wsApiKey: '', clearApiKey: false, wsBanner: null,
   patrolBusy: false, patrolBanner: null, confirmJobId: null, formOpen: false,
   pName: '', pWs: '', pCmd: '', pAction: 'notify',
 }
@@ -32,6 +32,7 @@ async function loadStage7Settings(state, rerender) {
     if (patrol !== null && patrol !== undefined) state.patrol = patrol
   } finally {
     draft.lastFetch = Date.now()
+    draft.webLoaded = true
     draft.fetching = false
   }
   rerender()
@@ -39,6 +40,7 @@ async function loadStage7Settings(state, rerender) {
 
 function renderWebSearchSection(state, rerender) {
   const cfg = state.webSearch
+  const webLoaded = draft.webLoaded || Boolean(cfg)
   if (cfg && !draft.wsDirty) {
     draft.wsEnabled = cfg.enabled !== false
     draft.wsProvider = cfg.provider || 'auto'
@@ -47,10 +49,10 @@ function renderWebSearchSection(state, rerender) {
 
   const enabledChk = el('label', { className: 'check-inline' },
     el('input', {
-      id: 'ws-web-enabled', type: 'checkbox', checked: draft.wsEnabled,
+      id: 'ws-web-enabled', type: 'checkbox', checked: webLoaded ? draft.wsEnabled : false, disabled: !webLoaded,
       onChange: e => { draft.wsDirty = true; draft.wsEnabled = Boolean(e.target.checked) },
     }),
-    '启用联网检索',
+    webLoaded ? '启用联网检索' : '读取中…',
   )
   const clearChk = cfg?.keyConfigured ? el('label', { className: 'check-inline' },
     el('input', {
@@ -122,10 +124,26 @@ function renderPatrolSection(state, rerender) {
   const workspaces = state.settings?.workspaces ?? []
   if (!draft.pWs && workspaces.length > 0) draft.pWs = workspaces[0].id
 
-  const gatePaused = Boolean(patrol?.paused)
+  const gatePaused = Boolean(patrol?.paused ?? state.settings?.paused)
   const gateTag = patrol
     ? el('span', { className: `status-text ${gatePaused ? 'status-warn' : 'status-ok'}`, dataset: { patrolGate: '1' } }, `总闸状态：${gatePaused ? '暂停中' : '运行中'}`)
     : el('span', { className: 'status-text status-muted' }, '正在读取巡检状态…')
+
+  const pauseBtn = el('button', {
+    className: `btn btn-sm${gatePaused ? ' btn-primary' : ''}`, id: 'btn-patrol-pause-toggle', type: 'button',
+    disabled: draft.patrolBusy || !patrol,
+    onClick: async () => {
+      draft.patrolBusy = true; rerender()
+      try {
+        const nextPaused = !gatePaused
+        state.settings = await api.patchSettings({ paused: nextPaused })
+        draft.lastPaused = Boolean(state.settings?.paused)
+        state.patrol = await api.patrolStatus().catch(() => ({ ...(state.patrol || {}), paused: nextPaused }))
+        draft.patrolBanner = { kind: 'ok', text: nextPaused ? '已暂停巡检总闸' : '已恢复巡检总闸运行' }
+      } catch (err) { draft.patrolBanner = { kind: 'error', text: `切换总闸失败：${err.message}` } }
+      draft.patrolBusy = false; rerender()
+    },
+  }, gatePaused ? '恢复运行' : '暂停总闸')
 
   const runBtn = el('button', {
     className: 'btn btn-primary btn-sm', id: 'btn-patrol-run', type: 'button', disabled: draft.patrolBusy,
@@ -169,7 +187,8 @@ function renderPatrolSection(state, rerender) {
           el('button', { className: 'btn btn-xs btn-ghost', type: 'button', dataset: { deletePatrol: id }, onClick: () => { draft.confirmJobId = id; rerender() } }, '删除'),
         ])
         const trigCount = j.triggerCount ?? j.triggeredCount ?? 0
-        const summary = j.lastSummary || j.lastError || (custom ? `${custom.workspaceId} · ${custom.precheckCommand}` : '')
+        const errText = j.lastPrecheckResult === 'error' ? j.lastError : ''
+        const summary = j.lastSummary || errText || (custom ? `${custom.workspaceId} · ${custom.precheckCommand}` : '')
         return el('article', { className: 'list-row', dataset: { patrolJob: id } },
           el('div', { className: 'row-between' },
             el('div', { className: 'meta-line' },
@@ -218,7 +237,7 @@ function renderPatrolSection(state, rerender) {
   )
 
   return el('section', { className: 'drawer-section', dataset: { section: 'patrol' } },
-    el('div', { className: 'section-head' }, el('h2', null, '零 Token 巡检调度器（Patrol）'), el('div', { className: 'card-actions' }, gateTag, runBtn)),
+    el('div', { className: 'section-head' }, el('h2', null, '零 Token 巡检调度器（Patrol）'), el('div', { className: 'card-actions' }, gateTag, pauseBtn, runBtn)),
     jobList,
     addForm,
     banner(draft.patrolBanner),

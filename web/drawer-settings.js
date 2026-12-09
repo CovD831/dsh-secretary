@@ -230,10 +230,13 @@ function renderRolesSection(state, actions, rerender) {
       const parsedMax = Number(draft.maxTaskTokens)
       const maxTaskTokens = (draft.maxTaskTokens.trim() !== '' && Number.isFinite(parsedMax) && parsedMax > 0) ? Math.floor(parsedMax) : null
       try {
-        await api.patchSettings({ approvalMode: draft.approvalMode, briefingMode: draft.briefingMode, models, maxTaskTokens })
+        const patched = await api.patchSettings({ approvalMode: draft.approvalMode, briefingMode: draft.briefingMode, models, maxTaskTokens })
+        if (patched && typeof patched === 'object') state.settings = patched
         draft.roleDirty = false
         draft.roleBanner = { kind: 'ok', text: '已保存角色模型路由、汇报模式、审批档位与预算配置' }
-        await actions.refreshAll()
+        rerender()
+        void actions?.refreshAll?.().catch(() => undefined)
+        return
       } catch (err) { draft.roleBanner = { kind: 'error', text: `保存失败：${err.message}` } }
       rerender()
     },
@@ -243,7 +246,7 @@ function renderRolesSection(state, actions, rerender) {
     el('div', { className: 'section-head' }, el('h2', null, '角色路由、汇报方式与审批档位')),
     el('div', { className: 'field-row' }, field('全局审批档位', approvalSel), field('单任务 Token 熔断上限', budgetIn)),
     field('子进程完工汇报方式', briefingSel),
-    grid, el('div', { className: 'card-actions' }, saveBtn), banner(draft.roleBanner),
+    grid, el('div', { className: 'card-actions' }, saveBtn, banner(draft.roleBanner)),
   )
 }
 
@@ -414,6 +417,7 @@ function renderHarnessesSection(state, actions, rerender) {
 }
 
 export function renderSettingsDrawer(container, state, actions) {
+  const prevScroll = container.scrollTop ?? 0
   const rerender = () => renderSettingsDrawer(container, state, actions)
   container.replaceChildren(
     renderProviderSection(state, actions, rerender),
@@ -422,4 +426,5 @@ export function renderSettingsDrawer(container, state, actions) {
     ...renderStage7SettingsSections(state, actions, rerender),
     renderWorkspacesSection(state, actions, rerender),
   )
+  if (prevScroll > 0) container.scrollTop = prevScroll
 }
