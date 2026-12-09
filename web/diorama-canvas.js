@@ -4,7 +4,7 @@ import { DIORAMA_ASSETS, buildCompactPlan, buildExpandedPlan } from './diorama-p
 const TILE_W = 32
 const TILE_H = 16
 const SHADOW_PAD = { x: 5, t: 2, b: 5 }
-export const DIORAMA_FRAME_INTERVAL_MS = 75
+export const DIORAMA_FRAME_INTERVAL_MS = 80
 
 export function hasActiveDioramaMotion(snapshot) {
   if (!snapshot || typeof snapshot !== 'object') return false
@@ -204,6 +204,10 @@ export class StudioDioramaEngine {
     this._hasRendered = false
     this._assetsReady = Boolean(opts.assetsReady) || sharedAssets.loaded
     this._resizeObserver = null
+    this._staticCanvas = null
+    this._staticKey = ''
+    this.staticRedrawCount = 0
+    this._createCanvas = opts.createCanvas || (() => this._doc?.createElement?.('canvas') ?? null)
 
     this._onVisibilityChange = () => {
       if (this._isHidden()) {
@@ -294,6 +298,8 @@ export class StudioDioramaEngine {
   destroy() {
     this.paused = true
     this._stopLoop()
+    this._staticCanvas = null
+    this._staticKey = ''
     if (this._doc && typeof this._doc.removeEventListener === 'function') {
       this._doc.removeEventListener('visibilitychange', this._onVisibilityChange)
     }
@@ -393,28 +399,18 @@ export class StudioDioramaEngine {
     return actors
   }
 
-  render(elapsedMs) {
-    if (!sharedAssets.loaded) return
-    const dpr = Math.min(2, window.devicePixelRatio || 1)
-    const cssW = this.canvas.clientWidth, cssH = this.canvas.clientHeight
-    const needW = Math.round(cssW * dpr), needH = Math.round(cssH * dpr)
-    if (this.canvas.width !== needW || this.canvas.height !== needH) { this.canvas.width = needW; this.canvas.height = needH }
-
-    const ctx = this.ctx, plan = this.plan, z = this.zoom, imgs = sharedAssets.images
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.imageSmoothingEnabled = false
-    const ox = Math.round(cssW * 0.5 - (plan.cols * 0.5 - plan.rows * 0.5) * (TILE_W * z) / 2)
-    const oy = Math.round(cssH * 0.56 - (plan.cols * 0.5 + plan.rows * 0.5) * (TILE_H * z) / 2)
-    const toScreen = (u, v) => ({ x: ox + (u - v) * ((TILE_W * z) / 2), y: oy + (u + v) * ((TILE_H * z) / 2) })
+  _drawStaticLayer(sctx, cssW, cssH, toScreen, imgs) {
+    const plan = this.plan, z = this.zoom
     const drawImg = (img, x, y, w, h, mirror = false) => {
       if (!img) return
-      if (!mirror) { ctx.drawImage(img, Math.round(x), Math.round(y), Math.round(w), Math.round(h)); return }
-      ctx.save(); ctx.translate(Math.round(x + w), Math.round(y)); ctx.scale(-1, 1); ctx.drawImage(img, 0, 0, Math.round(w), Math.round(h)); ctx.restore()
+      if (!mirror) { sctx.drawImage(img, Math.round(x), Math.round(y), Math.round(w), Math.round(h)); return }
+      sctx.save(); sctx.translate(Math.round(x + w), Math.round(y)); sctx.scale(-1, 1); sctx.drawImage(img, 0, 0, Math.round(w), Math.round(h)); sctx.restore()
     }
 
-    ctx.fillStyle = '#201a18'; ctx.fillRect(0, 0, cssW, cssH)
-    const grad = ctx.createRadialGradient(cssW * 0.5, cssH * 0.5, 20, cssW * 0.5, cssH * 0.5, Math.max(cssW, cssH) * 0.62)
+    sctx.fillStyle = '#201a18'; sctx.fillRect(0, 0, cssW, cssH)
+    const grad = sctx.createRadialGradient(cssW * 0.5, cssH * 0.5, 20, cssW * 0.5, cssH * 0.5, Math.max(cssW, cssH) * 0.62)
     grad.addColorStop(0, 'rgba(54, 43, 36, 0.85)'); grad.addColorStop(1, 'rgba(32, 26, 24, 0)')
-    ctx.fillStyle = grad; ctx.fillRect(0, 0, cssW, cssH)
+    sctx.fillStyle = grad; sctx.fillRect(0, 0, cssW, cssH)
 
     for (const s of plan.stone) { const p = toScreen(s.u + 0.5, s.v + 0.5); drawImg(imgs.stone_tile, p.x - 16 * z, p.y - 8 * z, 32 * z, 16 * z) }
     for (const t of plan.tiles) { const p = toScreen(t.u + 0.5, t.v + 0.5); drawImg(imgs[t.id], p.x - 16 * z, p.y - 8 * z, 32 * z, 16 * z) }
@@ -424,11 +420,11 @@ export class StudioDioramaEngine {
       drawImg(imgs[r.id], p.x - rw / 2, p.y - rh / 2, rw, rh)
     }
 
-    ctx.save(); ctx.globalCompositeOperation = 'multiply'
+    sctx.save(); sctx.globalCompositeOperation = 'multiply'
     const isoQuad = (u0, v0, u1, v1, a) => {
       const p0 = toScreen(u0, v0), p1 = toScreen(u1, v0), p2 = toScreen(u1, v1), p3 = toScreen(u0, v1)
-      ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.lineTo(p3.x, p3.y); ctx.closePath()
-      ctx.fillStyle = `rgba(26, 20, 18, ${a})`; ctx.fill()
+      sctx.beginPath(); sctx.moveTo(p0.x, p0.y); sctx.lineTo(p1.x, p1.y); sctx.lineTo(p2.x, p2.y); sctx.lineTo(p3.x, p3.y); sctx.closePath()
+      sctx.fillStyle = `rgba(26, 20, 18, ${a})`; sctx.fill()
     }
     for (const seg of plan.walls) {
       if (seg.tier === 'back' && seg.from.v === seg.to.v) isoQuad(seg.from.u, seg.from.v, seg.to.u, seg.from.v + 0.42, 0.28)
@@ -439,14 +435,61 @@ export class StudioDioramaEngine {
       const p = toScreen(e.u + e.size[0] / 2, e.v + e.size[1] / 2)
       drawImg(sh, p.x - (meta.ax + SHADOW_PAD.x) * z, p.y - (meta.ay + SHADOW_PAD.t) * z, (meta.w + SHADOW_PAD.x * 2) * z, (meta.h + SHADOW_PAD.t + SHADOW_PAD.b) * z)
     }
-    ctx.restore()
+    sctx.restore()
 
-    for (const seg of plan.walls) if (seg.tier === 'back') drawWallSeg(ctx, seg, toScreen, z)
+    for (const seg of plan.walls) if (seg.tier === 'back') drawWallSeg(sctx, seg, toScreen, z)
     for (const m of plan.wallMounts) {
       const meta = DIORAMA_ASSETS[m.assetId], img = imgs[m.assetId]; if (!meta || !img) continue
       const p = m.wall === 'back' ? toScreen(m.at, m.bv) : toScreen(m.bu, m.at)
       const sc = m.assetId === 'clock_wall' ? 0.85 : 0.7, w = Math.round(meta.w * sc * z), h = Math.round(meta.h * sc * z)
       drawImg(img, p.x - w / 2, p.y - h - m.h * z, w, h, m.wall === 'back')
+    }
+  }
+
+  _ensureStaticLayer(staticKey, cssW, cssH, dpr, needW, needH, toScreen, imgs) {
+    if (this._staticCanvas && this._staticKey === staticKey) return true
+    if (!this._staticCanvas) this._staticCanvas = this._createCanvas()
+    const sc = this._staticCanvas
+    const sctx = sc?.getContext?.('2d')
+    if (!sc || !sctx || typeof sctx.fillRect !== 'function') return false
+    sc.width = needW
+    sc.height = needH
+    sctx.setTransform?.(dpr, 0, 0, dpr, 0, 0)
+    sctx.imageSmoothingEnabled = false
+    this._drawStaticLayer(sctx, cssW, cssH, toScreen, imgs)
+    this._staticKey = staticKey
+    this.staticRedrawCount += 1
+    return true
+  }
+
+  render(elapsedMs) {
+    if (!this._isReady()) return
+    const dpr = Math.min(2, (this._win?.devicePixelRatio ?? (typeof window !== 'undefined' ? window.devicePixelRatio : 1)) || 1)
+    const cssW = this.canvas.clientWidth, cssH = this.canvas.clientHeight
+    const needW = Math.round(cssW * dpr), needH = Math.round(cssH * dpr)
+    if (this.canvas.width !== needW || this.canvas.height !== needH) { this.canvas.width = needW; this.canvas.height = needH }
+
+    const ctx = this.ctx, plan = this.plan, z = this.zoom, imgs = sharedAssets.images
+    const ox = Math.round(cssW * 0.5 - (plan.cols * 0.5 - plan.rows * 0.5) * (TILE_W * z) / 2)
+    const oy = Math.round(cssH * 0.56 - (plan.cols * 0.5 + plan.rows * 0.5) * (TILE_H * z) / 2)
+    const toScreen = (u, v) => ({ x: ox + (u - v) * ((TILE_W * z) / 2), y: oy + (u + v) * ((TILE_H * z) / 2) })
+    const drawImg = (img, x, y, w, h, mirror = false) => {
+      if (!img) return
+      if (!mirror) { ctx.drawImage(img, Math.round(x), Math.round(y), Math.round(w), Math.round(h)); return }
+      ctx.save(); ctx.translate(Math.round(x + w), Math.round(y)); ctx.scale(-1, 1); ctx.drawImage(img, 0, 0, Math.round(w), Math.round(h)); ctx.restore()
+    }
+
+    const theme = this._doc?.documentElement?.dataset?.theme || ''
+    const staticKey = `${this.mode}|${needW}|${needH}|${dpr}|${z}|${theme}|${sharedAssets.loaded ? 1 : 0}`
+    if (this._ensureStaticLayer(staticKey, cssW, cssH, dpr, needW, needH, toScreen, imgs)) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
+      ctx.imageSmoothingEnabled = false
+      ctx.drawImage(this._staticCanvas, 0, 0)
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    } else {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      ctx.imageSmoothingEnabled = false
+      this._drawStaticLayer(ctx, cssW, cssH, toScreen, imgs)
     }
 
     const drawList = []; this.hitBoxes = []

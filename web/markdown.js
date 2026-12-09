@@ -43,7 +43,84 @@ function makeParagraph(lines) {
   return p
 }
 
-export function renderMarkdown(source) {
+function decodeEntities(str) {
+  return str.replace(/&(?:lt|gt|amp|quot|#39|#x27);/g, m => (
+    m === '&lt;' ? '<' : m === '&gt;' ? '>' : m === '&amp;' ? '&' : m === '&quot;' ? '"' : '\''
+  ))
+}
+
+function appendSafeHighlighted(root, html) {
+  const stack = [root]
+  const TAG_RE = /(<span\b[^>]*>|<\/span>|<[^>]+>)/gi
+  let cursor = 0
+  for (const m of html.matchAll(TAG_RE)) {
+    const idx = m.index ?? 0
+    if (idx > cursor) stack[stack.length - 1].append(document.createTextNode(decodeEntities(html.slice(cursor, idx))))
+    const tok = m[0]
+    if (/^<\/span>$/i.test(tok)) {
+      if (stack.length > 1) stack.pop()
+    } else if (/^<span\b/i.test(tok)) {
+      const clsMatch = /\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tok)
+      const safeCls = (clsMatch?.[1] ?? clsMatch?.[2] ?? '')
+        .split(/\s+/).filter(c => /^[a-zA-Z0-9_-]+$/.test(c)).join(' ')
+      const span = el('span', safeCls ? { className: safeCls } : null)
+      stack[stack.length - 1].append(span)
+      stack.push(span)
+    } else {
+      stack[stack.length - 1].append(document.createTextNode(tok))
+    }
+    cursor = idx + tok.length
+  }
+  if (cursor < html.length) stack[stack.length - 1].append(document.createTextNode(decodeEntities(html.slice(cursor))))
+}
+
+function buildCodeBlock(codeText, rawLang, opts) {
+  const safeLang = rawLang.replace(/[^a-zA-Z0-9_+-]/g, '')
+  const codeEl = el('code', safeLang ? { className: `language-${safeLang}` } : null)
+  const highlighter = typeof opts?.highlighter === 'function' ? opts.highlighter : null
+  if (highlighter) {
+    try {
+      const html = highlighter(codeText, safeLang)
+      if (typeof html === 'string') appendSafeHighlighted(codeEl, html)
+      else codeEl.textContent = codeText
+    } catch {
+      codeEl.textContent = codeText
+    }
+  } else {
+    codeEl.textContent = codeText
+  }
+
+  let resetTimer = null
+  const copyText = typeof opts?.copyText === 'function'
+    ? opts.copyText
+    : (txt) => globalThis.navigator?.clipboard?.writeText?.(txt)
+  const copyBtn = el('button', {
+    className: 'btn btn-ghost btn-xs md-code-copy',
+    type: 'button',
+    dataset: { action: 'copy-code' },
+    onClick: async () => {
+      try { await copyText(codeText) } catch { /* ignore */ }
+      copyBtn.textContent = '已复制'
+      copyBtn.dataset.copied = '1'
+      if (resetTimer) clearTimeout(resetTimer)
+      resetTimer = setTimeout(() => {
+        copyBtn.textContent = '复制'
+        delete copyBtn.dataset.copied
+        resetTimer = null
+      }, 1500)
+    },
+  }, '复制')
+
+  return el('div', { className: 'md-code-block' },
+    el('div', { className: 'md-code-head' },
+      el('span', { className: 'md-code-lang mono' }, safeLang || 'text'),
+      copyBtn,
+    ),
+    el('pre', null, codeEl),
+  )
+}
+
+export function renderMarkdown(source, opts = {}) {
   const wrap = el('div', { className: 'md-body' })
   const lines = String(source ?? '').replace(/\r\n/g, '\n').split('\n')
   let i = 0
@@ -52,6 +129,7 @@ export function renderMarkdown(source) {
     if (!line.trim()) { i += 1; continue }
 
     if (line.trimStart().startsWith('```')) {
+      const rawLang = line.trimStart().slice(3).trim().split(/\s+/)[0] || ''
       const codeLines = []
       i += 1
       while (i < lines.length && !lines[i].trimStart().startsWith('```')) {
@@ -59,7 +137,7 @@ export function renderMarkdown(source) {
         i += 1
       }
       if (i < lines.length) i += 1
-      wrap.append(el('pre', null, el('code', null, codeLines.join('\n'))))
+      wrap.append(buildCodeBlock(codeLines.join('\n'), rawLang, opts))
       continue
     }
 

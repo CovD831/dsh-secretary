@@ -204,9 +204,11 @@ export function projectLiveStudioState(state) {
         ? '/assets/f1-proof/portrait_happy.png'
         : '/assets/f1-proof/portrait_neutral.png'
 
+  const isDreaming = Boolean(state.dreaming || state.memoryData?.dreamer?.running || state.dreamer?.running)
+
   return {
     secretary: secBusy ? 'working' : 'idle',
-    dreamer: Boolean(state.dreaming),
+    dreamer: isDreaming,
     workers,
     portrait,
     activeCount: active.length,
