@@ -55,6 +55,13 @@ describe('Stage 5B P1-2: Workspace cowPaths auto-detect & settings round-trip', 
       ['node_modules\n.env'],
       ['node_modules\0'],
       [''],
+      ['.git'],
+      ['sub/.git'],
+      ['.GIT'],
+      ['.env'],
+      ['.env.local'],
+      ['apps/.env.production'],
+      ['.envrc'],
     ]
     for (const cowPaths of badCowPaths) {
       await expect(normalizeAndValidateWorkspaces([{ ...base, cowPaths }])).rejects.toThrow()

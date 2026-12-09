@@ -107,8 +107,10 @@ describe('Stage 5B P1-5: PGID reaper, quota backoff & cancellable delay', () => 
       tasks.upsert(makeTask('self', { status: 'running', activePgid: 1001 }))
       tasks.upsert(makeTask('parent', { status: 'running', activePgid: 1000 }))
       tasks.upsert(makeTask('invalid', { status: 'running', activePgid: 1 }))
-      tasks.upsert(makeTask('dead', { status: 'running', activePgid: 2002 }))
-      tasks.upsert(makeTask('stubborn', { status: 'running', activePgid: 3003 }))
+      tasks.upsert(makeTask('dead', { status: 'running' }))
+      tasks.upsert(makeTask('stubborn', { status: 'running' }))
+      tasks.setActivePgid('dead', 2002, { lstart: 'Wed Dec  9 10:00:00 2026', comm: 'sandbox-exec' })
+      tasks.setActivePgid('stubborn', 3003, { lstart: 'Wed Dec  9 10:00:00 2026', comm: 'sandbox-exec' })
 
       const calls: Array<{ pid: number; sig: NodeJS.Signals | 0 }> = []
       const fakeKill = (pid: number, sig: NodeJS.Signals | 0) => {
@@ -126,16 +128,61 @@ describe('Stage 5B P1-5: PGID reaper, quota backoff & cancellable delay', () => 
         selfPid: 1001,
         selfPpid: 1000,
         killFn: fakeKill,
+        inspectProcessFn: pgid => ({ pgid, lstart: 'Wed Dec  9 10:00:00 2026', comm: 'sandbox-exec' }),
       })
 
       expect(res.scanned).toBe(5)
       expect(res.skipped).toEqual(['self', 'parent', 'invalid'])
       expect(res.alreadyDead).toEqual(['dead'])
       expect(res.reaped).toEqual(['stubborn'])
+      expect(res.skippedMismatched).toEqual([])
       expect(tasks.listActivePgids()).toEqual([])
       expect(calls).toContainEqual({ pid: -3003, sig: 'SIGTERM' })
       expect(calls).toContainEqual({ pid: -3003, sig: 'SIGKILL' })
       expect(calls.some(c => Math.abs(c.pid) === 1001 || Math.abs(c.pid) === 1000)).toBe(false)
+    } finally {
+      store.close()
+    }
+  })
+
+  it('B4: skips PID-reused (lstart/comm mismatch) and legacy records without lstart, never sending kill signals', async () => {
+    const dir = makeTempDir('s5b-b4-')
+    const store = new StateStore(join(dir, 'state.sqlite'))
+    try {
+      const tasks = new TaskStore(store)
+      tasks.upsert(makeTask('legacy-no-meta', { status: 'running', activePgid: 4001 }))
+      tasks.upsert(makeTask('reused-lstart', { status: 'running' }))
+      tasks.upsert(makeTask('reused-comm', { status: 'running' }))
+      tasks.upsert(makeTask('matched', { status: 'running' }))
+      tasks.setActivePgid('reused-lstart', 4002, { lstart: 'Wed Dec  9 09:00:00 2026', comm: 'sandbox-exec' })
+      tasks.setActivePgid('reused-comm', 4003, { lstart: 'Wed Dec  9 09:00:00 2026', comm: 'sandbox-exec' })
+      tasks.setActivePgid('matched', 4004, { lstart: 'Wed Dec  9 09:00:00 2026', comm: 'sandbox-exec' })
+
+      const calls: Array<{ pid: number; sig: NodeJS.Signals | 0 }> = []
+      const res = await reapOrphanProcessGroups(tasks, {
+        graceMs: 5,
+        selfPid: 1001,
+        selfPpid: 1000,
+        killFn: (pid, sig) => { calls.push({ pid, sig }) },
+        inspectProcessFn: pgid => {
+          if (pgid === 4002) return { pgid, lstart: 'Wed Dec  9 14:00:00 2026', comm: 'sandbox-exec' }
+          if (pgid === 4003) return { pgid, lstart: 'Wed Dec  9 09:00:00 2026', comm: 'node' }
+          return { pgid, lstart: 'Wed Dec  9 09:00:00 2026', comm: 'sandbox-exec' }
+        },
+      })
+
+      expect(res.skippedMismatched).toEqual(['legacy-no-meta', 'reused-lstart', 'reused-comm'])
+      expect(res.reaped).toEqual(['matched'])
+      expect(tasks.listActivePgidEntries()).toEqual([])
+      expect(calls.some(c => c.sig !== 0 && (Math.abs(c.pid) === 4001 || Math.abs(c.pid) === 4002 || Math.abs(c.pid) === 4003))).toBe(false)
+      expect(calls).toContainEqual({ pid: -4004, sig: 'SIGTERM' })
+
+      // 2-arg setActivePgid on a live PID auto-captures lstart + comm
+      tasks.upsert(makeTask('live-self', { status: 'running' }))
+      expect(tasks.setActivePgid('live-self', process.pid)).toBe(true)
+      const entries = tasks.listActivePgidEntries()
+      expect(entries[0]?.lstart).toBeTruthy()
+      expect(entries[0]?.comm).toBeTruthy()
     } finally {
       store.close()
     }

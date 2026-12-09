@@ -199,6 +199,26 @@ describe('Stage 5B P1-4: Token slimming, output filter, coding capsule & aux tie
     expect(dreamerFb?.tier).toBe('flagship')
     expect(dreamerFb?.fallbackToFlagship).toBe(true)
     expect(dreamerFb?.warning).toContain('dreamer')
+
+    // M1: 排除 embedding / tts / audio / whisper 等非对话模型
+    const pmMixed = await ProviderManager.create(join(dir, 'state3'))
+    pmMixed.upsertProvider({
+      id: 'openai-mix',
+      name: 'OpenAI Mix',
+      api: 'openai-completions',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-test',
+      models: [
+        { id: 'gpt-5', name: 'GPT-5', cost: { input: 10, output: 30, cacheRead: 0, cacheWrite: 0 } },
+        { id: 'text-embedding-3-small', name: 'Embedding', cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+        { id: 'gpt-4o-mini-tts', name: 'TTS', cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+        { id: 'gpt-4o-audio-preview', name: 'Audio', cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+      ],
+    })
+    const mixSettings = baseSettings({ secretary: { provider: 'openai-mix', model: 'gpt-5' } })
+    const mixFast = pmMixed.resolveRoleModelDetailed('fastWorker', mixSettings)
+    expect(mixFast?.model.id).toBe('gpt-5')
+    expect(mixFast?.fallbackToFlagship).toBe(true)
   })
 
   it('5. task-distiller 快路径与 onUsage、task_status 4KB 封顶、module_* 描述精简', async () => {
@@ -259,6 +279,29 @@ describe('Stage 5B P1-4: Token slimming, output filter, coding capsule & aux tie
 
     const fullRes = await statusTool.execute('s2', { taskId: 'tk-huge-1', includeFullPatch: true }, undefined, undefined, undefined as never)
     expect((fullRes.content[0] as { text: string }).text).toContain('added_line_299')
+
+    // M4: 16KB prepareOutput + 8KB error + 长 verifyResults 同样严格 <= 4096B 且脱敏
+    const hugePrepareTask: TaskRecord = {
+      ...structuredTask,
+      id: 'tk-prep-16k',
+      prepareOutput: `API_KEY=sk-ant-secret-1234567890abcdef\n${'P'.repeat(16_384)}`,
+      error: `err:${'E'.repeat(8192)}`,
+      delivery: {
+        ...structuredTask.delivery!,
+        verifyResults: [{ command: 'pnpm test', exitCode: 1, outputTail: 'V'.repeat(4096) }],
+      },
+    }
+    const secTools2 = buildSecretaryTools({
+      memoryDir: '/tmp',
+      tasks: { list: () => [hugePrepareTask], get: (id: string) => (id === hugePrepareTask.id ? hugePrepareTask : undefined) } as never,
+      rulings: {} as never, memory: {} as never, ftsIndex: {} as never, transcriptFts: {} as never,
+      epochInjector: {} as never, appender: {} as never, now: () => new Date(),
+      getSessionFile: () => undefined, getLastBossText: () => '', appendFeed: () => undefined,
+    })
+    const prepRes = await secTools2.find(t => t.name === 'task_status')!.execute('s3', { taskId: 'tk-prep-16k' }, undefined, undefined, undefined as never)
+    const prepText = (prepRes.content[0] as { text: string }).text
+    expect(Buffer.byteLength(prepText, 'utf8')).toBeLessThanOrEqual(4096)
+    expect(prepText).not.toContain('sk-ant-secret-1234567890abcdef')
 
     const modTools = buildModuleSecretaryTools(() => undefined)
     expect(modTools.map(t => t.name)).toEqual(['module_list', 'module_inspect', 'module_deposit', 'module_set_stage', 'module_remove'])

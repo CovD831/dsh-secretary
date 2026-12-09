@@ -163,11 +163,14 @@ export async function runCodexAdapter(input: ExternalWorkerRunInput): Promise<Ex
   else if (waitRes.exitCode !== 0 && !errorMsg) {
     errorMsg = waitRes.stderr.trim() || `codex exited with code ${waitRes.exitCode}`
   }
-  quotaLimited = quotaLimited ?? detectQuotaError(errorMsg ?? '') ?? detectQuotaError(waitRes.stderr)
+  const exitCode = errorMsg && waitRes.exitCode === 0 ? 1 : waitRes.exitCode
+  quotaLimited = (exitCode !== 0 || errorMsg)
+    ? (quotaLimited ?? detectQuotaError(errorMsg ?? '') ?? detectQuotaError(waitRes.stderr))
+    : undefined
 
   return {
     summary: streamedText.trim(),
-    exitCode: errorMsg && waitRes.exitCode === 0 ? 1 : waitRes.exitCode,
+    exitCode,
     externalSessionId,
     sandboxMode: proc.sandboxMode,
     tokens,

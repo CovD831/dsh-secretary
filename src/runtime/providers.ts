@@ -37,6 +37,7 @@ const normUrl = (url: string): string => url.trim().replace(/\/+$/, '')
 const REASONING_MODEL_RE = /(?:^|\/|-)(?:o[134](?:\b|-)|r1\b|reasoner|thinking|deepseek-v4|glm-5|kimi-k[23]|qwen3|gpt-[56]|claude-(?:3\.7|4|opus|sonnet)|gemini-(?:2\.5|3|4))/i
 const LIGHTWEIGHT_MODEL_RE = /(?:^|\/|-)(?:mini|nano|flash|lite|haiku|small|fast|turbo|chat|8b|7b|3b)(?:\b|-)/i
 const FLAGSHIP_MODEL_RE = /(?:^|\/|-)(?:opus|pro|max|ultra|reasoner|o[134](?:\b|-)|r1\b|gpt-5(?!-mini|-nano))/i
+const NON_CHAT_MODEL_RE = /\b(embedding|embed|tts|whisper|audio|transcribe|image|video|dall-e|moderation|rerank|realtime|speech)\b/i
 
 export type ModelTier = 'configured' | 'lightweight' | 'flagship' | 'fallback'
 export interface ResolvedRoleModel {
@@ -166,6 +167,7 @@ export class ProviderManager {
     for (const p of ordered) {
       for (const spec of p.models) {
         if (exclude && p.id === exclude.provider && spec.id === exclude.model) continue
+        if (NON_CHAT_MODEL_RE.test(spec.id)) continue
         const m = this.runtime.getModel(p.id, spec.id)
         if (!m) continue
         const byName = LIGHTWEIGHT_MODEL_RE.test(m.id) && !FLAGSHIP_MODEL_RE.test(m.id)
@@ -200,6 +202,7 @@ export class ProviderManager {
     }
     for (const p of this.providers.values()) {
       for (const spec of p.models) {
+        if (NON_CHAT_MODEL_RE.test(spec.id)) continue
         const m = this.runtime.getModel(p.id, spec.id)
         if (m) return { model: m, tier: 'fallback', fallbackToFlagship: false }
       }

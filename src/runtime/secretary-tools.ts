@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { assembleMemoryPrompt, type EpochMemoryInjector, type MemoryFtsIndex, type MemoryWriter, type TranscriptFtsIndex } from '../memory/index.ts'
+import { redactValue } from '../spine/redact.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import type { RulingManager } from './rulings.ts'
 import { buildFallbackBrief } from './task-distiller.ts'
@@ -30,13 +31,9 @@ export interface SecretaryToolsHost {
   getLastBossText(): string
   onTaskDispatched?: (taskId: string) => void
   appendFeed(entry: {
-    readonly id: string
-    readonly at: string
-    readonly role: 'boss' | 'secretary' | 'system'
-    readonly kind: 'message' | 'delivery' | 'ruling' | 'memory'
-    readonly text: string
-    readonly rulingId?: string
-    readonly meta?: Record<string, unknown>
+    readonly id: string; readonly at: string; readonly role: 'boss' | 'secretary' | 'system'
+    readonly kind: 'message' | 'delivery' | 'ruling' | 'memory'; readonly text: string
+    readonly rulingId?: string; readonly meta?: Record<string, unknown>
   }): unknown
 }
 
@@ -52,32 +49,41 @@ function countPatchLines(patch: string): { addedLines: number; removedLines: num
   return { addedLines, removedLines }
 }
 
+const clipStr = (s: string | undefined, max: number): string | undefined =>
+  !s || s.length <= max ? s : `${s.slice(0, max)}…[truncated]`
+const scrubStr = (s: string | undefined): string | undefined =>
+  s === undefined ? undefined : String(redactValue(s).value)
+
 function formatTaskDetailPayload(rec: TaskRecord | undefined, includeFullPatch?: boolean): { text: string; details: readonly unknown[] } {
   if (!rec) return { text: '[]', details: [] }
-  const fullList: readonly unknown[] = [rec]
-  if (includeFullPatch) return { text: JSON.stringify(fullList), details: fullList }
-  const fullJson = JSON.stringify(fullList)
-  if (Buffer.byteLength(fullJson, 'utf8') <= MAX_TASK_STATUS_BYTES) return { text: fullJson, details: fullList }
-
+  if (includeFullPatch) return { text: JSON.stringify([rec]), details: [rec] }
+  const scrubbed: TaskRecord = {
+    ...rec,
+    ...(rec.prepareOutput !== undefined ? { prepareOutput: scrubStr(rec.prepareOutput) } : {}),
+    ...(rec.error !== undefined ? { error: scrubStr(rec.error) } : {}),
+  }
+  const fullJson = JSON.stringify([scrubbed])
+  if (Buffer.byteLength(fullJson, 'utf8') <= MAX_TASK_STATUS_BYTES) return { text: fullJson, details: [scrubbed] }
   const patches = rec.delivery?.patches ?? []
   const files = patches.map(p => ({ path: p.path, bytes: Buffer.byteLength(p.patch, 'utf8'), ...countPatchLines(p.patch) }))
-  const patchStats = {
-    fileCount: patches.length,
-    addedLines: files.reduce((s, f) => s + f.addedLines, 0),
-    removedLines: files.reduce((s, f) => s + f.removedLines, 0),
-    files,
-    hint: '补丁已折叠；传 includeFullPatch=true 查看完整补丁',
+  const totals = { fileCount: patches.length, addedLines: files.reduce((s, f) => s + f.addedLines, 0), removedLines: files.reduce((s, f) => s + f.removedLines, 0), hint: '补丁已折叠；传 includeFullPatch=true 查看完整补丁' }
+  for (const [sumMax, fieldMax, tailMax, maxFiles, maxVerify] of [[900, 350, 180, 12, 8], [250, 140, 80, 6, 4], [100, 80, 40, 3, 2]] as const) {
+    const slimDelivery = rec.delivery ? {
+      ...rec.delivery, patches: [], patchStats: { ...totals, files: files.slice(0, maxFiles) },
+      changedFiles: rec.delivery.changedFiles.slice(0, maxFiles), summary: clipStr(rec.delivery.summary, sumMax) ?? '',
+      verifyResults: rec.delivery.verifyResults.slice(0, maxVerify).map(v => ({ ...v, outputTail: clipStr(scrubStr(v.outputTail), tailMax) ?? '' })),
+    } : undefined
+    const candidate = {
+      ...scrubbed, prompt: clipStr(rec.prompt, fieldMax) ?? '',
+      ...(scrubbed.prepareOutput !== undefined ? { prepareOutput: clipStr(scrubbed.prepareOutput, fieldMax) } : {}),
+      ...(scrubbed.error !== undefined ? { error: clipStr(scrubbed.error, fieldMax) } : {}),
+      ...(slimDelivery ? { delivery: slimDelivery } : {}),
+    }
+    const json = JSON.stringify([candidate])
+    if (Buffer.byteLength(json, 'utf8') <= MAX_TASK_STATUS_BYTES) return { text: json, details: [candidate] }
   }
-  const slimDelivery = rec.delivery
-    ? { ...rec.delivery, patches: [], patchStats, summary: rec.delivery.summary.slice(0, 1200) }
-    : undefined
-  const slimRec = { ...rec, prompt: rec.prompt.slice(0, 400), ...(slimDelivery ? { delivery: slimDelivery } : {}) }
-  let json = JSON.stringify([slimRec])
-  if (Buffer.byteLength(json, 'utf8') > MAX_TASK_STATUS_BYTES && slimRec.delivery) {
-    const tighter = { ...slimRec, delivery: { ...slimRec.delivery, summary: slimRec.delivery.summary.slice(0, 300), patchStats: { ...patchStats, files: files.slice(0, 8) } } }
-    json = JSON.stringify([tighter])
-  }
-  return { text: json, details: [slimRec] }
+  const minimal = { id: rec.id, title: clipStr(rec.title, 120), mode: rec.mode, status: rec.status, workDir: rec.workDir, editMode: rec.editMode, createdAt: rec.createdAt, truncated: true }
+  return { text: JSON.stringify([minimal]), details: [minimal] }
 }
 
 export function buildSecretaryTools(host: SecretaryToolsHost) {

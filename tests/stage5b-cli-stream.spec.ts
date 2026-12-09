@@ -395,4 +395,59 @@ describe('Stage 5B P1-3: 外部 CLI 瘦身、实时流、限流/PGID、轨迹落
     const r4 = await probeHarnesses(overrides)
     expect(r4.find(h => h.id === 'claude')?.version).toBe('1.0.3')
   })
+
+  it('B2 & M2: 成功退出不标 quotaLimited，且 claude 迟到 message_delta 不重复叠加', async () => {
+    const dir = mkTmp('s5b-b2-m2-')
+    const workDir = join(dir, 'work')
+    mkdirSync(workDir, { recursive: true })
+
+    const mockClaudeOk = writeMockCli(dir, 'mock-cl-retry-ok', `
+      console.error('Attempt 1 failed with status 429. Retrying...');
+      console.log(JSON.stringify({ type: 'system', subtype: 'api_retry', attempt: 1, error: '429 rate_limit' }));
+      console.log(JSON.stringify({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg-late-1', usage: { input_tokens: 100, output_tokens: 1 } } } }));
+      console.log(JSON.stringify({ type: 'assistant', message: { id: 'msg-late-1', content: [{ type: 'text', text: 'done' }], usage: { input_tokens: 100, output_tokens: 20 } } }));
+      console.log(JSON.stringify({ type: 'stream_event', event: { type: 'message_delta', usage: { output_tokens: 999 } } }));
+      console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'done', usage: { input_tokens: 100, output_tokens: 20 } }));
+    `)
+    const clUsages: ExternalTokenUsage[] = []
+    const clRes = await runExternalWorker({
+      harness: 'claude',
+      taskId: 't-b2-cl',
+      mode: 'readonly',
+      workDir,
+      prompt: 'ok',
+      maxTokens: 500,
+      config: { command: mockClaudeOk },
+      onUsage: u => clUsages.push(u),
+    })
+    expect(clRes.exitCode).toBe(0)
+    expect(clRes.quotaLimited).toBeUndefined()
+    expect(clRes.budgetExceeded).toBeUndefined()
+    expect(clUsages.every(u => (u.total ?? 0) <= 120)).toBe(true)
+
+    const mockCodexOk = writeMockCli(dir, 'mock-cx-retry-ok', `
+      console.error('429 rate_limit transient warning, retrying');
+      console.log(JSON.stringify({ type: 'thread.started', thread_id: 'th-ok' }));
+      console.log(JSON.stringify({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'ok' } }));
+      console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5 } }));
+    `)
+    const cxRes = await runExternalWorker({ harness: 'codex', taskId: 't-b2-cx', mode: 'readonly', workDir, prompt: 'ok', config: { command: mockCodexOk } })
+    expect(cxRes.exitCode).toBe(0)
+    expect(cxRes.quotaLimited).toBeUndefined()
+
+    const mockAcpOk = writeMockCli(dir, 'mock-acp-retry-ok', `
+      console.error('Attempt 1 failed with status 429. Retrying...');
+      const readline = require('node:readline');
+      const rl = readline.createInterface({ input: process.stdin });
+      rl.on('line', line => {
+        const msg = JSON.parse(line);
+        if (msg.method === 'initialize') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } }));
+        else if (msg.method === 'session/new') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'acp-ok' } }));
+        else if (msg.method === 'session/prompt') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } }));
+      });
+    `)
+    const acpRes = await runExternalWorker({ harness: 'gemini', taskId: 't-b2-acp', mode: 'readonly', workDir, prompt: 'ok', config: { command: mockAcpOk } })
+    expect(acpRes.exitCode).toBe(0)
+    expect(acpRes.quotaLimited).toBeUndefined()
+  })
 })

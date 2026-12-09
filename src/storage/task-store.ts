@@ -1,13 +1,21 @@
 /** 规范化 SQLite tasks 表存储：O(1) 单行读写、PGID 跟踪与旧 kv v3-tasks 幂等一次性迁移。 */
+import { capturePgidIdentity } from '../runtime/long-run-control.ts'
 import type { TaskRecord } from '../runtime/worker-guard.ts'
 import type { StateStore } from './state-store.ts'
 
 const KV_LEGACY_TASKS = 'v3-tasks'
 const KV_MIGRATED_MARK = 'v3-tasks-migrated'
 
+export interface ActivePgidMeta {
+  readonly lstart?: string
+  readonly comm?: string
+}
+
 export interface ActivePgidEntry {
   readonly id: string
   readonly pgid: number
+  readonly lstart?: string
+  readonly comm?: string
 }
 
 export class TaskStore {
@@ -31,11 +39,16 @@ export class TaskStore {
           updated_at TEXT NOT NULL,
           ended_at TEXT,
           active_pgid INTEGER,
+          active_pgid_meta TEXT,
           data_json TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
         CREATE INDEX IF NOT EXISTS idx_tasks_created_at ON tasks(created_at);
       `)
+      const cols = this.store.db.prepare('PRAGMA table_info(tasks)').all() as Array<{ name: string }>
+      if (!cols.some(c => c.name === 'active_pgid_meta')) {
+        this.store.db.exec('ALTER TABLE tasks ADD COLUMN active_pgid_meta TEXT')
+      }
       const legacy = this.store.getRaw<unknown>(KV_LEGACY_TASKS)
       if (!Array.isArray(legacy)) return
 
@@ -74,11 +87,22 @@ export class TaskStore {
   upsert(rec: TaskRecord): TaskRecord {
     const updatedAt = this.now().toISOString()
     const pgid = typeof rec.activePgid === 'number' && Number.isInteger(rec.activePgid) ? rec.activePgid : null
+    const existing = pgid !== null
+      ? this.store.db.prepare('SELECT active_pgid, active_pgid_meta FROM tasks WHERE id = ?').get(rec.id) as { active_pgid: number | null; active_pgid_meta: string | null } | undefined
+      : undefined
+    const metaJson = pgid === null
+      ? null
+      : (existing?.active_pgid === pgid && existing.active_pgid_meta
+        ? existing.active_pgid_meta
+        : (() => {
+            const m = capturePgidIdentity(pgid)
+            return m ? JSON.stringify({ lstart: m.lstart, comm: m.comm }) : null
+          })())
     this.store.db.prepare(`
       INSERT INTO tasks (
         id, status, mode, workspace_id, work_item_id,
-        created_at, updated_at, ended_at, active_pgid, data_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        created_at, updated_at, ended_at, active_pgid, active_pgid_meta, data_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         status = excluded.status,
         mode = excluded.mode,
@@ -88,6 +112,7 @@ export class TaskStore {
         updated_at = excluded.updated_at,
         ended_at = excluded.ended_at,
         active_pgid = excluded.active_pgid,
+        active_pgid_meta = excluded.active_pgid_meta,
         data_json = excluded.data_json
     `).run(
       rec.id,
@@ -99,6 +124,7 @@ export class TaskStore {
       updatedAt,
       rec.endedAt ?? null,
       pgid,
+      metaJson,
       JSON.stringify(rec),
     )
     return rec
@@ -118,7 +144,7 @@ export class TaskStore {
     return rows.reverse().map(r => JSON.parse(r.data_json) as TaskRecord)
   }
 
-  setActivePgid(id: string, pgid: number | null): boolean {
+  setActivePgid(id: string, pgid: number | null, meta?: ActivePgidMeta): boolean {
     return this.store.atomic(() => {
       const row = this.store.db.prepare('SELECT data_json FROM tasks WHERE id = ?').get(id) as { data_json?: string } | undefined
       if (!row?.data_json) return false
@@ -126,9 +152,13 @@ export class TaskStore {
       const next: TaskRecord = pgid === null
         ? { ...parsed, activePgid: undefined }
         : { ...parsed, activePgid: pgid }
+      const resolvedMeta = pgid === null ? undefined : (meta !== undefined ? meta : capturePgidIdentity(pgid))
+      const metaJson = resolvedMeta && (resolvedMeta.lstart || resolvedMeta.comm)
+        ? JSON.stringify({ ...(resolvedMeta.lstart ? { lstart: resolvedMeta.lstart } : {}), ...(resolvedMeta.comm ? { comm: resolvedMeta.comm } : {}) })
+        : null
       const res = this.store.db.prepare(
-        'UPDATE tasks SET active_pgid = ?, updated_at = ?, data_json = ? WHERE id = ?',
-      ).run(pgid, this.now().toISOString(), JSON.stringify(next), id)
+        'UPDATE tasks SET active_pgid = ?, active_pgid_meta = ?, updated_at = ?, data_json = ? WHERE id = ?',
+      ).run(pgid, metaJson, this.now().toISOString(), JSON.stringify(next), id)
       return Number(res.changes) > 0
     })
   }
@@ -138,6 +168,24 @@ export class TaskStore {
       'SELECT id, active_pgid FROM tasks WHERE active_pgid IS NOT NULL',
     ).all() as Array<{ id: string; active_pgid: number }>
     return rows.map(r => ({ id: r.id, pgid: r.active_pgid }))
+  }
+
+  listActivePgidEntries(): ActivePgidEntry[] {
+    const rows = this.store.db.prepare(
+      'SELECT id, active_pgid, active_pgid_meta FROM tasks WHERE active_pgid IS NOT NULL',
+    ).all() as Array<{ id: string; active_pgid: number; active_pgid_meta: string | null }>
+    return rows.map(r => {
+      let parsed: ActivePgidMeta | undefined
+      if (r.active_pgid_meta) {
+        try { parsed = JSON.parse(r.active_pgid_meta) as ActivePgidMeta } catch { /* ignore */ }
+      }
+      return {
+        id: r.id,
+        pgid: r.active_pgid,
+        ...(typeof parsed?.lstart === 'string' && parsed.lstart ? { lstart: parsed.lstart } : {}),
+        ...(typeof parsed?.comm === 'string' && parsed.comm ? { comm: parsed.comm } : {}),
+      }
+    })
   }
 
   prune(maxRows = 200): number {

@@ -116,6 +116,8 @@ export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<E
   let budgetExceeded = false
   let committedTokens: ExternalTokenUsage | undefined
   let turnTokens: ExternalTokenUsage | undefined
+  let turnCommitted = false
+  let currentStreamMsgId: string | undefined
   let tokens: ExternalTokenUsage | undefined
   let costTotal: number | undefined
   let errorMsg: string | undefined
@@ -182,6 +184,8 @@ export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<E
       const se = ev.event
       if (se.type === 'message_start') {
         turnStreamedText = false
+        turnCommitted = false
+        currentStreamMsgId = isRec(se.message) ? asStr(se.message.id) : undefined
         turnTokens = isRec(se.message) ? parseClaudeUsage(se.message.usage) : undefined
         applyUsageAndBudget(combineClaudeUsage(committedTokens, turnTokens, 'sum'))
       } else if (se.type === 'content_block_start' && isRec(se.content_block) && se.content_block.type === 'tool_use') {
@@ -194,6 +198,7 @@ export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<E
           input.onText?.(text)
         }
       } else if (se.type === 'message_delta') {
+        if (turnCommitted || (currentStreamMsgId && seenMessageIds.has(currentStreamMsgId))) return
         turnTokens = combineClaudeUsage(turnTokens, parseClaudeUsage(se.usage), 'merge')
         applyUsageAndBudget(combineClaudeUsage(committedTokens, turnTokens, 'sum'))
       }
@@ -214,6 +219,7 @@ export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<E
         }
         const msgUsage = parseClaudeUsage(ev.message.usage) ?? turnTokens
         turnTokens = undefined
+        turnCommitted = true
         if (msgUsage) {
           committedTokens = combineClaudeUsage(committedTokens, msgUsage, 'sum')
           applyUsageAndBudget(committedTokens)
@@ -294,11 +300,14 @@ export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<E
   else if (waitRes.exitCode !== 0 && !errorMsg) {
     errorMsg = waitRes.stderr.trim() || `claude exited with code ${waitRes.exitCode}`
   }
-  quotaLimited = quotaLimited ?? detectQuotaError(errorMsg ?? '') ?? detectQuotaError(waitRes.stderr)
+  const exitCode = errorMsg && waitRes.exitCode === 0 ? 1 : waitRes.exitCode
+  quotaLimited = (exitCode !== 0 || errorMsg)
+    ? (quotaLimited ?? detectQuotaError(errorMsg ?? '') ?? detectQuotaError(waitRes.stderr))
+    : undefined
 
   return {
     summary: finalResult ?? streamedText.trim(),
-    exitCode: errorMsg && waitRes.exitCode === 0 ? 1 : waitRes.exitCode,
+    exitCode,
     externalSessionId,
     sandboxMode,
     tokens,

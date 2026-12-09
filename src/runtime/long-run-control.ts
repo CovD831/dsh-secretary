@@ -1,5 +1,5 @@
 /** 长程抗失控原语：限流退避调度、SQLite PGID 孤儿进程组收割与 Seatbelt 沙箱内 workspace.prepare 执行器。 */
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -53,11 +53,37 @@ export function scheduleCancellableDelay(ms: number, signal?: AbortSignal): Prom
   })
 }
 
+export interface PgidIdentity {
+  readonly pgid: number
+  readonly lstart: string
+  readonly comm: string
+}
+
+const PS_LSTART_COMM_RE = /^([A-Za-z]{3}\s+[A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.+)$/
+
+/** 通过 ps 采集进程组组长（pid=pgid）的启动时间与命令名，用于启动收割时防 PID 复用误杀。 */
+export function capturePgidIdentity(pgid: number): PgidIdentity | undefined {
+  if (!IS_POSIX || !Number.isInteger(pgid) || pgid <= 1) return undefined
+  try {
+    const out = execFileSync('ps', ['-o', 'lstart=,comm=', '-p', String(pgid)], {
+      encoding: 'utf8',
+      timeout: 2_000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    const line = out.split(/\r?\n/).map(l => l.trim()).find(Boolean)
+    const m = line ? PS_LSTART_COMM_RE.exec(line) : null
+    return m ? { pgid, lstart: m[1]!.trim(), comm: m[2]!.trim() } : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export interface ReapOrphanOptions {
   readonly graceMs?: number
   readonly selfPid?: number
   readonly selfPpid?: number
   readonly killFn?: (pid: number, signal: NodeJS.Signals | 0) => void
+  readonly inspectProcessFn?: (pgid: number) => PgidIdentity | undefined
 }
 
 export interface ReapOrphanResult {
@@ -65,6 +91,7 @@ export interface ReapOrphanResult {
   readonly reaped: readonly string[]
   readonly alreadyDead: readonly string[]
   readonly skipped: readonly string[]
+  readonly skippedMismatched: readonly string[]
 }
 
 function isProcessAlive(killFn: (pid: number, signal: NodeJS.Signals | 0) => void, targetPid: number): boolean {
@@ -76,22 +103,24 @@ function isProcessAlive(killFn: (pid: number, signal: NodeJS.Signals | 0) => voi
   }
 }
 
-/** 启动时扫描 SQLite 中残留的 active_pgid，跳过自身/父进程后向孤儿进程组发送 SIGTERM + 宽限 SIGKILL。 */
+/** 启动时扫描 SQLite 中残留的 active_pgid，核对 lstart+comm 身份匹配后才向孤儿进程组发信号。 */
 export async function reapOrphanProcessGroups(
-  taskStore: Pick<TaskStore, 'listActivePgids' | 'setActivePgid'>,
+  taskStore: Pick<TaskStore, 'listActivePgidEntries' | 'setActivePgid'>,
   opts: ReapOrphanOptions = {},
 ): Promise<ReapOrphanResult> {
   const graceMs = opts.graceMs ?? 500
   const selfPid = opts.selfPid ?? process.pid
   const selfPpid = opts.selfPpid ?? process.ppid
   const killFn = opts.killFn ?? ((pid, sig) => process.kill(pid, sig))
-  const entries = taskStore.listActivePgids()
+  const inspectFn = opts.inspectProcessFn ?? capturePgidIdentity
+  const entries = taskStore.listActivePgidEntries()
   const reaped: string[] = []
   const alreadyDead: string[] = []
   const skipped: string[] = []
+  const skippedMismatched: string[] = []
   const pendingKill: Array<{ readonly id: string; readonly pgid: number }> = []
 
-  for (const { id, pgid } of entries) {
+  for (const { id, pgid, lstart, comm } of entries) {
     if (!Number.isInteger(pgid) || pgid <= 1 || pgid === selfPid || pgid === selfPpid) {
       taskStore.setActivePgid(id, null)
       skipped.push(id)
@@ -101,6 +130,12 @@ export async function reapOrphanProcessGroups(
     if (!isProcessAlive(killFn, target)) {
       taskStore.setActivePgid(id, null)
       alreadyDead.push(id)
+      continue
+    }
+    const live = lstart ? inspectFn(pgid) : undefined
+    if (!lstart || !live || live.lstart !== lstart || (comm && live.comm !== comm)) {
+      taskStore.setActivePgid(id, null)
+      skippedMismatched.push(id)
       continue
     }
     try { killFn(target, 'SIGTERM') } catch { /* ignore ESRCH race */ }
@@ -120,7 +155,7 @@ export async function reapOrphanProcessGroups(
     reaped.push(id)
   }
 
-  return { scanned: entries.length, reaped, alreadyDead, skipped }
+  return { scanned: entries.length, reaped, alreadyDead, skipped, skippedMismatched }
 }
 
 export interface RunWorkspacePrepareOptions {

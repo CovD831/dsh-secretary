@@ -92,7 +92,9 @@ async function runDshHeadlessFallback(input: ExternalWorkerRunInput): Promise<Ex
         : waitRes.exitCode !== 0
           ? (waitRes.stderr.trim() || `dsh exited with code ${waitRes.exitCode}`)
           : undefined
-  const quotaLimited = detectQuotaError(error ?? '') ?? detectQuotaError(waitRes.stderr)
+  const quotaLimited = (waitRes.exitCode !== 0 || error)
+    ? (detectQuotaError(error ?? '') ?? detectQuotaError(waitRes.stderr))
+    : undefined
   return {
     summary: output.trim(),
     exitCode: waitRes.exitCode,
@@ -269,11 +271,14 @@ export async function runAcpAdapter(input: ExternalWorkerRunInput): Promise<Exte
         : waitRes.aborted
           ? `${input.harness} aborted`
           : (rpcError ?? (waitRes.stderr.trim() || `${input.harness} exited with code ${waitRes.exitCode}`))))
-  quotaLimited = detectQuotaError(error ?? '') ?? detectQuotaError(waitRes.stderr)
+  const exitCode = rpcCompleted && !budgetExceeded ? 0 : (waitRes.exitCode || 1)
+  quotaLimited = (exitCode !== 0 || error)
+    ? (detectQuotaError(error ?? '') ?? detectQuotaError(waitRes.stderr))
+    : undefined
 
   return {
     summary: textBuf.trim(),
-    exitCode: rpcCompleted && !budgetExceeded ? 0 : (waitRes.exitCode || 1),
+    exitCode,
     externalSessionId,
     sandboxMode: proc.sandboxMode,
     ...(tokens ? { tokens } : {}),

@@ -134,6 +134,12 @@ function validateCowPaths(raw: unknown, wsId: string): string[] | undefined {
     if (segs.some(s => s === '..' || s === '.' || s === '')) {
       throw badRequest(`工作区 "${wsId}" 的 cowPaths 禁止路径越界或无效段：${entry}`)
     }
+    if (segs.some(s => {
+      const low = s.toLowerCase()
+      return low === '.git' || low === '.env' || low.startsWith('.env.') || low === '.envrc'
+    })) {
+      throw badRequest(`工作区 "${wsId}" 的 cowPaths 禁止包含敏感或仓库元数据路径（.git / .env*）：${entry}`)
+    }
     if (!seen.has(normalized)) { seen.add(normalized); out.push(normalized) }
   }
   return out.length > 0 ? out : undefined
