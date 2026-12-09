@@ -12,27 +12,19 @@ import type { StateStore } from '../storage/state-store.ts'
 import { TaskStore } from '../storage/task-store.ts'
 import { checkMandateIsolation, deriveBranchName, provisionWorktree, type WorkspaceDef } from '../workspaces/index.ts'
 import type { WorkerHarnessId } from './cli-adapters/types.ts'
-import {
-  classifyDiffRiskTier, collectCallerContextSlice, getStage3ReviewBudget, runDiffReviewPipeline, type PostHocDepositEntry,
-} from './diff-review-pipeline.ts'
+import { classifyDiffRiskTier, collectCallerContextSlice, getStage3ReviewBudget, runDiffReviewPipeline, type PostHocDepositEntry } from './diff-review-pipeline.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
-import { buildDiffCommentReworkPrompt, executeExternalTask } from './external-worker-exec.ts'
+import { executeExternalTask } from './external-worker-exec.ts'
+import { abortWorktreeRebase, buildBatchDiffCommentReworkPrompt, buildRebaseConflictPrompt, createReworkCheckpoint, finalizeWorktreeRebase, normalizeBatchComments, prepareWorktreeRebase } from './git-delivery-ops.ts'
 import { runIsolatedDiffReview, type IsolatedDiffReviewer } from './isolated-verifier.ts'
 import { reapOrphanProcessGroups, runWorkspacePrepare } from './long-run-control.ts'
 import type { ProviderManager } from './providers.ts'
 import type { RulingManager } from './rulings.ts'
-import {
-  DEFAULT_TASK_TOKEN_BUDGET, type DeliveryCard, type DiffLineComment, type TaskMode,
-  type TaskPhase, type TaskRecord, type TaskTokenUsage, type ToolRiskOracle,
-} from './worker-guard.ts'
+import { DEFAULT_TASK_TOKEN_BUDGET, type DeliveryCard, type DiffLineComment, type ReworkCheckpoint, type TaskMode, type TaskPhase, type TaskRecord, type TaskTokenUsage, type ToolRiskOracle } from './worker-guard.ts'
 import { executePiTask, type ActivePiSessionHandle } from './worker-pi-exec.ts'
 
 export { filterTransientChangedFiles, gitChangedFiles } from './external-worker-exec.ts'
-export {
-  computeBillableTaskTokens, DEFAULT_TASK_TOKEN_BUDGET, type DeliveryCard, type DiffLineComment,
-  type TaskMode, type TaskPhase, type TaskRecord, type TaskStatus, type TaskTokenUsage,
-  type ToolRiskOracle, type VerifyCommandOutcome,
-} from './worker-guard.ts'
+export { computeBillableTaskTokens, DEFAULT_TASK_TOKEN_BUDGET, type DeliveryCard, type DiffLineComment, type TaskMode, type TaskPhase, type TaskRecord, type TaskStatus, type TaskTokenUsage, type ToolRiskOracle, type VerifyCommandOutcome } from './worker-guard.ts'
 
 const KV_MODULE_STAGES = 'v3-module-stages'
 const DEFAULT_MAX_TURNS = { readonly: 10, coding: 35 } as const
@@ -43,7 +35,7 @@ export interface StartTaskInput {
   readonly workItemId?: string; readonly harness?: WorkerHarnessId; readonly cwd?: string
   readonly editMode?: 'worktree' | 'in-place'; readonly verifyCommands?: readonly string[]
   readonly declaredPaths?: readonly string[]; readonly maxTokens?: number; readonly maxTurns?: number
-  readonly idleTimeoutMs?: number; readonly parentSessionFile?: string
+  readonly idleTimeoutMs?: number; readonly parentSessionFile?: string; readonly retryOf?: string
 }
 
 export interface TaskRunnerDeps {
@@ -60,7 +52,7 @@ export interface TaskRunnerDeps {
 interface LaunchExtra {
   readonly verifyCommands?: readonly string[]; readonly maxTokens?: number; readonly maxTurns?: number
   readonly idleTimeoutMs?: number; readonly parentSessionFile?: string; readonly declaredPaths?: readonly string[]
-  readonly resumePrompt?: string; readonly resumeExternalSessionId?: string; readonly isRework?: boolean
+  readonly resumePrompt?: string; readonly resumeExternalSessionId?: string; readonly isRework?: boolean; readonly isRebase?: boolean
 }
 interface ExecuteOpts extends LaunchExtra { readonly approvalMode: ApprovalMode; readonly verifyCommands: readonly string[]; readonly signal: AbortSignal; readonly maxTurns: number; readonly maxTokens: number }
 
@@ -136,12 +128,9 @@ export class TaskRunner {
     if (!rec) throw httpErr(404, `未找到任务: ${taskId}`)
     if (!message.trim()) throw httpErr(400, '引导消息不能为空')
     const session = this.activePiSessions.get(taskId)
-    if (!session || !this.activeControllers.has(taskId) || (rec.status !== 'running' && rec.status !== 'waiting_approval')) {
-      throw httpErr(409, rec.harness && rec.harness !== 'pi' ? '仅运行中的 Pi 任务支持实时 steer/followUp' : '任务当前未在运行或会话尚未就绪')
-    }
+    if (!session || !this.activeControllers.has(taskId) || (rec.status !== 'running' && rec.status !== 'waiting_approval')) throw httpErr(409, rec.harness && rec.harness !== 'pi' ? '仅运行中的 Pi 任务支持实时 steer/followUp' : '任务当前未在运行或会话尚未就绪')
     if (!session.isStreaming()) throw httpErr(409, 'Pi 会话当前处于空闲或收尾阶段，不支持实时 steer/followUp')
-    if (delivery === 'followUp') await session.followUp(message)
-    else await session.steer(message)
+    if (delivery === 'followUp') await session.followUp(message); else await session.steer(message)
     return { ok: true, mode: delivery, taskId }
   }
 
@@ -165,28 +154,60 @@ export class TaskRunner {
     const branch = resolvedEditMode === 'worktree' ? deriveBranchName(ws!.branchPrefix, id) : undefined
     const phase: TaskPhase = resolvedEditMode === 'worktree' ? 'provisioning' : (input.mode === 'coding' && ws?.prepare?.trim() ? 'preparing' : 'running')
     const harness: WorkerHarnessId = input.harness ?? settings.harnesses?.defaults?.[input.mode] ?? 'pi'
-    const initial: TaskRecord = { id, mode: input.mode, title: input.title, prompt: input.prompt, harness, workDir, editMode: resolvedEditMode, status: 'running', phase, createdAt, ...(input.workItemId ? { workItemId: input.workItemId } : {}), ...(ws ? { workspaceId: ws.id } : {}), ...(branch ? { branch } : {}) }
-    this.upsert(initial); this.appendTicketEvent(`task:started:${id}`, createdAt, id, 'ticket.created', { ticketId: id, mode: input.mode, editMode: resolvedEditMode, workspace: ws?.id })
+    const initial: TaskRecord = { id, mode: input.mode, title: input.title, prompt: input.prompt, harness, workDir, editMode: resolvedEditMode, status: 'running', phase, createdAt, ...(input.workItemId ? { workItemId: input.workItemId } : {}), ...(input.retryOf ? { retryOf: input.retryOf } : {}), ...(ws ? { workspaceId: ws.id } : {}), ...(branch ? { branch } : {}) }
+    this.upsert(initial); this.appendTicketEvent(`task:started:${id}`, createdAt, id, 'ticket.created', { ticketId: id, mode: input.mode, editMode: resolvedEditMode, workspace: ws?.id, ...(input.retryOf ? { retryOf: input.retryOf } : {}) })
     this.deps.bus.emit('task.started', initial, createdAt); return this.launchExecution(initial, ws, input)
   }
 
-  async commentAndRework(taskId: string, input: { readonly path: string; readonly line: number; readonly comment: string }): Promise<TaskRecord> {
+  private assertReworkableWorktree(taskId: string): TaskRecord {
     const cur = this.get(taskId)
     if (!cur) throw httpErr(404, `未找到任务: ${taskId}`)
-    if (cur.editMode !== 'worktree' || !cur.branch || cur.worktreeMergedAt || cur.worktreeCleanedAt) throw httpErr(400, '仅未合并且未清理的 worktree 任务支持行内批注返工')
+    if (cur.editMode !== 'worktree' || !cur.branch || cur.worktreeMergedAt || cur.worktreeCleanedAt) throw httpErr(400, '仅未合并且未清理的 worktree 任务支持该操作')
     if (!existsSync(cur.workDir)) throw httpErr(400, '任务 worktree 目录不存在')
-    const relPath = input.path.trim(), text = input.comment.trim()
-    if (!relPath || relPath.startsWith('/') || /[\r\n\0]/.test(relPath) || relPath.split(/[\\/]+/).includes('..')) throw httpErr(400, '批注路径非法，必须为工作区内的相对路径')
-    if (!Number.isInteger(input.line) || input.line <= 0) throw httpErr(400, '批注行号必须为正整数')
-    if (!text) throw httpErr(400, '批注内容不能为空')
-    if (this.activeControllers.has(taskId)) throw httpErr(409, '任务仍在运行中，请等待完成后再批注')
-    const note: DiffLineComment = { id: `cmt-${randomUUID().slice(0, 8)}`, path: relPath, line: input.line, comment: text, at: this.now().toISOString() }
+    if (this.activeControllers.has(taskId)) throw httpErr(409, '任务仍在运行中，请等待完成后再操作')
+    return cur
+  }
+
+  private launchWorktreeRework(cur: TaskRecord, resumePrompt: string, cp: ReworkCheckpoint, extraComments: readonly DiffLineComment[] = [], isRebase = false): TaskRecord {
     const { endedAt: _e, error: _err, quotaRetryCount: _q, nextRetryAt: _n, ...rest } = cur
-    const updated: TaskRecord = { ...rest, comments: [...(cur.comments ?? []), note], reworkCount: (cur.reworkCount ?? 0) + 1, status: 'running', phase: 'running' }
+    const updated: TaskRecord = { ...rest, ...(extraComments.length ? { comments: [...(cur.comments ?? []), ...extraComments] } : {}), checkpoints: [...(cur.checkpoints ?? []), cp], reworkCount: (cur.reworkCount ?? 0) + 1, status: 'running', phase: 'running' }
     this.upsert(updated); this.deps.bus.emit('task.updated', updated)
-    return this.launchExecution(updated, this.resolveWorkspace(cur.workspaceId), {
-      resumePrompt: buildDiffCommentReworkPrompt(note, cur.prompt), ...(cur.externalSessionId ? { resumeExternalSessionId: cur.externalSessionId } : {}), isRework: true,
-    })
+    return this.launchExecution(updated, this.resolveWorkspace(cur.workspaceId), { resumePrompt, ...(cur.externalSessionId ? { resumeExternalSessionId: cur.externalSessionId } : {}), isRework: true, ...(isRebase ? { isRebase: true } : {}) })
+  }
+
+  commentAndRework(taskId: string, input: { readonly path: string; readonly line: number; readonly side?: 'old' | 'new'; readonly comment: string }): Promise<TaskRecord> {
+    return this.batchCommentAndRework(taskId, [input])
+  }
+
+  async batchCommentAndRework(taskId: string, comments: readonly { readonly path: string; readonly line: number; readonly side?: 'old' | 'new'; readonly comment: string }[]): Promise<TaskRecord> {
+    const cur = this.assertReworkableWorktree(taskId), notes = normalizeBatchComments(comments, this.now().toISOString())
+    const cp = await createReworkCheckpoint(cur, `r${(cur.reworkCount ?? 0) + 1}`)
+    return this.launchWorktreeRework(cur, buildBatchDiffCommentReworkPrompt(notes, cur.prompt), cp, notes)
+  }
+
+  resolveComment(taskId: string, commentId: string, resolved: boolean): TaskRecord {
+    const cur = this.get(taskId)
+    if (!cur) throw httpErr(404, `未找到任务: ${taskId}`)
+    if (!(cur.comments ?? []).some(c => c.id === commentId)) throw httpErr(404, `未找到批注: ${commentId}`)
+    const at = this.now().toISOString()
+    const comments = cur.comments!.map(c => c.id !== commentId ? c : (resolved ? { ...c, resolved: true, resolvedAt: at } : (({ resolvedAt: _r, ...rest }) => ({ ...rest, resolved: false }))(c)))
+    return this.patchRecord(taskId, { comments })!
+  }
+
+  async retryTask(taskId: string, opts: { readonly harness?: WorkerHarnessId } = {}): Promise<TaskRecord> {
+    const cur = this.get(taskId)
+    if (!cur) throw httpErr(404, `未找到任务: ${taskId}`)
+    if (this.activeControllers.has(taskId) || cur.status === 'running' || cur.status === 'queued' || cur.status === 'waiting_approval' || cur.status === 'waiting_quota') throw httpErr(409, '任务仍在运行中，无法重试')
+    return this.start({ mode: cur.mode, title: cur.title, prompt: cur.prompt, retryOf: cur.id, ...(cur.workspaceId ? { workspaceId: cur.workspaceId } : { cwd: cur.workDir }), ...(cur.workItemId ? { workItemId: cur.workItemId } : {}), ...(cur.mode === 'coding' ? { editMode: cur.editMode === 'in-place' ? 'in-place' : 'worktree' } : {}), harness: opts.harness ?? cur.harness })
+  }
+
+  async rebaseResolveConflicts(taskId: string): Promise<TaskRecord> {
+    const cur = this.assertReworkableWorktree(taskId), ws = this.resolveWorkspace(cur.workspaceId)
+    if (!ws) throw httpErr(400, '找不到关联工作区配置，无法确定基线分支')
+    const baseBranch = ws.baseBranch || 'main', cp = await createReworkCheckpoint(cur, 'rebase')
+    const withCp = this.patchRecord(taskId, { checkpoints: [...(cur.checkpoints ?? []), cp] }) ?? { ...cur, checkpoints: [...(cur.checkpoints ?? []), cp] }
+    const prep = await prepareWorktreeRebase(withCp, baseBranch)
+    return this.launchWorktreeRework({ ...withCp, checkpoints: cur.checkpoints }, buildRebaseConflictPrompt(withCp, baseBranch, prep.conflicts), cp, [], true)
   }
 
   private launchExecution(rec: TaskRecord, ws: WorkspaceDef | undefined, extra: LaunchExtra): TaskRecord {
@@ -198,18 +219,19 @@ export class TaskRunner {
     this.activeControllers.set(cleanRec.id, ctrl)
     const verifyCommands = cleanRec.mode === 'coding' ? (extra.verifyCommands?.length ? extra.verifyCommands : (ws?.verifyCommands ?? [])) : []
     const maxTokens = extra.maxTokens ?? settings.maxTaskTokens ?? DEFAULT_TASK_TOKEN_BUDGET[cleanRec.mode]
-    const promise = this.execute(cleanRec, ws, {
-      ...extra, approvalMode: ws?.approvalMode ?? settings.approvalMode, verifyCommands, signal: ctrl.signal,
-      maxTurns: extra.maxTurns ?? DEFAULT_MAX_TURNS[cleanRec.mode], maxTokens,
+    const promise = this.execute(cleanRec, ws, { ...extra, approvalMode: ws?.approvalMode ?? settings.approvalMode, verifyCommands, signal: ctrl.signal, maxTurns: extra.maxTurns ?? DEFAULT_MAX_TURNS[cleanRec.mode], maxTokens }).then(async res => {
+      if (!extra.isRebase) return res
+      if (res.status !== 'completed') { await abortWorktreeRebase(res.workDir); return res }
+      const fin = await finalizeWorktreeRebase(res.workDir, ws?.baseBranch)
+      if (!fin.ok) return this.finishFailed(res, fin.error)
+      return fin.rebased && res.delivery ? (this.patchRecord(res.id, { delivery: { ...res.delivery, changedFiles: fin.changedFiles!, patches: fin.patches! } }) ?? res) : res
     }).finally(() => { this.activeControllers.delete(cleanRec.id); this.activePromises.delete(cleanRec.id); this.taskStore.prune(200) })
     this.activePromises.set(cleanRec.id, promise); return cleanRec
   }
 
   private setPhase(id: string, phase: TaskPhase): void {
-    const cur = this.get(id)
-    if (!cur || this.closed) return
-    const updated = this.upsert({ ...cur, phase })
-    this.deps.bus.emit('task.phase', { id, phase }); this.deps.bus.emit('task.updated', updated)
+    const cur = this.get(id); if (!cur || this.closed) return
+    const updated = this.upsert({ ...cur, phase }); this.deps.bus.emit('task.phase', { id, phase }); this.deps.bus.emit('task.updated', updated)
   }
 
   private async execute(initial: TaskRecord, ws: WorkspaceDef | undefined, opts: ExecuteOpts): Promise<TaskRecord> {

@@ -49,9 +49,14 @@ export interface DiffLineComment {
   readonly id: string
   readonly path: string
   readonly line: number
+  readonly side?: 'old' | 'new'
   readonly comment: string
   readonly at: string
+  readonly resolved?: boolean
+  readonly resolvedAt?: string
 }
+
+export interface ReworkCheckpoint { readonly ref: string; readonly at: string; readonly label: string }
 
 export interface TaskTokenUsage {
   readonly input: number
@@ -104,6 +109,9 @@ export interface TaskRecord {
   readonly externalSessionId?: string
   readonly reworkCount?: number
   readonly comments?: readonly DiffLineComment[]
+  readonly checkpoints?: readonly ReworkCheckpoint[]
+  readonly prUrl?: string
+  readonly retryOf?: string
   readonly sessionId?: string
   readonly sessionFile?: string
   readonly createdAt: string
