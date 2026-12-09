@@ -9,15 +9,106 @@ const ui = {
   dreamBusy: false,
   banner: null,
   confirmEntryId: null,
+  confirmRevertHash: null,
+  historyOpen: false,
   recallQuery: '',
   recallResult: null,
 }
 
 async function refreshMemory(state, rerender) {
   ui.lastFetch = Date.now()
-  try { state.memoryData = await api.memoryList(ui.includeInvalidated) }
-  catch (err) { ui.banner = { kind: 'error', text: `读取记忆失败：${err.message}` } }
+  try {
+    const [mem, metrics, history] = await Promise.all([
+      api.memoryList(ui.includeInvalidated),
+      api.memoryMetrics?.().catch(() => null) ?? Promise.resolve(null),
+      api.memoryHistory?.(15).catch(() => null) ?? Promise.resolve(null),
+    ])
+    state.memoryData = mem
+    if (metrics !== null) state.memoryMetrics = metrics
+    if (history !== null) state.memoryHistory = history
+  } catch (err) { ui.banner = { kind: 'error', text: `读取记忆失败：${err.message}` } }
   rerender()
+}
+
+function renderBelievabilityStrip(state) {
+  const m = state.memoryMetrics
+  const rateText = typeof m?.repeatQuestionRate === 'number'
+    ? `${(m.repeatQuestionRate * 100).toFixed(1)}%`
+    : '—'
+  const rateSub = typeof m?.totalQuestions === 'number'
+    ? `${m.repeatQuestions ?? 0}/${m.totalQuestions} (${m.windowDays ?? 7}d)`
+    : '等待会话样本'
+  const falseText = typeof m?.falseRecallCount === 'number' ? String(m.falseRecallCount) : '—'
+  const corrText = typeof m?.weeklyCorrectedMemories === 'number' ? String(m.weeklyCorrectedMemories) : '—'
+  const card = (label, value, sub, cls = '') => el('div', { className: 'metric-card' },
+    el('div', { className: 'metric-label' }, label),
+    el('div', { className: `metric-value mono ${cls}` }, value),
+    sub ? el('div', { className: 'muted mono' }, sub) : null,
+  )
+  return el('section', { className: 'drawer-section', dataset: { section: 'memory-metrics' } },
+    el('div', { className: 'section-head' }, el('h2', null, '记忆可信度仪表')),
+    el('div', { className: 'metric-strip' },
+      card('重复提问率', rateText, rateSub),
+      card('假回忆数', falseText, '被纠正/否定召回', (m?.falseRecallCount ?? 0) > 0 ? 'status-warn' : ''),
+      card('近 7 天纠正', corrText, '撤销/修正记录'),
+    ),
+  )
+}
+
+function renderHistorySection(state, rerender) {
+  const items = state.memoryHistory?.items ?? []
+  const det = el('details', {
+    className: 'details-box', open: ui.historyOpen, dataset: { memoryHistory: '1' },
+    onToggle: e => { ui.historyOpen = Boolean(e.currentTarget.open) },
+  }, el('summary', null, `记忆 Git 历史与一键回滚（git revert · ${items.length}）`))
+
+  if (!state.memoryHistory) {
+    det.append(el('div', { className: 'muted' }, '正在读取记忆 Git 提交历史…'))
+  } else if (items.length === 0) {
+    det.append(el('div', { className: 'muted' }, '暂无记忆 Git 提交记录。'))
+  } else {
+    const list = el('div', { className: 'row-list' })
+    for (const c of items) {
+      const confirming = ui.confirmRevertHash === c.hash
+      const ctrl = !c.revertable
+        ? [el('span', { className: 'status-text status-muted', dataset: { nonRevertable: c.shortHash || c.hash } }, '含 M0 不可回滚')]
+        : (confirming ? [
+            el('button', {
+              className: 'btn btn-danger btn-sm', type: 'button', dataset: { confirmRevertCommit: c.hash },
+              onClick: async () => {
+                ui.confirmRevertHash = null
+                try {
+                  await api.revertMemoryCommit(c.hash, '老板在记忆治理面板回滚')
+                  ui.banner = { kind: 'ok', text: `已通过 git revert 撤销 ${c.shortHash || c.hash}` }
+                  await refreshMemory(state, rerender)
+                } catch (err) {
+                  ui.banner = { kind: 'error', text: `git revert 失败：${err.message}` }
+                  rerender()
+                }
+              },
+            }, '确认 git revert'),
+            el('button', { className: 'btn btn-sm', type: 'button', onClick: () => { ui.confirmRevertHash = null; rerender() } }, '取消'),
+          ] : [
+            el('button', {
+              className: 'btn btn-sm btn-ghost', type: 'button', dataset: { revertCommit: c.hash },
+              onClick: () => { ui.confirmRevertHash = c.hash; rerender() },
+            }, '撤销此提交'),
+          ])
+      list.append(el('article', { className: 'list-row', dataset: { commitHash: c.hash } },
+        el('div', { className: 'row-between' },
+          el('span', { className: 'meta-line' },
+            el('strong', { className: 'mono' }, c.shortHash || c.hash?.slice(0, 7)),
+            el('span', null, c.subject || '(无提交说明)'),
+            c.at ? el('span', null, formatTime(c.at)) : null,
+          ),
+          el('div', { className: 'card-actions' }, ...ctrl),
+        ),
+        c.files?.length ? el('div', { className: 'muted mono' }, c.files.join(', ')) : null,
+      ))
+    }
+    det.append(list)
+  }
+  return el('section', { className: 'drawer-section' }, det)
 }
 
 function renderDreamSection(state, rerender) {
@@ -197,9 +288,11 @@ export function renderMemoryDrawer(container, state, _actions) {
   if (!state.memoryData || Date.now() - ui.lastFetch > 3000) void refreshMemory(state, rerender)
   const att = renderAttentionSection(state, rerender)
   container.replaceChildren(...[
+    renderBelievabilityStrip(state),
     renderDreamSection(state, rerender),
     att,
     renderEntriesSection(state, rerender),
+    renderHistorySection(state, rerender),
     renderRecallSection(rerender),
   ].filter(Boolean))
 }

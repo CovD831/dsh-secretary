@@ -2,6 +2,7 @@
 import { el } from './api.js'
 
 const notes = new Map()
+const falseBlocks = new Map()
 const submitters = new WeakMap()
 const boundContainers = new WeakSet()
 let expandedId = null
@@ -67,12 +68,15 @@ export function renderRulingStrip(container, state, actions, opts = {}) {
     errSlot.hidden = true
     try {
       const note = (notes.get(ruling.id) ?? '').trim()
+      const falseBlock = ruling.kind === 'tool_approval' && Boolean(falseBlocks.get(ruling.id))
       await actions.resolveRuling(ruling.id, {
         decision,
         ...(selectedOptionId ? { selectedOptionId } : {}),
         ...(note ? { note } : {}),
+        ...(falseBlock ? { falseBlock: true } : {}),
       })
       notes.delete(ruling.id)
+      falseBlocks.delete(ruling.id)
       if (expandedId === ruling.id) expandedId = null
       if (currentRulingId === ruling.id) currentRulingId = null
     } catch (err) {
@@ -164,10 +168,17 @@ export function renderRulingStrip(container, state, actions, opts = {}) {
   )
   container.append(bar)
 
+  const isToolApproval = ruling.kind === 'tool_approval'
+  const falseBlockToggle = isToolApproval ? el('label', { className: 'check-inline ruling-false-block' },
+    el('input', {
+      id: 'ruling-false-block', type: 'checkbox', checked: Boolean(falseBlocks.get(ruling.id)),
+      onChange: e => { falseBlocks.set(ruling.id, Boolean(e.target.checked)) },
+    }), '标记为误拦') : null
   const metaParts = [
     ruling.workspaceId ? el('span', { className: 'ruling-meta-ws mono' }, ruling.workspaceId) : null,
     ruling.toolName ? el('span', { className: 'ruling-meta-tool mono' }, ruling.toolName) : null,
     typeof ruling.rawScore === 'number' ? el('span', { className: 'ruling-meta-score mono' }, `风险 ${ruling.rawScore.toFixed(2)}`) : null,
+    falseBlockToggle,
   ].filter(Boolean)
 
   if (metaParts.length > 0 || ruling.inputSummary || ruling.reason) {

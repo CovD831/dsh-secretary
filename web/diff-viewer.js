@@ -9,16 +9,10 @@ const ENT_MAP = { '&lt;': '<', '&gt;': '>', '&amp;': '&', '&quot;': '"' }
 
 function getDrafts(taskId, state) {
   const fromState = state?.commentDraftsByTask?.[taskId]
-  if (Array.isArray(fromState)) return fromState
-  const stored = loadPref('commentDraftsByTask') || {}
-  return Array.isArray(stored[taskId]) ? stored[taskId] : []
+  return Array.isArray(fromState) ? fromState : (Array.isArray((loadPref('commentDraftsByTask') || {})[taskId]) ? loadPref('commentDraftsByTask')[taskId] : [])
 }
-
 function saveDrafts(taskId, drafts, state) {
-  if (state) {
-    if (!state.commentDraftsByTask || typeof state.commentDraftsByTask !== 'object') state.commentDraftsByTask = {}
-    state.commentDraftsByTask[taskId] = drafts
-  }
+  if (state) { state.commentDraftsByTask = state.commentDraftsByTask && typeof state.commentDraftsByTask === 'object' ? state.commentDraftsByTask : {}; state.commentDraftsByTask[taskId] = drafts }
   savePref('commentDraftsByTask', { ...(loadPref('commentDraftsByTask') || {}), [taskId]: drafts })
 }
 
@@ -160,24 +154,31 @@ function buildPreflightBar(task, ui, api, onTaskUpdated, rerender) {
 }
 
 function buildCommentNodes(task, filePath, lineNo, side, includeUnsided, drafts, state, api, onTaskUpdated, rerender) {
-  const mkCard = (cls, dataset, headNode, btnText, onBtn, bodyText) => el('div', { className: cls, dataset },
-    el('div', { className: 'row-between' }, headNode, btnText ? el('button', { className: 'btn btn-ghost btn-xs', type: 'button', onClick: onBtn }, btnText) : null),
+  const mkCard = (cls, dataset, headNode, btns, bodyText) => el('div', { className: cls, dataset },
+    el('div', { className: 'row-between' }, headNode, btns.length ? el('div', { className: 'card-actions' }, ...btns) : null),
     el('div', { className: 'diff-comment-text' }, bodyText),
   )
-  const matchSide = (cSide) => (cSide ? cSide === side : includeUnsided)
-  const out = []
+  const matchSide = (cSide) => (cSide ? cSide === side : includeUnsided), out = []
   for (const c of task.comments || []) {
-    if (c.path === filePath && c.line === lineNo && matchSide(c.side)) {
-      out.push(mkCard(`diff-comment-card${c.resolved ? ' is-resolved' : ''}`, { commentId: c.id },
-        el('span', { className: 'mono muted' }, `${c.path}:${c.line}${c.side ? ` (${c.side})` : ''}`),
-        typeof api?.resolveTaskComment === 'function' ? (c.resolved ? '标为未解决' : '标为已解决') : '',
-        async () => { const u = await api.resolveTaskComment(task.id, c.id, !c.resolved); await onTaskUpdated?.(u); rerender(u) }, c.comment))
-    }
+    if (c.path !== filePath || c.line !== lineNo || !matchSide(c.side)) continue
+    const btns = []
+    if (typeof api?.draftGuardFromComment === 'function') btns.push(el('button', {
+      className: 'btn btn-ghost btn-xs', type: 'button', dataset: { depositComment: c.id },
+      onClick: async (e) => {
+        const b = e.currentTarget; if (b) b.disabled = true
+        try {
+          const res = await api.draftGuardFromComment(task.id, c.id), draft = res?.draft || res
+          if (draft) window.dispatchEvent(new CustomEvent('prefill-guard', { detail: { draft, sourceLabel: `批注 ${c.path}:${c.line}` } }))
+        } catch (err) { getUi(task).banner = { kind: 'error', text: err?.message || '起草规则失败' }; rerender() }
+        finally { if (b) b.disabled = false }
+      },
+    }, '沉淀为规则'))
+    if (typeof api?.resolveTaskComment === 'function') btns.push(el('button', { className: 'btn btn-ghost btn-xs', type: 'button', onClick: async () => { const u = await api.resolveTaskComment(task.id, c.id, !c.resolved); await onTaskUpdated?.(u); rerender(u) } }, c.resolved ? '标为未解决' : '标为已解决'))
+    out.push(mkCard(`diff-comment-card${c.resolved ? ' is-resolved' : ''}`, { commentId: c.id }, el('span', { className: 'mono muted' }, `${c.path}:${c.line}${c.side ? ` (${c.side})` : ''}`), btns, c.comment))
   }
   drafts.forEach((d, idx) => {
     if (d.path === filePath && d.line === lineNo && matchSide(d.side)) {
-      out.push(mkCard('diff-comment-card is-draft', { draftIndex: String(idx) }, el('span', { className: 'harness-tag is-claude' }, '草稿'), '移除',
-        () => { saveDrafts(task.id, drafts.filter((_, i) => i !== idx), state); rerender() }, d.comment))
+      out.push(mkCard('diff-comment-card is-draft', { draftIndex: String(idx) }, el('span', { className: 'harness-tag is-claude' }, '草稿'), [el('button', { className: 'btn btn-ghost btn-xs', type: 'button', onClick: () => { saveDrafts(task.id, drafts.filter((_, i) => i !== idx), state); rerender() } }, '移除')], d.comment))
     }
   })
   return out

@@ -285,6 +285,7 @@ for (const [node, evt, fn] of [
   [dom.cmdkInput, 'input', e => cmdk.setQuery(e.target.value)], [dom.cmdkInput, 'keydown', e => { cmdk.handleKeyDown(e) }],
   [document, 'click', e => { if (composer.isPopoverOpen() && !dom.composerPopover.contains(e.target)) composer.closePopover() }],
 ]) node.addEventListener(evt, fn)
+window.addEventListener('prefill-guard', () => { if (state.reportTaskId) closeSheet(); openSheet('modules') })
 
 bindTwoStepConfirm(dom.btnResetChat, resetConfirm, 'reset-chat', { idleLabel: '归档开新篇', armedLabel: '确认归档？', idleClass: 'route-btn', armedClass: 'route-btn btn-danger', onConfirm: async () => { showChatError(''); try { await api.resetChat(); await refreshSnapshot(); renderAll({ scrollPolicy: 'force' }) } catch (err) { showChatError(err.message) } } })
 document.addEventListener('keydown', (e) => {

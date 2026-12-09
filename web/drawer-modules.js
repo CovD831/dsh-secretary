@@ -16,16 +16,30 @@ const ui = {
   moduleErrors: new Map(),
   stageDrafts: new Map(),
   gId: '', gName: '', gIntent: '', gRuleType: 'path_rules', gStage: 'active',
-  gForbidden: '', gRequired: '', gForbidCmd: '',
+  gForbidden: '', gAllowedPrefixes: '', gRequired: '', gForbidCmd: '',
   pbId: '', pbName: '', pbDesc: '', pbStage: 'active', pbContent: '',
-  createBanner: null,
-  moduleBanner: null,
-  inspected: {},
-  confirmDeleteId: null,
-  replayReport: null,
-  replayBanner: null,
+  createBanner: null, moduleBanner: null, inspected: {}, confirmDeleteId: null,
+  confirmRejectModuleId: null, calibrationBanner: null, replayReport: null, replayBanner: null,
+}
+let activeRerender = null
+const applyGuardDraft = (draft, src) => {
+  const r = draft.rule || {}
+  const fg = draft.forbiddenGlobs || r.forbiddenGlobs || [], ap = draft.allowedPrefixes || r.allowedPrefixes || []
+  Object.assign(ui, {
+    createKind: 'guard', gId: draft.id || '', gName: draft.name || '', gIntent: draft.intent || '',
+    gRuleType: draft.ruleType || r.kind || (fg.length || ap.length ? 'path_rules' : 'command_check'),
+    gStage: draft.stage || 'observe', gForbidden: fg.join(', '), gAllowedPrefixes: ap.join(', '),
+    gForbidCmd: (draft.forbidPatterns || r.forbidPatterns || []).join(', '),
+    gRequired: (draft.requiredCommands || r.requiredCommands || []).join(', '),
+  })
+  ui.createBanner = { kind: 'info', text: `已从来源预填 Guard 草案（${ui.gStage} 观察态），请审阅后点击创建${src ? `：${src}` : ''}` }
+}
+const applyPlaybookDraft = (draft, src) => {
+  Object.assign(ui, { createKind: 'playbook', pbId: draft.id || '', pbName: draft.name || '', pbDesc: draft.description || draft.intent || '', pbStage: draft.stage || 'observe', pbContent: draft.content || draft.rubricBody || '' })
+  ui.createBanner = { kind: 'info', text: `已从来源预填 Playbook 草案（${ui.pbStage} 观察态），请审阅后点击创建${src ? `：${src}` : ''}` }
 }
 window.addEventListener('eval-dirty', () => { ui.lastEvalFetch = 0 })
+window.addEventListener('prefill-guard', (e) => { const d = e?.detail?.draft; if (d) { applyGuardDraft(d, e?.detail?.sourceLabel); activeRerender?.() } })
 
 const field = (label, ctrl) => el('label', { className: 'field' }, label, ctrl)
 const splitLinesOrComma = (raw) => raw.split(/[\n,]+/).map(s => s.trim()).filter(Boolean)
@@ -66,8 +80,7 @@ function renderModuleRow(mod, state, onApplyStage, actions, rerender) {
   const replayBtn = canReplay ? el('button', {
     className: 'btn btn-sm btn-primary', type: 'button', dataset: { replayModule: mod.id },
     onClick: async () => {
-      ui.replayBanner = { kind: 'info', text: `正在对 ${mod.id} 运行配对回放…` }
-      rerender()
+      ui.replayBanner = { kind: 'info', text: `正在对 ${mod.id} 运行配对回放…` }; rerender()
       try { ui.replayReport = await api.evalReplay(mod.id); ui.replayBanner = null }
       catch (err) { ui.replayBanner = { kind: 'error', text: `配对回放失败：${err.message}` } }
       rerender()
@@ -80,8 +93,7 @@ function renderModuleRow(mod, state, onApplyStage, actions, rerender) {
     onClick: async () => {
       if (ui.inspected[mod.id]) { delete ui.inspected[mod.id]; rerender(); return }
       ui.moduleErrors.delete(mod.id)
-      try { ui.inspected[mod.id] = await api.inspectModule(mod.id) }
-      catch (err) { ui.moduleErrors.set(mod.id, err.message) }
+      try { ui.inspected[mod.id] = await api.inspectModule(mod.id) } catch (err) { ui.moduleErrors.set(mod.id, err.message) }
       rerender()
     },
   }, inspectOpen ? '收起' : '详情')
@@ -95,28 +107,16 @@ function renderModuleRow(mod, state, onApplyStage, actions, rerender) {
         try {
           const res = await api.removeModule(mod.id)
           if (!res.ok) ui.moduleErrors.set(mod.id, res.reason || '删除失败')
-          else {
-            delete ui.inspected[mod.id]
-            state.modules = res.items ?? state.modules.filter(m => m.id !== mod.id)
-            ui.moduleBanner = { kind: 'ok', text: `已删除模块 ${mod.id}` }
-            actions.renderAll({ onlyTab: 'modules', preserveFocus: true })
-          }
+          else { delete ui.inspected[mod.id]; state.modules = res.items ?? state.modules.filter(m => m.id !== mod.id); ui.moduleBanner = { kind: 'ok', text: `已删除模块 ${mod.id}` }; actions.renderAll({ onlyTab: 'modules', preserveFocus: true }) }
         } catch (err) { ui.moduleErrors.set(mod.id, err.message) }
         rerender()
       },
     }, '确认删除'),
     el('button', { className: 'btn btn-sm', type: 'button', onClick: () => { ui.confirmDeleteId = null; rerender() } }, '取消'),
-  ] : [
-    el('button', { className: 'btn btn-sm btn-danger', type: 'button', dataset: { deleteModule: mod.id }, onClick: () => { ui.confirmDeleteId = mod.id; rerender() } }, '删除'),
-  ])
+  ] : [el('button', { className: 'btn btn-sm btn-danger', type: 'button', dataset: { deleteModule: mod.id }, onClick: () => { ui.confirmDeleteId = mod.id; rerender() } }, '删除')])
 
   const errMsg = ui.moduleErrors.get(mod.id)
-  const metaParts = [
-    mod.builtin ? '内置' : '用户沉淀',
-    mod.kind,
-    `阶段 ${mod.stage}`,
-    mod.hasCases ? '含红绿用例' : '无用例',
-  ]
+  const metaParts = [mod.builtin ? '内置' : '用户沉淀', mod.kind, `阶段 ${mod.stage}`, mod.hasCases ? '含红绿用例' : '无用例']
   return el('article', { className: 'list-row', dataset: { moduleCard: mod.id } },
     el('div', { className: 'row-between' },
       el('div', { className: 'meta-line' },
@@ -149,15 +149,11 @@ function renderModulesSection(state, onApplyStage, actions, rerender) {
   })
 
   const sorted = [...filtered].sort((a, b) => Number(Boolean(a.builtin)) - Number(Boolean(b.builtin)) || a.id.localeCompare(b.id))
-  const filterTabs = el('div', { className: 'segmented', role: 'tablist' }, ...[
-    ['usable', `可用 ${usableCount}`],
-    ['custom', `自建 ${customCount}`],
-    ['host_scope_only', `宿主域 ${hostCount}`],
-    ['all', `全部 ${state.modules.length}`],
-  ].map(([k, label]) => el('button', {
-    className: `seg-btn${ui.capFilter === k ? ' active' : ''}`, type: 'button', role: 'tab',
-    onClick: () => { ui.capFilter = k; rerender() },
-  }, label)))
+  const filterTabs = el('div', { className: 'segmented', role: 'tablist' },
+    ...[['usable', `可用 ${usableCount}`], ['custom', `自建 ${customCount}`], ['host_scope_only', `宿主域 ${hostCount}`], ['all', `全部 ${state.modules.length}`]].map(([k, label]) => el('button', {
+      className: `seg-btn${ui.capFilter === k ? ' active' : ''}`, type: 'button', role: 'tab',
+      onClick: () => { ui.capFilter = k; rerender() },
+    }, label)))
 
   const sec = el('section', { className: 'drawer-section' },
     el('div', { className: 'section-head' },
@@ -166,10 +162,8 @@ function renderModulesSection(state, onApplyStage, actions, rerender) {
         className: 'btn btn-sm', id: 'btn-reload-modules', type: 'button',
         onClick: async () => {
           const res = await api.reloadModules()
-          state.modules = res.items ?? []
-          state.moduleDirs = res.moduleDirs ?? []
-          ui.moduleErrors.clear(); ui.stageDrafts.clear()
-          rerender()
+          state.modules = res.items ?? []; state.moduleDirs = res.moduleDirs ?? []
+          ui.moduleErrors.clear(); ui.stageDrafts.clear(); rerender()
         },
       }, '热重载'),
     ),
@@ -177,12 +171,7 @@ function renderModulesSection(state, onApplyStage, actions, rerender) {
     ui.moduleBanner ? el('div', { className: `inline-banner banner-${ui.moduleBanner.kind}` }, ui.moduleBanner.text) : null,
     filterTabs,
   )
-
-  if (sorted.length === 0) {
-    sec.append(el('div', { className: 'muted' }, '当前分组暂无模块。'))
-  } else {
-    sec.append(el('div', { className: 'row-list' }, ...sorted.map(m => renderModuleRow(m, state, onApplyStage, actions, rerender))))
-  }
+  sec.append(sorted.length === 0 ? el('div', { className: 'muted' }, '当前分组暂无模块。') : el('div', { className: 'row-list' }, ...sorted.map(m => renderModuleRow(m, state, onApplyStage, actions, rerender))))
   return sec
 }
 
@@ -209,7 +198,10 @@ function renderCreateSection(state, actions, rerender) {
       ...['active', 'enforce', 'observe'].map(s => el('option', { value: s, selected: ui.gStage === s }, s)),
     )
     const extraFields = ui.gRuleType === 'path_rules'
-      ? [field('禁止修改的路径/通配符（逗号分隔）', el('input', { className: 'input mono', id: 'guard-forbidden', placeholder: 'package.json, *.lock', value: ui.gForbidden, onInput: e => { ui.gForbidden = e.target.value } }))]
+      ? [
+          field('禁止修改的路径/通配符（逗号分隔）', el('input', { className: 'input mono', id: 'guard-forbidden', placeholder: 'package.json, *.lock', value: ui.gForbidden, onInput: e => { ui.gForbidden = e.target.value } })),
+          field('仅允许目录前缀（可选，逗号分隔）', el('input', { className: 'input mono', id: 'guard-allowed-prefixes', placeholder: 'src/auth/, docs/', value: ui.gAllowedPrefixes, onInput: e => { ui.gAllowedPrefixes = e.target.value } })),
+        ]
       : [
           field('结单必跑命令子串（逗号分隔）', el('input', { className: 'input mono', id: 'guard-required', placeholder: 'node --test, pnpm test', value: ui.gRequired, onInput: e => { ui.gRequired = e.target.value } })),
           field('禁止执行的命令正则（可选）', el('input', { className: 'input mono', id: 'guard-forbid-cmd', placeholder: '\\|\\|\\s*true', value: ui.gForbidCmd, onInput: e => { ui.gForbidCmd = e.target.value } })),
@@ -218,11 +210,12 @@ function renderCreateSection(state, actions, rerender) {
       className: 'btn btn-primary btn-sm', id: 'btn-create-guard', type: 'button',
       onClick: async () => {
         try {
+          const ap = splitLinesOrComma(ui.gAllowedPrefixes)
           const payload = {
             id: ui.gId.trim(), name: ui.gName.trim(), intent: ui.gIntent.trim() || ui.gName.trim(),
             ruleType: ui.gRuleType, stage: ui.gStage,
             ...(ui.gRuleType === 'path_rules'
-              ? { forbiddenGlobs: splitLinesOrComma(ui.gForbidden) }
+              ? { forbiddenGlobs: splitLinesOrComma(ui.gForbidden), ...(ap.length ? { allowedPrefixes: ap } : {}) }
               : { requiredCommands: splitLinesOrComma(ui.gRequired), forbidPatterns: splitLinesOrComma(ui.gForbidCmd) }),
           }
           const res = await api.createGuard(payload)
@@ -230,7 +223,7 @@ function renderCreateSection(state, actions, rerender) {
           else {
             state.modules = res.items ?? state.modules
             ui.createBanner = { kind: 'ok', text: `已沉淀 ${res.module?.id}（红绿自测 ${res.selfTest?.passed}/${res.selfTest?.total}，变异通过）` }
-            Object.assign(ui, { gId: '', gName: '', gIntent: '', gForbidden: '', gRequired: '', gForbidCmd: '' })
+            Object.assign(ui, { gId: '', gName: '', gIntent: '', gForbidden: '', gAllowedPrefixes: '', gRequired: '', gForbidCmd: '' })
             actions.renderAll({ onlyTab: 'modules', preserveFocus: true })
           }
         } catch (err) { ui.createBanner = { kind: 'error', text: `创建失败：${err.message}` } }
@@ -238,14 +231,14 @@ function renderCreateSection(state, actions, rerender) {
       },
     }, '自测并热挂载 Guard')
 
-    sec.append(
+    sec.append(...[
       el('div', { className: 'field-row' }, field('规则 ID', idIn), field('中文名称', nameIn)),
       el('div', { className: 'field-row' }, field('规则类型', typeSel), field('生效阶段', stageSel)),
       field('规则意图', intentIn),
       ...extraFields,
       el('div', { className: 'card-actions' }, submitBtn),
       ui.createBanner ? el('div', { className: `inline-banner banner-${ui.createBanner.kind}` }, ui.createBanner.text) : null,
-    )
+    ].filter(Boolean))
     return sec
   }
 
@@ -271,18 +264,21 @@ function renderCreateSection(state, actions, rerender) {
     },
   }, '创建并热加载 Playbook')
 
-  sec.append(
+  sec.append(...[
     el('div', { className: 'field-row' }, field('Playbook ID', idIn), field('初始阶段', stageSel)),
     el('div', { className: 'field-row' }, field('名称', nameIn), field('简介', descIn)),
     field('规则正文', bodyIn),
     el('div', { className: 'card-actions' }, createBtn),
     ui.createBanner ? el('div', { className: `inline-banner banner-${ui.createBanner.kind}` }, ui.createBanner.text) : null,
-  )
+  ].filter(Boolean))
   return sec
 }
 
 export function renderModulesDrawer(container, state, actions) {
   const rerender = () => renderModulesDrawer(container, state, actions)
+  activeRerender = rerender
+  const onPrefillGuard = (draft, src) => { applyGuardDraft(draft, src); rerender() }
+  const onPrefillPlaybook = (draft, src) => { applyPlaybookDraft(draft, src); rerender() }
   const onApplyStage = async (modId, targetStage) => {
     ui.moduleErrors.delete(modId)
     try {
@@ -292,14 +288,9 @@ export function renderModulesDrawer(container, state, actions) {
         ui.stageDrafts.delete(modId)
         await loadEvalBundle(state, ui, rerender)
         actions.renderAll({ onlyTab: 'modules', preserveFocus: true })
-      } else {
-        ui.moduleErrors.set(modId, res.reason || '切换阶段失败')
-      }
-    } catch (err) {
-      ui.moduleErrors.set(modId, err.body?.reason || err.message)
-    }
+      } else ui.moduleErrors.set(modId, res.reason || '切换阶段失败')
+    } catch (err) { ui.moduleErrors.set(modId, err.body?.reason || err.message) }
   }
-
   if (state.evalDirty || Date.now() - ui.lastEvalFetch > 1500) {
     state.evalDirty = false
     void loadEvalBundle(state, ui, rerender)
@@ -307,7 +298,7 @@ export function renderModulesDrawer(container, state, actions) {
   container.replaceChildren(
     renderModulesSection(state, onApplyStage, actions, rerender),
     renderCreateSection(state, actions, rerender),
-    renderProposalsSection(state, ui, onApplyStage, rerender),
-    renderLedgerAndReplaySection(state, ui, () => loadEvalBundle(state, ui, rerender)),
+    renderProposalsSection(state, ui, onApplyStage, rerender, onPrefillGuard),
+    renderLedgerAndReplaySection(state, ui, () => loadEvalBundle(state, ui, rerender), rerender, { onPrefillGuard, onPrefillPlaybook }),
   )
 }

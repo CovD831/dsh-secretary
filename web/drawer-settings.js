@@ -1,6 +1,7 @@
 /** 抽屉 Tab 4：BYOK 模型接口（含常用预设一键填入、正交拉取与 1-token 探活）、角色路由、预算上限与工作区管理。 */
 import { api, el } from './api.js'
 import { renderWorkspacesSection } from './drawer-workspaces.js'
+import { renderStage7SettingsSections } from './drawer-settings-p3.js'
 
 const PROTOCOLS = ['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai']
 const ROLES = [
@@ -418,6 +419,7 @@ export function renderSettingsDrawer(container, state, actions) {
     renderProviderSection(state, actions, rerender),
     renderRolesSection(state, actions, rerender),
     renderHarnessesSection(state, actions, rerender),
+    ...renderStage7SettingsSections(state, actions, rerender),
     renderWorkspacesSection(state, actions, rerender),
   )
 }
