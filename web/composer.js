@@ -9,10 +9,12 @@ export const EFFORT_LEVELS = [
 const HARNESS_LABELS = { pi: 'Pi 内置', claude: 'Claude', codex: 'Codex', dsh: 'DSH', opencode: 'OpenCode', agy: 'agy', gemini: 'Gemini' }
 const HARNESS_IDS = ['pi', 'claude', 'codex', 'dsh', 'opencode', 'agy', 'gemini']
 
+const MIN_H = 42
+
 export function clampComposerHeight(scrollHeight, hasText = true) {
-  if (!hasText) return 36
+  if (!hasText) return MIN_H
   const h = Number(scrollHeight)
-  return (!Number.isFinite(h) || h <= 0) ? 36 : Math.max(36, Math.min(180, Math.round(h)))
+  return (!Number.isFinite(h) || h <= 0) ? MIN_H : Math.max(MIN_H, Math.min(180, Math.round(h)))
 }
 
 export function resolveComposerAction(inFlight, keyEvent) {
@@ -106,7 +108,7 @@ export function mountComposer(opts) {
   let openKind = null
 
   const syncHeight = () => {
-    try { setRootCssVar('--composer-h', '36px') } catch { /* ignore headless */ }
+    try { setRootCssVar('--composer-h', '42px') } catch { /* ignore headless */ }
     const h = clampComposerHeight(input?.scrollHeight, Boolean(input?.value))
     try { setRootCssVar('--composer-h', `${h}px`) } catch { /* ignore headless */ }
   }

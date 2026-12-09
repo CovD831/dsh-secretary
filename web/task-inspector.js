@@ -216,7 +216,7 @@ function renderTraceTab(body, task, api, ui, rerender, isCurrent) {
   body.replaceChildren(head, list)
 }
 
-export function renderTaskInspector(container, { task, state, api, initialTab, onTabChange, onTaskUpdated, onClose, onOpenTask } = {}) {
+export function renderTaskInspector(container, { task, state, api, initialTab, onTabChange, onTaskUpdated, onOpenTask } = {}) {
   if (!container || !task) return
   let curTask = task
   const ui = getUi(task, initialTab), isCurrent = () => container.dataset?.inspectorTaskId === curTask.id
@@ -226,18 +226,17 @@ export function renderTaskInspector(container, { task, state, api, initialTab, o
   const ctx = {
     onTaskUpdated: async (u) => { if (u && u.id === task.id) curTask = u; return onTaskUpdated?.(u) },
     onOpenTask,
-    rerender: (next) => renderTaskInspector(container, { task: resolveTask(next), state, api, onTabChange, onTaskUpdated, onClose, onOpenTask }),
+    rerender: (next) => renderTaskInspector(container, { task: resolveTask(next), state, api, onTabChange, onTaskUpdated, onOpenTask }),
   }
 
-  const head = el('header', { className: 'inspector-head row-between', dataset: { inspectorHead: task.id } },
+  const head = el('header', { className: 'inspector-head', dataset: { inspectorHead: task.id } },
     el('div', { className: 'meta-line' },
       el('span', { className: 'harness-tag' }, task.harness || task.mode || 'task'),
-      el('strong', { className: 'inspector-title' }, task.title || task.id),
       el('span', { className: 'status-text', dataset: { inspectorStatus: task.id } }, STATUS_LABELS[task.status] || task.status),
       task.workspaceId ? el('span', { className: 'mono muted' }, task.workspaceId) : null,
       task.delivery?.durationMs !== undefined ? el('span', { className: 'mono muted', dataset: { liveElapsed: task.id } }, formatDuration(task.delivery.durationMs)) : null,
+      task.reworkCount > 0 ? el('span', { className: 'status-text status-warn' }, `返工 ×${task.reworkCount}`) : null,
     ),
-    onClose ? el('button', { className: 'quiet-btn', type: 'button', onClick: () => onClose() }, '完成 Esc') : null,
   )
   const tabBar = el('nav', { className: 'sheet-tabs', role: 'tablist' }, ...TABS.map(([id, label]) => el('button', {
     className: `rail-tab${ui.activeTab === id ? ' active' : ''}`, type: 'button', role: 'tab', dataset: { tab: id },

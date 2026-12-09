@@ -342,7 +342,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .composer-box { display: flex; gap: 10px; align-items: flex-end; }
 .composer-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .chat-input {
-  flex: 1; height: var(--composer-h); min-height: 36px; max-height: 180px; resize: none; border: none; background: transparent;
+  flex: 1; height: var(--composer-h); min-height: 42px; max-height: 180px; resize: none; border: none; background: transparent;
   font-size: var(--text-body); line-height: 1.55; padding: 2px; outline: none; overflow-y: auto;
 }
 .chat-input::placeholder { color: var(--ink-muted); }
@@ -406,7 +406,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .seg-btn { height: 26px; padding: 0 10px; background: transparent; color: var(--ink-muted); }
 .seg-btn.active { background: var(--bg-sheet); color: var(--ink); }
 
-.inline-banner { padding: 8px 11px; border-radius: var(--r-sm); font-size: var(--text-sm); }
+.inline-banner { padding: 8px 11px; border-radius: var(--r-sm); font-size: var(--text-sm); overflow-wrap: anywhere; word-break: break-word; min-width: 0; max-width: 100%; }
 .banner-ok { background: var(--sage-wash); color: var(--sage); }
 .banner-error { background: var(--rust-wash); color: var(--rust); }
 .banner-warn { background: var(--brass-wash); color: var(--brass); }
@@ -481,9 +481,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .triage-zone { display: flex; flex-direction: column; gap: 8px; }
 .triage-zone-head, .triage-zone-title { display: flex; align-items: center; justify-content: space-between; font-size: var(--text-xs); font-weight: 600; color: var(--ink-secondary); margin: 0; }
 .triage-zone-list { display: flex; flex-direction: column; gap: 8px; }
+.triage-card, .report-card { min-width: 0; overflow-wrap: anywhere; }
 .triage-card {
   padding: 10px 12px; border-radius: var(--r-md); background: var(--bg-sheet); border: 1px solid var(--line-soft);
-  display: flex; flex-direction: column; gap: 6px; min-width: 0;
+  display: flex; flex-direction: column; gap: 6px;
 }
 .triage-card.is-urgent { border-left: 3px solid var(--brass); }
 .triage-card.is-failed { border-left: 3px solid var(--rust); }

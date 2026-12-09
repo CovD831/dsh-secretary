@@ -245,12 +245,12 @@ describe('Stage 6B Wave 2C: Shell, Muse Composer, Memoized Chat & Design v3.2', 
     expect(followUpBtn.hidden).toBe(false)
     expect(abortBtn.hidden).toBe(false)
 
-    // Auto-grow & shrink reset (--composer-h resets to 36px before reading scrollHeight)
+    // Auto-grow & shrink reset (--composer-h resets to 42px before reading scrollHeight)
     input.value = '第一条插队想法'
     input.scrollHeight = 220
     env.cssVarLog.length = 0
     input.dispatch('input')
-    expect(env.cssVarLog).toEqual([['--composer-h', '36px'], ['--composer-h', '180px']])
+    expect(env.cssVarLog).toEqual([['--composer-h', '42px'], ['--composer-h', '180px']])
     expect(env.cssVars.get('--composer-h')).toBe('180px')
     expect(env.storeMap.get('dsh-secretary.composerDraft')).toBe('第一条插队想法')
 
