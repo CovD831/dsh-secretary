@@ -22,6 +22,7 @@ import { BriefingExecutor, SECRETARY_SYSTEM, TaskBriefingScheduler } from './tas
 import { TaskBriefDistiller } from './task-distiller.ts'
 import { WorkItemManager } from './work-items.ts'
 import { TaskRunner, type TaskMode, type ToolRiskOracle } from './workers.ts'
+import { buildWebTools, WebSearchConfigStore } from './web-tools.ts'
 import { attachHostEventWiring, clearPendingTaskContext, createOwedBriefingStore, enqueuePendingTaskContext, removePendingTaskContext } from './workitem-wiring.ts'
 
 export interface FeedEntry {
@@ -37,7 +38,7 @@ export interface SecretaryHostOptions {
   readonly getExtraExtensions?: (ctx: { readonly mode: 'secretary' | TaskMode; readonly taskId?: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer }) => readonly InlineExtension[]
   readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: () => readonly string[]
   readonly getExtraSecretaryTools?: () => readonly ToolDefinition[]; readonly getRiskOracle?: () => ToolRiskOracle | undefined
-  readonly inlineReadonlyTimeoutMs?: number
+  readonly inlineReadonlyTimeoutMs?: number; readonly webFetchImpl?: typeof fetch
 }
 
 const KV_SETTINGS = 'v3-settings'
@@ -52,6 +53,7 @@ export class SecretaryHost {
   readonly epochInjector: EpochMemoryInjector; readonly dreamer: MemoryDreamer
   readonly traceStore: PiSessionTraceStore; readonly providers: ProviderManager
   readonly rulings: RulingManager; readonly tasks: TaskRunner; readonly workItems: WorkItemManager; readonly registry: ExtendedJudgementRegistry
+  readonly webSearch: WebSearchConfigStore; readonly webFetchImpl?: typeof fetch
 
   private readonly now: () => Date; private readonly releaseLock: () => void; private readonly opts: SecretaryHostOptions
   private readonly briefingExec: BriefingExecutor; private readonly briefing: TaskBriefingScheduler; private readonly distiller: TaskBriefDistiller
@@ -78,7 +80,7 @@ export class SecretaryHost {
     this.ftsIndex = new MemoryFtsIndex({ memoryDir: this.memoryDir, dbPath: join(stateDir, 'derived', 'memory-fts.sqlite'), now: this.now })
     this.transcriptFts = new TranscriptFtsIndex({ dbPath: join(stateDir, 'derived', 'transcript-fts.sqlite'), now: this.now })
     this.traceStore = new PiSessionTraceStore(this.sessionsDir)
-    this.providers = providers
+    this.providers = providers; this.webSearch = new WebSearchConfigStore(stateDir); this.webFetchImpl = opts.webFetchImpl
     this.registry = createJudgementRegistry()
     registerWorkspaceGcGate(this.registry, 'enforce')
 
@@ -103,6 +105,7 @@ export class SecretaryHost {
       ...(opts.getExtraExtensions ? { getExtraExtensions: ctx => opts.getExtraExtensions!(ctx) } : {}),
       ...(opts.getExtraExtensionPaths ? { getExtraExtensionPaths: opts.getExtraExtensionPaths } : {}),
       ...(opts.getExtraSkillPaths ? { getExtraSkillPaths: opts.getExtraSkillPaths } : {}),
+      getExtraWorkerTools: () => this.buildConfiguredWebTools(),
       ...(opts.getRiskOracle ? { getRiskOracle: opts.getRiskOracle } : {}), now: this.now,
     })
     this.briefingExec = new BriefingExecutor({
@@ -126,6 +129,7 @@ export class SecretaryHost {
       bus: this.bus, tasks: this.tasks, rulings: this.rulings, workItems: this.workItems,
       briefing: this.briefing, getBriefingMode: () => this.getSettings().briefingMode,
       onTaskDistill: rec => { void this.distiller.distill(rec) },
+      onTaskDream: rec => { if (!this.closed && !this.getSettings().paused && rec.sessionId && this.providers.resolveRoleModel('dreamer', this.getSettings())) void this.dreamer.runNow({ sessionId: rec.sessionId, force: false, runDeep: false, trigger: 'ticket_end', ...(rec.workspaceId ? { defaultWorkspace: rec.workspaceId } : {}) }).catch(() => undefined) },
       onReceiptContext: id => enqueuePendingTaskContext(this.store, id), appendFeed: e => this.appendFeed(e),
     })
   }
@@ -149,11 +153,13 @@ export class SecretaryHost {
 
   getSettings(): Settings { return SettingsSchema.parse(this.store.getRaw(KV_SETTINGS) ?? {}) }
 
+  private buildConfiguredWebTools(): ToolDefinition[] {
+    return buildWebTools({ configStore: this.webSearch, appender: this.appender, now: this.now, ...(this.webFetchImpl ? { fetchImpl: this.webFetchImpl } : {}) })
+  }
+
   updateSettings(patch: Partial<Settings>): Settings {
     const merged = SettingsSchema.parse({ ...this.getSettings(), ...patch })
-    this.store.setRaw(KV_SETTINGS, merged)
-    this.bus.emit('settings.updated', merged)
-    return merged
+    this.store.setRaw(KV_SETTINGS, merged); this.bus.emit('settings.updated', merged); return merged
   }
 
   getFeed(limit = 100): FeedEntry[] {
@@ -164,9 +170,7 @@ export class SecretaryHost {
   appendFeed(entry: FeedEntry): FeedEntry {
     const list = this.store.getRaw<FeedEntry[]>(KV_FEED) ?? []
     if (list.some(i => i.id === entry.id)) return entry
-    this.store.setRaw(KV_FEED, [...list, entry].slice(-300))
-    this.bus.emit('feed.appended', entry, entry.at)
-    return entry
+    this.store.setRaw(KV_FEED, [...list, entry].slice(-300)); this.bus.emit('feed.appended', entry, entry.at); return entry
   }
 
   getActiveSecretarySessionId(): string | undefined {
@@ -195,9 +199,7 @@ export class SecretaryHost {
     mkdirSync(agentDir, { recursive: true })
     const piSettings = SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: true, maxRetries: 3 } })
     if (this.epochInjector.isResidentDirty) await this.epochInjector.refreshResidentCache().catch(() => undefined)
-    const wsList = this.getSettings().workspaces
-    const initialWsSnapshot = formatWorkspaceSnapshot(wsList)
-    const initialResident = this.epochInjector.residentSection()
+    const wsList = this.getSettings().workspaces, initialWsSnapshot = formatWorkspaceSnapshot(wsList), initialResident = this.epochInjector.residentSection()
     const staticAppend = buildStaticSecretaryAppendPrompt(wsList, initialResident)
     const memoryHook = createSecretaryMemoryExtension({
       epochInjector: this.epochInjector, store: this.store, tasks: this.tasks, rulings: this.rulings,
@@ -227,7 +229,7 @@ export class SecretaryHost {
       onTaskDispatched: taskId => { if (this.activeTurnId) this.briefing.registerBatchTask(this.activeTurnId, taskId) },
       onInlineReadonlyDone: taskId => { if (this.inlineDeliveredTaskIds.size > 200) this.inlineDeliveredTaskIds.clear(); this.inlineDeliveredTaskIds.add(taskId); removePendingTaskContext(this.store, taskId) },
       appendFeed: e => this.appendFeed(e),
-    }), ...(this.opts.getExtraSecretaryTools?.() ?? [])]
+    }), ...this.buildConfiguredWebTools(), ...(this.opts.getExtraSecretaryTools?.() ?? [])]
 
     const savedSession = this.store.getRaw<{ sessionFile?: string }>(KV_SECRETARY_SESSION)?.sessionFile
     const sm = savedSession && existsSync(savedSession) ? SessionManager.open(savedSession, this.sessionsDir) : SessionManager.create(this.stateDir, this.sessionsDir)

@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import type { InlineExtension } from '@earendil-works/pi-coding-agent'
+import type { InlineExtension, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { loadDepositPackage } from '../judgement/deposit.ts'
 import type { ModuleStage } from '../modules/types.ts'
 import type { ApprovalMode, Settings } from '../policy.ts'
@@ -43,7 +43,7 @@ export interface TaskRunnerDeps {
   readonly appender: SpineAppender; readonly bus: RuntimeEventBus
   readonly providers: ProviderManager; readonly rulings: RulingManager; readonly getSettings: () => Settings
   readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer }) => readonly InlineExtension[]
-  readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: () => readonly string[]
+  readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: () => readonly string[]; readonly getExtraWorkerTools?: () => readonly ToolDefinition[]
   readonly getRiskOracle?: () => ToolRiskOracle | undefined; readonly idleTimeoutMs?: number; readonly now?: () => Date
   readonly getDiffReviewStage?: () => ModuleStage; readonly getPostHocDeposits?: () => readonly PostHocDepositEntry[]
   readonly quotaBackoffBaseMs?: number; readonly quotaBackoffMaxMs?: number
@@ -302,7 +302,7 @@ export class TaskRunner {
       ...(opts.resumePrompt ? { resumePrompt: opts.resumePrompt } : {}), ...(opts.parentSessionFile ? { parentSessionFile: opts.parentSessionFile } : {}),
       ...(this.deps.getExtraExtensions ? { getExtraExtensions: this.deps.getExtraExtensions } : {}),
       ...(this.deps.getExtraExtensionPaths ? { getExtraExtensionPaths: this.deps.getExtraExtensionPaths } : {}),
-      ...(this.deps.getExtraSkillPaths ? { getExtraSkillPaths: this.deps.getExtraSkillPaths } : {}),
+      ...(this.deps.getExtraSkillPaths ? { getExtraSkillPaths: this.deps.getExtraSkillPaths } : {}), ...(this.deps.getExtraWorkerTools ? { getExtraWorkerTools: this.deps.getExtraWorkerTools } : {}),
       ...(this.deps.getRiskOracle ? { getRiskOracle: this.deps.getRiskOracle } : {}),
       registerPiSession: (id, s) => this.activePiSessions.set(id, s), unregisterPiSession: id => this.activePiSessions.delete(id),
     })

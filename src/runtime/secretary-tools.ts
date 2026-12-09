@@ -131,9 +131,7 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
         prompt: Type.String(),
         workspace: Type.Optional(Type.String()),
         verifyCommands: Type.Optional(Type.Array(Type.String())),
-        harness: HarnessParam,
-        workItemId: Type.Optional(Type.String()),
-        doneMeans: Type.Optional(Type.String()),
+        harness: HarnessParam, workItemId: Type.Optional(Type.String()), doneMeans: Type.Optional(Type.String()), declaredPaths: Type.Optional(Type.Array(Type.String())),
       }),
       execute: async (_id, params) => {
         const parentFile = host.getSessionFile()
@@ -156,6 +154,7 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
             ...(params.workspace ? { workspaceId: params.workspace } : {}),
             ...(params.verifyCommands ? { verifyCommands: params.verifyCommands } : {}),
             ...(params.harness ? { harness: params.harness } : {}),
+            ...(params.declaredPaths?.length ? { declaredPaths: params.declaredPaths } : {}),
             ...(workItemId ? { workItemId } : {}),
             ...(parentFile ? { parentSessionFile: parentFile } : {}),
           })

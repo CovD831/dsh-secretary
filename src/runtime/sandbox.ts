@@ -18,7 +18,7 @@ export const READ_LIMITS = {
   coding: { maxLines: 300, maxBytes: 16384 },
 } as const
 
-export const SAFE_READ_TOOLS = new Set(['read', 'grep', 'find', 'ls', 'read_image'])
+export const SAFE_READ_TOOLS = new Set(['read', 'grep', 'find', 'ls', 'read_image', 'web_search', 'web_fetch'])
 export const FILE_WRITE_TOOLS = new Set(['write', 'edit'])
 export const SHELL_TOOLS = new Set(['bash', 'powershell'])
 

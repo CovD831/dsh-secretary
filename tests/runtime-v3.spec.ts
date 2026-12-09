@@ -187,7 +187,7 @@ describe('M2 v3 后端核心：沙箱、双轨执行、审批上浮与 HTTP+SSE'
       // 2) 零执行秘书主会话 + 非阻塞只读子代理（免 Worktree）+ 异步精炼简报（主时间线不铺 readonly 原始卡片）
       const chatRes = await api('POST', '/api/chat', { text: '帮我查一下 demo 仓库里的 app.txt' })
       expect(chatRes.status).toBe(200)
-      expect(host.getSecretaryActiveTools().sort()).toEqual(['ask_boss', 'memory_recall', 'memory_write', 'run_readonly', 'run_task', 'task_status'])
+      expect(host.getSecretaryActiveTools().sort()).toEqual(['ask_boss', 'memory_recall', 'memory_write', 'run_readonly', 'run_task', 'task_status', 'web_fetch', 'web_search'])
       const roTask = host.tasks.list().find(t => t.mode === 'readonly')
       expect(roTask?.editMode).toBe('readonly')
       expect(roTask?.workDir).toBe(repoDir)

@@ -85,6 +85,7 @@ export interface HostEventWiringDeps {
   readonly briefing: TaskBriefingScheduler
   readonly getBriefingMode?: () => BriefingMode
   readonly onTaskDistill?: (task: TaskRecord) => void
+  readonly onTaskDream?: (task: TaskRecord) => void
   readonly onReceiptContext?: (taskId: string) => void
   readonly appendFeed: (entry: {
     readonly id: string
@@ -134,7 +135,10 @@ export function attachHostEventWiring(deps: HostEventWiringDeps): () => void {
       deps.briefing.onRulingDecided(ev.data as RulingRecord)
     } else if (ev.type === 'task.completed' || ev.type === 'task.failed') {
       const rec = ev.data as TaskRecord
-      if (ev.type === 'task.completed') deps.onTaskDistill?.(rec)
+      if (ev.type === 'task.completed') {
+        deps.onTaskDistill?.(rec)
+        if (rec.mode === 'coding' && rec.sessionId) deps.onTaskDream?.(rec)
+      }
       const mode = deps.getBriefingMode?.() ?? 'receipt'
       if (mode === 'auto') {
         if (rec.mode === 'coding') {
