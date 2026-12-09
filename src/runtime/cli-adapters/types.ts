@@ -70,6 +70,7 @@ export interface ExternalWorkerRunInput {
   readonly maxTurns?: number
   readonly maxTokens?: number
   readonly useBare?: boolean
+  readonly preToolHook?: { readonly command: string; readonly matcher: string }
   readonly config?: CliHarnessConfig
   readonly onTool?: (event: ExternalToolEvent) => void
   readonly onText?: (delta: string) => void
@@ -89,5 +90,5 @@ export interface ExternalWorkerRunResult {
   readonly quotaLimited?: ExternalQuotaError
   readonly budgetExceeded?: boolean
   readonly turnsExceeded?: boolean
-  readonly preToolGuardStatus: 'unmeasured' | 'enforced'
+  readonly preToolGuardStatus?: 'unmeasured' | 'enforced'
 }

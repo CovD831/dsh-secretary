@@ -2,16 +2,19 @@
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import type { BashOperations } from '@earendil-works/pi-coding-agent'
+import { evaluateChangedPaths } from '../judgement/gates/changed-paths.ts'
 import { evaluateDiffReview } from '../judgement/gates/diff-review.ts'
+import { extractPreToolGuardPolicy } from '../modules/flywheel.ts'
 import type { ModuleStage } from '../modules/types.ts'
 import type { Settings } from '../policy.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import { createExternalTraceRecorder } from '../trace/external-recorder.ts'
+import { cleanupClaudePreToolHook, prepareClaudePreToolHook, type PreparedClaudePreToolHook } from './cli-adapters/claude-pretool-hook.ts'
 import { runExternalWorker } from './cli-adapters/registry.ts'
 import type { ExternalHarnessId, ExternalTokenUsage } from './cli-adapters/types.ts'
 import { runSettleDiffPipeline, type PostHocDepositEntry } from './diff-review-pipeline.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
-import { collectForkPointChangedFiles } from './git-diff.ts'
+import { collectForkPointChangedFiles, collectForkPointDiffSummary } from './git-diff.ts'
 import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
 import { isQuotaRateLimitError } from './long-run-control.ts'
 import type { ProviderManager } from './providers.ts'
@@ -108,6 +111,8 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
 
   let sessionId = ctx.task.externalSessionId, persistedSid = ctx.task.externalSessionId
   let totalTokens: ExternalTokenUsage | undefined, totalCost = 0
+  let preparedHook: PreparedClaudePreToolHook | undefined
+  const observedTools: Array<{ tool: string; hasDiff?: boolean }> = []
   const stream = createTaskStreamEmitter(ctx.bus, ctx.task.id)
   const persistSessionId = (sid: string): void => {
     if (!sid) return
@@ -143,6 +148,7 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
       return await runExternalWorker({
         harness, taskId: ctx.task.id, mode: ctx.task.mode, workDir: ctx.task.workDir, prompt,
         ...(resumeSessionId ? { resumeSessionId } : {}), tempDir: taskTempDir, timeoutMs: defaultTimeoutMs,
+        ...(preparedHook ? { preToolHook: { command: preparedHook.command, matcher: preparedHook.matcher } } : {}),
         ...(ctx.idleTimeoutMs !== undefined ? { idleTimeoutMs: ctx.idleTimeoutMs } : {}),
         ...(ctx.maxTokens !== undefined ? { maxTokens: ctx.maxTokens } : {}), ...(ctx.maxTurns !== undefined ? { maxTurns: ctx.maxTurns } : {}),
         ...(overrideEnv ? { env: overrideEnv } : {}), signal: ctx.signal, ...(override ? { config: override } : {}),
@@ -150,6 +156,7 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
         onText: delta => stream.pushText(delta),
         onUsage: (u, cost) => { const tu = toTaskTokenUsage(mergeTokenUsage(totalTokens, u)); if (tu) stream.emitUsage(tu, cost !== undefined ? totalCost + cost : totalCost) },
         onTool: ev => {
+          if (ev.phase === 'start') observedTools.push({ tool: ev.name })
           traceRec.recordToolEvent(ev)
           ctx.bus.emit('task.tool', { id: ctx.task.id, phase: ev.phase, toolName: ev.name, ...(ev.summary ? { summary: ev.summary } : {}), ...(ev.isError !== undefined ? { isError: ev.isError } : {}) })
         },
@@ -158,6 +165,9 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
   }
 
   try {
+    if (harness === 'claude' && ctx.task.mode === 'coding') {
+      preparedHook = prepareClaudePreToolHook({ stateDir: ctx.stateDir, taskId: ctx.task.id, workDir: ctx.task.workDir, policy: extractPreToolGuardPolicy(ctx.deposits) })
+    }
     traceRec.recordUserPrompt(ctx.prompt)
     const { fullPrompt } = ctx.resumeSessionId ? { fullPrompt: ctx.prompt } : await injectCodingCapsule(ctx.task, ctx.prompt, ctx.memoryDir, ctx.declaredPaths)
     let quotaRetryCount = 0, res
@@ -242,6 +252,20 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
           } else unaddressedBlockers = lines
         }
       }
+      const cpDep = ctx.deposits?.find(d => (d.id === 'verify.changed-paths' || d.manifest.id === 'verify.changed-paths') && (d.stage === 'active' || d.stage === 'enforce'))
+      if (cpDep && ctx.declaredPaths?.length && !ctx.isClosed()) {
+        const diff = await collectForkPointDiffSummary(ctx.task.workDir)
+        if (diff.changedFiles.length > 0 || diff.gitDirty === null) {
+          const cpV = evaluateChangedPaths({ declaredPaths: ctx.declaredPaths, sessionDiffPaths: null, gitDirtyPaths: diff.gitDirty, untrackedPaths: diff.untracked, toolCalls: diff.gitDirty !== null ? [] : observedTools })
+          ctx.appender.append({
+            id: `mod:inv:${cpDep.id}:${ctx.task.id}:${Date.now()}`, at: ctx.now().toISOString(), stream: `ticket:${ctx.task.id}`, type: 'module.invoked',
+            source: { kind: 'system', ref: `module:${cpDep.id}` }, evidence: [], taint: 'trusted',
+            payload: { moduleId: cpDep.id, hook: 'post_hoc', stage: cpDep.stage, outcome: cpV.kind === 'allow' ? 'allow' : cpV.kind === 'deny' ? 'deny' : 'unmeasured', ...(cpV.kind === 'deny' ? { wouldBlock: true, reason: cpV.blockers.join('；') } : cpV.kind === 'unmeasured' ? { reason: `${cpV.cause}: ${cpV.detail}` } : {}), taskId: ctx.task.id },
+          })
+          if (cpV.kind === 'deny') unaddressedBlockers.push(...cpV.blockers)
+          else if (cpV.kind === 'unmeasured' && cpDep.stage === 'enforce') unaddressedBlockers.push(`verify.changed-paths unmeasured (${cpV.cause}): ${cpV.detail}`)
+        }
+      }
     }
 
     const stoppedFinal = handleAbortOrClose(totalTokens); if (stoppedFinal) return stoppedFinal
@@ -254,7 +278,7 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
     const delivery: DeliveryCard = {
       summary: (res.summary || '任务已完成') + blockerNote, changedFiles, patches, verifyResults, durationMs: Date.now() - t0,
       tokens: { input: tokenUsage?.input ?? 0, output: tokenUsage?.output ?? 0, total: tokenUsage?.total ?? 0 },
-      costTotal: totalCost, sandboxMode: res.sandboxMode, preToolGuardStatus: res.preToolGuardStatus, harness,
+      costTotal: totalCost, sandboxMode: res.sandboxMode, preToolGuardStatus: res.preToolGuardStatus ?? 'unmeasured', harness,
       ...(latestDiffReview ? { diffReview: latestDiffReview } : {}), ...(sessionId ? { sessionId } : {}),
     }
     const failedVerify = verifyResults.filter(v => v.exitCode !== 0)
@@ -278,6 +302,7 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
     return ctx.finishFailed(curTask(), err instanceof Error ? err.message : String(err), undefined, traceFile, toTaskTokenUsage(totalTokens))
   } finally {
     clearPgid(); stream.dispose()
+    if (preparedHook) cleanupClaudePreToolHook(preparedHook.hookDir)
     if (taskTempDir) { try { rmSync(taskTempDir, { recursive: true, force: true }) } catch { /* ignore */ } }
   }
 }

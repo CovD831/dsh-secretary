@@ -36,10 +36,7 @@ function parseClaudeUsage(raw: unknown): ExternalTokenUsage | undefined {
   const cachedInput = cacheRead !== undefined && cacheRead > 0 ? cacheRead : undefined
   const cacheWrite = cacheCreation !== undefined && cacheCreation > 0 ? cacheCreation : undefined
   return {
-    input,
-    output,
-    ...(cachedInput !== undefined ? { cachedInput } : {}),
-    ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+    input, output, ...(cachedInput !== undefined ? { cachedInput } : {}), ...(cacheWrite !== undefined ? { cacheWrite } : {}),
     total: (input ?? 0) + (output ?? 0) + (cachedInput ?? 0) + (cacheWrite ?? 0),
   }
 }
@@ -89,14 +86,21 @@ export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<E
   if (input.resumeSessionId) args.push('--resume', input.resumeSessionId)
 
   let overlaySettingsFile: string | undefined
-  if (input.env && (input.env.ANTHROPIC_BASE_URL || input.env.ANTHROPIC_AUTH_TOKEN)) {
+  const envOverlay: Record<string, string> = {}
+  if (input.env?.ANTHROPIC_BASE_URL) envOverlay.ANTHROPIC_BASE_URL = input.env.ANTHROPIC_BASE_URL
+  if (input.env?.ANTHROPIC_AUTH_TOKEN) envOverlay.ANTHROPIC_AUTH_TOKEN = input.env.ANTHROPIC_AUTH_TOKEN
+  const hasEnvOverlay = Object.keys(envOverlay).length > 0
+  if (hasEnvOverlay || input.preToolHook) {
     const dir = input.tempDir ?? tmpdir()
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     overlaySettingsFile = join(dir, `claude-overlay-${input.taskId}-${Date.now()}.json`)
-    const envOverlay: Record<string, string> = {}
-    if (input.env.ANTHROPIC_BASE_URL) envOverlay.ANTHROPIC_BASE_URL = input.env.ANTHROPIC_BASE_URL
-    if (input.env.ANTHROPIC_AUTH_TOKEN) envOverlay.ANTHROPIC_AUTH_TOKEN = input.env.ANTHROPIC_AUTH_TOKEN
-    writeFileSync(overlaySettingsFile, JSON.stringify({ env: envOverlay }), { mode: 0o600 })
+    const settingsObj: Record<string, unknown> = {
+      ...(hasEnvOverlay ? { env: envOverlay } : {}),
+      ...(input.preToolHook ? {
+        hooks: { PreToolUse: [{ matcher: input.preToolHook.matcher, hooks: [{ type: 'command', command: input.preToolHook.command }] }] },
+      } : {}),
+    }
+    writeFileSync(overlaySettingsFile, JSON.stringify(settingsObj), { mode: 0o600 })
     args.push('--settings', overlaySettingsFile)
   }
   if (shouldUseBare(input, Boolean(overlaySettingsFile))) args.push('--bare')
@@ -306,16 +310,8 @@ export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<E
     : undefined
 
   return {
-    summary: finalResult ?? streamedText.trim(),
-    exitCode,
-    externalSessionId,
-    sandboxMode,
-    tokens,
-    costTotal,
-    error: errorMsg,
-    ...(quotaLimited ? { quotaLimited } : {}),
-    ...(budgetExceeded ? { budgetExceeded } : {}),
-    ...(turnsExceeded ? { turnsExceeded } : {}),
-    preToolGuardStatus: 'unmeasured',
+    summary: finalResult ?? streamedText.trim(), exitCode, externalSessionId, sandboxMode, tokens, costTotal, error: errorMsg,
+    ...(quotaLimited ? { quotaLimited } : {}), ...(budgetExceeded ? { budgetExceeded } : {}), ...(turnsExceeded ? { turnsExceeded } : {}),
+    preToolGuardStatus: input.preToolHook ? 'enforced' : 'unmeasured',
   }
 }
