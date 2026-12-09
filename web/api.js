@@ -147,6 +147,7 @@ export const api = {
   putWorkspaces: (workspaces) => apiRequest('PUT', '/api/workspaces', { workspaces }),
   pickWorkspaceDir: () => apiRequest('POST', '/api/workspaces/pick'),
   inspectWorkspaceDir: (path) => apiRequest('POST', '/api/workspaces/inspect', { path }),
+  detectWorkspaceCowPaths: (payload) => apiRequest('POST', '/api/workspaces/detect-cow', typeof payload === 'string' ? { repository: payload } : payload),
   discoverWorkspaces: (path, maxDepth = 3) => apiRequest('POST', '/api/workspaces/discover', { path, maxDepth }),
   initGitWorkspace: (path, initialCommit = true) => apiRequest('POST', '/api/workspaces/init-git', { path, initialCommit }),
   gcWorkspaces: () => apiRequest('POST', '/api/workspaces/gc'),

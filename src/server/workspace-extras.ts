@@ -7,7 +7,7 @@ import { promisify } from 'node:util'
 import type { SecretaryHost } from '../runtime/secretary-host.ts'
 import { isBranchMergedIntoBase, observeWorktrees, runWorkspaceGc, type GcSubject } from '../workspaces/index.ts'
 import type { ExtraRouteHandler } from './http-server.ts'
-import { expandLocalPath, inspectDirectory, type DirectoryInspectResult } from './workspace-helper.ts'
+import { detectWorkspaceCowPaths, expandLocalPath, inspectDirectory, type DirectoryInspectResult } from './workspace-helper.ts'
 
 const execFileAsync = promisify(execFile)
 const SKIP_SCAN_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', 'target', '.next', '.turbo', 'vendor', 'coverage', '.venv', 'venv', '__pycache__'])
@@ -172,6 +172,17 @@ export function createWorkspaceExtrasRoutes(host: SecretaryHost): ExtraRouteHand
     if (method === 'POST' && p === '/api/workspaces/init-git') {
       const body = await readJson<{ path?: string; initialCommit?: boolean }>()
       sendJson(200, await initGitWorkspace(String(body.path ?? ''), Boolean(body.initialCommit)))
+      return true
+    }
+    if (method === 'POST' && p === '/api/workspaces/detect-cow') {
+      const body = await readJson<{ repository?: string; workspaceId?: string }>()
+      let repo = typeof body.repository === 'string' ? body.repository.trim() : ''
+      if (!repo && typeof body.workspaceId === 'string' && body.workspaceId.trim()) {
+        const ws = host.getSettings().workspaces.find(w => w.id === body.workspaceId!.trim())
+        if (!ws) { sendJson(404, { error: `找不到工作区：${body.workspaceId}` }); return true }
+        repo = ws.repository
+      }
+      sendJson(200, { cowPaths: detectWorkspaceCowPaths(repo) })
       return true
     }
     if (method === 'POST' && p === '/api/workspaces/gc') {

@@ -1,8 +1,8 @@
 /** 工作区路径规范化、Git 分支探测、macOS 选目录弹窗与 HTTP/Zod 友好中文错误格式化。 */
 import { execFile } from 'node:child_process'
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, join, resolve } from 'node:path'
+import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { WORKSPACE_ID_PATTERN } from '../workspaces/registry.ts'
 
@@ -89,6 +89,86 @@ export async function inspectDirectory(rawPath: string): Promise<DirectoryInspec
   }
 }
 
+export const COW_CANDIDATE_DIRS = ['node_modules', '.venv', 'venv', '.pnpm-store', 'target', '.next', 'vendor'] as const
+const VALID_APPROVAL_MODES = new Set(['always-ask', 'smart-auto', 'full-trust'])
+
+export function detectWorkspaceCowPaths(rawRepoDir: string): string[] {
+  const dir = expandLocalPath(rawRepoDir)
+  if (!dir || !isAbsolute(dir) || !existsSync(dir) || !statSync(dir).isDirectory()) {
+    throw badRequest(`工作区目录不存在或不是有效绝对路径：${rawRepoDir}`)
+  }
+  const repoReal = (() => { try { return realpathSync(dir) } catch { return resolve(dir) } })()
+  const found: string[] = []
+  for (const name of COW_CANDIDATE_DIRS) {
+    const full = join(dir, name)
+    if (!existsSync(full)) continue
+    try {
+      const lstat = lstatSync(full)
+      if (!statSync(full).isDirectory()) continue
+      if (lstat.isSymbolicLink()) {
+        const targetReal = realpathSync(full)
+        const rel = relative(repoReal, targetReal)
+        if (rel.startsWith('..') || isAbsolute(rel)) continue
+      }
+      found.push(name)
+    } catch { /* ignore unreadable entry */ }
+  }
+  return found
+}
+
+function validateCowPaths(raw: unknown, wsId: string): string[] | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (!Array.isArray(raw)) throw badRequest(`工作区 "${wsId}" 的 cowPaths 必须是数组`)
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const entry of raw) {
+    if (typeof entry !== 'string') throw badRequest(`工作区 "${wsId}" 的 cowPaths 只能包含字符串`)
+    if (/[\r\n\0]/.test(entry)) throw badRequest(`工作区 "${wsId}" 的 cowPaths 不能包含换行或空字节`)
+    const trimmed = entry.trim()
+    const normalized = trimmed.replace(/\\/g, '/').replace(/\/+$/, '')
+    if (!normalized) throw badRequest(`工作区 "${wsId}" 的 cowPaths 不能包含空路径`)
+    if (normalized.startsWith('/') || isAbsolute(trimmed) || /^[a-zA-Z]:/.test(normalized)) {
+      throw badRequest(`工作区 "${wsId}" 的 cowPaths 必须是相对路径，禁止绝对路径：${entry}`)
+    }
+    const segs = normalized.split('/')
+    if (segs.some(s => s === '..' || s === '.' || s === '')) {
+      throw badRequest(`工作区 "${wsId}" 的 cowPaths 禁止路径越界或无效段：${entry}`)
+    }
+    if (!seen.has(normalized)) { seen.add(normalized); out.push(normalized) }
+  }
+  return out.length > 0 ? out : undefined
+}
+
+function validateVerifyCommands(raw: unknown, wsId: string): string[] | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (!Array.isArray(raw)) throw badRequest(`工作区 "${wsId}" 的 verifyCommands 必须是数组`)
+  const out: string[] = []
+  for (const entry of raw) {
+    if (typeof entry !== 'string') throw badRequest(`工作区 "${wsId}" 的 verifyCommands 只能包含字符串`)
+    if (/[\r\n\0]/.test(entry)) throw badRequest(`工作区 "${wsId}" 的 verifyCommands 不能包含换行或空字节`)
+    const trimmed = entry.trim()
+    if (!trimmed) throw badRequest(`工作区 "${wsId}" 的 verifyCommands 不能为空字符串`)
+    out.push(trimmed)
+  }
+  return out.length > 0 ? out : undefined
+}
+
+function validatePrepare(raw: unknown, wsId: string): string | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw !== 'string') throw badRequest(`工作区 "${wsId}" 的 prepare 必须是字符串`)
+  if (raw.includes('\0')) throw badRequest(`工作区 "${wsId}" 的 prepare 不能包含空字节`)
+  const trimmed = raw.trim()
+  return trimmed || undefined
+}
+
+function validateApprovalMode(raw: unknown, wsId: string): 'always-ask' | 'smart-auto' | 'full-trust' | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined
+  if (typeof raw !== 'string' || !VALID_APPROVAL_MODES.has(raw)) {
+    throw badRequest(`工作区 "${wsId}" 的 approvalMode 非法：${String(raw)}`)
+  }
+  return raw as 'always-ask' | 'smart-auto' | 'full-trust'
+}
+
 export async function normalizeAndValidateWorkspaces(rawList: unknown): Promise<Record<string, unknown>[]> {
   if (!Array.isArray(rawList)) throw badRequest('workspaces 必须是数组')
   const usedIds = new Set<string>()
@@ -137,7 +217,16 @@ export async function normalizeAndValidateWorkspaces(rawList: unknown): Promise<
       baseBranch = 'main'
     }
 
-    out.push({ ...item, id, repository: repo, baseBranch, editMode })
+    const cowPaths = validateCowPaths(item['cowPaths'], id)
+    const verifyCommands = validateVerifyCommands(item['verifyCommands'], id)
+    const prepare = validatePrepare(item['prepare'], id)
+    const approvalMode = validateApprovalMode(item['approvalMode'], id)
+    const next: Record<string, unknown> = { ...item, id, repository: repo, baseBranch, editMode }
+    if (cowPaths) next['cowPaths'] = cowPaths; else delete next['cowPaths']
+    if (verifyCommands) next['verifyCommands'] = verifyCommands; else delete next['verifyCommands']
+    if (prepare !== undefined) next['prepare'] = prepare; else delete next['prepare']
+    if (approvalMode !== undefined) next['approvalMode'] = approvalMode; else delete next['approvalMode']
+    out.push(next)
   }
   return out
 }

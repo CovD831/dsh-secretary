@@ -2,8 +2,32 @@
 import { api, el } from './api.js'
 
 const WS_ID_RE = /^[a-z][a-z0-9-]*$/
-const emptyWs = () => ({ wsId: '', wsIdTouched: false, wsRepo: '', wsBranch: '', wsBranchTouched: false, wsMode: 'worktree', wsPicking: false, lastProbe: null })
+const emptyWs = () => ({
+  editingWsId: null, wsId: '', wsIdTouched: false, wsRepo: '', wsBranch: '', wsBranchTouched: false,
+  wsMode: 'worktree', wsApprovalMode: '', wsCowPaths: '', wsVerifyCommands: '', wsPrepare: '',
+  wsPicking: false, detectingCow: false, lastProbe: null,
+})
 const wsDraft = { ...emptyWs(), wsBanner: null, confirmWs: null, discoverOpen: false, discoverRoot: '', discovered: [], gcBanner: null, gcBusy: false }
+
+function parseCowPathsInput(raw) {
+  const seen = new Set()
+  const out = []
+  for (const part of String(raw || '').split(/[\r\n,]+/)) {
+    const s = part.trim()
+    if (s && !seen.has(s)) { seen.add(s); out.push(s) }
+  }
+  return out
+}
+
+function parseVerifyCommandsInput(raw) {
+  return String(raw || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+}
+
+function mergeCowPathsText(existingRaw, detected) {
+  const seen = new Set(parseCowPathsInput(existingRaw))
+  for (const p of detected || []) { if (p) seen.add(p) }
+  return [...seen].join('\n')
+}
 
 function deriveWsId(rawPath) {
   const seg = rawPath.trim().replace(/^["']|["']$/g, '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || ''
@@ -40,8 +64,28 @@ export function renderWorkspacesSection(state, actions, rerender) {
       const confirming = wsDraft.confirmWs === ws.id
       rows.append(el('div', { className: 'list-row', dataset: { wsCard: ws.id } },
         el('div', { className: 'row-between' },
-          el('div', { className: 'meta-line' }, el('strong', { className: 'mono' }, ws.id), el('span', null, mode), el('span', { className: 'mono' }, ws.baseBranch || 'main')),
+          el('div', { className: 'meta-line' },
+            el('strong', { className: 'mono' }, ws.id),
+            el('span', null, mode),
+            el('span', { className: 'mono' }, ws.baseBranch || 'main'),
+            ws.approvalMode ? el('span', { className: 'mono' }, ws.approvalMode) : null,
+          ),
           el('div', { className: 'card-actions' },
+            el('button', {
+              className: 'btn btn-sm', type: 'button', dataset: { editWs: ws.id },
+              onClick: () => {
+                Object.assign(wsDraft, {
+                  editingWsId: ws.id, wsId: ws.id, wsIdTouched: true, wsRepo: ws.repository,
+                  wsBranch: ws.baseBranch || '', wsBranchTouched: true, wsMode: mode,
+                  wsApprovalMode: ws.approvalMode || '',
+                  wsCowPaths: (ws.cowPaths || []).join('\n'),
+                  wsVerifyCommands: (ws.verifyCommands || []).join('\n'),
+                  wsPrepare: ws.prepare || '',
+                  wsBanner: { kind: 'info', text: `正在编辑工作区 ${ws.id}` },
+                })
+                rerender()
+              },
+            }, '编辑'),
             el('button', {
               className: 'btn btn-sm', type: 'button',
               onClick: async () => {
@@ -63,6 +107,13 @@ export function renderWorkspacesSection(state, actions, rerender) {
           ),
         ),
         el('div', { className: 'muted mono' }, ws.repository),
+        (ws.cowPaths?.length || ws.verifyCommands?.length || ws.prepare)
+          ? el('div', { className: 'meta-line muted' },
+            ws.cowPaths?.length ? el('span', null, `CoW: ${ws.cowPaths.join(', ')}`) : null,
+            ws.verifyCommands?.length ? el('span', null, `校验: ${ws.verifyCommands.length} 条`) : null,
+            ws.prepare ? el('span', { className: 'mono' }, `prepare: ${ws.prepare}`) : null,
+          )
+          : null,
       ))
     }
     sec.append(rows)
@@ -87,7 +138,7 @@ export function renderWorkspacesSection(state, actions, rerender) {
     if (syncDom) { wsRepo.value = wsDraft.wsRepo; wsId.value = wsDraft.wsId; wsBranch.value = wsDraft.wsBranch; wsMode.value = wsDraft.wsMode; paintBanner() }
   }
 
-  const wsId = el('input', { className: 'input mono', id: 'ws-id', placeholder: '留空按目录名自动生成', value: wsDraft.wsId, onInput: e => { wsDraft.wsId = e.target.value; wsDraft.wsIdTouched = Boolean(e.target.value.trim()) } })
+  const wsId = el('input', { className: 'input mono', id: 'ws-id', disabled: Boolean(wsDraft.editingWsId), placeholder: '留空按目录名自动生成', value: wsDraft.wsId, onInput: e => { wsDraft.wsId = e.target.value; wsDraft.wsIdTouched = Boolean(e.target.value.trim()) } })
   const wsBranch = el('input', { className: 'input mono', id: 'ws-branch', placeholder: '留空自动识别当前分支', value: wsDraft.wsBranch, onInput: e => { wsDraft.wsBranch = e.target.value; wsDraft.wsBranchTouched = Boolean(e.target.value.trim()) } })
   const wsRepo = el('input', {
     className: 'input mono', id: 'ws-repo', placeholder: '本地绝对路径，如 /Users/you/repo 或 ~/repo', value: wsDraft.wsRepo,
@@ -102,6 +153,49 @@ export function renderWorkspacesSection(state, actions, rerender) {
     el('option', { value: 'worktree', selected: wsDraft.wsMode === 'worktree' }, 'worktree（隔离分支，默认安全）'),
     el('option', { value: 'in-place', selected: wsDraft.wsMode === 'in-place' }, 'in-place（原地直接修改）'),
   )
+  const wsApprovalMode = el('select', { className: 'select', id: 'ws-approval-mode', onChange: e => { wsDraft.wsApprovalMode = e.target.value } },
+    el('option', { value: '', selected: wsDraft.wsApprovalMode === '' }, '继承全局默认'),
+    el('option', { value: 'always-ask', selected: wsDraft.wsApprovalMode === 'always-ask' }, 'always-ask（每次均需审批）'),
+    el('option', { value: 'smart-auto', selected: wsDraft.wsApprovalMode === 'smart-auto' }, 'smart-auto（智能自动）'),
+    el('option', { value: 'full-trust', selected: wsDraft.wsApprovalMode === 'full-trust' }, 'full-trust（完全信任）'),
+  )
+  const wsCowPaths = el('textarea', {
+    className: 'textarea mono ws-textarea-sm', id: 'ws-cow-paths',
+    placeholder: '每行或逗号分隔，如：node_modules, .venv',
+    value: wsDraft.wsCowPaths,
+    onInput: e => { wsDraft.wsCowPaths = e.target.value },
+  })
+  const detectCowBtn = el('button', {
+    className: 'btn btn-sm', id: 'btn-detect-cow', type: 'button', disabled: wsDraft.detectingCow,
+    onClick: async () => {
+      const repo = wsDraft.wsRepo.trim()
+      if (!repo) { wsDraft.wsBanner = { kind: 'warn', text: '请先填写本地目录路径，再探测依赖目录' }; paintBanner(); return }
+      wsDraft.detectingCow = true; rerender()
+      try {
+        const res = await api.detectWorkspaceCowPaths({ repository: repo })
+        const detected = res.cowPaths ?? []
+        if (detected.length > 0) {
+          wsDraft.wsCowPaths = mergeCowPathsText(wsDraft.wsCowPaths, detected)
+          wsDraft.wsBanner = { kind: 'ok', text: `已探测到 ${detected.length} 个依赖目录：${detected.join(', ')}` }
+        } else {
+          wsDraft.wsBanner = { kind: 'info', text: '未检测到常见重型依赖目录（node_modules / .venv / target 等）' }
+        }
+      } catch (err) { wsDraft.wsBanner = { kind: 'error', text: `探测失败：${err.message}` } }
+      wsDraft.detectingCow = false; rerender()
+    },
+  }, wsDraft.detectingCow ? '探测中…' : '自动探测依赖目录')
+  const wsVerifyCommands = el('textarea', {
+    className: 'textarea mono ws-textarea-sm', id: 'ws-verify-commands',
+    placeholder: '每行一条校验命令，如：\npnpm typecheck\npnpm test',
+    value: wsDraft.wsVerifyCommands,
+    onInput: e => { wsDraft.wsVerifyCommands = e.target.value },
+  })
+  const wsPrepare = el('input', {
+    className: 'input mono', id: 'ws-prepare',
+    placeholder: '可选：如 pnpm install --frozen-lockfile',
+    value: wsDraft.wsPrepare,
+    onInput: e => { wsDraft.wsPrepare = e.target.value },
+  })
   const pickBtn = el('button', {
     className: 'btn btn-sm', id: 'btn-pick-workspace', type: 'button', disabled: wsDraft.wsPicking,
     onClick: async () => {
@@ -135,15 +229,41 @@ export function renderWorkspacesSection(state, actions, rerender) {
       const repo = wsDraft.wsRepo.trim(), rawId = wsDraft.wsId.trim() || deriveWsId(repo)
       if (!repo) { wsDraft.wsBanner = { kind: 'error', text: '请先填写本地目录路径，或点击「选择目录」' }; paintBanner(); return }
       if (rawId && !WS_ID_RE.test(rawId)) { wsDraft.wsBanner = { kind: 'error', text: `工作区 ID "${rawId}" 格式非法` }; paintBanner(); return }
+      const cowPaths = parseCowPathsInput(wsDraft.wsCowPaths)
+      const verifyCommands = parseVerifyCommandsInput(wsDraft.wsVerifyCommands)
+      const prepare = wsDraft.wsPrepare.trim()
+      const approvalMode = wsDraft.wsApprovalMode
+      const wsPayload = {
+        id: rawId,
+        repository: repo,
+        ...(wsDraft.wsBranch.trim() ? { baseBranch: wsDraft.wsBranch.trim() } : {}),
+        editMode: wsDraft.wsMode,
+        ...(cowPaths.length ? { cowPaths } : {}),
+        ...(verifyCommands.length ? { verifyCommands } : {}),
+        ...(prepare ? { prepare } : {}),
+        ...(approvalMode ? { approvalMode } : {}),
+      }
       try {
-        const res = await api.putWorkspaces([...list, { id: rawId, repository: repo, ...(wsDraft.wsBranch.trim() ? { baseBranch: wsDraft.wsBranch.trim() } : {}), editMode: wsDraft.wsMode }])
-        const added = res.items?.[res.items.length - 1]
-        Object.assign(wsDraft, emptyWs(), { wsBanner: { kind: 'ok', text: `已添加工作区 ${added?.id || rawId}` } })
+        const nextList = wsDraft.editingWsId
+          ? list.map(w => w.id === wsDraft.editingWsId ? wsPayload : w)
+          : [...list, wsPayload]
+        const res = await api.putWorkspaces(nextList)
+        const saved = wsDraft.editingWsId
+          ? res.items?.find(w => w.id === wsDraft.editingWsId)
+          : res.items?.[res.items.length - 1]
+        const msg = wsDraft.editingWsId
+          ? `已保存工作区 ${saved?.id || rawId}`
+          : `已添加工作区 ${saved?.id || rawId}`
+        Object.assign(wsDraft, emptyWs(), { wsBanner: { kind: 'ok', text: msg } })
         await actions.refreshAll()
-      } catch (err) { wsDraft.wsBanner = { kind: 'error', text: `添加失败：${err.message}` } }
+      } catch (err) { wsDraft.wsBanner = { kind: 'error', text: `${wsDraft.editingWsId ? '保存' : '添加'}失败：${err.message}` } }
       rerender()
     },
-  }, '添加工作区')
+  }, wsDraft.editingWsId ? '保存工作区' : '添加工作区')
+  const cancelEditBtn = wsDraft.editingWsId ? el('button', {
+    className: 'btn btn-sm', id: 'btn-cancel-edit-ws', type: 'button',
+    onClick: () => { Object.assign(wsDraft, emptyWs(), { wsBanner: null }); rerender() },
+  }, '取消编辑') : null
 
   const discoverDetails = el('details', {
     className: 'details-box',
@@ -178,8 +298,18 @@ export function renderWorkspacesSection(state, actions, rerender) {
   sec.append(
     field('本地绝对路径', wsRepo),
     el('div', { className: 'field-row' }, field('工作区 ID', wsId), field('基线分支', wsBranch)),
-    field('默认编辑模式', wsMode),
-    el('div', { className: 'card-actions' }, pickBtn, initGitBtn, addBtn),
+    el('div', { className: 'field-row' }, field('默认编辑模式', wsMode), field('审批模式（approvalMode）', wsApprovalMode)),
+    el('div', { className: 'field' },
+      el('div', { className: 'field-head' }, el('span', null, 'CoW 依赖目录（每行或逗号分隔）'), detectCowBtn),
+      wsCowPaths,
+    ),
+    field('校验命令（verifyCommands，每行一条）', wsVerifyCommands),
+    el('div', { className: 'field' },
+      el('label', { for: 'ws-prepare' }, '初始化脚本（prepare）'),
+      wsPrepare,
+      el('div', { className: 'field-hint' }, '将在 Seatbelt 沙箱内于 worktree 建立并拷贝依赖后执行'),
+    ),
+    el('div', { className: 'card-actions' }, pickBtn, initGitBtn, cancelEditBtn, addBtn),
     wsBannerSlot,
     discoverDetails,
   )

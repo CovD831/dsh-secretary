@@ -478,6 +478,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .verify-row:first-of-type { border-top: none; }
 
 .field { display: flex; flex-direction: column; gap: 5px; font-size: var(--text-xs); color: var(--ink-muted); }
+.field-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.field-hint { font-size: var(--text-xs); color: var(--ink-muted); line-height: 1.4; }
+.ws-textarea-sm { min-height: 54px; }
 .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .inline-action-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; }
 .input, .select, .textarea {
