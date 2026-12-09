@@ -145,7 +145,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       return bound
     },
     close: async () => {
-      patrol.stop()
+      await patrol.stop()
       await server.close()
       await host.close()
     },

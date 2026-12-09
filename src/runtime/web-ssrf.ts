@@ -89,7 +89,7 @@ export function createPinnedLookup(addrs: readonly LookupEntry[]) {
   }
 }
 
-function pinnedFetch(url: URL, addrs: readonly LookupEntry[], headers: Record<string, string>, signal: AbortSignal): Promise<Response> {
+export function pinnedFetch(url: URL, addrs: readonly LookupEntry[], headers: Record<string, string>, signal: AbortSignal): Promise<Response> {
   return new Promise((resolve, reject) => {
     const isHttps = url.protocol === 'https:', host = url.hostname.replace(/^\[|\]$/g, '')
     const req = (isHttps ? httpsRequest : httpRequest)({
@@ -98,12 +98,23 @@ function pinnedFetch(url: URL, addrs: readonly LookupEntry[], headers: Record<st
       lookup: createPinnedLookup(addrs) as unknown as RequestOptions['lookup'],
       ...(isHttps && isIP(host) === 0 ? { servername: host } : {}),
     }, res => {
-      const status = res.statusCode ?? 0, resHeaders = new Headers()
-      for (const [k, v] of Object.entries(res.headers)) (Array.isArray(v) ? v : v !== undefined ? [v] : []).forEach(x => resHeaders.append(k, x))
-      if (status === 204 || status === 205 || status === 304 || (status >= 300 && status < 400 && resHeaders.has('location'))) {
-        res.destroy(); resolve(new Response(null, { status, headers: resHeaders })); return
+      try {
+        const status = res.statusCode ?? 0
+        if (status < 200 || status > 599) {
+          res.destroy()
+          reject(new Error(`非法上游 HTTP 状态码: ${status}`))
+          return
+        }
+        const resHeaders = new Headers()
+        for (const [k, v] of Object.entries(res.headers)) (Array.isArray(v) ? v : v !== undefined ? [v] : []).forEach(x => resHeaders.append(k, x))
+        if (status === 204 || status === 205 || status === 304 || (status >= 300 && status < 400 && resHeaders.has('location'))) {
+          res.destroy(); resolve(new Response(null, { status, headers: resHeaders })); return
+        }
+        resolve(new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>, { status, headers: resHeaders }))
+      } catch (err) {
+        res.destroy()
+        reject(err)
       }
-      resolve(new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>, { status, headers: resHeaders }))
     })
     req.on('error', reject); req.end()
   })

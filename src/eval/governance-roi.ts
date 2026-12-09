@@ -121,7 +121,7 @@ export function collectApprovalCalibrationRecords(events: readonly SpineEnvelope
     } else if (ev.type === 'ruling.decided' && p['kind'] === 'tool_approval' && (p['decision'] === 'approve' || p['decision'] === 'reject')) {
       rulings.push({
         seq: ev.seq, ...(callId ? { callId } : {}), ...(ticketId ? { ticketId } : {}), ...(toolName ? { toolName } : {}),
-        gt: p['decision'] === 'approve' ? 'clean' : 'defect', used: false,
+        gt: p['falseBlock'] === true || p['decision'] === 'approve' ? 'clean' : 'defect', used: false,
       })
     }
   }

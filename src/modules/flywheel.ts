@@ -5,7 +5,7 @@ import { normalizeModuleId, type CreateGuardInput } from './depositor.ts'
 
 export interface PreToolGuardPolicy {
   readonly forbiddenGlobs: readonly string[]
-  readonly allowedPrefixes: readonly string[]
+  readonly allowedPrefixSets: readonly (readonly string[])[]
   readonly rejectTraversal: boolean
   readonly forbidPatterns: readonly string[]
   readonly commandContractEnforce: boolean
@@ -205,7 +205,7 @@ export function draftGuardFromRsiProposal(input: {
 /** 仅提取处于 active / enforce 阶段的声明式路径/命令约束与 command-contract 强校验开关。 */
 export function extractPreToolGuardPolicy(deposits?: readonly PostHocDepositEntry[]): PreToolGuardPolicy {
   const forbiddenGlobs: string[] = []
-  const allowedPrefixes: string[] = []
+  const allowedPrefixSets: string[][] = []
   const forbidPatterns: string[] = []
   let rejectTraversal = false
   let commandContractEnforce = false
@@ -219,11 +219,12 @@ export function extractPreToolGuardPolicy(deposits?: readonly PostHocDepositEntr
     if (!rule) continue
     if (rule.kind === 'path_rules') {
       for (const g of rule.forbiddenGlobs ?? []) if (g && !forbiddenGlobs.includes(g)) forbiddenGlobs.push(g)
-      for (const p of rule.allowedPrefixes ?? []) if (p && !allowedPrefixes.includes(p)) allowedPrefixes.push(p)
+      const prefixes = (rule.allowedPrefixes ?? []).filter(Boolean)
+      if (prefixes.length > 0) allowedPrefixSets.push(prefixes)
       if (rule.rejectTraversal !== false) rejectTraversal = true
     } else if (rule.kind === 'command_check') {
       for (const pat of rule.forbidPatterns ?? []) if (pat && !forbidPatterns.includes(pat)) forbidPatterns.push(pat)
     }
   }
-  return { forbiddenGlobs, allowedPrefixes, rejectTraversal, forbidPatterns, commandContractEnforce }
+  return { forbiddenGlobs, allowedPrefixSets, rejectTraversal, forbidPatterns, commandContractEnforce }
 }

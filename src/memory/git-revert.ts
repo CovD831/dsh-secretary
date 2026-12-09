@@ -135,8 +135,14 @@ export async function revertMemoryCommit(input: {
 
     try {
       await runGit(root, [...identityArgs, 'revert', '--no-edit', fullHash])
-    } catch {
+    } catch (err) {
       await runGit(root, ['revert', '--abort']).catch(() => {})
+      const msg = err instanceof Error
+        ? `${err.message} ${String((err as { stdout?: unknown; stderr?: unknown }).stdout ?? '')} ${String((err as { stderr?: unknown }).stderr ?? '')}`
+        : String(err)
+      if (/nothing (?:added )?to commit|no changes added to commit|previous cherry-pick is now empty|empty/i.test(msg)) {
+        throw httpErr(409, '该提交的变更已被后续提交抵消（空回滚），已自动中止还原仓库')
+      }
       throw httpErr(409, '回滚发生合并冲突，已自动中止还原仓库；请改用墓碑 (tombstone) 废止对应记忆条目')
     }
 

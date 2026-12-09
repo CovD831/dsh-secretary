@@ -43,7 +43,8 @@ export interface TaskRunnerDeps {
   readonly appender: SpineAppender; readonly bus: RuntimeEventBus
   readonly providers: ProviderManager; readonly rulings: RulingManager; readonly getSettings: () => Settings
   readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer }) => readonly InlineExtension[]
-  readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: () => readonly string[]; readonly getExtraWorkerTools?: () => readonly ToolDefinition[]
+  readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: () => readonly string[]
+  readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly prompt: string; readonly getSessionId: () => string | undefined }) => readonly ToolDefinition[]
   readonly getRiskOracle?: () => ToolRiskOracle | undefined; readonly idleTimeoutMs?: number; readonly now?: () => Date
   readonly getDiffReviewStage?: () => ModuleStage; readonly getPostHocDeposits?: () => readonly PostHocDepositEntry[]
   readonly quotaBackoffBaseMs?: number; readonly quotaBackoffMaxMs?: number
@@ -150,7 +151,7 @@ export class TaskRunner {
     const branch = resolvedEditMode === 'worktree' ? deriveBranchName(ws!.branchPrefix, id) : undefined
     const phase: TaskPhase = resolvedEditMode === 'worktree' ? 'provisioning' : (input.mode === 'coding' && ws?.prepare?.trim() ? 'preparing' : 'running')
     const harness: WorkerHarnessId = input.harness ?? settings.harnesses?.defaults?.[input.mode] ?? 'pi'
-    const initial: TaskRecord = { id, mode: input.mode, title: input.title, prompt: input.prompt, harness, workDir, editMode: resolvedEditMode, status: 'running', phase, createdAt, ...(input.workItemId ? { workItemId: input.workItemId } : {}), ...(input.retryOf ? { retryOf: input.retryOf } : {}), ...(ws ? { workspaceId: ws.id } : {}), ...(branch ? { branch } : {}) }
+    const initial: TaskRecord = { id, mode: input.mode, title: input.title, prompt: input.prompt, harness, workDir, editMode: resolvedEditMode, status: 'running', phase, createdAt, ...(input.workItemId ? { workItemId: input.workItemId } : {}), ...(input.retryOf ? { retryOf: input.retryOf } : {}), ...(input.declaredPaths?.length ? { declaredPaths: input.declaredPaths } : {}), ...(ws ? { workspaceId: ws.id } : {}), ...(branch ? { branch } : {}) }
     this.upsert(initial); this.appendTicketEvent(`task:started:${id}`, createdAt, id, 'ticket.created', { ticketId: id, mode: input.mode, editMode: resolvedEditMode, workspace: ws?.id, ...(input.retryOf ? { retryOf: input.retryOf } : {}) })
     this.deps.bus.emit('task.started', initial, createdAt); return this.launchExecution(initial, ws, input)
   }
@@ -172,7 +173,7 @@ export class TaskRunner {
     const { endedAt: _e, error: _err, quotaRetryCount: _q, nextRetryAt: _n, ...rest } = cur
     const updated: TaskRecord = { ...rest, ...(extraComments.length ? { comments: [...(cur.comments ?? []), ...extraComments] } : {}), checkpoints: [...(cur.checkpoints ?? []), cp], reworkCount: (cur.reworkCount ?? 0) + 1, status: 'running', phase: 'running' }
     this.upsert(updated); this.deps.bus.emit('task.updated', updated)
-    return this.launchExecution(updated, this.resolveWorkspace(cur.workspaceId), { resumePrompt, ...(cur.externalSessionId ? { resumeExternalSessionId: cur.externalSessionId } : {}), isRework: true, ...(isRebase ? { isRebase: true } : {}) })
+    return this.launchExecution(updated, this.resolveWorkspace(cur.workspaceId), { resumePrompt, ...(cur.externalSessionId ? { resumeExternalSessionId: cur.externalSessionId } : {}), ...(cur.declaredPaths?.length ? { declaredPaths: cur.declaredPaths } : {}), isRework: true, ...(isRebase ? { isRebase: true } : {}) })
   }
 
   commentAndRework(taskId: string, input: { readonly path: string; readonly line: number; readonly side?: 'old' | 'new'; readonly comment: string }): Promise<TaskRecord> {
@@ -200,7 +201,7 @@ export class TaskRunner {
     const cur = this.get(taskId)
     if (!cur) throw httpErr(404, `未找到任务: ${taskId}`)
     if (this.isTaskBusy(taskId) || cur.status === 'running' || cur.status === 'queued' || cur.status === 'waiting_approval' || cur.status === 'waiting_quota') throw httpErr(409, '任务仍在运行中，无法重试')
-    return this.start({ mode: cur.mode, title: cur.title, prompt: cur.prompt, retryOf: cur.id, ...(cur.workspaceId ? { workspaceId: cur.workspaceId } : { cwd: cur.workDir }), ...(cur.workItemId ? { workItemId: cur.workItemId } : {}), ...(cur.mode === 'coding' ? { editMode: cur.editMode === 'in-place' ? 'in-place' : 'worktree' } : {}), harness: opts.harness ?? cur.harness })
+    return this.start({ mode: cur.mode, title: cur.title, prompt: cur.prompt, retryOf: cur.id, ...(cur.workspaceId ? { workspaceId: cur.workspaceId } : { cwd: cur.workDir }), ...(cur.workItemId ? { workItemId: cur.workItemId } : {}), ...(cur.declaredPaths?.length ? { declaredPaths: cur.declaredPaths } : {}), ...(cur.mode === 'coding' ? { editMode: cur.editMode === 'in-place' ? 'in-place' : 'worktree' } : {}), harness: opts.harness ?? cur.harness })
   }
 
   async rebaseResolveConflicts(taskId: string): Promise<TaskRecord> {
@@ -283,13 +284,14 @@ export class TaskRunner {
       const callerContext = req.callerContext ?? await collectCallerContextSlice(req.workDir, req.codeChangedPaths)
       return runIsolatedDiffReview({ ...req, ...(callerContext ? { callerContext } : {}), maxTurns: budget.maxTurns, maxTokens: budget.maxTokens, timeoutMs: budget.timeoutMs, zeroTools: budget.zeroTools, stateDir: this.deps.stateDir, providers: this.deps.providers, getSettings: this.deps.getSettings, signal: reviewSignal })
     }
+    const declaredPaths = opts.declaredPaths?.length ? opts.declaredPaths : initial.declaredPaths
     const common = {
       stateDir: this.deps.stateDir, sessionsDir: this.deps.sessionsDir, memoryDir: this.deps.memoryDir ?? join(this.deps.stateDir, 'memory'),
       bus: this.deps.bus, appender: this.deps.appender, providers: this.deps.providers, getSettings: this.deps.getSettings,
       getTask: (id: string) => this.get(id), upsert: (r: TaskRecord) => this.upsert(r), finishFailed: (...a: Parameters<TaskRunner['finishFailed']>) => this.finishFailed(...a),
       isClosed: () => this.closed, now: this.now, signal: opts.signal, shutdownSignal: this.shutdownCtrl.signal,
       verifyCommands: opts.verifyCommands, maxTokens: opts.maxTokens, maxTurns: opts.maxTurns, diffReviewStage, deposits, onBackgroundReview: trackBg,
-      ...(opts.declaredPaths ? { declaredPaths: opts.declaredPaths } : {}),
+      ...(declaredPaths?.length ? { declaredPaths } : {}),
       ...((opts.idleTimeoutMs ?? this.deps.idleTimeoutMs) !== undefined ? { idleTimeoutMs: opts.idleTimeoutMs ?? this.deps.idleTimeoutMs } : {}),
       ...(this.deps.quotaBackoffBaseMs !== undefined ? { quotaBackoffBaseMs: this.deps.quotaBackoffBaseMs } : {}),
       ...(this.deps.quotaBackoffMaxMs !== undefined ? { quotaBackoffMaxMs: this.deps.quotaBackoffMaxMs } : {}),

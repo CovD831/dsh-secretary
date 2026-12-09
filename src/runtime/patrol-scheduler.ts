@@ -137,8 +137,14 @@ export class PatrolScheduler {
     if (pausedAll) for (const id of Object.keys(fresh)) fresh[id] = { ...fresh[id]!, lastPrecheckResult: 'skipped_paused' }
     this.deps.store.setRaw(KV_PATROL_STATE, fresh)
   }
-  start(): void { if (!this.timer) { this.timer = setInterval(() => { void this.tick() }, this.tickIntervalMs); this.timer.unref?.() } }
-  stop(): void { if (this.timer) { clearInterval(this.timer); this.timer = undefined } this.abortCtrl?.abort(); this.abortCtrl = undefined }
+  start(): void { if (!this.timer) { this.timer = setInterval(() => { void this.tick().catch(() => undefined) }, this.tickIntervalMs); this.timer.unref?.() } }
+  async stop(): Promise<void> {
+    if (this.timer) { clearInterval(this.timer); this.timer = undefined }
+    this.abortCtrl?.abort(); this.abortCtrl = undefined
+    if (!this.inflight) return
+    let t: ReturnType<typeof setTimeout> | undefined
+    try { await Promise.race([this.inflight.catch(() => undefined), new Promise<void>(r => { t = setTimeout(r, 2000); t.unref?.() })]) } finally { if (t) clearTimeout(t) }
+  }
   status(): { readonly running: boolean; readonly paused: boolean; readonly tickIntervalMs: number; readonly jobs: PatrolJobState[]; readonly customJobs: CustomPatrolJob[] } {
     const customJobs = this.loadCustomJobs(), states = this.loadStates()
     return { running: Boolean(this.timer), paused: Boolean(this.deps.getSettings().paused), tickIntervalMs: this.tickIntervalMs, jobs: [...BUILTIN_JOBS.map(b => states[b.id]!), ...customJobs.map(c => states[c.id] ?? this.defaultStateOf(c))], customJobs }
@@ -182,8 +188,7 @@ export class PatrolScheduler {
       if (this.inflight === run) this.inflight = undefined
       if (this.abortCtrl === ctrl) this.abortCtrl = undefined
     })
-    this.inflight = run
-    return run
+    return (this.inflight = run)
   }
   private async executeTick(signal: AbortSignal, opts?: { readonly force?: boolean; readonly jobId?: string }): Promise<PatrolTickResult> {
     if (this.deps.getSettings().paused) { this.mergeAndSaveStates({}, true); return { paused: true, ran: [] } }
@@ -290,7 +295,8 @@ export class PatrolScheduler {
     this.deps.appendFeed({ id: `patrol-custom-${job.id}-${nowMs}`, at: nowIso, role: 'system', kind: 'message', text: `巡检「${job.name}」预检命中（exit=${res.exitCode}）${outSummary ? `：${outSummary.slice(0, 200)}` : ''}`, meta: { jobId: job.id, exitCode: res.exitCode } })
     if (job.action === 'readonly_task' && this.deps.dispatchReadonlyTask) {
       const base = job.taskPrompt || `巡检任务「${job.name}」预检命令返回非零退出码 ${res.exitCode}，请只读排查原因并给出简明结论。`
-      await this.deps.dispatchReadonlyTask({ title: `巡检排查：${job.name}`, prompt: outSummary ? `${base}\n\n预检输出（已脱敏）：\n${outSummary}` : base, workspaceId: job.workspaceId })
+      try { await this.deps.dispatchReadonlyTask({ title: `巡检排查：${job.name}`, prompt: outSummary ? `${base}\n\n预检输出（已脱敏）：\n${outSummary}` : base, workspaceId: job.workspaceId }) }
+      catch (err) { return { outcome: 'error', detail: err instanceof Error ? err.message : String(err) } }
     }
     return { outcome: 'triggered', detail: `exit=${res.exitCode}`, dispatchedOrAlerted: true }
   }

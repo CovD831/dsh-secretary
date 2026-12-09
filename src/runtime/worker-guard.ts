@@ -120,8 +120,8 @@ export interface TaskRecord {
   readonly error?: string
   readonly tokens?: TaskTokenUsage
   readonly delivery?: DeliveryCard
-  readonly worktreeMergedAt?: string
-  readonly worktreeCleanedAt?: string
+  readonly declaredPaths?: readonly string[]
+  readonly worktreeMergedAt?: string; readonly worktreeCleanedAt?: string
 }
 
 export interface ToolRiskOracle {

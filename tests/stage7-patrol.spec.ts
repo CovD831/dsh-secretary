@@ -353,9 +353,23 @@ describe('PatrolScheduler', () => {
     const [r1, r2] = await Promise.all([p1, p2])
     expect(r1).toEqual(r2)
 
-    scheduler.stop()
-    scheduler.stop()
+    await scheduler.stop()
+    await scheduler.stop()
     expect(scheduler.status().running).toBe(false)
+
+    // M2: dispatchReadonlyTask failure records error outcome instead of throwing unhandledRejection
+    const hErr = createHarness({
+      runPrecheckCommand: async () => ({ exitCode: 1, stdout: '', stderr: 'bad' }),
+    })
+    const sErr = new PatrolScheduler({
+      ...hErr.deps,
+      dispatchReadonlyTask: async () => { throw new Error('dispatch boom') },
+    })
+    sErr.upsertCustomJob({ id: 'err-job', name: 'ErrJob', workspaceId: 'ws-main', precheckCommand: 'exit 1', action: 'readonly_task' })
+    const errRes = await sErr.tick()
+    expect(errRes.ran.find(r => r.jobId === 'err-job')).toEqual({ jobId: 'err-job', outcome: 'error', detail: 'dispatch boom' })
+    expect(sErr.status().jobs.find(j => j.jobId === 'err-job')?.lastPrecheckResult).toBe('error')
+    hErr.store.close()
     h.store.close()
   })
 

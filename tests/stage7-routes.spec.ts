@@ -157,7 +157,7 @@ describe('Stage 7 Wave 2A: Backend Host & HTTP Routes', () => {
     expect(pending).toHaveLength(1)
 
     const resolveRes = await reqJson(baseUrl, 'POST', `/api/rulings/${pending[0]!.id}`, {
-      decision: 'reject', note: '这是一次误拦', falseBlock: true,
+      decision: 'approve', note: '这是一次误拦', falseBlock: true,
     })
     expect(resolveRes.status).toBe(200)
     expect(resolveRes.body['falseBlock']).toBe(true)
@@ -300,6 +300,18 @@ describe('Stage 7 Wave 2A: Backend Host & HTTP Routes', () => {
     const pausedRun = await reqJson(baseUrl, 'POST', '/api/patrol/run', { force: true })
     expect(pausedRun.status).toBe(200)
     expect(pausedRun.body).toEqual({ paused: true, ran: [] })
+
+    // B4c: CSRF Origin & simple-request Content-Type checks
+    const badOrigin = await fetch(`${baseUrl}/api/patrol/run`, { method: 'POST', headers: { origin: 'https://evil.example', 'content-type': 'application/json' }, body: '{}' })
+    expect(badOrigin.status).toBe(403)
+    const nullOrigin = await fetch(`${baseUrl}/api/patrol`, { headers: { origin: 'null' } })
+    expect(nullOrigin.status).toBe(403)
+    const goodOrigin = await fetch(`${baseUrl}/api/patrol`, { headers: { origin: 'http://localhost:5173' } })
+    expect(goodOrigin.status).toBe(200)
+    for (const ct of ['text/plain', 'application/x-www-form-urlencoded', 'multipart/form-data; boundary=x']) {
+      const badCt = await fetch(`${baseUrl}/api/patrol/run`, { method: 'POST', headers: { 'content-type': ct }, body: '{}' })
+      expect(badCt.status).toBe(415)
+    }
   })
 
   it('7. run_task 含 declaredPaths、buildWebTools/SAFE_READ_TOOLS 接线与编码完成触发 Dreamer', async () => {
@@ -368,6 +380,7 @@ describe('Stage 7 Wave 2A: Backend Host & HTTP Routes', () => {
     })
     const done = await host.tasks.waitFor(rec.id)
     expect(done?.status).toBe('completed')
+    expect(done?.declaredPaths).toEqual(['src/index.ts'])
     expect(done?.sessionId).toBeTruthy()
     expect(seenWorkerTools.has('web_search')).toBe(true)
     expect(seenWorkerTools.has('web_fetch')).toBe(true)

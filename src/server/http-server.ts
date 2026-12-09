@@ -24,11 +24,18 @@ export interface SecretaryServerOptions {
 }
 
 const MAX_BODY_BYTES = 1_048_576
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
+const FORBIDDEN_CSRF_CT = ['text/plain', 'application/x-www-form-urlencoded', 'multipart/form-data']
 
 function isLoopbackHost(header?: string): boolean {
   if (!header) return true
   const host = header.trim().toLowerCase().replace(/^\[|\]$/g, '').split(':')[0] ?? ''
   return host === 'localhost' || host === '127.0.0.1' || host === '::1'
+}
+
+function isAllowedOrigin(origin?: string): boolean {
+  if (origin === undefined) return true
+  return /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i.test(origin.trim())
 }
 
 async function readJsonBody<T = Record<string, unknown>>(req: IncomingMessage): Promise<T> {
@@ -129,7 +136,12 @@ export class SecretaryHttpServer {
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (!isLoopbackHost(req.headers.host)) { writeJson(res, 403, { error: 'Forbidden host' }); return }
+    if (!isAllowedOrigin(req.headers.origin)) { writeJson(res, 403, { error: 'Forbidden origin' }); return }
     const method = (req.method ?? 'GET').toUpperCase()
+    if (MUTATING_METHODS.has(method)) {
+      const ct = (req.headers['content-type'] ?? '').toLowerCase().trim()
+      if (FORBIDDEN_CSRF_CT.some(prefix => ct.startsWith(prefix))) { writeJson(res, 415, { error: 'Unsupported Media Type' }); return }
+    }
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     const p = url.pathname
     const host = this.opts.host

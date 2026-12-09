@@ -81,9 +81,9 @@ export async function computeModuleLedger(options: {
       }
     } else if (ev.type === 'module.override_rejected' && typeof p['moduleId'] === 'string') {
       ensure(p['moduleId']).bossRejectCount += 1
-    } else if (ev.type === 'ruling.decided' && p['decision'] === 'reject' && typeof p['ticketId'] === 'string') {
+    } else if (ev.type === 'ruling.decided' && p['falseBlock'] === true && typeof p['ticketId'] === 'string') {
       const mods = ticketModules.get(p['ticketId'])
-      if (mods && p['falseBlock'] === true) {
+      if (mods) {
         for (const id of mods) ensure(id).bossRejectCount += 1
       }
     }

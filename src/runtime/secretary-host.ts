@@ -26,11 +26,8 @@ import { buildWebTools, WebSearchConfigStore } from './web-tools.ts'
 import { attachHostEventWiring, clearPendingTaskContext, createOwedBriefingStore, enqueuePendingTaskContext, removePendingTaskContext } from './workitem-wiring.ts'
 
 export interface FeedEntry {
-  readonly id: string; readonly at: string
-  readonly role: 'boss' | 'secretary' | 'system'
-  readonly kind: 'message' | 'delivery' | 'ruling' | 'memory'
-  readonly text: string; readonly taskId?: string; readonly rulingId?: string
-  readonly meta?: Record<string, unknown>
+  readonly id: string; readonly at: string; readonly role: 'boss' | 'secretary' | 'system'; readonly kind: 'message' | 'delivery' | 'ruling' | 'memory'
+  readonly text: string; readonly taskId?: string; readonly rulingId?: string; readonly meta?: Record<string, unknown>
 }
 
 export interface SecretaryHostOptions {
@@ -105,7 +102,7 @@ export class SecretaryHost {
       ...(opts.getExtraExtensions ? { getExtraExtensions: ctx => opts.getExtraExtensions!(ctx) } : {}),
       ...(opts.getExtraExtensionPaths ? { getExtraExtensionPaths: opts.getExtraExtensionPaths } : {}),
       ...(opts.getExtraSkillPaths ? { getExtraSkillPaths: opts.getExtraSkillPaths } : {}),
-      getExtraWorkerTools: () => this.buildConfiguredWebTools(),
+      getExtraWorkerTools: ctx => this.buildConfiguredWebTools(ctx),
       ...(opts.getRiskOracle ? { getRiskOracle: opts.getRiskOracle } : {}), now: this.now,
     })
     this.briefingExec = new BriefingExecutor({
@@ -153,8 +150,12 @@ export class SecretaryHost {
 
   getSettings(): Settings { return SettingsSchema.parse(this.store.getRaw(KV_SETTINGS) ?? {}) }
 
-  private buildConfiguredWebTools(): ToolDefinition[] {
-    return buildWebTools({ configStore: this.webSearch, appender: this.appender, now: this.now, ...(this.webFetchImpl ? { fetchImpl: this.webFetchImpl } : {}) })
+  private buildConfiguredWebTools(ctx?: { readonly taskId?: string; readonly prompt?: string; readonly getSessionId?: () => string | undefined }): ToolDefinition[] {
+    return buildWebTools({
+      configStore: this.webSearch, appender: this.appender, now: this.now, ...(this.webFetchImpl ? { fetchImpl: this.webFetchImpl } : {}),
+      ...(ctx?.taskId ? { taskId: ctx.taskId } : {}), getSessionId: ctx?.getSessionId ?? (() => this.getActiveSecretarySessionId()),
+      getContextText: ctx?.prompt !== undefined ? () => ctx.prompt! : () => this.lastBossText,
+    })
   }
 
   updateSettings(patch: Partial<Settings>): Settings {

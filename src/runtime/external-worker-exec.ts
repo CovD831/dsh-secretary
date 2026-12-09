@@ -165,11 +165,15 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
   }
 
   try {
+    const declaredPaths = ctx.declaredPaths?.length ? ctx.declaredPaths : ctx.task.declaredPaths
     if (harness === 'claude' && ctx.task.mode === 'coding') {
-      preparedHook = prepareClaudePreToolHook({ stateDir: ctx.stateDir, taskId: ctx.task.id, workDir: ctx.task.workDir, policy: extractPreToolGuardPolicy(ctx.deposits) })
+      preparedHook = prepareClaudePreToolHook({
+        stateDir: ctx.stateDir, taskId: ctx.task.id, workDir: ctx.task.workDir,
+        policy: extractPreToolGuardPolicy(ctx.deposits), ...(declaredPaths?.length ? { declaredPaths } : {}),
+      })
     }
     traceRec.recordUserPrompt(ctx.prompt)
-    const { fullPrompt } = ctx.resumeSessionId ? { fullPrompt: ctx.prompt } : await injectCodingCapsule(ctx.task, ctx.prompt, ctx.memoryDir, ctx.declaredPaths)
+    const { fullPrompt } = ctx.resumeSessionId ? { fullPrompt: ctx.prompt } : await injectCodingCapsule(ctx.task, ctx.prompt, ctx.memoryDir, declaredPaths)
     let quotaRetryCount = 0, res
     while (true) {
       const hasResumeSid = quotaRetryCount > 0 && Boolean(sessionId)
@@ -253,10 +257,10 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
         }
       }
       const cpDep = ctx.deposits?.find(d => (d.id === 'verify.changed-paths' || d.manifest.id === 'verify.changed-paths') && (d.stage === 'active' || d.stage === 'enforce'))
-      if (cpDep && ctx.declaredPaths?.length && !ctx.isClosed()) {
+      if (cpDep && declaredPaths?.length && !ctx.isClosed()) {
         const diff = await collectForkPointDiffSummary(ctx.task.workDir)
         if (diff.changedFiles.length > 0 || diff.gitDirty === null) {
-          const cpV = evaluateChangedPaths({ declaredPaths: ctx.declaredPaths, sessionDiffPaths: null, gitDirtyPaths: diff.gitDirty, untrackedPaths: diff.untracked, toolCalls: diff.gitDirty !== null ? [] : observedTools })
+          const cpV = evaluateChangedPaths({ declaredPaths, sessionDiffPaths: null, gitDirtyPaths: diff.gitDirty, untrackedPaths: diff.untracked, toolCalls: diff.gitDirty !== null ? [] : observedTools })
           ctx.appender.append({
             id: `mod:inv:${cpDep.id}:${ctx.task.id}:${Date.now()}`, at: ctx.now().toISOString(), stream: `ticket:${ctx.task.id}`, type: 'module.invoked',
             source: { kind: 'system', ref: `module:${cpDep.id}` }, evidence: [], taint: 'trusted',

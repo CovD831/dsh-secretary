@@ -15,6 +15,8 @@ import { computeModuleLedger } from '../src/eval/ledger.ts'
 import { RuleDecisionOracle } from '../src/eval/oracle.ts'
 import { KV } from '../src/kv.ts'
 import { listMemoryCommits, MEMORY_REVERTABLE_PREFIXES, revertMemoryCommit } from '../src/memory/git-revert.ts'
+import { MemoryDreamer } from '../src/memory/dreamer.ts'
+import { createSecretaryMemoryPolicy } from '../src/memory/policy.ts'
 import { isolatedGitEnv } from '../src/memory/proposal-check.ts'
 import { readMemoryPage } from '../src/memory/codec.ts'
 import { MemoryWriter } from '../src/memory/writer.ts'
@@ -141,7 +143,7 @@ describe('Stage 7 Wave 1C: Governance ROI, Calibration, SOP/Health & Safe Memory
       expect(pending).toHaveLength(1)
 
       const resolved = rulings.resolve(pending[0]!.id, {
-        decision: 'reject',
+        decision: 'approve',
         note: '误拦截正常命令',
         falseBlock: true,
       })
@@ -376,7 +378,7 @@ describe('Stage 7 Wave 1C: Governance ROI, Calibration, SOP/Health & Safe Memory
   })
 
   it('listMemoryCommits 与 revertMemoryCommit：安全回滚 M1/M2、严拒 M0、冲突自动 abort 并清理 REVERT_HEAD', async () => {
-    const { store, appender, memoryDir, lock } = setupHarness()
+    const { dir, store, appender, memoryDir, lock } = setupHarness()
     try {
       expect(MEMORY_REVERTABLE_PREFIXES).toEqual(['m1/', 'm2/', 'm3/', 'm4/', 'm6/'])
 
@@ -494,7 +496,7 @@ describe('Stage 7 Wave 1C: Governance ROI, Calibration, SOP/Health & Safe Memory
   })
 
   it('回归守卫：calibration fallback 防串标/校验与 git-revert 防 rename/merge/staged/REVERT_HEAD 绕过', async () => {
-    const { store, appender, memoryDir, lock } = setupHarness()
+    const { dir, store, appender, memoryDir, lock } = setupHarness()
     try {
       // 1) Calibration fallback non-poisoning + band/score/minSamples guards
       await expect(getCalibrationStatus({ db: store.db, memoryDir, store, minSamples: Number.NaN })).rejects.toMatchObject({ statusCode: 400 })
@@ -560,6 +562,14 @@ describe('Stage 7 Wave 1C: Governance ROI, Calibration, SOP/Health & Safe Memory
       expect(collected.defectCount).toBe(0)
       expect(collected.records.every(r => r.thresholdBand[0] <= r.thresholdBand[1])).toBe(true)
 
+      // B2: approve + falseBlock: true AND reject + falseBlock: true both label groundTruthBackfill: 'clean'
+      const fbRecords = collectApprovalCalibrationRecords([
+        { v: 1, seq: 1, id: 'ps-fb-1', at: '2026-12-09T12:00:00Z', stream: 'ticket:tk-fb', type: 'gate.calibrated_pre_screen', source: { kind: 'system', ref: 'o' }, evidence: [], taint: 'trusted', payload: { ticketId: 'tk-fb', callId: 'c-fb-1', rawScore: 0.7 } },
+        { v: 1, seq: 2, id: 'rl-fb-1', at: '2026-12-09T12:00:01Z', stream: 'ticket:tk-fb', type: 'ruling.decided', source: { kind: 'human', ref: 'boss' }, evidence: [], taint: 'trusted', payload: { rulingId: 'r-fb-1', kind: 'tool_approval', decision: 'approve', falseBlock: true, callId: 'c-fb-1', ticketId: 'tk-fb' } },
+      ])
+      expect(fbRecords.cleanCount).toBe(1)
+      expect(fbRecords.records[0]?.groundTruthBackfill).toBe('clean')
+
       const status = await getCalibrationStatus({ db: store.db, memoryDir, store })
       expect(status.labeledCount).toBe(1)
       expect(status.eceReport.totalLabeled).toBe(1)
@@ -612,6 +622,52 @@ describe('Stage 7 Wave 1C: Governance ROI, Calibration, SOP/Health & Safe Memory
       const cleanRev = await revertMemoryCommit({ memoryDir, lock, commitHash: mainCommit, appender })
       expect(cleanRev.ok).toBe(true)
       expect(existsSync(join(memoryDir, 'm1', 'main.md'))).toBe(false)
+
+      // M10: empty revert is distinguished from merge conflict in 409 message
+      const emptyFile = join(memoryDir, 'm1', 'empty.md')
+      writeFileSync(emptyFile, 'v1\n', 'utf8')
+      execFileSync('git', ['add', 'm1/empty.md'], { cwd: memoryDir, env })
+      execFileSync('git', ['commit', '-m', 'm1: empty v1'], { cwd: memoryDir, env })
+      writeFileSync(emptyFile, 'v2\n', 'utf8')
+      execFileSync('git', ['add', 'm1/empty.md'], { cwd: memoryDir, env })
+      execFileSync('git', ['commit', '-m', 'm1: empty v2'], { cwd: memoryDir, env })
+      const emptyTarget = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: memoryDir, env, encoding: 'utf8' }).trim()
+      writeFileSync(emptyFile, 'v1\n', 'utf8')
+      execFileSync('git', ['add', 'm1/empty.md'], { cwd: memoryDir, env })
+      execFileSync('git', ['commit', '-m', 'm1: restore v1'], { cwd: memoryDir, env })
+      await expect(revertMemoryCommit({ memoryDir, lock, commitHash: emptyTarget, appender })).rejects.toMatchObject({
+        statusCode: 409,
+        message: expect.stringMatching(/空回滚|empty/i),
+      })
+
+      // M11: ticket_end skips deep consolidation unless runDeep=true, and cursors are capped at 50
+      const dDir = mkTmp('s7-dream-cap-')
+      const dMemDir = join(dDir, 'memory')
+      const dLock = new GitRepoLock()
+      const seedCursors: Record<string, { lastSeq: number; lastRunAt: string; failCount: number; totalRuns: number }> = {}
+      for (let i = 0; i < 55; i++) {
+        seedCursors[`old-${i}`] = { lastSeq: 1, lastRunAt: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(), failCount: 0, totalRuns: 1 }
+      }
+      store.set(KV.governance.dreamCursors, seedCursors)
+      const memWriter = new MemoryWriter({ dir: dMemDir, lock: dLock })
+      await memWriter.init()
+      const fts = new (await import('../src/memory/fts-index.ts')).MemoryFtsIndex({ memoryDir: dMemDir, dbPath: join(dDir, 'dream-fts.sqlite') })
+      await fts.open()
+      const dreamer = new MemoryDreamer({
+        memoryDir: dMemDir, ftsIndex: fts, memory: memWriter, appender, policy: createSecretaryMemoryPolicy('s-cap'),
+        extractFn: async () => ({ ok: true, model: 'm', candidates: [] }),
+        getCursors: () => store.get(KV.governance.dreamCursors) ?? {},
+        saveCursors: c => store.set(KV.governance.dreamCursors, c),
+        now: () => new Date('2026-12-09T12:10:00.000Z'),
+      })
+      const rep = await dreamer.runNow({ sessionId: 'ticket-new', trigger: 'ticket_end', runDeep: false })
+      expect(rep.promotedM4).toBe(0)
+      const saved = store.get(KV.governance.dreamCursors) ?? {}
+      expect(Object.keys(saved).length).toBe(50)
+      expect(saved['ticket-new']).toBeTruthy()
+      expect(saved['old-0']).toBeUndefined()
+      expect((await readM0Events({ db: store.db, memoryDir })).some(e => e.type === 'memory.dream.deep')).toBe(false)
+      fts.close()
     } finally {
       store.close()
     }

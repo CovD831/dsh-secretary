@@ -104,11 +104,12 @@ describe('Stage 7 Wave 1B: Deposit Flywheel & Claude 0500 PreToolUse Hook', () =
       makeDepositEntry('verify.shd-cmd', 'shadow', { kind: 'command_check', forbidPatterns: ['echo shadow'] }),
       makeDepositEntry('verify.dis-cc', 'disabled'),
       makeDepositEntry('verify.act-path', 'active', { kind: 'path_rules', forbiddenGlobs: ['secrets/**'], allowedPrefixes: ['src/'] }),
+      makeDepositEntry('verify.act-sub', 'active', { kind: 'path_rules', allowedPrefixes: ['src/sub/', 'docs/'] }),
       makeDepositEntry('verify.enf-cmd', 'enforce', { kind: 'command_check', forbidPatterns: ['git\\s+push'] }),
       makeDepositEntry('verify.command-contract', 'enforce'),
     ])
     expect(policy.forbiddenGlobs).toEqual(['secrets/**'])
-    expect(policy.allowedPrefixes).toEqual(['src/'])
+    expect(policy.allowedPrefixSets).toEqual([['src/'], ['src/sub/', 'docs/']])
     expect(policy.rejectTraversal).toBe(true)
     expect(policy.forbidPatterns).toEqual(['git\\s+push'])
     expect(policy.commandContractEnforce).toBe(true)
@@ -126,12 +127,15 @@ describe('Stage 7 Wave 1B: Deposit Flywheel & Claude 0500 PreToolUse Hook', () =
       workDir,
       policy: {
         forbiddenGlobs: ['src/locked.ts', 'secrets/**'],
-        allowedPrefixes: ['src'],
+        allowedPrefixSets: [['src'], ['src/sub', 'docs']],
         rejectTraversal: true,
         forbidPatterns: ['\\bgit\\s+push\\b'],
         commandContractEnforce: true,
       },
+      declaredPaths: ['src/sub/ok.ts', 'SRC/sub/ok.ts'],
     })
+
+    expect(prepared.matcher).toBe('Edit|Write|MultiEdit|NotebookEdit|Bash|Read|Grep|Glob')
 
     expect(prepared.hookDir.startsWith(join(stateDir, 'hooks'))).toBe(true)
     expect(statSync(prepared.hookDir).mode & 0o777).toBe(0o500)
@@ -149,9 +153,12 @@ describe('Stage 7 Wave 1B: Deposit Flywheel & Claude 0500 PreToolUse Hook', () =
       expect(out.hookSpecificOutput?.permissionDecisionReason?.length).toBeGreaterThan(0)
     }
 
-    // (a) 硬红线：.env*, ~/.ssh, ~/.dsh, sandbox-exec, osascript
+    // (a) 硬红线：.env*, ~/.ssh, ~/.dsh, sandbox-exec, osascript + Grep/Glob/NotebookEdit
     expectDeny({ tool_name: 'Write', tool_input: { file_path: join(workDir, '.env.local') } })
     expectDeny({ tool_name: 'Read', tool_input: { file_path: '~/.ssh/id_rsa' } })
+    expectDeny({ tool_name: 'Grep', tool_input: { path: join(workDir, '.env') } })
+    expectDeny({ tool_name: 'Glob', tool_input: { path: '~/.ssh' } })
+    expectDeny({ tool_name: 'NotebookEdit', tool_input: { notebook_path: join(workDir, 'docs/nb.ipynb') } })
     expectDeny({ tool_name: 'Bash', tool_input: { command: 'cat .env' } })
     expectDeny({ tool_name: 'Bash', tool_input: { command: 'cat .env.production.local' } })
     expectDeny({ tool_name: 'Bash', tool_input: { command: 'ls ~/.dsh/config.json' } })
@@ -175,14 +182,16 @@ describe('Stage 7 Wave 1B: Deposit Flywheel & Claude 0500 PreToolUse Hook', () =
     expectDeny({ tool_name: 'Bash', tool_input: { command: 'pytest | tail -n 5' } })
     expectDeny({ tool_name: 'Bash', tool_input: { command: 'pnpm typecheck | head -n 5' } })
 
-    // 允许放行 + 畸形 stdin JSON 容错；验证 policy.json 损坏时 fail-closed (exit 2)
-    expect(runHook(prepared.scriptPath, JSON.stringify({ tool_name: 'Write', tool_input: { file_path: join(workDir, 'src/ok.ts') } })).status).toBe(0)
+    expectDeny({ tool_name: 'Write', tool_input: { file_path: join(workDir, 'src/other.ts') } })
+    expectDeny({ tool_name: 'Write', tool_input: { file_path: join(workDir, 'src/sub/undeclared.ts') } })
+    // 允许放行 + 畸形 stdin JSON fail-closed (exit 2)；验证 policy.json 损坏时 fail-closed (exit 2)
+    expect(runHook(prepared.scriptPath, JSON.stringify({ tool_name: 'Write', tool_input: { file_path: join(workDir, 'src/sub/ok.ts') } })).status).toBe(0)
     if (process.platform === 'darwin' || process.platform === 'win32') {
-      expect(runHook(prepared.scriptPath, JSON.stringify({ tool_name: 'Write', tool_input: { file_path: join(workDir, 'SRC/ok.ts') } })).status).toBe(0)
+      expect(runHook(prepared.scriptPath, JSON.stringify({ tool_name: 'Write', tool_input: { file_path: join(workDir, 'SRC/sub/ok.ts') } })).status).toBe(0)
     }
     expect(runHook(prepared.scriptPath, JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'npx vitest run tests/a.spec.ts' } })).status).toBe(0)
     expect(runHook(prepared.scriptPath, JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'git log -n 5 | head -n 3' } })).status).toBe(0)
-    expect(runHook(prepared.scriptPath, '{not-valid-json').status).toBe(0)
+    expect(runHook(prepared.scriptPath, '{not-valid-json').status).toBe(2)
 
     const dollarState = join(dir, 'st$HOME\'q')
     const safeQuoted = prepareClaudePreToolHook({ stateDir: dollarState, taskId: 'q1', workDir, policy: extractPreToolGuardPolicy([]) })

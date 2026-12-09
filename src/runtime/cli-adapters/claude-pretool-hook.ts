@@ -10,7 +10,7 @@ export interface PreparedClaudePreToolHook {
   readonly matcher: string
 }
 
-const HOOK_MATCHER = 'Write|Edit|MultiEdit|Read|Bash'
+const HOOK_MATCHER = 'Edit|Write|MultiEdit|NotebookEdit|Bash|Read|Grep|Glob'
 
 function buildPreToolHookScript(): string {
   return `import fs from 'node:fs'
@@ -23,8 +23,8 @@ const BASH_DIR_RE = /(?:^|[\\s"'=/>(<;|&])(?:~\\/|\\$HOME\\/|\\/[^\\s"']*\\/)?\\
 const BASH_BYPASS_RE = /\\bosascript\\b[\\s\\S]*\\bdo\\s+shell\\s+script\\b|\\bsandbox-exec\\b/i
 const VERIFY_CMD_RE = /\\b(?:test|vitest|jest|pytest|mocha|ava|tap|tsc|typecheck|check|build|lint|eslint|biome|mypy|ruff|phpunit|rspec|cargo\\s+test|go\\s+test|npm\\s+run\\s+(?:test|check|build|lint)|pnpm\\s+(?:test|check|build|lint))\\b/i
 const SWALLOW_RE = /(?:\\|\\|\\s*(?:true|:|exit\\s+0)(?=\\s|$|[;&|])|;\\s*(?:true|:|exit\\s+0)(?=\\s|$|[;&|])|\\|\\s*(?:tail|head|cat|true|:|exit\\s+0)(?=\\s|$|[;&|]))/i
-const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit'])
-const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'Read'])
+const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
+const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Read', 'Grep', 'Glob'])
 
 function deny(reason) {
   const out = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }
@@ -65,7 +65,7 @@ function globToRegex(glob) {
 
 function extractPaths(inp) {
   const out = []
-  for (const k of ['file_path', 'path', 'filePath', 'target']) {
+  for (const k of ['file_path', 'notebook_path', 'path', 'filePath', 'target']) {
     if (typeof inp[k] === 'string' && inp[k].trim()) out.push(inp[k].trim())
   }
   if (Array.isArray(inp.edits)) {
@@ -89,10 +89,10 @@ const rules = policy.rules && typeof policy.rules === 'object' ? policy.rules : 
 let rawStdin = ''
 try {
   for await (const chunk of process.stdin) rawStdin += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
-} catch { process.exit(0) }
+} catch { deny('PreToolUse 钩子输入解析失败') }
 let payload
-try { payload = JSON.parse(rawStdin) } catch { process.exit(0) }
-if (!payload || typeof payload !== 'object') process.exit(0)
+try { payload = JSON.parse(rawStdin) } catch { deny('PreToolUse 钩子输入解析失败') }
+if (!payload || typeof payload !== 'object') deny('PreToolUse 钩子输入解析失败')
 
 const toolName = String(payload.tool_name || '')
 const toolInput = payload.tool_input && typeof payload.tool_input === 'object' ? payload.tool_input : {}
@@ -119,12 +119,17 @@ if (FILE_TOOLS.has(toolName)) {
     }
     const ci = process.platform === 'darwin' || process.platform === 'win32'
     const cmpNorm = ci ? normRel.toLowerCase() : normRel
-    const prefixes = (rules.allowedPrefixes || []).map(p => String(p).trim().replace(/\\\\/g, '/').replace(/^\\.\\//, '').replace(/\\/+$/, '')).filter(Boolean)
-    if (prefixes.length > 0 && !prefixes.some(pre => {
-      const cmpPre = ci ? pre.toLowerCase() : pre
-      return cmpNorm === cmpPre || cmpNorm.startsWith(cmpPre + '/')
-    })) {
-      deny('Path "' + normRel + '" outside allowedPrefixes [' + prefixes.join(', ') + ']')
+    const prefixSets = Array.isArray(rules.allowedPrefixSets)
+      ? rules.allowedPrefixSets
+      : (Array.isArray(rules.allowedPrefixes) && rules.allowedPrefixes.length ? [rules.allowedPrefixes] : [])
+    for (const rawSet of prefixSets) {
+      const prefixes = (Array.isArray(rawSet) ? rawSet : []).map(p => String(p).trim().replace(/\\\\/g, '/').replace(/^\\.\\//, '').replace(/\\/+$/, '')).filter(Boolean)
+      if (prefixes.length > 0 && !prefixes.some(pre => {
+        const cmpPre = ci ? pre.toLowerCase() : pre
+        return cmpNorm === cmpPre || cmpNorm.startsWith(cmpPre + '/')
+      })) {
+        deny('Path "' + normRel + '" outside allowedPrefixSet [' + prefixes.join(', ') + ']')
+      }
     }
   }
 }
@@ -156,13 +161,18 @@ export function prepareClaudePreToolHook(input: {
   readonly taskId: string
   readonly workDir: string
   readonly policy: PreToolGuardPolicy
+  readonly declaredPaths?: readonly string[]
 }): PreparedClaudePreToolHook {
   const safeTaskId = input.taskId.replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48) || 'task'
   const hookDir = join(input.stateDir, 'hooks', `${safeTaskId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`)
   mkdirSync(hookDir, { recursive: true, mode: 0o700 })
   const policyPath = join(hookDir, 'policy.json')
   const scriptPath = join(hookDir, 'pretool-hook.mjs')
-  writeFileSync(policyPath, JSON.stringify({ workDir: input.workDir, rules: input.policy }), { mode: 0o400 })
+  const declared = (input.declaredPaths ?? []).map(p => p.trim()).filter(Boolean)
+  const rules: PreToolGuardPolicy = declared.length > 0
+    ? { ...input.policy, allowedPrefixSets: [...input.policy.allowedPrefixSets, declared], rejectTraversal: true }
+    : input.policy
+  writeFileSync(policyPath, JSON.stringify({ workDir: input.workDir, rules }), { mode: 0o400 })
   writeFileSync(scriptPath, buildPreToolHookScript(), { mode: 0o500 })
   chmodSync(policyPath, 0o400)
   chmodSync(scriptPath, 0o500)

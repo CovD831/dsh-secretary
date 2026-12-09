@@ -66,8 +66,24 @@ const IDLE_MIN_LINES = 8
 const IDLE_MIN_CHARS = 4000
 const IDLE_COOLDOWN_MS = 10 * 60_000
 const DEEP_INTERVAL_MS = 20 * 60 * 60_000
+const MAX_DREAM_CURSORS = 50
 const safeSlug = (raw?: string, fallback = 'dream-notes'): string =>
   (raw ?? '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || fallback
+
+function saveCappedCursors(
+  save: (cursors: Record<string, DreamCursorState>) => void,
+  cursors: Record<string, DreamCursorState>,
+  keepId: string,
+): void {
+  const entries = Object.entries(cursors)
+  if (entries.length <= MAX_DREAM_CURSORS) { save(cursors); return }
+  const ranked = entries.map(([k, v], idx) => {
+    const ms = v.lastRunAt ? Date.parse(v.lastRunAt) : 0
+    return { k, v, idx, ms: Number.isFinite(ms) ? ms : 0 }
+  })
+  ranked.sort((a, b) => (b.k === keepId ? 1 : 0) - (a.k === keepId ? 1 : 0) || b.ms - a.ms || b.idx - a.idx)
+  save(Object.fromEntries(ranked.slice(0, MAX_DREAM_CURSORS).map(x => [x.k, x.v])))
+}
 
 /** 负责持久化会话增量做梦：闲置/压缩/定期/手动触发、单飞互斥、防虚构与防失控熔断。 */
 export class MemoryDreamer {
@@ -194,7 +210,9 @@ export class MemoryDreamer {
 
     await this.opts.transcriptFts?.syncSession(this.opts.persistence, input.sessionId, this.opts.policy.maxClearance).catch(() => undefined)
     const lastDeepMs = cur.lastDeepAt ? Date.parse(cur.lastDeepAt) : NaN
-    const doDeep = Boolean(input.runDeep) || !Number.isFinite(lastDeepMs) || nowMs - lastDeepMs >= DEEP_INTERVAL_MS
+    const doDeep = trigger === 'ticket_end'
+      ? Boolean(input.runDeep)
+      : (Boolean(input.runDeep) || !Number.isFinite(lastDeepMs) || nowMs - lastDeepMs >= DEEP_INTERVAL_MS)
     let extracted = 0, accepted = 0, conflicted = 0, rejectedQuotes = 0, batchesProcessed = 0
     let firstFromSeq: number | undefined, advanceSeq = cur.lastSeq, failCount = cur.failCount
     let lastFailedRange = cur.lastFailedRange, outcomeStatus: DreamRunReport['status'] = 'completed', detail: string | undefined
@@ -229,7 +247,7 @@ export class MemoryDreamer {
           })
           advanceSeq = slice.throughSeq; failCount = 0; lastFailedRange = undefined; detail = outcome.reason
           cursors[input.sessionId] = { ...cur, lastSeq: advanceSeq, lastRunAt: nowIso, failCount: 0, totalRuns: cur.totalRuns + 1, lastSummary: `circuit-breaker:${outcome.reason}` }
-          this.opts.saveCursors(cursors)
+          saveCappedCursors(this.opts.saveCursors, cursors, input.sessionId)
           if (batchesProcessed === 0 && !slice.hasMore && !doDeep) {
             return { sessionId: input.sessionId, trigger, status: 'unmeasured', fromSeq: firstFromSeq, throughSeq: advanceSeq, batchesProcessed, extracted, accepted, conflicted, rejectedQuotes, promotedM4: 0, demotedResident: 0, deduped: 0, detail, at: nowIso }
           }
@@ -239,7 +257,7 @@ export class MemoryDreamer {
         failCount = sameSpan ? failCount + 1 : 1
         lastFailedRange = { fromSeq: slice.fromSeq, throughSeq: slice.throughSeq }
         cursors[input.sessionId] = { ...cur, lastSeq: advanceSeq, lastRunAt: nowIso, failCount, lastFailedRange, totalRuns: cur.totalRuns + 1, lastSummary: `failed:${outcome.reason}` }
-        this.opts.saveCursors(cursors)
+        saveCappedCursors(this.opts.saveCursors, cursors, input.sessionId)
         this.opts.appender.append({
           id: `mem:dream-fail:${randomUUID().slice(0, 12)}`, at: nowIso, stream: 'memory:dream',
           type: 'memory.dream.failed', source: { kind: 'system', ref: 'dreamer' }, evidence: [], taint: 'trusted',
@@ -257,7 +275,7 @@ export class MemoryDreamer {
       accepted += res.accepted; conflicted += res.conflicted; rejectedQuotes += res.rejectedQuotes; modifiedIds.push(...res.modifiedIds)
       advanceSeq = slice.throughSeq; failCount = 0; lastFailedRange = undefined; batchesProcessed += 1
       cursors[input.sessionId] = { ...cur, lastSeq: advanceSeq, lastRunAt: nowIso, failCount: 0, totalRuns: cur.totalRuns + 1 }
-      this.opts.saveCursors(cursors)
+      saveCappedCursors(this.opts.saveCursors, cursors, input.sessionId)
       if (!slice.hasMore) break
     }
 
@@ -281,7 +299,7 @@ export class MemoryDreamer {
       failCount, ...(lastFailedRange ? { lastFailedRange } : {}), totalRuns: cur.totalRuns + 1,
       lastSummary: `ok:b=${batchesProcessed},ext=${extracted},acc=${accepted},m4=${deep.promotedM4},dem=${deep.demotedResident}`,
     }
-    this.opts.saveCursors(cursors)
+    saveCappedCursors(this.opts.saveCursors, cursors, input.sessionId)
     this.opts.appender.append({
       id: `mem:dream-done:${randomUUID().slice(0, 12)}`, at: nowIso, stream: 'memory:dream',
       type: 'memory.dream.completed', source: { kind: 'system', ref: 'dreamer' }, evidence: [], taint: 'trusted',
