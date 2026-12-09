@@ -1,11 +1,13 @@
 /** 秘书静态系统提示词构造、尾部动态上下文注入（保 KV Cache 前缀稳定）与 compaction 纪元刷新扩展。 */
-import type { InlineExtension } from '@earendil-works/pi-coding-agent'
+import type { AgentSession, InlineExtension } from '@earendil-works/pi-coding-agent'
 import type { EpochMemoryInjector } from '../memory/index.ts'
 import type { Settings } from '../policy.ts'
 type WorkspaceEntry = Settings['workspaces'][number]
+import type { SpineAppender } from '../spine/types.ts'
 import type { StateStore } from '../storage/state-store.ts'
 import type { RulingRecord } from './rulings.ts'
-import type { TaskRecord } from './worker-guard.ts'
+import type { DistillUsageEvent } from './task-distiller.ts'
+import { buildUsageRecordedPayload, type TaskRecord } from './worker-guard.ts'
 import { consumePendingTaskContextAsync } from './workitem-wiring.ts'
 
 export const SECRETARY_TURN_CONTEXT_TYPE = 'secretary-turn-context'
@@ -137,4 +139,97 @@ export function createSecretaryMemoryExtension(deps: SecretaryContextExtensionDe
       })
     },
   }
+}
+
+export function appendDistillUsageEvent(
+  appender: SpineAppender,
+  event: DistillUsageEvent,
+  task: TaskRecord | undefined,
+  at: string,
+): void {
+  if (event.bypassed) return
+  const input = event.inputTokens ?? 0
+  const output = event.outputTokens ?? 0
+  const total = event.totalTokens ?? (input + output)
+  if (input <= 0 && output <= 0 && total <= 0) return
+  const suffix = task?.reworkCount ? `:r${task.reworkCount}` : ''
+  try {
+    appender.append({
+      id: `usage:${event.taskId}${suffix}:distill`,
+      at,
+      stream: `ticket:${event.taskId}`,
+      type: 'usage.recorded',
+      source: { kind: 'system', ref: 'task-distiller' },
+      evidence: [],
+      taint: 'trusted',
+      payload: {
+        ...buildUsageRecordedPayload({
+          taskId: event.taskId,
+          mode: task?.mode ?? 'readonly',
+          ...(event.model ? { model: event.model } : {}),
+          ...(task?.workspaceId ? { workspaceId: task.workspaceId } : {}),
+          tokens: { input, output, total },
+        }),
+        role: 'distiller',
+      },
+    })
+  } catch { /* ignore late usage write */ }
+}
+
+export function attachSecretaryUsageTracker(
+  session: AgentSession,
+  opts: {
+    readonly appender: SpineAppender
+    readonly getSessionId: () => string
+    readonly getTurnId: () => string | undefined
+    readonly getModel: () => string | undefined
+    readonly now: () => Date
+    readonly isClosed: () => boolean
+  },
+): () => void {
+  let prev = { ...session.getSessionStats().tokens }
+  let prevCost = session.getSessionStats().cost
+  let seq = 0
+  return session.subscribe(ev => {
+    if (ev.type !== 'agent_end' || opts.isClosed()) return
+    try {
+      const st = session.getSessionStats()
+      const input = Math.max(0, st.tokens.input - prev.input)
+      const output = Math.max(0, st.tokens.output - prev.output)
+      const cacheRead = Math.max(0, st.tokens.cacheRead - prev.cacheRead)
+      const cacheWrite = Math.max(0, st.tokens.cacheWrite - prev.cacheWrite)
+      const total = Math.max(0, st.tokens.total - prev.total)
+      const costTotal = Math.max(0, st.cost - prevCost)
+      prev = { ...st.tokens }
+      prevCost = st.cost
+      if (input <= 0 && output <= 0 && total <= 0) return
+      const sessionId = opts.getSessionId()
+      const model = opts.getModel()
+      opts.appender.append({
+        id: `usage:secretary:${sessionId}:${++seq}:${opts.now().getTime()}`,
+        at: opts.now().toISOString(),
+        stream: 'session:secretary',
+        type: 'usage.recorded',
+        source: { kind: 'secretary', ref: sessionId },
+        evidence: [{ kind: 'event', ref: `session:${sessionId}` }],
+        taint: 'trusted',
+        payload: {
+          ...buildUsageRecordedPayload({
+            taskId: opts.getTurnId() ?? sessionId,
+            mode: 'readonly',
+            ...(model ? { model } : {}),
+            tokens: {
+              input, output,
+              ...(cacheRead > 0 ? { cacheRead } : {}),
+              ...(cacheWrite > 0 ? { cacheWrite } : {}),
+              total,
+            },
+            ...(costTotal > 0 ? { costTotal } : {}),
+          }),
+          role: 'secretary',
+          sessionId,
+        },
+      })
+    } catch { /* ignore usage write error on main chat path */ }
+  })
 }

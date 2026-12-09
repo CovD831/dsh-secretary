@@ -102,8 +102,33 @@ export function createStage4Routes(host: SecretaryHost): ExtraRouteHandler {
       return true
     }
 
+    const steerMatch = /^\/api\/tasks\/([^/]+)\/steer$/.exec(path)
+    if (method === 'POST' && steerMatch) {
+      const id = safeDecode(steerMatch[1]!)
+      if (!id) { sendJson(400, { error: 'URL 参数编码非法' }); return true }
+      const body = await readJson<{ message?: unknown; mode?: unknown }>()
+      const message = typeof body.message === 'string' ? body.message.trim() : ''
+      if (!message) { sendJson(400, { error: '引导消息 message 不能为空' }); return true }
+      if (body.mode !== undefined && body.mode !== 'steer' && body.mode !== 'followUp') {
+        sendJson(400, { error: "mode 仅支持 'steer' 或 'followUp'" })
+        return true
+      }
+      const mode = body.mode === 'followUp' ? 'followUp' : 'steer'
+      try {
+        const result = await host.tasks.steer(id, message, mode)
+        sendJson(202, result)
+      } catch (err) {
+        const parsed = readStatusError(err)
+        sendJson(parsed.status, { error: parsed.message })
+      }
+      return true
+    }
+
     if (method === 'GET' && path === '/api/harnesses') {
-      const items = await probeHarnesses(host.getSettings().harnesses?.overrides)
+      const refresh = url.searchParams.get('refresh')
+      const force = url.searchParams.get('force')
+      const forceRefresh = refresh === '1' || refresh === 'true' || force === '1' || force === 'true'
+      const items = await probeHarnesses(host.getSettings().harnesses?.overrides, forceRefresh ? { forceRefresh: true } : undefined)
       sendJson(200, { items })
       return true
     }

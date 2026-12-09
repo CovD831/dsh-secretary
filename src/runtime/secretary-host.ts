@@ -19,7 +19,7 @@ import { RuntimeEventBus } from './event-bus.ts'
 import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
 import { ProviderManager } from './providers.ts'
 import { RulingManager } from './rulings.ts'
-import { buildStaticSecretaryAppendPrompt, createSecretaryMemoryExtension, formatWorkspaceSnapshot } from './secretary-context.ts'
+import { appendDistillUsageEvent, attachSecretaryUsageTracker, buildStaticSecretaryAppendPrompt, createSecretaryMemoryExtension, formatWorkspaceSnapshot } from './secretary-context.ts'
 import { buildSecretaryTools } from './secretary-tools.ts'
 import { BriefingExecutor, promptSessionStreaming, SECRETARY_SYSTEM, TaskBriefingScheduler } from './task-briefing.ts'
 import { TaskBriefDistiller } from './task-distiller.ts'
@@ -103,7 +103,7 @@ export class SecretaryHost {
     this.rulings = new RulingManager(this.store, this.appender, this.bus, this.now)
     this.workItems = new WorkItemManager(this.store, this.bus, this.now)
     this.tasks = new TaskRunner({
-      stateDir: this.stateDir, sessionsDir: this.sessionsDir, store: this.store, appender: this.appender,
+      stateDir: this.stateDir, sessionsDir: this.sessionsDir, memoryDir: this.memoryDir, store: this.store, appender: this.appender,
       bus: this.bus, providers: this.providers, rulings: this.rulings, getSettings: () => this.getSettings(),
       ...(opts.getExtraExtensions ? { getExtraExtensions: ctx => opts.getExtraExtensions!(ctx) } : {}),
       ...(opts.getExtraExtensionPaths ? { getExtraExtensionPaths: opts.getExtraExtensionPaths } : {}),
@@ -125,7 +125,7 @@ export class SecretaryHost {
       runRulingFollowup: ruling => this.briefingExec.runRulingFollowup(ruling),
       owedStore: createOwedBriefingStore(this.store),
     })
-    this.distiller = new TaskBriefDistiller({ complete: this.providers.createTextCompletionFn(() => this.getSettings(), 'fastWorker'), getTask: id => this.tasks.get(id), patchTask: (id, p) => this.tasks.patchRecord(id, p), isClosed: () => this.closed })
+    this.distiller = new TaskBriefDistiller({ complete: this.providers.createTextCompletionFn(() => this.getSettings(), 'fastWorker'), getTask: id => this.tasks.get(id), patchTask: (id, p) => this.tasks.patchRecord(id, p), isClosed: () => this.closed, onUsage: ev => appendDistillUsageEvent(this.appender, ev, this.tasks.get(ev.taskId), this.now().toISOString()) })
     attachHostEventWiring({
       bus: this.bus, tasks: this.tasks, rulings: this.rulings, workItems: this.workItems,
       briefing: this.briefing, getBriefingMode: () => this.getSettings().briefingMode,
@@ -241,6 +241,7 @@ export class SecretaryHost {
       noTools: 'builtin', customTools: tools, resourceLoader: loader, sessionManager: sm, settingsManager: piSettings,
     })
     this.secretarySession = session; this.secretarySessionManager = sm; this.secretaryModelKey = modelKey
+    attachSecretaryUsageTracker(session, { appender: this.appender, getSessionId: () => sm.getSessionId() ?? 'secretary', getTurnId: () => this.activeTurnId, getModel: () => session.model?.id, now: this.now, isClosed: () => this.closed })
     return session
   }
 

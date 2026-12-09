@@ -379,6 +379,24 @@ function handleStreamEvent(ev) {
   } else if (type === 'task.tool') {
     state.taskTools.set(data.id, data)
     renderRail({ preserveFocus: true })
+  } else if (type === 'task.phase') {
+    const idx = state.tasks.findIndex(t => t.id === data.id)
+    if (idx >= 0) {
+      state.tasks[idx] = { ...state.tasks[idx], phase: data.phase }
+      renderRail({ preserveFocus: true })
+      if (state.reportTaskId === data.id) renderSheet({ onlyTab: 'report', preserveFocus: true })
+    }
+  } else if (type === 'task.usage') {
+    const idx = state.tasks.findIndex(t => t.id === data.id)
+    if (idx >= 0) {
+      state.tasks[idx] = {
+        ...state.tasks[idx],
+        ...(data.tokens ? { tokens: data.tokens } : {}),
+        ...(data.costTotal !== undefined ? { costTotal: data.costTotal } : {}),
+      }
+      renderRail({ preserveFocus: true })
+      if (state.reportTaskId === data.id) renderSheet({ onlyTab: 'report', preserveFocus: true })
+    }
   } else if (type === 'workitem.updated') {
     upsertById(state.workItems, data)
     renderRail({ preserveFocus: true })
@@ -391,11 +409,7 @@ function handleStreamEvent(ev) {
     renderChrome()
     renderSheet({ onlyTab: 'settings', preserveFocus: true })
     if (JSON.stringify(prevHarnesses) !== JSON.stringify(data?.harnesses)) {
-      void api.harnesses().then(r => {
-        state.harnesses = r.items ?? []
-        renderSheet({ onlyTab: 'settings', preserveFocus: true })
-        renderRail({ preserveFocus: true })
-      }).catch(() => undefined)
+      syncHarnessesInBackground(false)
     }
   }
 }
@@ -410,12 +424,19 @@ async function syncModulesQuietly() {
   } catch { /* ignore background sync error */ }
 }
 
+function syncHarnessesInBackground(refresh = false) {
+  void api.harnesses(refresh).then(r => {
+    state.harnesses = r.items ?? []
+    if (state.sheetTab === 'settings') renderSheet({ onlyTab: 'settings', preserveFocus: true })
+    if (state.railOpen) renderRail({ preserveFocus: true })
+  }).catch(() => undefined)
+}
+
 async function refreshSnapshot() {
-  const [health, feed, tasks, rulings, settings, providers, mods, presets, workItems, harnesses] = await Promise.all([
+  const [health, feed, tasks, rulings, settings, providers, mods, presets, workItems] = await Promise.all([
     api.health(), api.feed(120), api.tasks(), api.rulings(), api.settings(), api.providers(), api.modules(),
     api.providerPresets().catch(() => ({ items: [] })),
     api.workItems().catch(() => ({ items: [] })),
-    api.harnesses().catch(() => ({ items: [] })),
   ])
   state.chatInFlight = Boolean(health.chatInFlight)
   state.feed = feed.items ?? []
@@ -429,7 +450,6 @@ async function refreshSnapshot() {
     }
   }
   state.workItems = workItems.items ?? []
-  state.harnesses = harnesses.items ?? []
   state.rulings = rulings.items ?? []
   state.settings = settings
   state.providers = providers.items ?? []
@@ -688,6 +708,7 @@ async function boot() {
   try {
     const latestSeq = await refreshSnapshot()
     renderAll({ scrollPolicy: 'force' })
+    syncHarnessesInBackground(false)
     const stream = new EventStreamClient({
       sinceSeq: latestSeq,
       onEvent: handleStreamEvent,
