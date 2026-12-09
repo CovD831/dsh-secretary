@@ -130,7 +130,7 @@ describe('stage 4 integration v3', () => {
       const delivery1 = done1.delivery as { changedFiles: string[]; harness?: string; preToolGuardStatus?: string }
       expect(delivery1.changedFiles).toContain('app.ts')
       expect(delivery1.harness).toBe('claude')
-      expect(delivery1.preToolGuardStatus).toBe('unmeasured')
+      expect(delivery1.preToolGuardStatus).toBe('enforced')
 
       // 3. WorkItem 自动创建 & 未合并前 close 返回 409 + blockers
       const wiListRes = await fetch(`${baseUrl}/api/work-items`)
