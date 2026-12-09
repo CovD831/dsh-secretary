@@ -11,6 +11,7 @@ import type { ExternalHarnessId, WorkerHarnessId } from './cli-adapters/types.ts
 import { collectForkPointDiffSummary, type ForkPointDiffSummary } from './git-diff.ts'
 import { parseDiffReviewOutcome, runIsolatedDiffReview, type IsolatedDiffReviewInput } from './isolated-verifier.ts'
 import type { ProviderManager } from './providers.ts'
+import type { DiffReviewDelivery, VerifyCommandOutcome } from './worker-guard.ts'
 
 export type DiffPipelineRiskTier = 'fast' | 'elevated' | 'high_risk'
 export interface Stage0DiffResult {
@@ -38,18 +39,19 @@ export interface ExternalDiffReviewExecOutput { readonly exitCode: number; reado
 export type ExternalDiffReviewExecutor = (input: ExternalDiffReviewExecInput) => Promise<ExternalDiffReviewExecOutput>
 export type PiDiffReviewExecutor = (input: IsolatedDiffReviewInput) => Promise<DiffReviewOutcome>
 
+export type DiffReviewVerdict = Verdict | { readonly kind: 'unmeasured'; readonly cause: 'observe-async'; readonly detail: string }
 export interface DiffReviewPipelineInput {
   readonly taskId?: string; readonly taskPrompt: string; readonly workDir: string; readonly stateDir: string; readonly stage: ModuleStage
   readonly getSettings: () => Settings; readonly providers?: ProviderManager; readonly baseBranch?: string; readonly cacheKey?: string
   readonly verifyCommands?: readonly PostHocCommandRecord[] | null; readonly verifySummary?: string
   readonly deposits?: readonly PostHocDepositEntry[]; readonly rejectedRounds?: number; readonly signal?: AbortSignal
-  readonly onPhase?: (phase: 'diff_review') => void; readonly onObserveComplete?: (result: DiffReviewPipelineResult) => void
+  readonly onPhase?: (phase: 'diff_review') => void; readonly onObserveComplete?: (result: DiffReviewPipelineResult) => void | Promise<void>
   readonly runPiReview?: PiDiffReviewExecutor; readonly runExternalReview?: ExternalDiffReviewExecutor; readonly stage0?: Stage0DiffResult
 }
 export interface DiffReviewPipelineResult {
   readonly tier: DiffPipelineRiskTier; readonly stage0: Stage0DiffResult; readonly dispatch: Stage2DispatchDecision
   readonly depositResult?: PostHocDepositResult; readonly callerContext: string; readonly harness: WorkerHarnessId
-  readonly review?: DiffReviewOutcome; readonly verdict: Verdict; readonly blocking: boolean; readonly backgroundReview?: Promise<void>
+  readonly review?: DiffReviewOutcome; readonly verdict: DiffReviewVerdict; readonly blocking: boolean; readonly backgroundReview?: Promise<void>
 }
 
 const MAX_SUMMARY_DIFF_BYTES = 16_000, MAX_CALLER_CONTEXT_BYTES = 4_096
@@ -254,11 +256,56 @@ export async function runDiffReviewPipeline(input: DiffReviewPipelineInput): Pro
     return { tier, stage0, dispatch, ...(depositResult ? { depositResult } : {}), callerContext, harness, review, verdict, blocking: dispatch.blocking && verdict.kind === 'deny' }
   }
   if (dispatch.execution === 'async_observe') {
-    const backgroundReview = executeStage3Review(input, tier, stage0, callerContext, harness)
-      .then(review => { input.onObserveComplete?.(finish(review)) })
-      .catch(err => { input.onObserveComplete?.(finish({ status: 'unavailable', detail: err instanceof Error ? err.message : String(err) })) })
-    return { tier, stage0, dispatch, ...(depositResult ? { depositResult } : {}), callerContext, harness, verdict: { kind: 'allow', produced: { mode: 'observe', async: true } }, blocking: false, backgroundReview }
+    const runBg = async () => {
+      let review: DiffReviewOutcome
+      try { review = await executeStage3Review(input, tier, stage0, callerContext, harness) }
+      catch (err) { review = { status: 'unavailable', detail: err instanceof Error ? err.message : String(err) } }
+      await input.onObserveComplete?.(finish(review))
+    }
+    const backgroundReview = runBg()
+    const verdict: DiffReviewVerdict = { kind: 'unmeasured', cause: 'observe-async', detail: 'observe 模式后台异步执行 Stage 3 复核中' }
+    return { tier, stage0, dispatch, ...(depositResult ? { depositResult } : {}), callerContext, harness, verdict, blocking: false, backgroundReview }
   }
   input.onPhase?.('diff_review')
   return finish(await executeStage3Review(input, tier, stage0, callerContext, harness))
+}
+
+export function toDiffReviewDelivery(res: DiffReviewPipelineResult, mode: string, at: string): DiffReviewDelivery {
+  const { verdict, tier, harness } = res
+  if (verdict.kind === 'unmeasured') return { kind: 'unmeasured', cause: verdict.cause, detail: verdict.detail, tier, harness, mode, at }
+  if (verdict.kind === 'deny') return { kind: 'deny', detail: verdict.blockers.join('; '), tier, harness, mode, at }
+  const detail = res.review?.status === 'ok' ? res.review.summary : undefined
+  return { kind: 'allow', ...(detail ? { detail } : {}), tier, harness, mode, at }
+}
+
+export async function runSettleDiffPipeline(inp: {
+  readonly taskId: string; readonly taskPrompt: string; readonly workDir: string; readonly stateDir: string
+  readonly stage: ModuleStage; readonly deposits?: readonly PostHocDepositEntry[]
+  readonly getSettings: () => Settings; readonly providers?: ProviderManager; readonly verifyResults: readonly VerifyCommandOutcome[]
+  readonly signal: AbortSignal; readonly shutdownSignal: AbortSignal; readonly onPhase: (phase: 'diff_review') => void
+  readonly onBackgroundReview?: (p: Promise<void>) => void; readonly onObserveComplete?: (res: DiffReviewPipelineResult) => void | Promise<void>
+  readonly runPiReview?: PiDiffReviewExecutor; readonly runExternalReview?: ExternalDiffReviewExecutor
+  readonly canRework: boolean; readonly rework: (prompt: string) => Promise<{ readonly ok: boolean; readonly aborted?: boolean; readonly error?: string }>
+  readonly recollectVerify: () => Promise<readonly VerifyCommandOutcome[]>
+}): Promise<{ readonly ok: boolean; readonly aborted?: boolean; readonly error?: string; readonly lastResult?: DiffReviewPipelineResult }> {
+  let rejectedRounds = 0, verifyResults = inp.verifyResults
+  while (true) {
+    const verifySummary = verifyResults.map(r => `$ ${r.command} => exit ${r.exitCode}`).join('\n')
+    const pipeSignal = inp.stage === 'observe' ? AbortSignal.any([inp.signal, inp.shutdownSignal]) : inp.signal
+    const res = await runDiffReviewPipeline({
+      taskId: inp.taskId, taskPrompt: inp.taskPrompt, workDir: inp.workDir, stateDir: inp.stateDir, stage: inp.stage,
+      deposits: inp.deposits, getSettings: inp.getSettings, providers: inp.providers,
+      verifyCommands: verifyResults.map(v => ({ command: v.command, exitCode: v.exitCode })), verifySummary, rejectedRounds, signal: pipeSignal, onPhase: inp.onPhase,
+      ...(inp.onObserveComplete ? { onObserveComplete: inp.onObserveComplete } : {}),
+      ...(inp.runPiReview ? { runPiReview: inp.runPiReview } : {}), ...(inp.runExternalReview ? { runExternalReview: inp.runExternalReview } : {}),
+    })
+    if (res.backgroundReview) inp.onBackgroundReview?.(res.backgroundReview)
+    if (!res.blocking || res.verdict.kind !== 'deny') return { ok: true, lastResult: res }
+    if (!inp.canRework || rejectedRounds >= 2) return { ok: false, error: res.verdict.blockers.join('\n'), lastResult: res }
+    rejectedRounds += 1
+    const rw = await inp.rework(formatReviewReworkPrompt(res))
+    if (rw.aborted) return { ok: false, aborted: true, lastResult: res }
+    if (!rw.ok) return { ok: false, error: rw.error ?? res.verdict.blockers.join('\n'), lastResult: res }
+    verifyResults = await inp.recollectVerify()
+  }
 }

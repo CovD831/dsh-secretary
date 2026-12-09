@@ -2,10 +2,11 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import type { AgentSession, InlineExtension } from '@earendil-works/pi-coding-agent'
+import type { InlineExtension } from '@earendil-works/pi-coding-agent'
 import { loadDepositPackage } from '../judgement/deposit.ts'
 import type { ModuleStage } from '../modules/types.ts'
 import type { ApprovalMode, Settings } from '../policy.ts'
+import { redactValue } from '../spine/redact.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import type { StateStore } from '../storage/state-store.ts'
 import { TaskStore } from '../storage/task-store.ts'
@@ -24,7 +25,7 @@ import {
   DEFAULT_TASK_TOKEN_BUDGET, type DeliveryCard, type DiffLineComment, type TaskMode,
   type TaskPhase, type TaskRecord, type TaskTokenUsage, type ToolRiskOracle,
 } from './worker-guard.ts'
-import { executePiTask } from './worker-pi-exec.ts'
+import { executePiTask, type ActivePiSessionHandle } from './worker-pi-exec.ts'
 
 export { filterTransientChangedFiles, gitChangedFiles } from './external-worker-exec.ts'
 export {
@@ -84,7 +85,7 @@ export class TaskRunner {
   private readonly taskStore: TaskStore
   private readonly activeControllers = new Map<string, AbortController>()
   private readonly activePromises = new Map<string, Promise<TaskRecord>>()
-  private readonly activePiSessions = new Map<string, AgentSession>()
+  private readonly activePiSessions = new Map<string, ActivePiSessionHandle>()
   private readonly pendingObserveReviews = new Set<Promise<void>>()
   private readonly shutdownCtrl = new AbortController()
   private readonly now: () => Date
@@ -138,6 +139,7 @@ export class TaskRunner {
     if (!session || !this.activeControllers.has(taskId) || (rec.status !== 'running' && rec.status !== 'waiting_approval')) {
       throw httpErr(409, rec.harness && rec.harness !== 'pi' ? '仅运行中的 Pi 任务支持实时 steer/followUp' : '任务当前未在运行或会话尚未就绪')
     }
+    if (!session.isStreaming()) throw httpErr(409, 'Pi 会话当前处于空闲或收尾阶段，不支持实时 steer/followUp')
     if (delivery === 'followUp') await session.followUp(message)
     else await session.steer(message)
     return { ok: true, mode: delivery, taskId }
@@ -179,7 +181,7 @@ export class TaskRunner {
     if (!text) throw httpErr(400, '批注内容不能为空')
     if (this.activeControllers.has(taskId)) throw httpErr(409, '任务仍在运行中，请等待完成后再批注')
     const note: DiffLineComment = { id: `cmt-${randomUUID().slice(0, 8)}`, path: relPath, line: input.line, comment: text, at: this.now().toISOString() }
-    const { endedAt: _e, error: _err, ...rest } = cur
+    const { endedAt: _e, error: _err, quotaRetryCount: _q, nextRetryAt: _n, ...rest } = cur
     const updated: TaskRecord = { ...rest, comments: [...(cur.comments ?? []), note], reworkCount: (cur.reworkCount ?? 0) + 1, status: 'running', phase: 'running' }
     this.upsert(updated); this.deps.bus.emit('task.updated', updated)
     return this.launchExecution(updated, this.resolveWorkspace(cur.workspaceId), {
@@ -188,15 +190,19 @@ export class TaskRunner {
   }
 
   private launchExecution(rec: TaskRecord, ws: WorkspaceDef | undefined, extra: LaunchExtra): TaskRecord {
+    const { quotaRetryCount: _q, nextRetryAt: _n, ...clean } = rec
+    const cleanRec: TaskRecord = (rec.quotaRetryCount !== undefined || rec.nextRetryAt !== undefined)
+      ? this.upsert({ ...clean, quotaRetryCount: undefined, nextRetryAt: undefined })
+      : rec
     const settings = this.deps.getSettings(), ctrl = new AbortController()
-    this.activeControllers.set(rec.id, ctrl)
-    const verifyCommands = rec.mode === 'coding' ? (extra.verifyCommands?.length ? extra.verifyCommands : (ws?.verifyCommands ?? [])) : []
-    const maxTokens = extra.maxTokens ?? settings.maxTaskTokens ?? DEFAULT_TASK_TOKEN_BUDGET[rec.mode]
-    const promise = this.execute(rec, ws, {
+    this.activeControllers.set(cleanRec.id, ctrl)
+    const verifyCommands = cleanRec.mode === 'coding' ? (extra.verifyCommands?.length ? extra.verifyCommands : (ws?.verifyCommands ?? [])) : []
+    const maxTokens = extra.maxTokens ?? settings.maxTaskTokens ?? DEFAULT_TASK_TOKEN_BUDGET[cleanRec.mode]
+    const promise = this.execute(cleanRec, ws, {
       ...extra, approvalMode: ws?.approvalMode ?? settings.approvalMode, verifyCommands, signal: ctrl.signal,
-      maxTurns: extra.maxTurns ?? DEFAULT_MAX_TURNS[rec.mode], maxTokens,
-    }).finally(() => { this.activeControllers.delete(rec.id); this.activePromises.delete(rec.id); this.taskStore.prune(200) })
-    this.activePromises.set(rec.id, promise); return rec
+      maxTurns: extra.maxTurns ?? DEFAULT_MAX_TURNS[cleanRec.mode], maxTokens,
+    }).finally(() => { this.activeControllers.delete(cleanRec.id); this.activePromises.delete(cleanRec.id); this.taskStore.prune(200) })
+    this.activePromises.set(cleanRec.id, promise); return cleanRec
   }
 
   private setPhase(id: string, phase: TaskPhase): void {
@@ -217,8 +223,9 @@ export class TaskRunner {
       if (active.mode === 'coding' && ws?.prepare?.trim() && !opts.isRework) {
         this.setPhase(active.id, 'preparing')
         const prep = await runWorkspacePrepare({ prepare: ws.prepare, workDir: active.workDir, stateDir: this.deps.stateDir, signal: opts.signal })
-        if (this.closed || opts.signal.aborted) return this.finishCancelled(active, prep.output)
-        if (prep.output) active = this.patchRecord(active.id, { prepareOutput: prep.output }) ?? { ...active, prepareOutput: prep.output }
+        const safePrepareOutput = prep.output ? redactValue(prep.output).value : undefined
+        if (this.closed || opts.signal.aborted) return this.finishCancelled(active, safePrepareOutput)
+        if (safePrepareOutput) active = this.patchRecord(active.id, { prepareOutput: safePrepareOutput }) ?? { ...active, prepareOutput: safePrepareOutput }
         if (!prep.ok) return this.finishFailed(active, `workspace.prepare 执行失败：${prep.error ?? 'unknown error'}`)
       }
       if (active.phase !== 'running') this.setPhase(active.id, 'running')
@@ -276,7 +283,8 @@ export class TaskRunner {
   }
 
   private finishCancelled(initial: TaskRecord, prepareOutput?: string): TaskRecord {
-    const base = { ...(prepareOutput ? { prepareOutput } : {}), status: 'cancelled' as const, phase: undefined, nextRetryAt: undefined, endedAt: this.now().toISOString() }
+    const safeOut = prepareOutput ? redactValue(prepareOutput).value : undefined
+    const base = { ...(safeOut ? { prepareOutput: safeOut } : {}), status: 'cancelled' as const, phase: undefined, nextRetryAt: undefined, endedAt: this.now().toISOString() }
     if (this.closed) return { ...initial, ...base }
     const cancelled = this.upsert({ ...(this.get(initial.id) ?? initial), ...base })
     this.deps.bus.emit('task.cancelled', cancelled); return cancelled

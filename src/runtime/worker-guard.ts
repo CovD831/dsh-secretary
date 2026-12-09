@@ -17,6 +17,16 @@ export interface VerifyCommandOutcome {
   readonly outputTail: string
 }
 
+export interface DiffReviewDelivery {
+  readonly kind: 'allow' | 'deny' | 'unmeasured'
+  readonly cause?: string
+  readonly detail?: string
+  readonly tier: string
+  readonly harness: string
+  readonly mode: string
+  readonly at: string
+}
+
 export interface DeliveryCard {
   readonly summary: string
   readonly brief?: string
@@ -32,6 +42,7 @@ export interface DeliveryCard {
   readonly sessionId?: string
   readonly preToolGuardStatus?: 'enforced' | 'unmeasured'
   readonly harness?: WorkerHarnessId
+  readonly diffReview?: DiffReviewDelivery
 }
 
 export interface DiffLineComment {

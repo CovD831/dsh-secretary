@@ -2,13 +2,14 @@
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import type { BashOperations } from '@earendil-works/pi-coding-agent'
+import { evaluateDiffReview } from '../judgement/gates/diff-review.ts'
 import type { ModuleStage } from '../modules/types.ts'
 import type { Settings } from '../policy.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import { createExternalTraceRecorder } from '../trace/external-recorder.ts'
 import { runExternalWorker } from './cli-adapters/registry.ts'
 import type { ExternalHarnessId, ExternalTokenUsage } from './cli-adapters/types.ts'
-import type { PostHocDepositEntry } from './diff-review-pipeline.ts'
+import { runSettleDiffPipeline, type PostHocDepositEntry } from './diff-review-pipeline.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import { collectForkPointChangedFiles } from './git-diff.ts'
 import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
@@ -20,7 +21,7 @@ import {
   type TaskTokenUsage, type VerifyCommandOutcome,
 } from './worker-guard.ts'
 import {
-  appendUsageRecordedEvent, awaitQuotaBackoff, createTaskStreamEmitter, injectCodingCapsule, runSettleDiffPipeline,
+  appendUsageRecordedEvent, awaitQuotaBackoff, createDiffReviewTracker, createTaskStreamEmitter, injectCodingCapsule,
 } from './worker-pi-exec.ts'
 import { collectGitDeliveryPatches } from './worktree-delivery.ts'
 
@@ -159,7 +160,7 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
   try {
     traceRec.recordUserPrompt(ctx.prompt)
     const { fullPrompt } = ctx.resumeSessionId ? { fullPrompt: ctx.prompt } : await injectCodingCapsule(ctx.task, ctx.prompt, ctx.memoryDir, ctx.declaredPaths)
-    let quotaRetryCount = curTask().quotaRetryCount ?? 0, res
+    let quotaRetryCount = 0, res
     while (true) {
       const hasResumeSid = quotaRetryCount > 0 && Boolean(sessionId)
       res = await runOnce(hasResumeSid ? '[系统恢复] 限流退避窗口已过，请基于当前工作区现状继续完成任务。' : fullPrompt, quotaRetryCount > 0 ? sessionId : ctx.resumeSessionId)
@@ -168,7 +169,8 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
       if (res.summary) traceRec.recordAssistantText(res.summary, res.tokens, res.costTotal)
       const stopped = handleAbortOrClose(totalTokens)
       if (stopped) { traceRec.recordFinish({ ...res, tokens: totalTokens, costTotal: totalCost }); return stopped }
-      const qErr = res.quotaLimited ?? (res.exitCode !== 0 || res.error ? (isQuotaRateLimitError(res.error ?? '') ? { reason: res.error! } : undefined) : undefined)
+      const failed = res.exitCode !== 0 || Boolean(res.error)
+      const qErr = failed ? (res.quotaLimited ?? (isQuotaRateLimitError(res.error ?? '') ? { reason: res.error! } : undefined)) : undefined
       if (qErr && quotaRetryCount < MAX_QUOTA_RETRIES && !ctx.signal.aborted && !ctx.isClosed()) {
         stream.flushText()
         const wait = await awaitQuotaBackoff({
@@ -190,6 +192,8 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
     }
 
     let verifyResults: VerifyCommandOutcome[] = [], changedFiles: string[] = [], patches: Array<{ path: string; patch: string }> = [], unaddressedBlockers: string[] = []
+    const reviewStage = ctx.diffReviewStage ?? 'observe'
+    const diffTracker = createDiffReviewTracker({ appender: ctx.appender, bus: ctx.bus, stage: reviewStage, getTask: curTask, upsert: ctx.upsert, isClosed: ctx.isClosed, now: ctx.now })
     if (ctx.task.mode === 'coding') {
       const collectState = async () => {
         verifyResults = await runVerifyCommandsInWorkdir(ctx.task.workDir, ctx.verifyCommands, sandbox?.operations, ctx.signal)
@@ -200,10 +204,11 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
       const usePipeline = Boolean(ctx.diffReviewStage || ctx.deposits?.length || ctx.providers || settings.harnesses?.defaults?.diffReview)
       if (usePipeline) {
         const diffRes = await runSettleDiffPipeline({
-          task: ctx.task, stateDir: ctx.stateDir, stage: ctx.diffReviewStage ?? 'observe', deposits: ctx.deposits,
+          taskId: ctx.task.id, taskPrompt: ctx.task.prompt, workDir: ctx.task.workDir, stateDir: ctx.stateDir, stage: reviewStage, deposits: ctx.deposits,
           getSettings: ctx.getSettings, providers: ctx.providers, verifyResults, signal: ctx.signal,
           shutdownSignal: ctx.shutdownSignal ?? ctx.signal, onPhase: p => { patchTask({ phase: p }); stream.emitPhase(p) },
-          onBackgroundReview: ctx.onBackgroundReview, ...(ctx.runDiffReview ? { runPiReview: ctx.runDiffReview } : {}),
+          onBackgroundReview: ctx.onBackgroundReview, onObserveComplete: diffTracker.onObserveComplete,
+          ...(ctx.runDiffReview ? { runPiReview: ctx.runDiffReview } : {}),
           canRework: Boolean(sessionId), recollectVerify: collectState,
           rework: async rwPrompt => {
             const rwRes = await runOnce(rwPrompt, sessionId!)
@@ -214,10 +219,16 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
             return rwRes.exitCode !== 0 || Boolean(rwRes.error) ? { ok: false, error: rwRes.error || `${harness} rework exited with code ${rwRes.exitCode}` } : { ok: true }
           },
         })
+        if (!diffRes.aborted && diffRes.lastResult) diffTracker.recordSync(diffRes.lastResult)
         if (diffRes.aborted) { const s = handleAbortOrClose(totalTokens); if (s) return s }
         if (!diffRes.ok) unaddressedBlockers = [diffRes.error ?? 'Diff 复核未通过']
       } else if (changedFiles.length > 0 && ctx.runDiffReview && !ctx.signal.aborted && !ctx.isClosed()) {
         const review = await ctx.runDiffReview({ taskPrompt: ctx.task.prompt, workDir: ctx.task.workDir, codeChangedPaths: changedFiles, changedPaths: changedFiles, changedCodeLines: patches.reduce((n, p) => n + p.patch.split('\n').length, 0), verifySummary: verifyResults.map(r => `$ ${r.command} => exit ${r.exitCode}`).join('\n') })
+        const v = evaluateDiffReview({ workflowRiskTier: 'elevated', codeChangedPaths: changedFiles, changedPaths: changedFiles, review })
+        const at = ctx.now().toISOString()
+        diffTracker.setFallback(v.kind === 'unmeasured' ? { kind: 'unmeasured', cause: v.cause, detail: v.detail, tier: 'elevated', harness: 'pi', mode: 'isolated-fallback', at }
+          : v.kind === 'deny' ? { kind: 'deny', detail: v.blockers.join('; '), tier: 'elevated', harness: 'pi', mode: 'isolated-fallback', at }
+          : { kind: 'allow', ...(review.status === 'ok' && review.summary ? { detail: review.summary } : {}), tier: 'elevated', harness: 'pi', mode: 'isolated-fallback', at })
         const blockers = review.status === 'ok' && review.verdict === 'request_changes' ? review.findings.filter(f => f.severity === 'critical' || f.severity === 'high') : []
         if (blockers.length > 0) {
           const lines = blockers.map(b => `- [${b.severity}] ${b.file}${b.line ? `:${b.line}` : ''}: ${b.issue}`)
@@ -239,10 +250,12 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
     if (tokenUsage) stream.emitUsage(tokenUsage, totalCost)
     traceRec.recordFinish({ ...res, tokens: totalTokens, costTotal: totalCost })
     const blockerNote = unaddressedBlockers.length > 0 ? `\n\n[Diff 复核阻断]\n${unaddressedBlockers.join('\n')}` : ''
+    const latestDiffReview = diffTracker.latest()
     const delivery: DeliveryCard = {
       summary: (res.summary || '任务已完成') + blockerNote, changedFiles, patches, verifyResults, durationMs: Date.now() - t0,
       tokens: { input: tokenUsage?.input ?? 0, output: tokenUsage?.output ?? 0, total: tokenUsage?.total ?? 0 },
-      costTotal: totalCost, sandboxMode: res.sandboxMode, preToolGuardStatus: res.preToolGuardStatus, harness, ...(sessionId ? { sessionId } : {}),
+      costTotal: totalCost, sandboxMode: res.sandboxMode, preToolGuardStatus: res.preToolGuardStatus, harness,
+      ...(latestDiffReview ? { diffReview: latestDiffReview } : {}), ...(sessionId ? { sessionId } : {}),
     }
     const failedVerify = verifyResults.filter(v => v.exitCode !== 0)
     if (failedVerify.length > 0 || unaddressedBlockers.length > 0) {

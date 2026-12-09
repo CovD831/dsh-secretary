@@ -241,7 +241,7 @@ describe('Stage 2 & Stage 3: 模式分流、预算控制、跨 Harness 复核与
       }),
     })
     expect(obsRes.blocking).toBe(false)
-    expect(obsRes.verdict.kind).toBe('allow')
+    expect(obsRes.verdict).toMatchObject({ kind: 'unmeasured', cause: 'observe-async' })
     expect(phases).toEqual([])
     await obsRes.backgroundReview
     expect(observeDone).toHaveBeenCalledTimes(1)

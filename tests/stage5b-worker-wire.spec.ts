@@ -47,7 +47,7 @@ function writeScript(dir: string, name: string, code: string): string {
 
 async function createRunnerFixture(opts: {
   readonly settings?: Partial<Settings>
-  readonly getDiffReviewStage?: () => 'observe' | 'active' | 'disabled'
+  readonly getDiffReviewStage?: () => 'observe' | 'active' | 'enforce' | 'disabled'
   readonly getPostHocDeposits?: () => readonly PostHocDepositEntry[]
   readonly getExtraSkillPaths?: () => readonly string[]
   readonly quotaBackoffBaseMs?: number
@@ -470,7 +470,11 @@ describe('Stage 5B Wave 2A: Worker 调度与执行内核总接线', () => {
     })
 
     const phases: string[] = []
-    fix.bus.subscribe(ev => { if (ev.type === 'task.phase') phases.push(String((ev.data as { phase?: string }).phase)) })
+    let b2Tools = 0
+    fix.bus.subscribe(ev => {
+      if (ev.type === 'task.phase') phases.push(String((ev.data as { phase?: string }).phase))
+      if (ev.type === 'task.tool' && (ev.data as { toolName?: string }).toolName === 'Read') b2Tools += 1
+    })
 
     try {
       // 外部 CLI 限流退避自动携带 --resume 续跑成功
@@ -537,6 +541,194 @@ describe('Stage 5B Wave 2A: Worker 调度与执行内核总接线', () => {
       const nsDone = await fix.runner.waitFor(nsStart.id)
       expect(nsDone?.status).toBe('completed')
       expect(nsDone?.delivery?.summary).toBe('ORIG_PROMPT_KEPT')
+    } finally {
+      await fix.runner.shutdown()
+      fix.store.close()
+    }
+  }, 15_000)
+
+  it('6. B1/B2 回归：限流完成后 commentAndRework 保留批注 prompt；stderr 含 429 但 exitCode=0 不误判重跑', async () => {
+    const repo = join(mkTmp('s5b-b12-repo-'), 'repo')
+    initGitRepo(repo)
+    const dir = mkTmp('s5b-b12-bin-')
+    const b1Cli = writeScript(dir, 'b1-claude', `
+      const fs = require('node:fs');
+      const args = process.argv.slice(2);
+      const promptArg = args[args.length - 1] || '';
+      const appSrc = fs.readFileSync('src/app.ts', 'utf8');
+      console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'b1-sid-1' }));
+      if (!args.includes('--resume')) {
+        console.log(JSON.stringify({ type: 'result', subtype: 'error', is_error: true, session_id: 'b1-sid-1', errors: ['HTTP 429 rate_limit retry-after-ms: 10'] }));
+        process.exit(1);
+      }
+      if (!appSrc.includes('app = 2')) {
+        fs.writeFileSync('src/app.ts', 'export const app = 2\\n');
+        console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: 'b1-sid-1', result: 'INIT_OK' }));
+        process.exit(0);
+      }
+      console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: 'b1-sid-1', result: promptArg.includes('BOSS_NOTE_CHECK') && !promptArg.includes('[系统恢复]') ? 'REWORK_GOT_NOTE' : 'SWALLOWED:' + promptArg }));
+    `)
+    const b2Cli = writeScript(dir, 'b2-claude', `
+      const args = process.argv.slice(2);
+      console.error('Attempt 1 failed with status 429. Retrying...');
+      console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'b2-sid-1' }));
+      console.log(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'tool_use', id: 'b2-tu', name: 'Read', input: {} } } }));
+      console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: 'b2-sid-1', result: args.includes('--resume') ? 'RERUN_429' : 'CLI_SUCCEEDED_AFTER_429' }));
+    `)
+    const fix = await createRunnerFixture({
+      quotaBackoffBaseMs: 20,
+      getDiffReviewStage: () => 'disabled',
+      settings: {
+        workspaces: [{ id: 'ws1', repository: repo, baseBranch: 'main', branchPrefix: 'sec/', isolation: 'I2', editMode: 'worktree' }],
+        harnesses: { defaults: { coding: 'claude', readonly: 'claude' }, overrides: { claude: { command: b1Cli } } },
+      },
+    })
+    const phases: string[] = []
+    let b2Tools = 0
+    fix.bus.subscribe(ev => {
+      if (ev.type === 'task.phase') phases.push(String((ev.data as { phase?: string }).phase))
+      if (ev.type === 'task.tool' && (ev.data as { toolName?: string }).toolName === 'Read') b2Tools += 1
+    })
+    try {
+      // B1: 首次限流重试 1 次后完成，随后 commentAndRework 首轮必须收到老板批注而非 [系统恢复]
+      const t1 = await fix.runner.start({ mode: 'coding', title: 'b1-rework', prompt: 'initial task', workspaceId: 'ws1' })
+      const d1 = await fix.runner.waitFor(t1.id)
+      expect(d1?.status).toBe('completed')
+      expect(d1?.quotaRetryCount).toBe(1)
+      const rw = await fix.runner.commentAndRework(t1.id, { path: 'src/app.ts', line: 1, comment: 'BOSS_NOTE_CHECK' })
+      expect(rw.quotaRetryCount).toBeUndefined()
+      const rwDone = await fix.runner.waitFor(t1.id)
+      expect(rwDone?.status).toBe('completed')
+      expect(rwDone?.delivery?.summary).toBe('REWORK_GOT_NOTE')
+
+      // B2: stderr 含 429 但 exitCode=0 成功，不得进入 waiting_quota 或重跑
+      phases.length = 0
+      fix.updateSettings({ harnesses: { overrides: { claude: { command: b2Cli } } } })
+      const t2 = await fix.runner.start({ mode: 'readonly', title: 'b2-ok-429', prompt: 'run', harness: 'claude', cwd: repo })
+      const d2 = await fix.runner.waitFor(t2.id)
+      expect(d2?.status).toBe('completed')
+      expect(d2?.delivery?.summary).toBe('CLI_SUCCEEDED_AFTER_429')
+      expect(phases).not.toContain('waiting_quota')
+      expect(d2?.quotaRetryCount).toBeUndefined()
+      expect(b2Tools).toBe(1)
+    } finally {
+      await fix.runner.shutdown()
+      fix.store.close()
+    }
+  }, 15_000)
+
+  it('7. B3/B5/M4/M5 回归：Pi 返工增量记账、enforce unmeasured 与 observe 回调落盘、diff_review 期 steer 409、prepareOutput 脱敏', async () => {
+    const repo = join(mkTmp('s5b-b35-repo-'), 'repo')
+    initGitRepo(repo)
+    let piRound = 0
+    const port = await startMockServer(body => {
+      piRound += 1
+      const msgs = (body['messages'] as Array<{ role?: string; content?: unknown }>) ?? []
+      const text = JSON.stringify(msgs)
+      if (text.includes('REWORK_DELTA_NOTE')) {
+        return { chunks: [{ id: 'r2', object: 'chat.completion.chunk', created: 1, model: 'm1', choices: [{ index: 0, delta: { role: 'assistant', content: text.includes('[系统恢复]') ? 'WRONG_RECOVERY' : 'PI_DELTA_OK' }, finish_reason: 'stop' }], usage: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 } }] }
+      }
+      if (msgs.filter(m => m.role === 'tool').length === 0 && text.includes('WRITE_CODE_FOR_DIFF')) {
+        return { chunks: [{ id: 'w1', object: 'chat.completion.chunk', created: 1, model: 'm1', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'cw1', type: 'function', function: { name: 'write', arguments: JSON.stringify({ path: 'src/app.ts', content: Array.from({ length: 55 }, (_, i) => `export const x${i} = ${i}`).join('\n') }) } }] }, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 200, completion_tokens: 50, total_tokens: 250 } }] }
+      }
+      const bigInit = text.includes('BIG_INIT_50K')
+      return {
+        chunks: [{
+          id: `c${piRound}`, object: 'chat.completion.chunk', created: 1, model: 'm1',
+          choices: [{ index: 0, delta: { role: 'assistant', content: 'PI_INIT_OK' }, finish_reason: 'stop' }],
+          usage: bigInit ? { prompt_tokens: 45_000, completion_tokens: 5_000, total_tokens: 50_000 } : { prompt_tokens: 80, completion_tokens: 20, total_tokens: 100 },
+        }],
+      }
+    })
+
+    const dir = mkTmp('s5b-b35-bin-')
+    const garbledRevCli = writeScript(dir, 'garbled-rev', `
+      console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'gr-1' }));
+      console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'not-valid-json' }));
+    `)
+    const slowObsRevCli = writeScript(dir, 'slow-obs-rev', `
+      setTimeout(() => {
+        console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'obs-1' }));
+        console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: JSON.stringify({ verdict: 'request_changes', summary: 'found bug', findings: [{ severity: 'high', file: 'src/app.ts', line: 1, issue: 'obs issue', evidence: 'src/app.ts:1' }] }) }));
+      }, 120);
+    `)
+
+    let stage: 'observe' | 'active' | 'enforce' | 'disabled' = 'disabled'
+    const fix = await createRunnerFixture({
+      getDiffReviewStage: () => stage,
+      settings: {
+        approvalMode: 'full-trust',
+        workspaces: [{ id: 'ws1', repository: repo, baseBranch: 'main', branchPrefix: 'sec/', isolation: 'I2', editMode: 'worktree', prepare: 'echo "API_KEY=sk-secret-token-1234567890abcdef"' }],
+        harnesses: { defaults: { coding: 'pi', diffReview: 'claude' }, overrides: { claude: { command: garbledRevCli } } },
+      },
+    })
+    fix.providers.upsertProvider({ id: 'mock', name: 'M', api: 'openai-completions', baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'sk-test', models: [{ id: 'm1', name: 'm1' }] })
+    fix.updateSettings({ models: { codingWorker: { provider: 'mock', model: 'm1' } } })
+
+    try {
+      // B3 + M4: 首轮 50K token 且 prepareOutput 脱敏；返工限额 10K 不误熔断，M0 仅记 150 增量
+      const tInit = await fix.runner.start({ mode: 'coding', title: 'b3-pi', prompt: 'BIG_INIT_50K', workspaceId: 'ws1' })
+      const dInit = await fix.runner.waitFor(tInit.id)
+      expect(dInit?.status).toBe('completed')
+      expect(dInit?.tokens?.total).toBe(50_000)
+      if (isOsSandboxAvailable()) {
+        expect(dInit?.prepareOutput).toContain('[REDACTED]')
+        expect(dInit?.prepareOutput).not.toContain('sk-secret-token-1234567890abcdef')
+      }
+
+      fix.updateSettings({ maxTaskTokens: 10_000 })
+      await fix.runner.commentAndRework(tInit.id, { path: 'src/app.ts', line: 1, comment: 'REWORK_DELTA_NOTE' })
+      const dRework = await fix.runner.waitFor(tInit.id)
+      expect(dRework?.status).toBe('completed')
+      expect(dRework?.delivery?.summary).toBe('PI_DELTA_OK')
+      expect(dRework?.tokens?.total).toBe(150)
+      const r1UsageRow = fix.store.db.prepare("SELECT value FROM event_spine WHERE id = ?").get(`usage:${tInit.id}:r1:completed`) as { value: string } | undefined
+      expect(r1UsageRow).toBeDefined()
+      expect(JSON.parse(r1UsageRow!.value).payload.tokens.total).toBe(150)
+      expect(JSON.parse(r1UsageRow!.value).payload.billableTokens).toBe(150)
+
+      // B5 enforce unmeasured + M5 diff_review 期间 steer() 必须抛 409
+      fix.updateSettings({
+        maxTaskTokens: 400_000,
+        workspaces: [{ id: 'ws1', repository: repo, baseBranch: 'main', branchPrefix: 'sec/', isolation: 'I2', editMode: 'worktree' }],
+      })
+      stage = 'enforce'
+      let steerDuringReviewRejected = false
+      const unsubSteer = fix.bus.subscribe(ev => {
+        if (ev.type === 'task.phase' && (ev.data as { phase?: string }).phase === 'diff_review') {
+          const tid = String((ev.data as { id?: string }).id)
+          void fix.runner.steer(tid, 'LATE_STEER').catch(err => {
+            if ((err as { statusCode?: number }).statusCode === 409) steerDuringReviewRejected = true
+          })
+        }
+      })
+      const tEnf = await fix.runner.start({ mode: 'coding', title: 'b5-enforce', prompt: 'WRITE_CODE_FOR_DIFF', workspaceId: 'ws1' })
+      const dEnf = await fix.runner.waitFor(tEnf.id)
+      unsubSteer()
+      expect(steerDuringReviewRejected).toBe(true)
+      expect(dEnf?.status).toBe('completed')
+      expect(dEnf?.delivery?.diffReview).toMatchObject({ kind: 'unmeasured', cause: 'parse-failed', mode: 'enforce', harness: 'claude' })
+      const enfRow = fix.store.db.prepare("SELECT value FROM event_spine WHERE id = ?").get(`diff_review:${tEnf.id}:sync`) as { value: string } | undefined
+      expect(JSON.parse(enfRow!.value).payload).toMatchObject({ kind: 'unmeasured', cause: 'parse-failed' })
+
+      // B5 observe: 同步返回 unmeasured(observe-async)，后台完成后异步更新 delivery.diffReview 与 M0
+      stage = 'observe'
+      fix.updateSettings({ harnesses: { defaults: { coding: 'pi', diffReview: 'claude' }, overrides: { claude: { command: slowObsRevCli } } } })
+      const tObs = await fix.runner.start({ mode: 'coding', title: 'b5-observe', prompt: 'WRITE_CODE_FOR_DIFF', workspaceId: 'ws1' })
+      const dObs = await fix.runner.waitFor(tObs.id)
+      expect(dObs?.status).toBe('completed')
+      expect(dObs?.delivery?.diffReview).toMatchObject({ kind: 'unmeasured', cause: 'observe-async', mode: 'observe' })
+      const obsSyncRow = fix.store.db.prepare("SELECT value FROM event_spine WHERE id = ?").get(`diff_review:${tObs.id}:sync`) as { value: string } | undefined
+      expect(JSON.parse(obsSyncRow!.value).payload).toMatchObject({ kind: 'unmeasured', cause: 'observe-async' })
+
+      for (let i = 0; i < 60; i++) {
+        if (fix.runner.get(tObs.id)?.delivery?.diffReview?.kind === 'deny') break
+        await new Promise(r => setTimeout(r, 25))
+      }
+      expect(fix.runner.get(tObs.id)?.delivery?.diffReview).toMatchObject({ kind: 'deny', mode: 'observe', harness: 'claude' })
+      const obsFinalRow = fix.store.db.prepare("SELECT value FROM event_spine WHERE id = ?").get(`diff_review:${tObs.id}:observe`) as { value: string } | undefined
+      expect(obsFinalRow).toBeDefined()
+      expect(JSON.parse(obsFinalRow!.value).payload).toMatchObject({ kind: 'deny', mode: 'observe' })
     } finally {
       await fix.runner.shutdown()
       fix.store.close()

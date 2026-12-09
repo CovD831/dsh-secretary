@@ -1,18 +1,12 @@
 /** Pi Worker 执行内核：立即建会话文件、Budgeted Read、35K/70K 观测遮罩、胶囊注入、限流退避续跑、4 段 Diff 复核与实时节流 SSE。 */
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import {
-  createAgentSession, createBashToolDefinition, DefaultResourceLoader, SessionManager, SettingsManager,
-  type AgentSession, type InlineExtension, type ToolDefinition,
-} from '@earendil-works/pi-coding-agent'
+import { createAgentSession, createBashToolDefinition, DefaultResourceLoader, SessionManager, SettingsManager, type InlineExtension, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { ModuleStage } from '../modules/types.ts'
 import type { ApprovalMode, Settings } from '../policy.ts'
-import type { SpineAppender } from '../spine/types.ts'
+import type { EvidenceRef, SpineAppender } from '../spine/types.ts'
 import { createTraceRecorderExtension } from '../trace/recorder.ts'
-import {
-  formatReviewReworkPrompt, runDiffReviewPipeline, type DiffReviewPipelineResult,
-  type ExternalDiffReviewExecutor, type PiDiffReviewExecutor, type PostHocDepositEntry,
-} from './diff-review-pipeline.ts'
+import { runSettleDiffPipeline, toDiffReviewDelivery, type DiffReviewPipelineResult, type PostHocDepositEntry } from './diff-review-pipeline.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import { collectForkPointChangedFiles } from './git-diff.ts'
 import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
@@ -22,11 +16,7 @@ import type { ProviderManager } from './providers.ts'
 import type { RulingManager } from './rulings.ts'
 import { createBudgetedReadToolDefinition, createSandboxedBashOperations } from './sandbox.ts'
 import { buildCodingContextCapsule, filterSkillPathsForMode, maskOldToolOutputs } from './worker-context.ts'
-import {
-  buildCodingEnvPrompt, buildUsageRecordedPayload, computeBillableTaskTokens, createWorkerGuardExtension,
-  READONLY_SPEED_PROMPT, TRANSIENT_STREAM_ERR_RE, type DeliveryCard, type TaskMode, type TaskPhase,
-  type TaskRecord, type TaskTokenUsage, type ToolRiskOracle, type VerifyCommandOutcome,
-} from './worker-guard.ts'
+import { buildCodingEnvPrompt, buildUsageRecordedPayload, computeBillableTaskTokens, createWorkerGuardExtension, READONLY_SPEED_PROMPT, TRANSIENT_STREAM_ERR_RE, type DeliveryCard, type DiffReviewDelivery, type TaskMode, type TaskPhase, type TaskRecord, type TaskTokenUsage, type ToolRiskOracle, type VerifyCommandOutcome } from './worker-guard.ts'
 import { collectGitDeliveryPatches } from './worktree-delivery.ts'
 
 const MAX_CONSECUTIVE_TOOL_ERRORS = 5, MAX_QUOTA_RETRIES = 3
@@ -70,21 +60,22 @@ export async function awaitQuotaBackoff(inp: {
   return { resumed: true, nextCount }
 }
 
+function appendTicketEvent(appender: SpineAppender, taskId: string, id: string, at: string, type: `${string}.${string}`, payload: unknown, evidence: readonly EvidenceRef[] = []): void {
+  appender.append({ id, at, stream: `ticket:${taskId}`, type, source: { kind: 'system', ref: 'task-runner' }, evidence, taint: 'trusted', payload })
+}
+
 export function appendUsageRecordedEvent(
   appender: SpineAppender,
   inp: { readonly task: TaskRecord; readonly tokens: TaskTokenUsage; readonly model?: string; readonly costTotal?: number; readonly durationMs?: number; readonly sessionRef?: string; readonly outcome: string },
   at: string,
 ): void {
   const suffix = inp.task.reworkCount ? `:r${inp.task.reworkCount}` : ''
-  appender.append({
-    id: `usage:${inp.task.id}${suffix}:${inp.outcome}`, at, stream: `ticket:${inp.task.id}`, type: 'usage.recorded',
-    source: { kind: 'system', ref: 'task-runner' }, evidence: inp.sessionRef ? [{ kind: 'event', ref: inp.sessionRef }] : [], taint: 'trusted',
-    payload: buildUsageRecordedPayload({
-      taskId: inp.task.id, mode: inp.task.mode, ...(inp.task.harness ? { harness: inp.task.harness } : {}),
-      ...(inp.model ? { model: inp.model } : {}), ...(inp.task.workspaceId ? { workspaceId: inp.task.workspaceId } : {}),
-      tokens: inp.tokens, ...(inp.costTotal !== undefined ? { costTotal: inp.costTotal } : {}), ...(inp.durationMs !== undefined ? { durationMs: inp.durationMs } : {}),
-    }),
+  const payload = buildUsageRecordedPayload({
+    taskId: inp.task.id, mode: inp.task.mode, ...(inp.task.harness ? { harness: inp.task.harness } : {}),
+    ...(inp.model ? { model: inp.model } : {}), ...(inp.task.workspaceId ? { workspaceId: inp.task.workspaceId } : {}),
+    tokens: inp.tokens, ...(inp.costTotal !== undefined ? { costTotal: inp.costTotal } : {}), ...(inp.durationMs !== undefined ? { durationMs: inp.durationMs } : {}),
   })
+  appendTicketEvent(appender, inp.task.id, `usage:${inp.task.id}${suffix}:${inp.outcome}`, at, 'usage.recorded', payload, inp.sessionRef ? [{ kind: 'event', ref: inp.sessionRef }] : [])
 }
 
 export async function injectCodingCapsule(task: TaskRecord, prompt: string, memoryDir?: string, declaredPaths?: readonly string[]) {
@@ -93,34 +84,39 @@ export async function injectCodingCapsule(task: TaskRecord, prompt: string, memo
   return { capsuleText: res.text, fullPrompt: res.text ? `${res.text}\n\n${prompt}` : prompt }
 }
 
-export async function runSettleDiffPipeline(inp: {
-  readonly task: TaskRecord; readonly stateDir: string; readonly stage: ModuleStage; readonly deposits?: readonly PostHocDepositEntry[]
-  readonly getSettings: () => Settings; readonly providers?: ProviderManager; readonly verifyResults: readonly VerifyCommandOutcome[]
-  readonly signal: AbortSignal; readonly shutdownSignal: AbortSignal; readonly onPhase: (phase: 'diff_review') => void
-  readonly onBackgroundReview?: (p: Promise<void>) => void; readonly runPiReview?: PiDiffReviewExecutor; readonly runExternalReview?: ExternalDiffReviewExecutor
-  readonly canRework: boolean; readonly rework: (prompt: string) => Promise<{ readonly ok: boolean; readonly aborted?: boolean; readonly error?: string }>
-  readonly recollectVerify: () => Promise<readonly VerifyCommandOutcome[]>
-}): Promise<{ readonly ok: boolean; readonly aborted?: boolean; readonly error?: string; readonly lastResult?: DiffReviewPipelineResult }> {
-  let rejectedRounds = 0, verifyResults = inp.verifyResults
-  while (true) {
-    const verifySummary = verifyResults.map(r => `$ ${r.command} => exit ${r.exitCode}`).join('\n')
-    const pipeSignal = inp.stage === 'observe' ? AbortSignal.any([inp.signal, inp.shutdownSignal]) : inp.signal
-    const res = await runDiffReviewPipeline({
-      taskId: inp.task.id, taskPrompt: inp.task.prompt, workDir: inp.task.workDir, stateDir: inp.stateDir, stage: inp.stage,
-      deposits: inp.deposits, getSettings: inp.getSettings, providers: inp.providers,
-      verifyCommands: verifyResults.map(v => ({ command: v.command, exitCode: v.exitCode })), verifySummary, rejectedRounds, signal: pipeSignal, onPhase: inp.onPhase,
-      ...(inp.runPiReview ? { runPiReview: inp.runPiReview } : {}), ...(inp.runExternalReview ? { runExternalReview: inp.runExternalReview } : {}),
+export function createDiffReviewTracker(inp: {
+  readonly appender: SpineAppender; readonly bus: RuntimeEventBus; readonly stage: string
+  readonly getTask: () => TaskRecord; readonly upsert: (r: TaskRecord) => TaskRecord
+  readonly isClosed: () => boolean; readonly now: () => Date
+}) {
+  let latest: DiffReviewDelivery | undefined
+  const append = (rev: DiffReviewDelivery, suffix: string) => {
+    const t = inp.getTask(), rework = t.reworkCount ? `:r${t.reworkCount}` : ''
+    appendTicketEvent(inp.appender, t.id, `diff_review:${t.id}${rework}:${suffix}`, rev.at, 'diff_review.recorded', {
+      ticketId: t.id, taskMode: t.mode, ...(t.harness ? { taskHarness: t.harness } : {}), ...rev,
     })
-    if (res.backgroundReview) inp.onBackgroundReview?.(res.backgroundReview)
-    if (!res.blocking || res.verdict.kind !== 'deny') return { ok: true, lastResult: res }
-    if (!inp.canRework || rejectedRounds >= 2) return { ok: false, error: res.verdict.blockers.join('\n'), lastResult: res }
-    rejectedRounds += 1
-    const rw = await inp.rework(formatReviewReworkPrompt(res))
-    if (rw.aborted) return { ok: false, aborted: true, lastResult: res }
-    if (!rw.ok) return { ok: false, error: rw.error ?? res.verdict.blockers.join('\n'), lastResult: res }
-    verifyResults = await inp.recollectVerify()
+  }
+  return {
+    latest: () => latest,
+    setFallback: (rev: DiffReviewDelivery) => { latest = rev; if (!inp.isClosed()) append(rev, 'sync') },
+    recordSync: (res: DiffReviewPipelineResult) => {
+      if (inp.isClosed()) return
+      const syncRev = toDiffReviewDelivery(res, inp.stage, inp.now().toISOString())
+      if (!latest) latest = syncRev
+      append(syncRev, 'sync')
+    },
+    onObserveComplete: (obsRes: DiffReviewPipelineResult) => {
+      const finalRev = toDiffReviewDelivery(obsRes, inp.stage, inp.now().toISOString())
+      latest = finalRev
+      if (inp.isClosed()) return
+      const cur = inp.getTask()
+      if (cur.delivery) { const u = inp.upsert({ ...cur, delivery: { ...cur.delivery, diffReview: finalRev } }); inp.bus.emit('task.updated', u) }
+      append(finalRev, 'observe')
+    },
   }
 }
+
+export interface ActivePiSessionHandle { readonly steer: (m: string) => Promise<void>; readonly followUp: (m: string) => Promise<void>; readonly isStreaming: () => boolean }
 
 export interface ExecutePiTaskContext {
   readonly task: TaskRecord; readonly prompt: string; readonly resumePrompt?: string; readonly parentSessionFile?: string
@@ -138,12 +134,18 @@ export interface ExecutePiTaskContext {
   readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer }) => readonly InlineExtension[]
   readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: () => readonly string[]
   readonly getRiskOracle?: () => ToolRiskOracle | undefined
-  readonly registerPiSession: (taskId: string, session: AgentSession) => void; readonly unregisterPiSession: (taskId: string) => void
+  readonly registerPiSession: (taskId: string, session: ActivePiSessionHandle) => void; readonly unregisterPiSession: (taskId: string) => void
 }
 
-const toPiUsage = (st: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number }): TaskTokenUsage => ({
-  input: st.input, output: st.output, cacheRead: st.cacheRead, cacheWrite: st.cacheWrite, billable: computeBillableTaskTokens(st), total: st.total,
-})
+type StatsTokens = { readonly input: number; readonly output: number; readonly cacheRead: number; readonly cacheWrite: number; readonly total: number }
+const ZERO_STATS: StatsTokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+
+function computeDeltaTokens(cur: StatsTokens, base: StatsTokens, prior: TaskTokenUsage): TaskTokenUsage {
+  const input = prior.input + Math.max(0, cur.input - base.input), output = prior.output + Math.max(0, cur.output - base.output)
+  const cacheRead = (prior.cacheRead ?? 0) + Math.max(0, cur.cacheRead - base.cacheRead), cacheWrite = (prior.cacheWrite ?? 0) + Math.max(0, cur.cacheWrite - base.cacheWrite)
+  const total = prior.total + Math.max(0, cur.total - base.total)
+  return { input, output, cacheRead, cacheWrite, total, billable: computeBillableTaskTokens({ input, output, cacheWrite, total }) }
+}
 
 export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskRecord> {
   const initial = ctx.task, t0 = Date.now(), settings = ctx.getSettings()
@@ -156,8 +158,10 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
   const stream = createTaskStreamEmitter(ctx.bus, initial.id)
   const { capsuleText } = await injectCodingCapsule(initial, ctx.prompt, ctx.memoryDir, ctx.declaredPaths)
   const patches: Array<{ path: string; patch: string }> = [], verifyResults: VerifyCommandOutcome[] = []
-  let quotaRetryCount = initial.quotaRetryCount ?? 0, assistantText = '', totUsage: TaskTokenUsage = { input: 0, output: 0, total: 0 }, totCost = 0
+  let quotaRetryCount = 0, assistantText = '', totCost = 0, priorCost = 0
+  let totUsage: TaskTokenUsage = { input: 0, output: 0, total: 0 }, priorUsage: TaskTokenUsage = { ...ZERO_STATS }
   const curTask = () => ctx.getTask(initial.id) ?? initial
+  const diffTracker = createDiffReviewTracker({ appender: ctx.appender, bus: ctx.bus, stage: ctx.diffReviewStage, getTask: curTask, upsert: ctx.upsert, isClosed: ctx.isClosed, now: ctx.now })
   const patchTask = (p: Partial<TaskRecord>) => ctx.isClosed() ? undefined : ctx.upsert({ ...curTask(), ...p })
   const cancelOut = (sid: string, sf?: string) => {
     const rec = { ...curTask(), status: 'cancelled' as const, phase: undefined, nextRetryAt: undefined, ...(sid ? { sessionId: sid } : {}), ...(sf ? { sessionFile: sf } : {}), tokens: totUsage, endedAt: ctx.now().toISOString() }
@@ -209,7 +213,14 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
         tools: initial.mode === 'readonly' ? ['read', 'grep', 'find', 'ls'] : ['read', 'edit', 'write', 'grep', 'find', 'ls', 'bash'],
         customTools, resourceLoader: loader, sessionManager: sm, settingsManager: piSettings,
       })
-      ctx.registerPiSession(initial.id, session)
+      const baseStats = session.getSessionStats(), baseTokens = baseStats?.tokens ?? ZERO_STATS, baseCost = baseStats?.cost ?? 0
+      let promptActive = false
+      const syncUsage = () => {
+        const st = session.getSessionStats()
+        totUsage = computeDeltaTokens(st?.tokens ?? ZERO_STATS, baseTokens, priorUsage)
+        totCost = priorCost + Math.max(0, (st?.cost ?? 0) - baseCost)
+      }
+      ctx.registerPiSession(initial.id, { steer: async m => { await session.steer(m) }, followUp: async m => { await session.followUp(m) }, isStreaming: () => Boolean(session.isStreaming && promptActive) })
       const onAbort = () => { void session.abort() }; ctx.signal.addEventListener('abort', onAbort, { once: true })
       let turns = 0, consecutiveErrors = 0, breakerReason: string | undefined, lastModelError: string | undefined, disposed = false
       const idleMs = ctx.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS[initial.mode]
@@ -225,7 +236,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
           consecutiveErrors = ev.isError ? consecutiveErrors + 1 : 0
           if (!breakerReason && consecutiveErrors >= MAX_CONSECUTIVE_TOOL_ERRORS) { breakerReason = `连续 ${consecutiveErrors} 次工具调用报错或被拦截，已自动熔断防止死循环`; void session.abort() }
         } else if (ev.type === 'turn_end' && !breakerReason) {
-          turns += 1; totUsage = toPiUsage(session.getSessionStats().tokens); totCost = session.getSessionStats().cost; stream.emitUsage(totUsage, totCost)
+          turns += 1; syncUsage(); stream.emitUsage(totUsage, totCost)
           if (totUsage.billable! > ctx.maxTokens) breakerReason = `任务非缓存 Token 消耗 (${totUsage.billable}，含缓存总计 ${totUsage.total}) 超过预算上限 (${ctx.maxTokens})，已自动熔断止损`
           else if (turns >= ctx.maxTurns) breakerReason = `任务执行已达轮次上限 (${ctx.maxTurns} 轮)，已自动熔断止损`
           if (breakerReason) void session.abort()
@@ -233,34 +244,39 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       })
       const cleanupSession = activeCleanup = () => { if (!disposed) { disposed = true; watchdog.stop(); ctx.signal.removeEventListener('abort', onAbort); ctx.unregisterPiSession(initial.id); session.dispose() } }
       let thrownErr: unknown
+      promptActive = true
       try {
         await session.prompt(quotaRetryCount > 0 && canResume ? '[系统恢复] 限流退避窗口已过，请基于当前工作区现状继续完成任务。' : (ctx.resumePrompt ?? ctx.prompt))
         if (lastModelError && !breakerReason && !ctx.signal.aborted && TRANSIENT_STREAM_ERR_RE.test(lastModelError) && turns < ctx.maxTurns - 2) {
           lastModelError = undefined; watchdog.touch(); await session.prompt('[系统恢复] 上一轮上游模型连接意外中断，请基于当前工作区现状继续完成剩余修改、补单测并跑通验证后结单。')
         }
-      } catch (err) { thrownErr = err }
-      totUsage = toPiUsage(session.getSessionStats().tokens); totCost = session.getSessionStats().cost
+      } catch (err) { thrownErr = err } finally { promptActive = false }
+      syncUsage()
       const errText = lastModelError ?? (thrownErr ? (thrownErr instanceof Error ? thrownErr.message : String(thrownErr)) : undefined)
       if (!breakerReason && !ctx.signal.aborted && !ctx.isClosed() && errText && isQuotaRateLimitError(errText) && quotaRetryCount < MAX_QUOTA_RETRIES) {
         cleanupSession(); stream.flushText()
         const wait = await awaitQuotaBackoff({ retryCount: quotaRetryCount, retryAfterMs: parseRetryAfterMs(errText), baseMs: ctx.quotaBackoffBaseMs, maxMs: ctx.quotaBackoffMaxMs, signal: ctx.signal, bus: ctx.bus, stream, now: ctx.now, upsertPatch: p => patchTask({ ...p, sessionId, ...(sessionFile ? { sessionFile } : {}), tokens: totUsage }) })
         quotaRetryCount = wait.nextCount
         if (!wait.resumed || ctx.signal.aborted || ctx.isClosed()) return cancelOut(sessionId, sessionFile)
+        priorUsage = totUsage; priorCost = totCost
         continue
       }
       if (!ctx.isClosed() && !breakerReason && !errText && !ctx.signal.aborted && initial.mode === 'coding' && !hasDepositReview) {
         watchdog.pause()
         const diffRes = await runSettleDiffPipeline({
-          task: initial, stateDir: ctx.stateDir, stage: ctx.diffReviewStage, deposits: ctx.deposits, getSettings: ctx.getSettings, providers: ctx.providers,
-          verifyResults, signal: ctx.signal, shutdownSignal: ctx.shutdownSignal, onPhase: p => { patchTask({ phase: p }); stream.emitPhase(p) },
-          onBackgroundReview: ctx.onBackgroundReview, canRework: true, recollectVerify: async () => verifyResults,
+          taskId: initial.id, taskPrompt: initial.prompt, workDir: initial.workDir, stateDir: ctx.stateDir, stage: ctx.diffReviewStage,
+          deposits: ctx.deposits, getSettings: ctx.getSettings, providers: ctx.providers, verifyResults, signal: ctx.signal,
+          shutdownSignal: ctx.shutdownSignal, onPhase: p => { patchTask({ phase: p }); stream.emitPhase(p) },
+          onBackgroundReview: ctx.onBackgroundReview, onObserveComplete: diffTracker.onObserveComplete,
+          canRework: true, recollectVerify: async () => verifyResults,
           rework: async p => {
-            lastModelError = undefined; watchdog.touch()
-            try { await session.prompt(p) } catch (err) { return { ok: false, error: err instanceof Error ? err.message : String(err) } } finally { watchdog.pause() }
+            lastModelError = undefined; watchdog.touch(); promptActive = true
+            try { await session.prompt(p) } catch (err) { return { ok: false, error: err instanceof Error ? err.message : String(err) } } finally { promptActive = false; watchdog.pause() }
             return ctx.signal.aborted ? { ok: false, aborted: true } : (breakerReason || lastModelError ? { ok: false, error: breakerReason ?? lastModelError } : { ok: true })
           },
         })
-        totUsage = toPiUsage(session.getSessionStats().tokens); totCost = session.getSessionStats().cost
+        syncUsage()
+        if (!diffRes.aborted && diffRes.lastResult) diffTracker.recordSync(diffRes.lastResult)
         if (diffRes.aborted) { cleanupSession(); stream.flushText(); return cancelOut(sessionId, sessionFile) }
         if (!diffRes.ok) breakerReason = diffRes.error ?? 'Diff 复核未通过'
       }
@@ -273,7 +289,12 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       if (ctx.signal.aborted) { recordUsage('cancelled'); return cancelOut(sessionId, sessionFile) }
       const changedFiles = initial.mode === 'coding' ? await collectForkPointChangedFiles(initial.workDir) : []
       const finalPatches = initial.mode === 'coding' && patches.length === 0 ? await collectGitDeliveryPatches(initial.workDir) : patches
-      const delivery: DeliveryCard = { summary: assistantText.trim() || '任务已完成', changedFiles, patches: finalPatches, verifyResults, durationMs: Date.now() - t0, tokens: { input: totUsage.input, output: totUsage.output, total: totUsage.total }, costTotal: totCost, ...(sandbox ? { sandboxMode: sandbox.mode } : {}), sessionId }
+      const latestDiffReview = diffTracker.latest()
+      const delivery: DeliveryCard = {
+        summary: assistantText.trim() || '任务已完成', changedFiles, patches: finalPatches, verifyResults, durationMs: Date.now() - t0,
+        tokens: { input: totUsage.input, output: totUsage.output, total: totUsage.total }, costTotal: totCost,
+        ...(sandbox ? { sandboxMode: sandbox.mode } : {}), ...(latestDiffReview ? { diffReview: latestDiffReview } : {}), sessionId,
+      }
       const done = ctx.upsert({ ...curTask(), status: 'completed', phase: undefined, nextRetryAt: undefined, sessionId, ...(sessionFile ? { sessionFile } : {}), tokens: totUsage, endedAt, delivery })
       recordUsage('completed')
       ctx.appender.append({ id: `task:ended:${initial.id}${initial.reworkCount ? `:r${initial.reworkCount}` : ''}`, at: endedAt, stream: `ticket:${initial.id}`, type: 'ticket.ended', source: { kind: 'system', ref: 'task-runner' }, evidence: [{ kind: 'event', ref: `session:${sessionId}` }], taint: 'trusted', payload: { ticketId: initial.id, outcome: 'completed', mode: initial.mode, changedFiles, sessionId } })
