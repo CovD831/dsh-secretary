@@ -6,7 +6,7 @@ import { defineTool, type ToolDefinition } from '@earendil-works/pi-coding-agent
 import { Type } from 'typebox'
 import { redactValue } from '../spine/redact.ts'
 import type { SpineAppender } from '../spine/types.ts'
-import { decodeHtmlEntities, extractReadableText, readStreamWithCap, safePublicFetch, type LookupFn } from './web-ssrf.ts'
+import { decodeHtmlEntities, extractReadableText, parseBingHtmlResults, readStreamWithCap, safePublicFetch, type LookupFn } from './web-ssrf.ts'
 
 export type WebSearchProvider = 'auto' | 'bing-rss' | 'tavily' | 'brave' | 'bocha' | 'searxng'
 export interface StoredWebSearchConfig { readonly enabled: boolean; readonly provider: WebSearchProvider; readonly baseUrl?: string; readonly apiKey?: string }
@@ -157,16 +157,18 @@ function mapRows(rows: unknown, limit: number, snippetKeys: readonly string[], t
 async function queryProvider(provider: Exclude<WebSearchProvider, 'auto'>, query: string, cfg: StoredWebSearchConfig, limit: number, opts: WebSearchOptions, signal: AbortSignal): Promise<WebSearchItem[]> {
   const fetchFn = opts.fetchImpl ?? fetch, apiKey = cfg.apiKey?.trim()
   if (provider === 'bing-rss') {
-    let lastErr: unknown
-    let anyOk = false
-    for (const host of ['cn.bing.com', 'www.bing.com']) {
+    let lastErr: unknown, anyOk = false
+    const attempts: readonly [string, boolean][] = [['cn.bing.com', true], ['cn.bing.com', false], ['www.bing.com', true]]
+    for (const [host, isRss] of attempts) {
       try {
-        const res = await safePublicFetch(`https://${host}/search?format=rss&q=${encodeURIComponent(query)}`, {
+        const url = `https://${host}/search?${isRss ? 'format=rss&' : ''}q=${encodeURIComponent(query)}`
+        const res = await safePublicFetch(url, {
+          headers: { 'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8' },
           timeoutMs: opts.timeoutMs, signal: opts.signal, fetchImpl: opts.fetchImpl, lookupFn: opts.lookupFn,
         })
         if (res.status < 200 || res.status >= 300) { lastErr = new Error(`HTTP ${res.status} from ${host}`); continue }
         anyOk = true
-        const items = parseBingRss(res.body, limit)
+        const items = isRss ? parseBingRss(res.body, limit) : parseBingHtmlResults(res.body, limit)
         if (items.length > 0) return items
       } catch (err) {
         if (opts.signal?.aborted) throw err

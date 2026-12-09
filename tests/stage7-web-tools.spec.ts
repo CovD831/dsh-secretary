@@ -282,14 +282,25 @@ describe('Stage 7 Wave 1A · WebSearchConfigStore, providers, M0 audit & Pi tool
     const res = await executeWebSearch('beijing weather', { fetchImpl: rssFetch, lookupFn: publicLookup, appender })
     expect(res.ok).toBe(true)
     expect(res.provider).toBe('bing-rss')
-    expect(calls).toHaveLength(2)
+    expect(calls).toHaveLength(3)
     expect(calls[0]).toContain('https://cn.bing.com/search?format=rss')
-    expect(calls[1]).toContain('https://www.bing.com/search?format=rss')
+    expect(calls[1]).toContain('https://cn.bing.com/search?q=')
+    expect(calls[2]).toContain('https://www.bing.com/search?format=rss')
     expect(res.results).toEqual([{ title: 'Beijing Weather & Forecast', url: 'https://example.com/weather', snippet: 'Sunny "22C" today' }])
     expect(res.text).toMatch(/^\[UNTRUSTED_WEB_DATA nonce=[0-9a-f]{16}\]\n/)
     expect(res.text).toMatch(/\n\[\/UNTRUSTED_WEB_DATA nonce=[0-9a-f]{16}\]$/)
     expect(drafts).toHaveLength(1)
     expect(drafts[0]).toMatchObject({ stream: 'web:query', type: 'web.queried', taint: 'untrusted' })
+
+    // cn.bing.com HTML fallback resolves Chinese results without jumping to www.bing.com
+    const htmlRes = await executeWebSearch('今天南京天气', {
+      lookupFn: publicLookup,
+      fetchImpl: async input => String(input).includes('format=rss')
+        ? new Response('', { status: 200 })
+        : new Response('<ol><li class="b_algo"><h2><a href="https://www.tianqi.com/nanjing/">南京天气</a></h2><p>实况&ensp;5度小雨</p></li></ol>', { status: 200 }),
+    })
+    expect(htmlRes.ok).toBe(true)
+    expect(htmlRes.results).toEqual([{ title: '南京天气', url: 'https://www.tianqi.com/nanjing/', snippet: '实况 5度小雨' }])
   })
 
   it('executeWebSearch supports auto-routing & all BYOK providers while redacting secrets in errors & M0 audit', async () => {

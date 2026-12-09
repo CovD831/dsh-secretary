@@ -179,9 +179,9 @@ export async function safePublicFetch(rawUrl: string, opts: SafeFetchOptions = {
   }
 }
 
-const NAMED_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }
+const NAMED_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ensp: ' ', emsp: ' ' }
 export function decodeHtmlEntities(input: string): string {
-  return input.replace(/&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (m, code: string) => {
+  return input.replace(/&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos|nbsp|ensp|emsp);/gi, (m, code: string) => {
     const low = code.toLowerCase()
     if (low in NAMED_ENTITIES) return NAMED_ENTITIES[low]!
     const n = low.startsWith('#x') ? Number.parseInt(low.slice(2), 16) : Number.parseInt(low.slice(1), 10)
@@ -208,4 +208,18 @@ export function extractReadableText(body: string, contentType: string, maxChars 
     return clipReadable(focused.length > 120 ? focused : htmlToPlain(stripped), maxChars)
   }
   return clipReadable(body.replace(/\s+/g, ' ').trim(), maxChars)
+}
+
+export function parseBingHtmlResults(html: string, limit: number): Array<{ title: string; url: string; snippet: string }> {
+  const items: Array<{ title: string; url: string; snippet: string }> = []
+  for (const m of html.matchAll(/<li\b[^>]*class="[^"]*\bb_algo\b[^"]*"[^>]*>([\s\S]*?)<\/li>/gi)) {
+    const b = m[1] ?? ''
+    const a = /<h2[^>]*>[\s\S]*?<a\b[^>]*href="(https?:\/\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/i.exec(b)
+    if (!a) continue
+    const p = /<p\b[^>]*>([\s\S]*?)<\/p>/i.exec(b)
+    const title = htmlToPlain(a[2] ?? ''), url = decodeHtmlEntities(a[1] ?? ''), snippet = htmlToPlain(p?.[1] ?? '')
+    if (title || url) items.push({ title, url, snippet })
+    if (items.length >= limit) break
+  }
+  return items
 }
