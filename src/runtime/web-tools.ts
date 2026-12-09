@@ -106,6 +106,7 @@ export class WebSearchConfigStore {
       enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : cur.enabled,
       provider: patch.provider ?? cur.provider, ...(baseUrl ? { baseUrl } : {}), ...(apiKey ? { apiKey } : {}),
     }
+    if (next.provider === 'searxng' && !baseUrl) throw Object.assign(new Error('SearXNG 模式必须填写有效的 http(s) Base URL'), { statusCode: 400 })
     mkdirSync(this.dir, { recursive: true, mode: 0o700 }); chmodSync(this.dir, 0o700)
     writeFileSync(this.filePath, JSON.stringify(next, null, 2), { encoding: 'utf8', mode: 0o600 }); chmodSync(this.filePath, 0o600)
     return this.getPublicView()

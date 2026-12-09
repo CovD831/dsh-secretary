@@ -5,7 +5,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { detectHallucinatedDispatch } from '../src/runtime/briefing-prompts.ts'
+import { detectHallucinatedDispatch, promptSessionStreaming } from '../src/runtime/briefing-prompts.ts'
+import { RuntimeEventBus } from '../src/runtime/event-bus.ts'
 import { SAFE_READ_TOOLS } from '../src/runtime/sandbox.ts'
 import { SecretaryHost } from '../src/runtime/secretary-host.ts'
 import { buildSecretaryTools } from '../src/runtime/secretary-tools.ts'
@@ -73,6 +74,10 @@ describe('Stage 7 Wave 2A: Backend Host & HTTP Routes', () => {
 
     const bad = await reqJson(baseUrl, 'PUT', '/api/web-search', { provider: 'nonexistent-engine' })
     expect(bad.status).toBe(400)
+
+    const badSearx = await reqJson(baseUrl, 'PUT', '/api/web-search', { provider: 'searxng', baseUrl: '' })
+    expect(badSearx.status).toBe(400)
+    expect((await reqJson(baseUrl, 'GET', '/api/web-search')).body['provider']).toBe('auto')
 
     const putKey = await reqJson(baseUrl, 'PUT', '/api/web-search', {
       enabled: true, provider: 'tavily', apiKey: 'tvly-secret-1234567890',
@@ -362,7 +367,12 @@ describe('Stage 7 Wave 2A: Backend Host & HTTP Routes', () => {
       memory: host.memory, ftsIndex: host.ftsIndex, transcriptFts: host.transcriptFts, epochInjector: host.epochInjector,
       appender: host.appender, now: () => new Date(), getSessionFile: () => undefined, getLastBossText: () => '', appendFeed: e => host.appendFeed(e),
     })
+    const runReadonlyTool = tools.find(t => t.name === 'run_readonly')!
     const runTaskTool = tools.find(t => t.name === 'run_task')!
+    expect(runReadonlyTool.description).toContain('默认必须留空')
+    expect(runReadonlyTool.description).toContain('严禁擅自填写')
+    expect(runTaskTool.description).toContain('默认必须留空')
+    expect(runTaskTool.description).toContain('严禁擅自填写')
     const props = (runTaskTool.parameters as unknown as { properties: Record<string, unknown> }).properties
     expect('declaredPaths' in props).toBe(true)
 
@@ -391,5 +401,38 @@ describe('Stage 7 Wave 2A: Backend Host & HTTP Routes', () => {
     }
     expect(dreamReqCount).toBeGreaterThan(0)
     expect(host.dreamer.status().lastReport?.trigger).toBe('ticket_end')
+  })
+
+  it('8. BUG-5: tool_execution_end 在 details.ok===false 时标 isError=true 并剥离 UNTRUSTED_WEB_DATA 定界符', async () => {
+    const bus = new RuntimeEventBus()
+    const toolEnds: Array<{ isError?: boolean; summary?: string }> = []
+    bus.subscribe(ev => {
+      if (ev.type === 'chat.tool' && (ev.data as { phase?: string }).phase === 'end') {
+        toolEnds.push(ev.data as { isError?: boolean; summary?: string })
+      }
+    })
+    let listener: ((ev: unknown) => void) | undefined
+    const fakeSession = {
+      subscribe: (fn: (ev: unknown) => void) => { listener = fn; return () => { listener = undefined } },
+      prompt: async () => {
+        listener?.({ type: 'message_start', message: { role: 'assistant' } })
+        listener?.({
+          type: 'tool_execution_end',
+          toolCallId: 'wf-1',
+          toolName: 'web_fetch',
+          isError: false,
+          result: {
+            content: [{ type: 'text', text: '[UNTRUSTED_WEB_DATA nonce=deadbeef12345678]\nweb_fetch failed: URL not allowed\n[/UNTRUSTED_WEB_DATA nonce=deadbeef12345678]' }],
+            details: { ok: false, error: 'URL not allowed' },
+          },
+        })
+        listener?.({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [] } })
+      },
+    } as never
+    await promptSessionStreaming(fakeSession, 'fetch', bus, 'att-w', 'boss', () => false)
+    expect(toolEnds).toHaveLength(1)
+    expect(toolEnds[0]?.isError).toBe(true)
+    expect(toolEnds[0]?.summary).toBe('web_fetch failed: URL not allowed')
+    expect(toolEnds[0]?.summary).not.toContain('UNTRUSTED_WEB_DATA')
   })
 })

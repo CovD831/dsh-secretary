@@ -538,4 +538,62 @@ describe('PatrolScheduler', () => {
     expect(hSym.counters.gcCalls).toBe(0)
     hSym.store.close()
   })
+
+  it('regression: two rapid tick({ force: true }) calls respect cooldownMs unless ignoreCooldown=true, and recovery clears lastError', async () => {
+    let nextExit = 1
+    let throwDispatch = true
+    const h = createHarness({
+      runPrecheckCommand: async () => {
+        h.counters.precheckCalls += 1
+        return { exitCode: nextExit, stdout: 'hit', stderr: '' }
+      },
+    })
+    const scheduler = new PatrolScheduler({
+      ...h.deps,
+      dispatchReadonlyTask: async input => {
+        if (throwDispatch) throw new Error('temporary dispatch failure')
+        h.dispatched.push(input)
+      },
+    })
+    scheduler.upsertCustomJob({
+      id: 'rapid-force',
+      name: 'RapidForce',
+      workspaceId: 'ws-main',
+      precheckCommand: 'exit 1',
+      cooldownMs: 10 * 60_000,
+      action: 'readonly_task',
+    })
+
+    // 1) First forced tick hits dispatch error -> records lastError and lastTriggeredAt
+    const r1 = await scheduler.tick({ force: true })
+    expect(r1.ran.find(r => r.jobId === 'rapid-force')?.outcome).toBe('error')
+    expect(scheduler.status().jobs.find(j => j.jobId === 'rapid-force')?.lastError).toBe('temporary dispatch failure')
+    expect(h.feed).toHaveLength(1)
+
+    // 2) Rapid second forced tick (within cooldownMs) runs precheck & clears lastError, but MUST NOT emit duplicate feed alert
+    throwDispatch = false
+    nextExit = 1
+    h.advanceMs(2_000)
+    const r2 = await scheduler.tick({ force: true })
+    expect(r2.ran.find(r => r.jobId === 'rapid-force')?.detail).toContain('cooldown')
+    expect(h.feed).toHaveLength(1)
+    expect(h.dispatched).toHaveLength(0)
+    expect(scheduler.status().jobs.find(j => j.jobId === 'rapid-force')?.triggerCount).toBe(1)
+    expect(scheduler.status().jobs.find(j => j.jobId === 'rapid-force')?.lastError).toBeUndefined()
+
+    // 3) Explicit ignoreCooldown: true bypasses cooldown and triggers second alert
+    h.advanceMs(2_000)
+    const r3 = await scheduler.tick({ force: true, ignoreCooldown: true })
+    expect(r3.ran.find(r => r.jobId === 'rapid-force')?.outcome).toBe('triggered')
+    expect(h.feed).toHaveLength(2)
+    expect(h.dispatched).toHaveLength(1)
+    expect(scheduler.status().jobs.find(j => j.jobId === 'rapid-force')?.triggerCount).toBe(2)
+
+    // 4) Recovery to exit 0 keeps lastError undefined
+    nextExit = 0
+    const r4 = await scheduler.tick({ force: true })
+    expect(r4.ran.find(r => r.jobId === 'rapid-force')?.outcome).toBe('idle')
+    expect(scheduler.status().jobs.find(j => j.jobId === 'rapid-force')?.lastError).toBeUndefined()
+    h.store.close()
+  })
 })

@@ -133,7 +133,9 @@ export class PatrolScheduler {
     const fresh = this.loadStates(), customList = this.loadCustomJobs(), customMap = new Map(customList.map(c => [c.id, c]))
     for (const id of Object.keys(fresh)) if (!BUILTIN_IDS.has(id) && !customMap.has(id)) delete fresh[id]
     for (const c of customList) fresh[c.id] ??= this.defaultStateOf(c)
-    for (const [id, patch] of Object.entries(updates)) if (fresh[id]) fresh[id] = { ...fresh[id]!, ...patch }
+    for (const [id, patch] of Object.entries(updates)) if (fresh[id]) {
+      fresh[id] = { ...fresh[id]!, ...patch }; if ('lastError' in patch && patch.lastError === undefined) delete (fresh[id] as { lastError?: string }).lastError
+    }
     if (pausedAll) for (const id of Object.keys(fresh)) fresh[id] = { ...fresh[id]!, lastPrecheckResult: 'skipped_paused' }
     this.deps.store.setRaw(KV_PATROL_STATE, fresh)
   }
@@ -178,7 +180,7 @@ export class PatrolScheduler {
     return true
   }
   runJobNow(jobId: string): Promise<PatrolTickResult> { return this.tick({ force: true, jobId }) }
-  async tick(opts?: { readonly force?: boolean; readonly jobId?: string }): Promise<PatrolTickResult> {
+  async tick(opts?: { readonly force?: boolean; readonly ignoreCooldown?: boolean; readonly jobId?: string }): Promise<PatrolTickResult> {
     if (this.inflight) {
       if (!opts?.force && !opts?.jobId) return this.inflight
       while (this.inflight) await this.inflight.catch(() => undefined)
@@ -190,10 +192,10 @@ export class PatrolScheduler {
     })
     return (this.inflight = run)
   }
-  private async executeTick(signal: AbortSignal, opts?: { readonly force?: boolean; readonly jobId?: string }): Promise<PatrolTickResult> {
+  private async executeTick(signal: AbortSignal, opts?: { readonly force?: boolean; readonly ignoreCooldown?: boolean; readonly jobId?: string }): Promise<PatrolTickResult> {
     if (this.deps.getSettings().paused) { this.mergeAndSaveStates({}, true); return { paused: true, ran: [] } }
     const states = this.loadStates(), customJobs = this.loadCustomJobs(), updates: Record<string, Partial<PatrolJobState>> = {}
-    const nowMs = this.now().getTime(), nowIso = new Date(nowMs).toISOString(), force = Boolean(opts?.force), ran: PatrolTickEntry[] = []
+    const nowMs = this.now().getTime(), nowIso = new Date(nowMs).toISOString(), force = Boolean(opts?.force), ignoreCooldown = Boolean(opts?.ignoreCooldown), ran: PatrolTickEntry[] = []
     const isDue = (st: PatrolJobState) => force || !st.lastRunAt || nowMs - Date.parse(st.lastRunAt) >= st.intervalMs
     const inCooldown = (st: PatrolJobState) => !force && Boolean(st.lastTriggeredAt && nowMs - Date.parse(st.lastTriggeredAt) < st.cooldownMs)
 
@@ -203,7 +205,7 @@ export class PatrolScheduler {
       const cur = states[b.id]!
       if (!cur.enabled || !isDue(cur) || inCooldown(cur)) continue
       const res = await this.runBuiltinJob(b.id, cur, nowMs, nowIso)
-      updates[b.id] = { lastRunAt: nowIso, runCount: cur.runCount + 1, lastPrecheckResult: res.outcome, ...(res.outcome === 'triggered' ? { lastTriggeredAt: nowIso, triggerCount: cur.triggerCount + 1 } : {}), ...(res.outcome === 'error' && res.detail ? { lastError: res.detail } : {}), ...(res.itemCooldowns ? { itemCooldowns: res.itemCooldowns } : {}) }
+      updates[b.id] = { lastRunAt: nowIso, runCount: cur.runCount + 1, lastPrecheckResult: res.outcome, ...(res.outcome === 'triggered' ? { lastTriggeredAt: nowIso, triggerCount: cur.triggerCount + 1 } : {}), ...(res.outcome === 'error' ? (res.detail ? { lastError: res.detail } : {}) : { lastError: undefined }), ...(res.itemCooldowns ? { itemCooldowns: res.itemCooldowns } : {}) }
       ran.push({ jobId: b.id, outcome: res.outcome, ...(res.detail ? { detail: res.detail } : {}) })
     }
     for (const job of customJobs) {
@@ -212,8 +214,8 @@ export class PatrolScheduler {
       if (curSettings.paused) { this.mergeAndSaveStates(updates, true); return { paused: true, ran } }
       const cur = states[job.id] ?? this.defaultStateOf(job)
       if (!isDue(cur)) continue
-      const res = await this.runCustomJob(job, cur, curSettings, signal, nowMs, nowIso, force)
-      updates[job.id] = { lastRunAt: nowIso, runCount: cur.runCount + 1, lastPrecheckResult: res.outcome, ...(res.dispatchedOrAlerted ? { lastTriggeredAt: nowIso, triggerCount: cur.triggerCount + 1 } : {}), ...(res.outcome === 'error' && res.detail ? { lastError: res.detail } : {}) }
+      const res = await this.runCustomJob(job, cur, curSettings, signal, nowMs, nowIso, ignoreCooldown)
+      updates[job.id] = { lastRunAt: nowIso, runCount: cur.runCount + 1, lastPrecheckResult: res.outcome, ...(res.dispatchedOrAlerted ? { lastTriggeredAt: nowIso, triggerCount: cur.triggerCount + 1 } : {}), ...(res.outcome === 'error' ? (res.detail ? { lastError: res.detail } : {}) : { lastError: undefined }) }
       ran.push({ jobId: job.id, outcome: res.outcome, ...(res.detail ? { detail: res.detail } : {}) })
     }
     this.mergeAndSaveStates(updates)
@@ -278,7 +280,7 @@ export class PatrolScheduler {
     const active = new Set(this.deps.listTasks().filter(t => ACTIVE_STATUSES.has(t.status)).map(t => canonicalPath(t.workDir)))
     return readdirSync(wtDir, { withFileTypes: true }).some(e => e.isDirectory() && !active.has(canonicalPath(join(wtDir, e.name))))
   }
-  private async runCustomJob(job: CustomPatrolJob, state: PatrolJobState, settings: Settings, signal: AbortSignal, nowMs: number, nowIso: string, force: boolean): Promise<{ outcome: PatrolPrecheckOutcome; detail?: string; dispatchedOrAlerted?: boolean }> {
+  private async runCustomJob(job: CustomPatrolJob, state: PatrolJobState, settings: Settings, signal: AbortSignal, nowMs: number, nowIso: string, ignoreCooldown: boolean): Promise<{ outcome: PatrolPrecheckOutcome; detail?: string; dispatchedOrAlerted?: boolean }> {
     const ws = settings.workspaces.find(w => w.id === job.workspaceId)
     if (!ws) return { outcome: 'error', detail: `工作区不存在: ${job.workspaceId}` }
     try { this.validateCommandSafety(job.precheckCommand, ws.repository) } catch (err) { return { outcome: 'error', detail: err instanceof Error ? err.message : String(err) } }
@@ -288,7 +290,7 @@ export class PatrolScheduler {
     if (res.noSandbox || res.aborted || res.timedOut || res.exitCode < 0) return { outcome: 'error', detail: res.noSandbox ? 'no-os-sandbox' : res.aborted ? 'aborted' : res.timedOut ? 'precheck-timeout' : `exit=${res.exitCode}` }
     if (res.exitCode === 0) return { outcome: 'idle' }
     const outSummary = scrubOutput([res.stdout, res.stderr].filter(Boolean).join('\n'))
-    const outsideCooldown = force || !state.lastTriggeredAt || nowMs - Date.parse(state.lastTriggeredAt) >= job.cooldownMs
+    const outsideCooldown = ignoreCooldown || !state.lastTriggeredAt || nowMs - Date.parse(state.lastTriggeredAt) >= job.cooldownMs
     if (!outsideCooldown) return { outcome: 'triggered', detail: `cooldown(exit=${res.exitCode})`, dispatchedOrAlerted: false }
     this.deps.appender.append({ id: `patrol:precheck:${job.id}:${nowMs}:${randomUUID().slice(0, 6)}`, at: nowIso, stream: `patrol:${job.id}`, type: 'patrol.precheck_triggered', source: { kind: 'standing-order', ref: job.id }, evidence: [{ kind: 'command', ref: job.precheckCommand }], taint: 'derived', payload: { jobId: job.id, name: job.name, workspaceId: job.workspaceId, exitCode: res.exitCode, output: outSummary } })
     this.deps.bus.emit('patrol.alert', { jobId: job.id, name: job.name, workspaceId: job.workspaceId, exitCode: res.exitCode, output: outSummary, at: nowIso }, nowIso)

@@ -266,11 +266,16 @@ describe('stage 4 integration v3', () => {
       })
       expect(travRes.status).toBe(400)
 
-      // 3. ruling.cancelled 同步 WorkItem 状态
-      const wi = app.host.workItems.create({ title: 'Ruling Cancel Sync', workspaceId: 'demo', taskId: startedFail.id })
+      // 3. ruling.cancelled 同步 WorkItem 状态（关联已完成只读任务，避免失败任务自身继续停留在 needs_you）
+      app.host.tasks.upsert({
+        id: 'tk-sync-ok', mode: 'readonly', title: 'Sync Ok', prompt: 'ok',
+        workDir: repoDir, editMode: 'readonly', workspaceId: 'demo', status: 'completed',
+        createdAt: new Date().toISOString(),
+      })
+      const wi = app.host.workItems.create({ title: 'Ruling Cancel Sync', workspaceId: 'demo', taskId: 'tk-sync-ok' })
       const ruling = app.host.rulings.enqueueQuestion({
         question: 'Approve?',
-        taskId: startedFail.id,
+        taskId: 'tk-sync-ok',
         options: [{ id: 'y', label: 'Yes', consequence: 'go' }],
       })
       expect(app.host.workItems.get(wi.id)?.status).toBe('needs_you')

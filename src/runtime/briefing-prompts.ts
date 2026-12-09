@@ -109,7 +109,7 @@ function summarizeToolPayload(raw: unknown, maxChars: number): string | undefine
   } else {
     text = String(safe)
   }
-  const clean = text.replace(/\s+/g, ' ').trim()
+  const clean = text.replace(/\[\/?UNTRUSTED_WEB_DATA[^\]]*\]/g, '').replace(/\s+/g, ' ').trim()
   if (!clean) return undefined
   return clean.length <= maxChars ? clean : `${clean.slice(0, maxChars - 1)}…`
 }
@@ -150,9 +150,11 @@ async function runSinglePromptTurn(
       })
     } else if (ev.type === 'tool_execution_end' && ev.toolName) {
       const summary = summarizeToolPayload(ev.result, 160)
+      const details = ev.result && typeof ev.result === 'object' ? (ev.result as { details?: unknown }).details : undefined
+      const okFlag = details && typeof details === 'object' ? (details as { ok?: unknown }).ok : undefined
       bus.emit('chat.tool', {
         attemptId, source, phase: 'end', toolName: ev.toolName, toolCallId: ev.toolCallId ?? '',
-        isError: Boolean(ev.isError),
+        isError: Boolean(ev.isError) || okFlag === false,
         ...(summary ? { summary } : {}),
       })
     } else if (ev.type === 'message_end' && ev.message.role === 'assistant') {

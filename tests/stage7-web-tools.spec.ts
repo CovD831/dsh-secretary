@@ -260,6 +260,12 @@ describe('Stage 7 Wave 1A · WebSearchConfigStore, providers, M0 audit & Pi tool
     expect(pub3.keyMasked).toBeUndefined()
     expect(() => store.update({ baseUrl: 'file:///etc/passwd' })).toThrow(/http or https/)
     expect(() => store.update({ provider: 'unknown' as never })).toThrow(/Unsupported/)
+    expect(() => store.update({ provider: 'searxng', baseUrl: '' })).toThrow(/SearXNG/)
+    const freshStore = new WebSearchConfigStore(mkTmp('s7-web-searx-'))
+    expect(() => freshStore.update({ provider: 'searxng' })).toThrow(/SearXNG/)
+    const validSearx = freshStore.update({ provider: 'searxng', baseUrl: 'https://searx.example.org' })
+    expect(validSearx.provider).toBe('searxng')
+    expect(() => freshStore.update({ baseUrl: '' })).toThrow(/SearXNG/)
   })
 
   it('executeWebSearch parses Bing RSS CDATA/entities and falls back from cn.bing.com to www.bing.com', async () => {

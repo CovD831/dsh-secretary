@@ -198,11 +198,12 @@ export function createStage7Routes(host: SecretaryHost, _modules: ModuleManager,
       }
 
       if (method === 'POST' && path === '/api/patrol/run') {
-        const b = await readJson<{ jobId?: unknown; force?: unknown }>()
+        const b = await readJson<{ jobId?: unknown; force?: unknown; ignoreCooldown?: unknown }>()
         const jobId = optStr(b.jobId)
         sendJson(200, await patrol.tick({
           ...(jobId ? { jobId } : {}),
           force: b.force !== false,
+          ...(b.ignoreCooldown === true ? { ignoreCooldown: true } : {}),
         }))
         return true
       }

@@ -136,6 +136,45 @@ describe('WorkItemManager', () => {
     expect(cancelled.status).toBe('cancelled')
     store.close()
   })
+
+  it('BUG-3: 失败 worktree 标 needs_you；已重试的零改动失败祖先与零改动完成任务不阻塞关单', () => {
+    const store = new StateStore(':memory:')
+    const bus = new RuntimeEventBus()
+    const mgr = new WorkItemManager(store, bus)
+    const zeroDelivery = { summary: 'ok', changedFiles: [] as string[], patches: [], verifyResults: [], durationMs: 5, tokens: { input: 1, output: 1, total: 2 }, costTotal: 0 }
+
+    // 1) 未重试的失败 worktree 任务必须派生 needs_you（而非 misleading ready_to_merge）
+    const wFail = mgr.create({ title: '失败 worktree 需人工处理', taskId: 't-fail-wt' })
+    const failedWt = makeTask({ id: 't-fail-wt', status: 'failed', editMode: 'worktree', branch: 'sec/t-fail-wt', delivery: zeroDelivery })
+    mgr.syncFromState([failedWt], [])
+    expect(mgr.get(wFail.id)?.status).toBe('needs_you')
+
+    // 2) 重试成功并合并后，零改动失败祖先不再阻塞 closeGuard（200 done）
+    mgr.linkTask(wFail.id, 't-retry-ok', true)
+    const retryMerged = makeTask({
+      id: 't-retry-ok', retryOf: 't-fail-wt', status: 'completed', editMode: 'worktree', branch: 'sec/t-retry-ok',
+      worktreeMergedAt: '2026-12-08T10:20:00.000Z',
+      delivery: { ...zeroDelivery, changedFiles: ['src/math.mjs'] },
+    })
+    mgr.syncFromState([failedWt, retryMerged], [])
+    expect(mgr.get(wFail.id)?.status).toBe('ready_to_merge')
+    expect(mgr.close(wFail.id, { tasks: [failedWt, retryMerged], rulings: [] }).status).toBe('done')
+
+    // 3) 失败祖先若已有文件改动（changedFiles 非空），仍需阻塞关单
+    const wDirtyFail = mgr.create({ title: '脏失败祖先仍阻塞', taskId: 't-dirty-fail' })
+    mgr.linkTask(wDirtyFail.id, 't-dirty-retry', true)
+    const dirtyFail = makeTask({ id: 't-dirty-fail', status: 'failed', editMode: 'worktree', branch: 'sec/dirty', delivery: { ...zeroDelivery, changedFiles: ['src/a.ts'] } })
+    const dirtyRetry = makeTask({ id: 't-dirty-retry', retryOf: 't-dirty-fail', status: 'completed', editMode: 'worktree', branch: 'sec/dirty-2', worktreeMergedAt: '2026-12-08T10:20:00.000Z' })
+    expect(mgr.checkCloseGuard(mgr.get(wDirtyFail.id)!, [dirtyFail, dirtyRetry], []).ok).toBe(false)
+
+    // 4) 零改动已完成 worktree 任务（如只跑 npm test）可直接关单不报 409
+    const wZero = mgr.create({ title: '纯测试零改动任务', taskId: 't-zero-done' })
+    const zeroDone = makeTask({ id: 't-zero-done', status: 'completed', editMode: 'worktree', branch: 'sec/t-zero', delivery: zeroDelivery })
+    mgr.syncFromState([zeroDone], [])
+    expect(mgr.get(wZero.id)?.status).toBe('ready_to_merge')
+    expect(mgr.close(wZero.id, { tasks: [zeroDone], rulings: [] }).status).toBe('done')
+    store.close()
+  })
 })
 
 describe('TaskBriefingScheduler owedStore', () => {

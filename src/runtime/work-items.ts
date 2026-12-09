@@ -36,6 +36,18 @@ function isUnmergedWorktree(task: TaskRecord): boolean {
   return task.editMode === 'worktree' && Boolean(task.branch) && !task.worktreeMergedAt && !task.worktreeCleanedAt
 }
 
+function isSupersededFailed(t: TaskRecord, all: readonly TaskRecord[]): boolean {
+  return (t.status === 'failed' || t.status === 'cancelled') && !(t.delivery?.changedFiles?.length) && all.some(o => o.retryOf === t.id)
+}
+
+function isZeroChangeCompleted(t: TaskRecord): boolean {
+  return t.status === 'completed' && t.delivery !== undefined && t.delivery.changedFiles.length === 0
+}
+
+function blocksMerge(t: TaskRecord, all: readonly TaskRecord[]): boolean {
+  return isUnmergedWorktree(t) && !isSupersededFailed(t, all) && !isZeroChangeCompleted(t)
+}
+
 function isTerminal(status: WorkItemStatus): boolean {
   return status === 'done' || status === 'cancelled'
 }
@@ -155,11 +167,11 @@ export class WorkItemManager {
         derived = 'needs_you'
       } else if (itemTasks.some(t => t.status === 'queued' || t.status === 'running')) {
         derived = 'working'
-      } else if (itemTasks.some(isUnmergedWorktree)) {
-        derived = 'ready_to_merge'
-      } else if (itemTasks.some(t => t.status === 'failed')) {
+      } else if (itemTasks.some(t => t.status === 'failed' && !isSupersededFailed(t, tasks))) {
         derived = 'needs_you'
-      } else if (itemTasks.length > 0 && itemTasks.every(t => t.status === 'completed' || t.status === 'cancelled')) {
+      } else if (itemTasks.some(t => blocksMerge(t, tasks))) {
+        derived = 'ready_to_merge'
+      } else if (itemTasks.length > 0 && itemTasks.every(t => t.status === 'completed' || t.status === 'cancelled' || isSupersededFailed(t, tasks))) {
         derived = 'ready_to_merge'
       }
       if (derived === item.status) return item
@@ -182,7 +194,7 @@ export class WorkItemManager {
       if (ACTIVE_TASK_STATUSES.has(t.status)) {
         blockers.push(`关联任务 ${t.id} (${t.title}) 仍处于 ${t.status}`)
       }
-      if (isUnmergedWorktree(t)) {
+      if (blocksMerge(t, tasks)) {
         blockers.push(`关联 worktree 任务 ${t.id} (分支 ${t.branch}) 尚未合并或清理`)
       }
     }
