@@ -7,7 +7,9 @@ import type { RulingManager } from './rulings.ts'
 import { checkReadonlyToolGuard, classifyToolRisk, isHardRedline, SAFE_READ_TOOLS } from './sandbox.ts'
 
 export type TaskMode = 'readonly' | 'coding'
-export type TaskStatus = 'queued' | 'running' | 'waiting_approval' | 'completed' | 'failed' | 'cancelled'
+export type TaskStatus = 'queued' | 'running' | 'waiting_approval' | 'waiting_quota' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
+export type TaskPhase = 'provisioning' | 'preparing' | 'running' | 'diff_review' | 'distilling' | 'waiting_quota'
+export const DEFAULT_TASK_TOKEN_BUDGET = { readonly: 80_000, coding: 400_000 } as const
 
 export interface VerifyCommandOutcome {
   readonly command: string
@@ -55,6 +57,21 @@ export function computeBillableTaskTokens(t: { readonly input: number; readonly 
   return nonCached > 0 ? nonCached : t.total
 }
 
+export interface UsageRecordedInput {
+  readonly taskId: string
+  readonly mode: TaskMode
+  readonly harness?: WorkerHarnessId
+  readonly model?: string
+  readonly workspaceId?: string
+  readonly tokens: TaskTokenUsage
+  readonly costTotal?: number
+  readonly durationMs?: number
+}
+
+export function buildUsageRecordedPayload(input: UsageRecordedInput): UsageRecordedInput & { readonly billableTokens: number } {
+  return { ...input, billableTokens: input.tokens.billable ?? computeBillableTaskTokens(input.tokens) }
+}
+
 export interface TaskRecord {
   readonly id: string
   readonly mode: TaskMode
@@ -65,6 +82,12 @@ export interface TaskRecord {
   readonly editMode: 'readonly' | 'worktree' | 'in-place'
   readonly branch?: string
   readonly status: TaskStatus
+  readonly phase?: TaskPhase
+  readonly activePgid?: number
+  readonly quotaRetryCount?: number
+  readonly nextRetryAt?: string
+  readonly externalTracePath?: string
+  readonly prepareOutput?: string
   readonly workItemId?: string
   readonly harness?: WorkerHarnessId
   readonly externalSessionId?: string

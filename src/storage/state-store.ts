@@ -17,7 +17,7 @@ export class StateStore implements SpineStore {
       if (path !== ':memory:') chmodSync(path, 0o600)
       this.db.exec(`
         PRAGMA journal_mode=WAL;
-        PRAGMA synchronous=FULL;
+        PRAGMA synchronous=NORMAL;
         CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       `)
     } catch (error) {
