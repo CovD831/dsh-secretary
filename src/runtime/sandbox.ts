@@ -1,12 +1,22 @@
 /** 工具调用风险分类、不可豁免硬红线与 macOS Seatbelt (`sandbox-exec`) BashOperations 隔离壳。 */
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync } from 'node:fs'
+import { access as fsAccess, readFile as fsReadFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { createLocalBashOperations, type BashOperations } from '@earendil-works/pi-coding-agent'
+import {
+  createLocalBashOperations, createReadToolDefinition, truncateHead,
+  type BashOperations, type ReadOperations, type ReadToolOptions,
+} from '@earendil-works/pi-coding-agent'
+import { filterCommandOutput, isFilterableCommand } from './output-filter.ts'
 import {
   canonicalPath, DEFAULT_BASH_TIMEOUT_SECONDS, escapeSbpl, IS_POSIX, killProcessGroup, SEATBELT_DENY_ENV_RULES,
 } from './process-control.ts'
+
+export const READ_LIMITS = {
+  readonly: { maxLines: 160, maxBytes: 8192 },
+  coding: { maxLines: 300, maxBytes: 16384 },
+} as const
 
 export const SAFE_READ_TOOLS = new Set(['read', 'grep', 'find', 'ls', 'read_image'])
 export const FILE_WRITE_TOOLS = new Set(['write', 'edit'])
@@ -26,36 +36,23 @@ const HARM_SHELL_PATTERNS: readonly [RegExp, string][] = [
   [/\b(?:osascript|sandbox-exec)\b/i, '疑似绕过沙箱执行'],
 ]
 
-export interface ToolRiskAssessment {
-  readonly risk: 'safe' | 'ask' | 'hard-redline'
-  readonly rawScore: number
-  readonly reason?: string
-}
-
+export interface ToolRiskAssessment { readonly risk: 'safe' | 'ask' | 'hard-redline'; readonly rawScore: number; readonly reason?: string }
 const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v))
-
 function extractPathArg(input: unknown): string | undefined {
   if (!isRec(input)) return undefined
-  for (const key of ['path', 'file_path', 'filePath', 'target']) {
-    if (typeof input[key] === 'string' && input[key].trim()) return input[key].trim()
-  }
+  for (const key of ['path', 'file_path', 'filePath', 'target']) if (typeof input[key] === 'string' && input[key].trim()) return input[key].trim()
   return undefined
 }
-
 function extractCommandArg(input: unknown): string {
   if (!isRec(input)) return ''
-  for (const key of ['command', 'cmd', 'script']) {
-    if (typeof input[key] === 'string' && input[key].trim()) return input[key].replace(/\\\r?\n/g, ' ').trim()
-  }
+  for (const key of ['command', 'cmd', 'script']) if (typeof input[key] === 'string' && input[key].trim()) return input[key].replace(/\\\r?\n/g, ' ').trim()
   return ''
 }
-
 function isSameOrInsideDir(baseDir: string, targetPath: string): boolean {
   if (!baseDir) return false
   const rel = relative(canonicalPath(baseDir), canonicalPath(targetPath)).replace(/\\/g, '/')
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
 }
-
 function isInsideDir(baseDir: string, targetPath: string): boolean {
   if (!baseDir) return false
   const rel = relative(canonicalPath(baseDir), canonicalPath(targetPath)).replace(/\\/g, '/')
@@ -154,36 +151,20 @@ let cachedSandboxAvailable: boolean | undefined
 
 export function isOsSandboxAvailable(): boolean {
   if (cachedSandboxAvailable !== undefined) return cachedSandboxAvailable
-  if (process.platform !== 'darwin' || !existsSync(SANDBOX_EXEC_BIN)) {
-    cachedSandboxAvailable = false
-    return false
-  }
+  if (process.platform !== 'darwin' || !existsSync(SANDBOX_EXEC_BIN)) return (cachedSandboxAvailable = false)
   try {
     execFileSync(SANDBOX_EXEC_BIN, ['-p', '(version 1)(allow default)', '/usr/bin/true'], { stdio: 'ignore', timeout: 2000 })
     cachedSandboxAvailable = true
-  } catch {
-    cachedSandboxAvailable = false
-  }
+  } catch { cachedSandboxAvailable = false }
   return cachedSandboxAvailable
 }
 
 /** 构造 macOS Seatbelt 策略：写权限严格限制在工作区与显式白名单路径，核级禁读 ~/.dsh / ~/.ssh / ~/.aws 及全局 .env*。 */
 export function buildMacOsSandboxProfile(workDir: string, extraWriteDirs: readonly string[] = []): string {
-  const realWork = canonicalPath(workDir)
-  const home = canonicalPath(homedir())
-  const denyReadDirs = ['.dsh', '.ssh', '.aws'].map(d => join(home, d))
-  const denyLines = denyReadDirs.map(d => `(deny file-read* (subpath "${escapeSbpl(d)}"))`).join('\n')
-  const writeRules = [realWork, ...extraWriteDirs.map(canonicalPath)]
-    .map(p => `(subpath "${escapeSbpl(p)}")`)
-    .join(' ')
-  return [
-    '(version 1)',
-    '(allow default)',
-    '(deny file-write*)',
-    `(allow file-write* ${writeRules} (literal "/dev/null") (literal "/dev/tty"))`,
-    denyLines,
-    SEATBELT_DENY_ENV_RULES,
-  ].join('\n')
+  const realWork = canonicalPath(workDir), home = canonicalPath(homedir())
+  const denyLines = ['.dsh', '.ssh', '.aws'].map(d => `(deny file-read* (subpath "${escapeSbpl(join(home, d))}"))`).join('\n')
+  const writeRules = [realWork, ...extraWriteDirs.map(canonicalPath)].map(p => `(subpath "${escapeSbpl(p)}")`).join(' ')
+  return ['(version 1)', '(allow default)', '(deny file-write*)', `(allow file-write* ${writeRules} (literal "/dev/null") (literal "/dev/tty"))`, denyLines, SEATBELT_DENY_ENV_RULES].join('\n')
 }
 
 export interface SandboxedBashOptions {
@@ -192,6 +173,35 @@ export interface SandboxedBashOptions {
   readonly defaultTimeoutSeconds?: number
   /** 任务私有临时目录：仅向该目录与 workDir 开放 Seatbelt 写权限并注入 TMPDIR，既支持 vitest/tsc 等测试工具又维持宿主 /tmp 隔离。 */
   readonly tempDir?: string
+  readonly filterOutput?: boolean
+  readonly maxOutputChars?: number
+}
+
+/** 构造与 Pi ReadOperations 兼容的只读/编码预算读操作。 */
+export function createBudgetedReadOperations(_mode: 'readonly' | 'coding', base?: ReadOperations): ReadOperations {
+  if (base) return base
+  return { readFile: p => fsReadFile(p), access: p => fsAccess(p) }
+}
+
+/** 包装 Pi createReadToolDefinition，强制执行 readonly(160行/8KB) 与 coding(300行/16KB) 预算上限。 */
+export function createBudgetedReadToolDefinition(cwd: string, mode: 'readonly' | 'coding', options?: ReadToolOptions): ReturnType<typeof createReadToolDefinition> {
+  const budget = READ_LIMITS[mode]
+  const base = createReadToolDefinition(cwd, { ...options, operations: createBudgetedReadOperations(mode, options?.operations) })
+  return {
+    ...base,
+    description: `${base.description} [Budget: max ${budget.maxLines} lines / ${Math.round(budget.maxBytes / 1024)}KB]`,
+    async execute(id: string, params: Parameters<typeof base.execute>[1], signal: Parameters<typeof base.execute>[2], onUpdate: Parameters<typeof base.execute>[3], ctx: Parameters<typeof base.execute>[4]) {
+      const clampedLimit = params.limit !== undefined ? Math.min(params.limit, budget.maxLines) : budget.maxLines
+      const res = await base.execute(id, { ...params, limit: clampedLimit }, signal, onUpdate, ctx)
+      const content = res.content.map(block => {
+        if (block.type !== 'text' || Buffer.byteLength(block.text, 'utf8') <= budget.maxBytes) return block
+        const tr = truncateHead(block.text, { maxLines: budget.maxLines, maxBytes: budget.maxBytes })
+        const nextOffset = (params.offset ?? 1) + Math.max(1, tr.outputLines)
+        return { ...block, text: `${tr.content}\n\n[Truncated to ${mode} budget (${budget.maxLines} lines / ${budget.maxBytes}B). Use offset=${nextOffset} to continue.]` }
+      })
+      return { ...res, content }
+    },
+  }
 }
 
 export function buildSandboxChildEnv(baseEnv: NodeJS.ProcessEnv, realTmp?: string): NodeJS.ProcessEnv {
@@ -206,6 +216,7 @@ export function createSandboxedBashOperations(workDir: string, options: Sandboxe
   readonly mode: 'macos-seatbelt' | 'local-fallback' | 'unmeasured-no-sandbox'
 } {
   const defaultTimeoutSec = options.defaultTimeoutSeconds ?? DEFAULT_BASH_TIMEOUT_SECONDS
+  const shouldFilter = (cmd: string) => options.filterOutput !== false && isFilterableCommand(cmd)
   if (isOsSandboxAvailable()) {
     let realTmp: string | undefined
     if (options.tempDir) {
@@ -217,44 +228,45 @@ export function createSandboxedBashOperations(workDir: string, options: Sandboxe
     const operations: BashOperations = {
       exec: (command, cwd, opts) => new Promise((resolveExec, rejectExec) => {
         if (opts.signal?.aborted) { resolveExec({ exitCode: 130 }); return }
-        const childEnv = buildSandboxChildEnv(opts.env ?? process.env, realTmp)
         const child = spawn(SANDBOX_EXEC_BIN, ['-p', profile, shell, '-c', command], {
-          cwd,
-          env: childEnv,
-          detached: IS_POSIX,
-          stdio: ['ignore', 'pipe', 'pipe'],
+          cwd, env: buildSandboxChildEnv(opts.env ?? process.env, realTmp), detached: IS_POSIX, stdio: ['ignore', 'pipe', 'pipe'],
         })
-        let settled = false
-        let killed = false
+        let settled = false, killed = false, bufferedBytes = 0
         let timer: ReturnType<typeof setTimeout> | undefined
-        const terminate = () => {
-          if (killed) return
-          killed = true
-          killProcessGroup(child.pid)
+        const bufferOutput = shouldFilter(command)
+        const chunks: Buffer[] = []
+        const flushBuffered = () => {
+          if (!bufferOutput || chunks.length === 0) return
+          const filtered = filterCommandOutput(command, Buffer.concat(chunks).toString('utf8'), options.maxOutputChars)
+          chunks.length = 0
+          if (filtered) opts.onData(Buffer.from(filtered))
         }
+        const terminate = () => { if (!killed) { killed = true; killProcessGroup(child.pid) } }
         const finish = (res: { exitCode: number | null }) => {
           if (settled) return
           settled = true
           if (timer) clearTimeout(timer)
           opts.signal?.removeEventListener('abort', onAbort)
+          flushBuffered()
           resolveExec(res)
         }
-        const onAbort = () => {
-          terminate()
-          finish({ exitCode: 130 })
-        }
+        const onAbort = () => { terminate(); finish({ exitCode: 130 }) }
         opts.signal?.addEventListener('abort', onAbort, { once: true })
         const timeoutSec = opts.timeout && opts.timeout > 0 ? opts.timeout : defaultTimeoutSec
         if (timeoutSec > 0) {
           timer = setTimeout(() => {
-            terminate()
+            terminate(); flushBuffered()
             opts.onData(Buffer.from(`\n[sandbox] command timed out after ${timeoutSec}s\n`))
             finish({ exitCode: 124 })
           }, timeoutSec * 1000)
           timer.unref?.()
         }
-        child.stdout?.on('data', (d: Buffer) => opts.onData(d))
-        child.stderr?.on('data', (d: Buffer) => opts.onData(d))
+        const pushData = (d: Buffer) => {
+          if (!bufferOutput) { opts.onData(d); return }
+          if (bufferedBytes < 2 * 1024 * 1024) { chunks.push(d); bufferedBytes += d.length }
+        }
+        child.stdout?.on('data', pushData)
+        child.stderr?.on('data', pushData)
         child.once('error', err => {
           terminate()
           if (settled) return
@@ -263,11 +275,7 @@ export function createSandboxedBashOperations(workDir: string, options: Sandboxe
           opts.signal?.removeEventListener('abort', onAbort)
           rejectExec(err)
         })
-        child.once('close', (code, sig) => {
-          terminate()
-          if (sig) finish({ exitCode: 128 + 15 })
-          else finish({ exitCode: code })
-        })
+        child.once('close', (code, sig) => { terminate(); finish({ exitCode: sig ? 128 + 15 : code }) })
       }),
     }
     return { operations, mode: 'macos-seatbelt' }
@@ -276,12 +284,7 @@ export function createSandboxedBashOperations(workDir: string, options: Sandboxe
   if (options.requireOsSandbox) {
     return {
       mode: 'unmeasured-no-sandbox',
-      operations: {
-        exec: async (_command, _cwd, opts) => {
-          opts.onData(Buffer.from('[unmeasured:no-sandbox] 当前平台缺少 OS 沙箱，拒绝在宿主裸跑命令\n'))
-          return { exitCode: 126 }
-        },
-      },
+      operations: { exec: async (_c, _cwd, o) => { o.onData(Buffer.from('[unmeasured:no-sandbox] 当前平台缺少 OS 沙箱，拒绝在宿主裸跑命令\n')); return { exitCode: 126 } } },
     }
   }
 
@@ -289,10 +292,15 @@ export function createSandboxedBashOperations(workDir: string, options: Sandboxe
   return {
     mode: 'local-fallback',
     operations: {
-      exec: (cmd, cwd, opts) => fallback.exec(cmd, cwd, {
-        ...opts,
-        timeout: opts.timeout && opts.timeout > 0 ? opts.timeout : defaultTimeoutSec,
-      }),
+      exec: async (cmd, cwd, opts) => {
+        const timeout = opts.timeout && opts.timeout > 0 ? opts.timeout : defaultTimeoutSec
+        if (!shouldFilter(cmd)) return fallback.exec(cmd, cwd, { ...opts, timeout })
+        const chunks: Buffer[] = []
+        const res = await fallback.exec(cmd, cwd, { ...opts, timeout, onData: d => chunks.push(d) })
+        const filtered = filterCommandOutput(cmd, Buffer.concat(chunks).toString('utf8'), options.maxOutputChars)
+        if (filtered) opts.onData(Buffer.from(filtered))
+        return res
+      },
     },
   }
 }

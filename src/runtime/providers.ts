@@ -12,40 +12,19 @@ import { hydrateByokModelMetadata } from './model-catalog.ts'
 export type ProviderApiProtocol = 'openai-completions' | 'openai-responses' | 'anthropic-messages' | 'google-generative-ai'
 
 export interface StoredProviderModel {
-  readonly id: string
-  readonly name: string
-  readonly reasoning?: boolean
-  readonly contextWindow?: number
-  readonly maxTokens?: number
-  readonly cost?: ModelCost
+  readonly id: string; readonly name: string; readonly reasoning?: boolean
+  readonly contextWindow?: number; readonly maxTokens?: number; readonly cost?: ModelCost
 }
-
 export interface StoredProviderConfig {
-  readonly id: string
-  readonly name: string
-  readonly api: ProviderApiProtocol
-  readonly baseUrl: string
-  readonly apiKey?: string
-  readonly models: readonly StoredProviderModel[]
+  readonly id: string; readonly name: string; readonly api: ProviderApiProtocol
+  readonly baseUrl: string; readonly apiKey?: string; readonly models: readonly StoredProviderModel[]
 }
-
 export interface PublicProviderView {
-  readonly id: string
-  readonly name: string
-  readonly api: ProviderApiProtocol
-  readonly baseUrl: string
-  readonly keyConfigured: boolean
-  readonly keyMasked?: string
+  readonly id: string; readonly name: string; readonly api: ProviderApiProtocol
+  readonly baseUrl: string; readonly keyConfigured: boolean; readonly keyMasked?: string
   readonly models: readonly StoredProviderModel[]
 }
-
-export interface ProbeResult {
-  readonly ok: boolean
-  readonly latencyMs: number
-  readonly status?: number
-  readonly model: string
-  readonly error?: string
-}
+export interface ProbeResult { readonly ok: boolean; readonly latencyMs: number; readonly status?: number; readonly model: string; readonly error?: string }
 
 function maskKey(key?: string): string | undefined {
   const s = key?.trim() ?? ''
@@ -56,6 +35,17 @@ function maskKey(key?: string): string | undefined {
 
 const normUrl = (url: string): string => url.trim().replace(/\/+$/, '')
 const REASONING_MODEL_RE = /(?:^|\/|-)(?:o[134](?:\b|-)|r1\b|reasoner|thinking|deepseek-v4|glm-5|kimi-k[23]|qwen3|gpt-[56]|claude-(?:3\.7|4|opus|sonnet)|gemini-(?:2\.5|3|4))/i
+const LIGHTWEIGHT_MODEL_RE = /(?:^|\/|-)(?:mini|nano|flash|lite|haiku|small|fast|turbo|chat|8b|7b|3b)(?:\b|-)/i
+const FLAGSHIP_MODEL_RE = /(?:^|\/|-)(?:opus|pro|max|ultra|reasoner|o[134](?:\b|-)|r1\b|gpt-5(?!-mini|-nano))/i
+
+export type ModelTier = 'configured' | 'lightweight' | 'flagship' | 'fallback'
+export interface ResolvedRoleModel {
+  readonly model: Model<Api>
+  readonly roleConfig?: RoleModel
+  readonly tier: ModelTier
+  readonly fallbackToFlagship: boolean
+  readonly warning?: string
+}
 
 /** 推断模型是否支持 reasoning.effort 档位控制（显式配置优先，避免 BYOK 拉取清单缺失标志导致 thinkingLevel 静默失效）。 */
 export function inferModelReasoning(modelId: string, explicit?: boolean): boolean {
@@ -165,29 +155,61 @@ export class ProviderManager {
   private toPublicView(p: StoredProviderConfig): PublicProviderView {
     const masked = maskKey(p.apiKey)
     return {
-      id: p.id,
-      name: p.name,
-      api: p.api,
-      baseUrl: p.baseUrl,
-      keyConfigured: Boolean(p.apiKey?.trim()),
-      ...(masked ? { keyMasked: masked } : {}),
-      models: p.models,
+      id: p.id, name: p.name, api: p.api, baseUrl: p.baseUrl,
+      keyConfigured: Boolean(p.apiKey?.trim()), ...(masked ? { keyMasked: masked } : {}), models: p.models,
     }
   }
 
-  resolveRoleModel(role: keyof Settings['models'], settings: Settings): { model: Model<Api>; roleConfig?: RoleModel } | undefined {
-    const chosen = settings.models[role] ?? settings.models.secretary
-    if (chosen) {
-      const m = this.runtime.getModel(chosen.provider, chosen.model)
-      if (m) return { model: m, roleConfig: chosen }
+  private findLightweightModel(exclude?: RoleModel, refCostInput?: number): Model<Api> | undefined {
+    const ordered = [...this.providers.values()].sort((a, b) => (a.id === exclude?.provider ? -1 : b.id === exclude?.provider ? 1 : 0))
+    const hits: Array<{ m: Model<Api>; sameProvider: boolean }> = []
+    for (const p of ordered) {
+      for (const spec of p.models) {
+        if (exclude && p.id === exclude.provider && spec.id === exclude.model) continue
+        const m = this.runtime.getModel(p.id, spec.id)
+        if (!m) continue
+        const byName = LIGHTWEIGHT_MODEL_RE.test(m.id) && !FLAGSHIP_MODEL_RE.test(m.id)
+        const byCost = Boolean(refCostInput && refCostInput > 0 && m.cost.input > 0 && m.cost.input <= refCostInput * 0.4)
+        if (byName || byCost) hits.push({ m, sameProvider: p.id === exclude?.provider })
+      }
+    }
+    hits.sort((a, b) => Number(b.sameProvider) - Number(a.sameProvider) || a.m.cost.input - b.m.cost.input)
+    return hits[0]?.m
+  }
+
+  /** 分层解析角色模型：fastWorker/dreamer 未配置时优先自动匹配轻量模型，仅无轻量备选时回退旗舰并附告警。 */
+  resolveRoleModelDetailed(role: keyof Settings['models'], settings: Settings): ResolvedRoleModel | undefined {
+    const explicit = settings.models[role]
+    if (explicit) {
+      const m = this.runtime.getModel(explicit.provider, explicit.model)
+      if (m) return { model: m, roleConfig: explicit, tier: 'configured', fallbackToFlagship: false }
+    }
+    const sec = settings.models.secretary
+    const secModel = sec ? this.runtime.getModel(sec.provider, sec.model) : undefined
+    if (role === 'fastWorker' || role === 'dreamer') {
+      const light = this.findLightweightModel(sec, secModel?.cost.input)
+      if (light) return { model: light, tier: 'lightweight', fallbackToFlagship: false }
+      if (secModel) {
+        return {
+          model: secModel, roleConfig: sec, tier: 'flagship', fallbackToFlagship: true,
+          warning: `角色 ${role} 未配置且未找到轻量模型，已回退到旗舰模型 ${secModel.provider}/${secModel.id}`,
+        }
+      }
+    } else if (secModel) {
+      return { model: secModel, roleConfig: sec, tier: 'flagship', fallbackToFlagship: role !== 'secretary' }
     }
     for (const p of this.providers.values()) {
       for (const spec of p.models) {
         const m = this.runtime.getModel(p.id, spec.id)
-        if (m) return { model: m }
+        if (m) return { model: m, tier: 'fallback', fallbackToFlagship: false }
       }
     }
     return undefined
+  }
+
+  resolveRoleModel(role: keyof Settings['models'], settings: Settings): { model: Model<Api>; roleConfig?: RoleModel } | undefined {
+    const res = this.resolveRoleModelDetailed(role, settings)
+    return res ? { model: res.model, ...(res.roleConfig ? { roleConfig: res.roleConfig } : {}) } : undefined
   }
 
   /** 提供给 MemoryDreamer 的纯单轮无工具文本补全函数。 */
@@ -210,20 +232,13 @@ export class ProviderManager {
 
   /** 正交动作①：仅向 `/models` 拉取模型清单（绝不冒充连通探活）。 */
   async fetchModels(input: { readonly providerId?: string; readonly baseUrl: string; readonly apiKey?: string }): Promise<{
-    readonly ok: boolean
-    readonly models: readonly StoredProviderModel[]
-    readonly error?: string
+    readonly ok: boolean; readonly models: readonly StoredProviderModel[]; readonly error?: string
   }> {
-    if (!/^https?:\/\/\S+$/i.test(input.baseUrl?.trim() ?? '')) {
-      return { ok: false, models: [], error: '请先填写合法的 http(s):// Base URL' }
-    }
+    if (!/^https?:\/\/\S+$/i.test(input.baseUrl?.trim() ?? '')) return { ok: false, models: [], error: '请先填写合法的 http(s):// Base URL' }
     const key = input.apiKey?.trim() || (input.providerId ? this.providers.get(input.providerId)?.apiKey : undefined)
-    const url = `${normUrl(input.baseUrl)}/models`
     try {
-      const res = await fetch(url, {
-        method: 'GET',
-        headers: key ? { authorization: `Bearer ${key}` } : {},
-        signal: AbortSignal.timeout(10_000),
+      const res = await fetch(`${normUrl(input.baseUrl)}/models`, {
+        method: 'GET', headers: key ? { authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(10_000),
       })
       if (!res.ok) return { ok: false, models: [], error: `HTTP ${res.status}` }
       const body = await res.json() as { data?: Array<{ id?: string; name?: string }> }
@@ -232,8 +247,7 @@ export class ProviderManager {
         .map(item => ({ id: item.id!.trim(), name: (item.name?.trim() || item.id!.trim()) }))
       return { ok: true, models }
     } catch (err) {
-      const msg = redactValue(err instanceof Error ? err.message : String(err)).value
-      return { ok: false, models: [], error: String(msg) }
+      return { ok: false, models: [], error: String(redactValue(err instanceof Error ? err.message : String(err)).value) }
     }
   }
 
@@ -295,12 +309,7 @@ export class ProviderManager {
       }
       return { ok: true, latencyMs, status: res.status, model: input.model }
     } catch (err) {
-      return {
-        ok: false,
-        latencyMs: Date.now() - t0,
-        model: input.model,
-        error: String(redactValue(err instanceof Error ? err.message : String(err)).value),
-      }
+      return { ok: false, latencyMs: Date.now() - t0, model: input.model, error: String(redactValue(err instanceof Error ? err.message : String(err)).value) }
     }
   }
 }

@@ -7,6 +7,7 @@ import type { SpineAppender } from '../spine/types.ts'
 import type { RulingManager } from './rulings.ts'
 import { buildFallbackBrief } from './task-distiller.ts'
 import type { WorkItemManager } from './work-items.ts'
+import type { TaskRecord } from './worker-guard.ts'
 import type { TaskRunner } from './workers.ts'
 
 const HarnessParam = Type.Optional(Type.Union([
@@ -37,6 +38,46 @@ export interface SecretaryToolsHost {
     readonly rulingId?: string
     readonly meta?: Record<string, unknown>
   }): unknown
+}
+
+const MAX_TASK_STATUS_BYTES = 4096
+
+function countPatchLines(patch: string): { addedLines: number; removedLines: number } {
+  let addedLines = 0
+  let removedLines = 0
+  for (const line of patch.split(/\r?\n/)) {
+    if (line.startsWith('+') && !line.startsWith('+++')) addedLines += 1
+    else if (line.startsWith('-') && !line.startsWith('---')) removedLines += 1
+  }
+  return { addedLines, removedLines }
+}
+
+function formatTaskDetailPayload(rec: TaskRecord | undefined, includeFullPatch?: boolean): { text: string; details: readonly unknown[] } {
+  if (!rec) return { text: '[]', details: [] }
+  const fullList: readonly unknown[] = [rec]
+  if (includeFullPatch) return { text: JSON.stringify(fullList), details: fullList }
+  const fullJson = JSON.stringify(fullList)
+  if (Buffer.byteLength(fullJson, 'utf8') <= MAX_TASK_STATUS_BYTES) return { text: fullJson, details: fullList }
+
+  const patches = rec.delivery?.patches ?? []
+  const files = patches.map(p => ({ path: p.path, bytes: Buffer.byteLength(p.patch, 'utf8'), ...countPatchLines(p.patch) }))
+  const patchStats = {
+    fileCount: patches.length,
+    addedLines: files.reduce((s, f) => s + f.addedLines, 0),
+    removedLines: files.reduce((s, f) => s + f.removedLines, 0),
+    files,
+    hint: '补丁已折叠；传 includeFullPatch=true 查看完整补丁',
+  }
+  const slimDelivery = rec.delivery
+    ? { ...rec.delivery, patches: [], patchStats, summary: rec.delivery.summary.slice(0, 1200) }
+    : undefined
+  const slimRec = { ...rec, prompt: rec.prompt.slice(0, 400), ...(slimDelivery ? { delivery: slimDelivery } : {}) }
+  let json = JSON.stringify([slimRec])
+  if (Buffer.byteLength(json, 'utf8') > MAX_TASK_STATUS_BYTES && slimRec.delivery) {
+    const tighter = { ...slimRec, delivery: { ...slimRec.delivery, summary: slimRec.delivery.summary.slice(0, 300), patchStats: { ...patchStats, files: files.slice(0, 8) } } }
+    json = JSON.stringify([tighter])
+  }
+  return { text: json, details: [slimRec] }
 }
 
 export function buildSecretaryTools(host: SecretaryToolsHost) {
@@ -137,13 +178,16 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
     defineTool({
       name: 'task_status',
       label: 'Task Status',
-      description: '查询后台任务状态与交付简报（不传 taskId 仅返回精简列表与提炼简报；传入具体 taskId 返回完整原始底稿、改动补丁与验证结果）。',
-      parameters: Type.Object({ taskId: Type.Optional(Type.String()), limit: Type.Optional(Type.Number()) }),
+      description: '查询后台任务状态（不传 taskId 返回精简列表与 brief；传 taskId 默认返回 ≤4KB 详情与 patch 统计，需要完整补丁时设 includeFullPatch=true）。',
+      parameters: Type.Object({
+        taskId: Type.Optional(Type.String()),
+        limit: Type.Optional(Type.Number()),
+        includeFullPatch: Type.Optional(Type.Boolean()),
+      }),
       execute: async (_id, params) => {
         if (params.taskId) {
-          const rec = host.tasks.get(params.taskId)
-          const list: readonly unknown[] = rec ? [rec] : []
-          return { content: [{ type: 'text', text: JSON.stringify(list) }], details: list }
+          const out = formatTaskDetailPayload(host.tasks.get(params.taskId), params.includeFullPatch)
+          return { content: [{ type: 'text', text: out.text }], details: out.details }
         }
         const compact: readonly unknown[] = host.tasks.list().slice(-(params.limit ?? 10)).map(rec => ({
           id: rec.id,

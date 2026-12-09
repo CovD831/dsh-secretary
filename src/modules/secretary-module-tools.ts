@@ -10,7 +10,7 @@ export function buildModuleSecretaryTools(getModules: () => ModuleManager | unde
     defineTool({
       name: 'module_list',
       label: 'List Workflow Modules',
-      description: '查看当前已挂载的全部工作流模块（含内置 deposits/ 与用户自建 Playbook/Guard），含阶段、钩子、可执行能力与自建规则摘要，避免重复建设。',
+      description: '列出已挂载工作流模块（内置与自建），含阶段、钩子与规则摘要。',
       parameters: Type.Object({}),
       execute: async () => {
         const mods = getModules()
@@ -31,8 +31,8 @@ export function buildModuleSecretaryTools(getModules: () => ModuleManager | unde
     defineTool({
       name: 'module_inspect',
       label: 'Inspect Workflow Module',
-      description: '直接查看指定工作流模块的完整配置（含声明式 rule 的 forbiddenGlobs / allowedPrefixes / maxChangedFiles / forbidPatterns / requiredCommands、Playbook 正文与用例数），无需派发只读任务去翻磁盘文件。',
-      parameters: Type.Object({ moduleId: Type.String({ description: '目标模块 ID（如 verify.no-pkg-edit）' }) }),
+      description: '查看指定模块完整配置（rule、Playbook 正文与用例数），免读磁盘。',
+      parameters: Type.Object({ moduleId: Type.String({ description: '模块 ID（如 verify.no-pkg-edit）' }) }),
       execute: async (_id, params) => {
         const mods = getModules()
         const found = mods?.inspect(params.moduleId.trim())
@@ -43,31 +43,24 @@ export function buildModuleSecretaryTools(getModules: () => ModuleManager | unde
     defineTool({
       name: 'module_deposit',
       label: 'Deposit Workflow Module',
-      description: [
-        '将老板口述的工作流需求一键沉淀或更新为可热加载模块（同 id 会原地覆盖更新，不会重复建新模块）：',
-        '- kind="guard"：用于确定性硬约束，自动生成零代码 DEPOSIT.md + 红绿测试集并通过变异自测后热挂载，不靠大模型自觉：',
-        '  * ruleType="path_rules"：禁改文件/通配符（forbiddenGlobs）、允许目录前缀（allowedPrefixes）、改动文件数上限（maxChangedFiles）。',
-        '  * ruleType="command_check"：禁跑命令正则（forbidPatterns）、改代码结单前必跑命令子串（requiredCommands）。',
-        '- kind="playbook"：用于软性工作习惯、检查清单、汇报格式或评审步骤（生成 .md Playbook，自动注入 Worker 与秘书提示词）。',
-        '复合需求若同时包含路径限制、命令限制和汇报习惯，请分别调用多次 module_deposit 组合挂载，默认设 stage="active"。',
-      ].join('\n'),
+      description: '新建或原地更新工作流模块（默认 stage="active"）：kind="guard" 用于硬约束（path_rules 限路径/文件数，command_check 禁跑/必跑命令，自动自测热挂）；kind="playbook" 用于软习惯/清单。复合需求可分次挂载。',
       parameters: Type.Object({
         kind: Type.Union([Type.Literal('guard'), Type.Literal('playbook')]),
-        id: Type.String({ description: '英文短标识（如 no-pkg-edit、bugfix-checklist；更新已有 guard 时传相同短标识或去掉 verify. 前缀）' }),
-        name: Type.String({ description: '简明中文名称' }),
-        intent: Type.String({ description: '一句话说明这条工作流规则的目标与适用场景' }),
+        id: Type.String({ description: '英文短 ID（更新 guard 时传同 ID 或去 verify. 前缀）' }),
+        name: Type.String({ description: '中文名称' }),
+        intent: Type.String({ description: '规则目标与场景' }),
         stage: Type.Optional(Type.Union([Type.Literal('shadow'), Type.Literal('observe'), Type.Literal('active'), Type.Literal('enforce'), Type.Literal('disabled')])),
-        content: Type.Optional(Type.String({ description: 'kind="playbook" 时的 Markdown 规则正文' })),
+        content: Type.Optional(Type.String({ description: 'playbook 正文' })),
         ruleType: Type.Optional(Type.Union([Type.Literal('path_rules'), Type.Literal('command_check')])),
-        forbiddenGlobs: Type.Optional(Type.Array(Type.String(), { description: 'path_rules 禁止修改的文件/通配符（如 package.json、**/secrets/**）' })),
-        allowedPrefixes: Type.Optional(Type.Array(Type.String(), { description: 'path_rules 仅允许修改的目录前缀（如 src/）' })),
-        maxChangedFiles: Type.Optional(Type.Number({ description: 'path_rules 单次任务最多允许修改文件数' })),
-        forbidPatterns: Type.Optional(Type.Array(Type.String(), { description: 'command_check 禁止执行的命令正则（如 \\|\\|\\s*true、npm\\s+publish）' })),
-        requiredCommands: Type.Optional(Type.Array(Type.String(), { description: 'command_check 改代码结单前必跑命令子串（如 node --test、pnpm test）' })),
-        mustAllowSamples: Type.Optional(Type.Array(Type.String(), { description: '可选绿灯自测样本（正常应放行的路径或命令）' })),
-        mustBlockSamples: Type.Optional(Type.Array(Type.String(), { description: '可选红灯自测样本（违规应拦截的路径或命令）' })),
-        playbookSteps: Type.Optional(Type.Array(Type.String(), { description: '可选：同时注入 Worker 的前置提醒步骤' })),
-        repairHint: Type.Optional(Type.String({ description: '被拦截时给 Worker 的修复指引' })),
+        forbiddenGlobs: Type.Optional(Type.Array(Type.String(), { description: '禁改路径/通配符' })),
+        allowedPrefixes: Type.Optional(Type.Array(Type.String(), { description: '仅允许修改的目录前缀' })),
+        maxChangedFiles: Type.Optional(Type.Number({ description: '单次最多修改文件数' })),
+        forbidPatterns: Type.Optional(Type.Array(Type.String(), { description: '禁跑命令正则' })),
+        requiredCommands: Type.Optional(Type.Array(Type.String(), { description: '结单前必跑命令子串' })),
+        mustAllowSamples: Type.Optional(Type.Array(Type.String(), { description: '绿灯放行样本' })),
+        mustBlockSamples: Type.Optional(Type.Array(Type.String(), { description: '红灯拦截样本' })),
+        playbookSteps: Type.Optional(Type.Array(Type.String(), { description: '前置提醒步骤' })),
+        repairHint: Type.Optional(Type.String({ description: '拦截修复指引' })),
       }),
       execute: async (_id, params) => {
         const mods = getModules()
@@ -105,7 +98,7 @@ export function buildModuleSecretaryTools(getModules: () => ModuleManager | unde
     defineTool({
       name: 'module_set_stage',
       label: 'Set Module Stage',
-      description: '切换已有工作流模块的运行阶段（shadow / observe / active / enforce / disabled）；可用于启用内置 deposits/ 模块或停用/升级某条规则。',
+      description: '切换模块运行阶段（shadow / observe / active / enforce / disabled）。',
       parameters: Type.Object({
         moduleId: Type.String(),
         stage: Type.Union([Type.Literal('shadow'), Type.Literal('observe'), Type.Literal('active'), Type.Literal('enforce'), Type.Literal('disabled')]),
@@ -120,7 +113,7 @@ export function buildModuleSecretaryTools(getModules: () => ModuleManager | unde
     defineTool({
       name: 'module_remove',
       label: 'Remove Custom Workflow Module',
-      description: '删除不再需要的用户自建工作流模块（内置沉淀包不可删除，只能用 module_set_stage 设为 disabled）。',
+      description: '删除自建工作流模块（内置模块需用 module_set_stage 设 disabled）。',
       parameters: Type.Object({ moduleId: Type.String() }),
       execute: async (_id, params) => {
         const mods = getModules()
