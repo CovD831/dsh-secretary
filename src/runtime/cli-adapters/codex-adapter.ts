@@ -1,5 +1,5 @@
-import { spawnSandboxedCli } from './sandbox-cli.ts'
-import type { ExternalTokenUsage, ExternalWorkerRunInput, ExternalWorkerRunResult } from './types.ts'
+import { billableTokensOf, detectQuotaError, spawnSandboxedCli } from './sandbox-cli.ts'
+import type { ExternalQuotaError, ExternalTokenUsage, ExternalWorkerRunInput, ExternalWorkerRunResult } from './types.ts'
 
 const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v))
 const asStr = (v: unknown): string | undefined => (typeof v === 'string' && v.length > 0 ? v : undefined)
@@ -69,6 +69,11 @@ export async function runCodexAdapter(input: ExternalWorkerRunInput): Promise<Ex
   let streamedText = ''
   let tokens: ExternalTokenUsage | undefined
   let errorMsg: string | undefined
+  let quotaLimited: ExternalQuotaError | undefined
+  let turns = 0
+  let turnsExceeded = false
+  let budgetExceeded = false
+  let terminateProc: () => void = () => {}
 
   const handleLine = (line: string) => {
     const trimmed = line.trim()
@@ -112,13 +117,25 @@ export async function runCodexAdapter(input: ExternalWorkerRunInput): Promise<Ex
     }
 
     if (ev.type === 'turn.completed') {
+      turns += 1
       tokens = accumulateCodexUsage(tokens, parseCodexUsage(ev.usage))
+      if (tokens) input.onUsage?.(tokens)
+      if (input.maxTurns && turns > input.maxTurns && !turnsExceeded) {
+        turnsExceeded = true
+        errorMsg = errorMsg ?? `codex max turns exceeded (${turns} > ${input.maxTurns})`
+        terminateProc()
+      } else if (input.maxTokens && tokens && billableTokensOf(tokens) > input.maxTokens && !budgetExceeded) {
+        budgetExceeded = true
+        errorMsg = errorMsg ?? `codex token budget exceeded (${billableTokensOf(tokens)} > ${input.maxTokens})`
+        terminateProc()
+      }
       return
     }
 
     if (ev.type === 'error' || ev.type === 'turn.failed') {
       const errObj = isRec(ev.error) ? asStr(ev.error.message) : undefined
       errorMsg = asStr(ev.message) ?? errObj ?? 'codex turn failed'
+      quotaLimited = quotaLimited ?? detectQuotaError(errorMsg)
     }
   }
 
@@ -134,7 +151,9 @@ export async function runCodexAdapter(input: ExternalWorkerRunInput): Promise<Ex
     timeoutMs: input.timeoutMs,
     idleTimeoutMs: input.idleTimeoutMs,
     onStdoutLine: handleLine,
+    onPgid: input.onPgid,
   })
+  terminateProc = () => proc.terminate()
 
   const waitRes = await proc.wait()
   if (waitRes.timedOut && !errorMsg) errorMsg = `codex timed out after ${input.timeoutMs}ms`
@@ -144,6 +163,7 @@ export async function runCodexAdapter(input: ExternalWorkerRunInput): Promise<Ex
   else if (waitRes.exitCode !== 0 && !errorMsg) {
     errorMsg = waitRes.stderr.trim() || `codex exited with code ${waitRes.exitCode}`
   }
+  quotaLimited = quotaLimited ?? detectQuotaError(errorMsg ?? '') ?? detectQuotaError(waitRes.stderr)
 
   return {
     summary: streamedText.trim(),
@@ -152,6 +172,9 @@ export async function runCodexAdapter(input: ExternalWorkerRunInput): Promise<Ex
     sandboxMode: proc.sandboxMode,
     tokens,
     error: errorMsg,
+    ...(quotaLimited ? { quotaLimited } : {}),
+    ...(budgetExceeded ? { budgetExceeded } : {}),
+    ...(turnsExceeded ? { turnsExceeded } : {}),
     preToolGuardStatus: 'unmeasured',
   }
 }

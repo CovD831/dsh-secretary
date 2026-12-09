@@ -14,6 +14,34 @@ import type {
 } from './types.ts'
 
 const PROBE_TIMEOUT_MS = 2500
+export const DEFAULT_HARNESS_PROBE_TTL_MS = 60_000
+
+const probeCache = new Map<string, { readonly expiresAt: number; readonly value: readonly HarnessProbeInfo[] }>()
+
+/** 清空 Harness 探测缓存（供测试与手动强制刷新使用）。 */
+export function clearHarnessProbeCache(): void {
+  probeCache.clear()
+}
+
+function normalizeOverridesKey(overrides?: Partial<Record<WorkerHarnessId, CliHarnessConfig>>): string {
+  if (!overrides) return 'default'
+  const entries = (Object.keys(overrides) as WorkerHarnessId[])
+    .sort()
+    .flatMap(id => {
+      const cfg = overrides[id]
+      if (!cfg) return []
+      return [[id, {
+        command: cfg.command ?? null,
+        model: cfg.model ?? null,
+        effort: cfg.effort ?? null,
+        providerId: cfg.providerId ?? null,
+        enabled: cfg.enabled ?? null,
+        isolatedHome: cfg.isolatedHome ?? null,
+        extraArgs: cfg.extraArgs ? [...cfg.extraArgs] : null,
+      }]] as const
+    })
+  return entries.length === 0 ? 'default' : JSON.stringify(entries)
+}
 
 interface HarnessMeta {
   readonly id: WorkerHarnessId
@@ -74,11 +102,20 @@ function probeExternalBinary(meta: HarnessMeta, cfg?: CliHarnessConfig): Promise
   })
 }
 
-/** 探测全部 7 个 Worker Harness 的本地可用性与版本（pi 恒可用，其余 2.5s 超时安全探针）。 */
+/** 探测全部 7 个 Worker Harness 的本地可用性与版本（pi 恒可用，其余 2.5s 超时安全探针，默认 60s TTL 缓存）。 */
 export async function probeHarnesses(
   overrides?: Partial<Record<WorkerHarnessId, CliHarnessConfig>>,
+  opts?: { readonly forceRefresh?: boolean; readonly ttlMs?: number },
 ): Promise<readonly HarnessProbeInfo[]> {
-  return Promise.all(
+  const ttlMs = opts?.ttlMs ?? DEFAULT_HARNESS_PROBE_TTL_MS
+  const key = normalizeOverridesKey(overrides)
+  const now = Date.now()
+  if (!opts?.forceRefresh && ttlMs > 0) {
+    const cached = probeCache.get(key)
+    if (cached && now < cached.expiresAt) return cached.value
+  }
+
+  const results = await Promise.all(
     HARNESS_CATALOG.map(meta => {
       if (meta.id === 'pi') {
         return Promise.resolve<HarnessProbeInfo>({
@@ -92,6 +129,8 @@ export async function probeHarnesses(
       return probeExternalBinary(meta, overrides?.[meta.id])
     }),
   )
+  if (ttlMs > 0) probeCache.set(key, { expiresAt: Date.now() + ttlMs, value: results })
+  return results
 }
 
 /** 按 harness 分发外部 CLI Worker 任务到对应的协议适配器。 */

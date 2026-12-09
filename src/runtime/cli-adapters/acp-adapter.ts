@@ -1,11 +1,31 @@
-import { spawnSandboxedCli } from './sandbox-cli.ts'
-import type { ExternalHarnessId, ExternalWorkerRunInput, ExternalWorkerRunResult } from './types.ts'
+import { billableTokensOf, detectQuotaError, spawnSandboxedCli } from './sandbox-cli.ts'
+import type {
+  ExternalHarnessId, ExternalQuotaError, ExternalTokenUsage, ExternalWorkerRunInput, ExternalWorkerRunResult,
+} from './types.ts'
 
 const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v))
 const asStr = (v: unknown): string | undefined => (typeof v === 'string' && v.length > 0 ? v : undefined)
+const asNum = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
 const READONLY_KINDS = new Set(['read', 'search', 'think'])
 const idleTimeoutMsg = (harness: string, stderr: string, idleMs?: number): string =>
   stderr.split(/\r?\n/, 1)[0]?.trim() || `${harness} inactivity timeout${idleMs ? ` after ${idleMs}ms` : ''}`
+
+function parseAcpUsage(raw: unknown): ExternalTokenUsage | undefined {
+  if (!isRec(raw)) return undefined
+  const input = asNum(raw.input_tokens) ?? asNum(raw.inputTokens) ?? asNum(raw.input)
+  const output = asNum(raw.output_tokens) ?? asNum(raw.outputTokens) ?? asNum(raw.output)
+  const cached = asNum(raw.cached_input_tokens) ?? asNum(raw.cacheReadTokens) ?? asNum(raw.cachedInput)
+  const cacheWrite = asNum(raw.cache_write_tokens) ?? asNum(raw.cacheWriteTokens) ?? asNum(raw.cacheWrite)
+  if (input === undefined && output === undefined && cached === undefined && cacheWrite === undefined) return undefined
+  const total = asNum(raw.total_tokens) ?? asNum(raw.totalTokens) ?? asNum(raw.total)
+    ?? ((input ?? 0) + (output ?? 0) + (cached ?? 0) + (cacheWrite ?? 0))
+  return {
+    input, output,
+    ...(cached !== undefined ? { cachedInput: cached } : {}),
+    ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+    total,
+  }
+}
 
 function defaultAcpArgs(harness: ExternalHarnessId, model?: string, extra?: readonly string[]): string[] {
   const base: Record<ExternalHarnessId, string[]> = {
@@ -60,6 +80,7 @@ async function runDshHeadlessFallback(input: ExternalWorkerRunInput): Promise<Ex
       output += (output ? '\n' : '') + line
       input.onText?.(line + '\n')
     },
+    onPgid: input.onPgid,
   })
   const waitRes = await proc.wait()
   const error = waitRes.timedOut
@@ -71,11 +92,13 @@ async function runDshHeadlessFallback(input: ExternalWorkerRunInput): Promise<Ex
         : waitRes.exitCode !== 0
           ? (waitRes.stderr.trim() || `dsh exited with code ${waitRes.exitCode}`)
           : undefined
+  const quotaLimited = detectQuotaError(error ?? '') ?? detectQuotaError(waitRes.stderr)
   return {
     summary: output.trim(),
     exitCode: waitRes.exitCode,
     sandboxMode: proc.sandboxMode,
     error,
+    ...(quotaLimited ? { quotaLimited } : {}),
     preToolGuardStatus: 'unmeasured',
   }
 }
@@ -90,6 +113,23 @@ export async function runAcpAdapter(input: ExternalWorkerRunInput): Promise<Exte
   const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()
   let textBuf = ''
   let externalSessionId: string | undefined
+  let tokens: ExternalTokenUsage | undefined
+  let budgetExceeded = false
+  let quotaLimited: ExternalQuotaError | undefined
+  let budgetError: string | undefined
+  let terminateProc: () => void = () => {}
+
+  const recordUsage = (raw: unknown) => {
+    const parsed = parseAcpUsage(raw)
+    if (!parsed) return
+    tokens = parsed
+    input.onUsage?.(parsed)
+    if (input.maxTokens && billableTokensOf(parsed) > input.maxTokens && !budgetExceeded) {
+      budgetExceeded = true
+      budgetError = `${input.harness} token budget exceeded (${billableTokensOf(parsed)} > ${input.maxTokens})`
+      terminateProc()
+    }
+  }
 
   const rejectAll = (err: Error) => {
     for (const p of pending.values()) p.reject(err)
@@ -121,6 +161,7 @@ export async function runAcpAdapter(input: ExternalWorkerRunInput): Promise<Exte
         isError: upd.status === 'failed',
       })
     }
+    if (upd.usage !== undefined) recordUsage(upd.usage)
   }
 
   const handleLine = (line: string) => {
@@ -166,8 +207,10 @@ export async function runAcpAdapter(input: ExternalWorkerRunInput): Promise<Exte
     idleTimeoutMs: input.idleTimeoutMs,
     stdin: 'pipe',
     onStdoutLine: handleLine,
+    onPgid: input.onPgid,
   })
   writeRaw = s => proc.writeStdin(s)
+  terminateProc = () => proc.terminate()
 
   let exited = false
   let exitError: Error | undefined
@@ -203,11 +246,12 @@ export async function runAcpAdapter(input: ExternalWorkerRunInput): Promise<Exte
     externalSessionId = (isRec(sessRes) ? asStr(sessRes.sessionId) : undefined) ?? input.resumeSessionId
     if (externalSessionId) input.onSessionId?.(externalSessionId)
 
-    await sendRequest('session/prompt', {
+    const promptRes = await sendRequest('session/prompt', {
       sessionId: externalSessionId,
       prompt: [{ type: 'text', text: input.prompt }],
     })
-    rpcCompleted = true
+    if (isRec(promptRes) && promptRes.usage !== undefined) recordUsage(promptRes.usage)
+    if (!budgetExceeded) rpcCompleted = true
   } catch (err) {
     rpcError = err instanceof Error ? err.message : String(err)
   } finally {
@@ -216,7 +260,7 @@ export async function runAcpAdapter(input: ExternalWorkerRunInput): Promise<Exte
   }
 
   const waitRes = await waitPromise
-  const error = rpcCompleted
+  const error = budgetError ?? (rpcCompleted
     ? undefined
     : (waitRes.timedOut
       ? `${input.harness} timed out after ${input.timeoutMs}ms`
@@ -224,14 +268,18 @@ export async function runAcpAdapter(input: ExternalWorkerRunInput): Promise<Exte
         ? idleTimeoutMsg(input.harness, waitRes.stderr, input.idleTimeoutMs)
         : waitRes.aborted
           ? `${input.harness} aborted`
-          : (rpcError ?? (waitRes.stderr.trim() || `${input.harness} exited with code ${waitRes.exitCode}`)))
+          : (rpcError ?? (waitRes.stderr.trim() || `${input.harness} exited with code ${waitRes.exitCode}`))))
+  quotaLimited = detectQuotaError(error ?? '') ?? detectQuotaError(waitRes.stderr)
 
   return {
     summary: textBuf.trim(),
-    exitCode: rpcCompleted ? 0 : (waitRes.exitCode || 1),
+    exitCode: rpcCompleted && !budgetExceeded ? 0 : (waitRes.exitCode || 1),
     externalSessionId,
     sandboxMode: proc.sandboxMode,
+    ...(tokens ? { tokens } : {}),
     error,
+    ...(quotaLimited ? { quotaLimited } : {}),
+    ...(budgetExceeded ? { budgetExceeded } : {}),
     preToolGuardStatus: 'unmeasured',
   }
 }

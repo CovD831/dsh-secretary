@@ -50,6 +50,11 @@ export interface ExternalTokenUsage {
   readonly total?: number
 }
 
+export interface ExternalQuotaError {
+  readonly retryAfterMs?: number
+  readonly reason: string
+}
+
 export interface ExternalWorkerRunInput {
   readonly harness: ExternalHarnessId
   readonly taskId: string
@@ -62,10 +67,15 @@ export interface ExternalWorkerRunInput {
   readonly signal?: AbortSignal
   readonly timeoutMs?: number
   readonly idleTimeoutMs?: number
+  readonly maxTurns?: number
+  readonly maxTokens?: number
+  readonly useBare?: boolean
   readonly config?: CliHarnessConfig
   readonly onTool?: (event: ExternalToolEvent) => void
   readonly onText?: (delta: string) => void
   readonly onSessionId?: (sessionId: string) => void
+  readonly onUsage?: (usage: ExternalTokenUsage, costTotal?: number) => void
+  readonly onPgid?: (pgid: number) => void
 }
 
 export interface ExternalWorkerRunResult {
@@ -76,5 +86,8 @@ export interface ExternalWorkerRunResult {
   readonly tokens?: ExternalTokenUsage
   readonly costTotal?: number
   readonly error?: string
+  readonly quotaLimited?: ExternalQuotaError
+  readonly budgetExceeded?: boolean
+  readonly turnsExceeded?: boolean
   readonly preToolGuardStatus: 'unmeasured' | 'enforced'
 }

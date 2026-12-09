@@ -7,10 +7,39 @@ import {
   killProcessGroup, SEATBELT_DENY_ENV_RULES,
 } from '../process-control.ts'
 import { buildSandboxChildEnv, isOsSandboxAvailable } from '../sandbox.ts'
-import type { ExternalHarnessId } from './types.ts'
+import type { ExternalHarnessId, ExternalQuotaError, ExternalTokenUsage } from './types.ts'
+
+/** 与 worker-guard.computeBillableTaskTokens 一致的非缓存计费 Token 口径（全 0 时回退 total）。 */
+export function billableTokensOf(u: ExternalTokenUsage): number {
+  const billable = (u.input ?? 0) + (u.output ?? 0) + (u.cacheWrite ?? 0)
+  return billable > 0 ? billable : (u.total ?? 0)
+}
 
 const SANDBOX_EXEC_BIN = '/usr/bin/sandbox-exec'
 const MAX_STDERR_CHARS = 8192
+const QUOTA_ERR_RE = /\b(?:429|529)\b|rate[_\s-]?limit|overloaded(?:_error)?|too many requests|quota[_\s-]?exceeded|insufficient[_\s-]?quota/i
+const RETRY_MS_RE = /retry[-_\s]?after[-_\s]?ms\s*[:=]\s*(\d+(?:\.\d+)?)/i
+const RETRY_SEC_RE = /retry[-_\s]?(?:after|in)\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds?)?/i
+const TRY_AGAIN_RE = /try again in\s*(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds?)/i
+
+/** 识别 429/529/rate_limit/overloaded 等限流错误并解析 retry-after 毫秒数。 */
+export function detectQuotaError(text: string): ExternalQuotaError | undefined {
+  if (!text || !QUOTA_ERR_RE.test(text)) return undefined
+  let retryAfterMs: number | undefined
+  const msMatch = RETRY_MS_RE.exec(text)
+  if (msMatch?.[1]) {
+    retryAfterMs = Math.round(Number(msMatch[1]))
+  } else {
+    const secMatch = RETRY_SEC_RE.exec(text) ?? TRY_AGAIN_RE.exec(text)
+    if (secMatch?.[1]) {
+      const val = Number(secMatch[1])
+      const unit = secMatch[2]?.toLowerCase()
+      retryAfterMs = unit === 'ms' ? Math.round(val) : Math.round(val * 1000)
+    }
+  }
+  const reason = text.split(/\r?\n/).find(l => QUOTA_ERR_RE.test(l))?.trim().slice(0, 200) || text.trim().slice(0, 200)
+  return { ...(retryAfterMs !== undefined && Number.isFinite(retryAfterMs) ? { retryAfterMs } : {}), reason }
+}
 
 function harnessStateDirs(harness: ExternalHarnessId, home: string): readonly string[] {
   switch (harness) {
@@ -76,6 +105,7 @@ export interface SpawnSandboxedCliOptions {
   readonly stdin?: 'pipe' | 'ignore'
   readonly onStdoutLine?: (line: string) => void
   readonly onStderrLine?: (line: string) => void
+  readonly onPgid?: (pgid: number) => void
 }
 
 export interface SandboxedCliWaitResult {
@@ -173,6 +203,7 @@ export function spawnSandboxedCli(opts: SpawnSandboxedCliOptions): SandboxedCliH
     detached: IS_POSIX,
     stdio: [opts.stdin ?? 'ignore', 'pipe', 'pipe'],
   })
+  if (child.pid && child.pid > 0) opts.onPgid?.(child.pid)
   child.stdin?.on('error', () => {})
 
   let stderrBuf = ''
