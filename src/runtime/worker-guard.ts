@@ -3,6 +3,7 @@ import type { BashOperations, InlineExtension } from '@earendil-works/pi-coding-
 import type { ApprovalMode } from '../policy.ts'
 import type { WorkerHarnessId } from './cli-adapters/types.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
+import { redactValue } from '../spine/redact.ts'
 import type { RulingManager } from './rulings.ts'
 import { checkReadonlyToolGuard, classifyToolRisk, isHardRedline, SAFE_READ_TOOLS } from './sandbox.ts'
 
@@ -171,6 +172,13 @@ export interface WorkerGuardInput {
   readonly readonlyWrapUpTurn?: number
 }
 
+function extractInputSummary(raw: unknown): string | undefined {
+  const rec = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : undefined
+  const picked = rec ? (['command', 'cmd', 'script', 'path', 'file_path', 'filePath', 'target'].map(k => rec[k]).find(v => typeof v === 'string' && v.trim()) ?? (Object.keys(rec).length ? JSON.stringify(redactValue(rec).value) : '')) : raw
+  const s = picked !== undefined && picked !== null ? String(redactValue(picked).value).replace(/\s+/g, ' ').trim() : ''
+  return s ? (s.length <= 240 ? s : `${s.slice(0, 239)}…`) : undefined
+}
+
 /** 创建挂载到 Worker 会话的守卫扩展：处理硬红线、按档位挂起审批、收集统一 diff 及结单前验证循环。 */
 export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExtension {
   let verifyRetried = false
@@ -216,15 +224,12 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
 
         input.setStatus('waiting_approval')
         input.bus.emit('task.updated', { id: input.task.id, status: 'waiting_approval', toolName: ev.toolName })
+        const inputSummary = extractInputSummary(ev.input)
         const res = await input.rulings.requestApproval({
           question: `任务「${input.task.title}」请求执行 ${ev.toolName}：${hard ?? risk.reason ?? '需人工确认'}`,
-          taskId: input.task.id,
-          ...(input.task.workspaceId ? { workspaceId: input.task.workspaceId } : {}),
-          toolName: ev.toolName,
-          callId: ev.toolCallId,
-          rawScore: scored.score,
-          reason: hard ?? risk.reason,
-          signal: input.signal,
+          taskId: input.task.id, ...(input.task.workspaceId ? { workspaceId: input.task.workspaceId } : {}),
+          toolName: ev.toolName, callId: ev.toolCallId, rawScore: scored.score, reason: hard ?? risk.reason,
+          ...(inputSummary ? { inputSummary } : {}), signal: input.signal,
         })
         if (!input.signal.aborted) {
           input.setStatus('running')
