@@ -1,5 +1,6 @@
 /** 统一待裁审批与提问队列：挂起后台 Worker 越界动作、推送主会话决策卡并自动回填 M0 天然标签。 */
 import { randomUUID } from 'node:crypto'
+import { redactValue } from '../spine/redact.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import type { StateStore } from '../storage/state-store.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
@@ -25,6 +26,7 @@ export interface RulingRecord {
   readonly callId?: string
   readonly rawScore?: number
   readonly reason?: string
+  readonly inputSummary?: string
   readonly options?: readonly RulingOption[]
   readonly createdAt: string
   readonly decidedAt?: string
@@ -40,7 +42,27 @@ export interface RulingResolution {
   readonly cancelled?: boolean
 }
 
+export interface RequestApprovalInput {
+  readonly question: string
+  readonly taskId?: string
+  readonly workspaceId?: string
+  readonly toolName: string
+  readonly callId?: string
+  readonly rawScore?: number
+  readonly reason?: string
+  readonly inputSummary?: string
+  readonly signal?: AbortSignal
+}
+
 const KV_RULINGS = 'v3-rulings'
+const MAX_INPUT_SUMMARY_CHARS = 240
+
+function sanitizeInputSummary(raw?: string): string | undefined {
+  if (!raw) return undefined
+  const scrubbed = String(redactValue(raw).value).replace(/\s+/g, ' ').trim()
+  if (!scrubbed) return undefined
+  return scrubbed.length <= MAX_INPUT_SUMMARY_CHARS ? scrubbed : `${scrubbed.slice(0, MAX_INPUT_SUMMARY_CHARS - 1)}…`
+}
 
 export class RulingManager {
   private readonly waiters = new Map<string, (res: RulingResolution) => void>()
@@ -87,19 +109,11 @@ export class RulingManager {
   }
 
   /** 挂起式工具审批：推入队列并等待老板通过 API/CLI 拍板，支持 AbortSignal 取消。 */
-  async requestApproval(input: {
-    readonly question: string
-    readonly taskId?: string
-    readonly workspaceId?: string
-    readonly toolName: string
-    readonly callId?: string
-    readonly rawScore?: number
-    readonly reason?: string
-    readonly signal?: AbortSignal
-  }): Promise<RulingResolution> {
+  async requestApproval(input: RequestApprovalInput): Promise<RulingResolution> {
     if (input.signal?.aborted) return { decision: 'reject', cancelled: true, note: 'aborted' }
     const id = `rl-${randomUUID().slice(0, 10)}`
     const createdAt = this.now().toISOString()
+    const inputSummary = sanitizeInputSummary(input.inputSummary)
     const item: RulingRecord = {
       id,
       kind: 'tool_approval',
@@ -111,6 +125,7 @@ export class RulingManager {
       ...(input.callId ? { callId: input.callId } : {}),
       ...(input.rawScore !== undefined ? { rawScore: input.rawScore } : {}),
       ...(input.reason ? { reason: input.reason } : {}),
+      ...(inputSummary ? { inputSummary } : {}),
       options: [
         { id: 'approve', label: '允许本次', consequence: `放行 ${input.toolName} 执行`, recommended: false },
         { id: 'reject', label: '拒绝拦截', consequence: '阻止该动作并通知执行器改道', recommended: true },
@@ -133,6 +148,7 @@ export class RulingManager {
         ...(item.callId ? { callId: item.callId } : {}),
         ...(item.taskId ? { ticketId: item.taskId } : {}),
         ...(item.rawScore !== undefined ? { rawScore: item.rawScore } : {}),
+        ...(inputSummary ? { inputSummary } : {}),
       },
     })
     this.bus.emit('ruling.queued', item, createdAt)

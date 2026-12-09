@@ -1,8 +1,10 @@
 /** 秘书静态系统提示词构造、尾部动态上下文注入（保 KV Cache 前缀稳定）与 compaction 纪元刷新扩展。 */
+import { randomUUID } from 'node:crypto'
 import type { AgentSession, InlineExtension } from '@earendil-works/pi-coding-agent'
 import type { EpochMemoryInjector } from '../memory/index.ts'
 import type { Settings } from '../policy.ts'
 type WorkspaceEntry = Settings['workspaces'][number]
+import { redactValue } from '../spine/redact.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import type { StateStore } from '../storage/state-store.ts'
 import type { RulingRecord } from './rulings.ts'
@@ -232,4 +234,83 @@ export function attachSecretaryUsageTracker(
       })
     } catch { /* ignore usage write error on main chat path */ }
   })
+}
+
+export interface SteerChatDeps<TEntry> {
+  readonly inFlight: boolean
+  readonly aborted?: boolean
+  readonly session?: AgentSession
+  readonly now: () => Date
+  readonly setLastBossText: (text: string) => void
+  readonly appendFeed: (entry: {
+    readonly id: string; readonly at: string; readonly role: 'boss' | 'secretary' | 'system'
+    readonly kind: 'message' | 'delivery' | 'ruling' | 'memory'; readonly text: string
+    readonly meta?: Record<string, unknown>
+  }) => TEntry
+  readonly emitBus: (type: string, data: unknown, at?: string) => unknown
+}
+
+export async function executeSecretarySteer<TEntry extends { readonly id: string }>(
+  deps: SteerChatDeps<TEntry>,
+  text: string,
+  mode: 'steer' | 'followUp' = 'steer',
+): Promise<{ readonly ok: true; readonly mode: 'steer' | 'followUp'; readonly bossEntry: TEntry }> {
+  const clean = typeof text === 'string' ? text.trim() : ''
+  if (!clean) throw Object.assign(new Error('消息不能为空'), { statusCode: 400 })
+  if (mode !== 'steer' && mode !== 'followUp') throw Object.assign(new Error("mode 仅支持 'steer' 或 'followUp'"), { statusCode: 400 })
+  if (!deps.inFlight || !deps.session || deps.aborted) {
+    throw Object.assign(new Error('当前没有进行中的秘书回复，请发送普通消息'), { statusCode: 409 })
+  }
+  const at = deps.now().toISOString()
+  await (mode === 'steer' ? deps.session.steer(clean) : deps.session.followUp(clean))
+  deps.setLastBossText(clean)
+  const bossEntry = deps.appendFeed({
+    id: `boss-${randomUUID().slice(0, 10)}`, at, role: 'boss', kind: 'message', text: clean,
+    meta: { delivery: mode, inFlight: true },
+  })
+  deps.emitBus('chat.steered', { bossEntryId: bossEntry.id, mode, text: clean, at }, at)
+  return { ok: true, mode, bossEntry }
+}
+
+export const DEFAULT_INLINE_READONLY_TIMEOUT_MS = 6_000
+const MAX_INLINE_READONLY_BYTES = 4096
+
+export async function waitForInlineReadonly(
+  tasks: { waitFor?(id: string): Promise<TaskRecord | undefined>; get(id: string): TaskRecord | undefined },
+  taskId: string,
+  timeoutMs = DEFAULT_INLINE_READONLY_TIMEOUT_MS,
+): Promise<TaskRecord | undefined> {
+  if (typeof tasks.waitFor !== 'function' || timeoutMs <= 0) return tasks.get(taskId)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const raced = await Promise.race([
+      tasks.waitFor(taskId).catch(() => tasks.get(taskId)),
+      new Promise<'timeout'>(resolve => {
+        timer = setTimeout(() => resolve('timeout'), timeoutMs)
+        timer.unref?.()
+      }),
+    ])
+    return raced === 'timeout' ? undefined : raced
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+export function formatInlineReadonlyPayload(rec: TaskRecord): string {
+  const scrub = (s: string | undefined) => (s === undefined ? undefined : String(redactValue(s).value))
+  const clip = (s: string | undefined, max: number) => (!s || s.length <= max ? s : `${s.slice(0, max)}…[truncated]`)
+  const rawSummary = scrub(rec.delivery?.summary?.trim() || rec.delivery?.brief?.trim() || '')
+  const rawErr = scrub(rec.error)
+  const tokens = rec.tokens ?? rec.delivery?.tokens
+  const build = (sMax: number, eMax: number, withTokens: boolean) => JSON.stringify({
+    taskId: rec.id, status: rec.status, inlineFastPath: true,
+    ...(rawSummary ? { summary: clip(rawSummary, sMax) } : {}),
+    ...(rawErr ? { error: clip(rawErr, eMax) } : {}),
+    ...(withTokens && tokens ? { tokens } : {}),
+  })
+  for (const [sMax, eMax, withTokens] of [[3200, 400, true], [1800, 300, true], [900, 200, true], [300, 120, false]] as const) {
+    const json = build(sMax, eMax, withTokens)
+    if (Buffer.byteLength(json, 'utf8') <= MAX_INLINE_READONLY_BYTES) return json
+  }
+  return JSON.stringify({ taskId: rec.id, status: rec.status, inlineFastPath: true, truncated: true })
 }

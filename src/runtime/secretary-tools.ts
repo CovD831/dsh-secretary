@@ -6,6 +6,7 @@ import { assembleMemoryPrompt, type EpochMemoryInjector, type MemoryFtsIndex, ty
 import { redactValue } from '../spine/redact.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import type { RulingManager } from './rulings.ts'
+import { formatInlineReadonlyPayload, waitForInlineReadonly } from './secretary-context.ts'
 import { buildFallbackBrief } from './task-distiller.ts'
 import type { WorkItemManager } from './work-items.ts'
 import type { TaskRecord } from './worker-guard.ts'
@@ -27,6 +28,7 @@ export interface SecretaryToolsHost {
   readonly epochInjector: EpochMemoryInjector
   readonly appender: SpineAppender
   readonly now: () => Date
+  readonly inlineReadonlyTimeoutMs?: number
   getSessionFile(): string | undefined
   getLastBossText(): string
   onTaskDispatched?: (taskId: string) => void
@@ -40,19 +42,15 @@ export interface SecretaryToolsHost {
 const MAX_TASK_STATUS_BYTES = 4096
 
 function countPatchLines(patch: string): { addedLines: number; removedLines: number } {
-  let addedLines = 0
-  let removedLines = 0
+  let addedLines = 0, removedLines = 0
   for (const line of patch.split(/\r?\n/)) {
     if (line.startsWith('+') && !line.startsWith('+++')) addedLines += 1
     else if (line.startsWith('-') && !line.startsWith('---')) removedLines += 1
   }
   return { addedLines, removedLines }
 }
-
-const clipStr = (s: string | undefined, max: number): string | undefined =>
-  !s || s.length <= max ? s : `${s.slice(0, max)}…[truncated]`
-const scrubStr = (s: string | undefined): string | undefined =>
-  s === undefined ? undefined : String(redactValue(s).value)
+const clipStr = (s: string | undefined, max: number): string | undefined => !s || s.length <= max ? s : `${s.slice(0, max)}…[truncated]`
+const scrubStr = (s: string | undefined): string | undefined => s === undefined ? undefined : String(redactValue(s).value)
 
 function formatTaskDetailPayload(rec: TaskRecord | undefined, includeFullPatch?: boolean): { text: string; details: readonly unknown[] } {
   if (!rec) return { text: '[]', details: [] }
@@ -91,35 +89,33 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
     defineTool({
       name: 'run_readonly',
       label: 'Run Read-Only Worker',
-      description: '在后台异步派发只读子代理查文件/搜代码/分析项目（免 Worktree 秒启，立即返回 taskId，完成后系统自动通知你汇报）。宽泛调研优先收束为 1 个任务，避免拆成多个并发任务。',
+      description: '在后台异步派发只读子代理查文件/搜代码/分析项目（免 Worktree 秒启；单个简单快查可传 waitInline: true 在 6s 内同轮带回结果，并行/耗时侦察省略）。宽泛调研优先收束为 1 个任务，避免拆成多个并发任务。',
       parameters: Type.Object({
-        title: Type.String(),
-        prompt: Type.String(),
-        workspace: Type.Optional(Type.String()),
-        harness: HarnessParam,
-        workItemId: Type.Optional(Type.String()),
+        title: Type.String(), prompt: Type.String(), workspace: Type.Optional(Type.String()),
+        harness: HarnessParam, workItemId: Type.Optional(Type.String()), waitInline: Type.Optional(Type.Boolean()),
       }),
       execute: async (_id, params) => {
         const parentFile = host.getSessionFile()
         const rec = await host.tasks.start({
-          mode: 'readonly',
-          title: params.title,
-          prompt: params.prompt,
+          mode: 'readonly', title: params.title, prompt: params.prompt,
           ...(params.workspace ? { workspaceId: params.workspace } : {}),
           ...(params.harness ? { harness: params.harness } : {}),
           ...(params.workItemId ? { workItemId: params.workItemId } : {}),
           ...(parentFile ? { parentSessionFile: parentFile } : {}),
         })
         host.onTaskDispatched?.(rec.id)
+        if (params.waitInline) {
+          const done = await waitForInlineReadonly(host.tasks, rec.id, host.inlineReadonlyTimeoutMs)
+          if (done && (done.status === 'completed' || done.status === 'failed' || done.status === 'cancelled' || done.status === 'interrupted')) {
+            return { content: [{ type: 'text', text: formatInlineReadonlyPayload(done) }], details: done }
+          }
+        }
         return {
-          content: [{
-            type: 'text',
-            text: JSON.stringify({
-              taskId: rec.id, status: rec.status, mode: 'readonly', workDir: rec.workDir, dispatched: true,
-              harness: rec.harness, ...(rec.workItemId ? { workItemId: rec.workItemId } : {}),
-              hint: '已在后台启动，请立即用 1–2 句简短告知老板即可结束本轮；完成后系统会自动通知你做精炼简报。',
-            }),
-          }],
+          content: [{ type: 'text', text: JSON.stringify({
+            taskId: rec.id, status: rec.status, mode: 'readonly', workDir: rec.workDir, dispatched: true,
+            harness: rec.harness, ...(rec.workItemId ? { workItemId: rec.workItemId } : {}),
+            hint: '已在后台启动，请立即用 1–2 句简短告知老板即可结束本轮；完成后系统会自动通知你做精炼简报。',
+          }) }],
           details: rec,
         }
       },
@@ -169,14 +165,11 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
         }
         host.onTaskDispatched?.(rec.id)
         return {
-          content: [{
-            type: 'text',
-            text: JSON.stringify({
-              taskId: rec.id, status: rec.status, mode: 'coding', workDir: rec.workDir, branch: rec.branch, dispatched: true,
-              harness: rec.harness, ...(workItemId ? { workItemId } : {}),
-              hint: '已在后台启动，请立即简短告知老板即可结束本轮；完成后系统会自动通知你汇报。',
-            }),
-          }],
+          content: [{ type: 'text', text: JSON.stringify({
+            taskId: rec.id, status: rec.status, mode: 'coding', workDir: rec.workDir, branch: rec.branch, dispatched: true,
+            harness: rec.harness, ...(workItemId ? { workItemId } : {}),
+            hint: '已在后台启动，请立即简短告知老板即可结束本轮；完成后系统会自动通知你汇报。',
+          }) }],
           details: rec,
         }
       },

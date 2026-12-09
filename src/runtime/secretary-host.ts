@@ -3,10 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { lockSync } from 'proper-lockfile'
-import {
-  createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager,
-  type AgentSession, type InlineExtension, type ToolDefinition,
-} from '@earendil-works/pi-coding-agent'
+import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type AgentSession, type InlineExtension, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { createJudgementRegistry, type ExtendedJudgementRegistry } from '../judgement/registry.ts'
 import { KV } from '../kv.ts'
 import { createSecretaryMemoryPolicy, createTextDreamExtractor, EpochMemoryInjector, MemoryDreamer, MemoryFtsIndex, MemoryWriter, TranscriptFtsIndex } from '../memory/index.ts'
@@ -19,7 +16,7 @@ import { RuntimeEventBus } from './event-bus.ts'
 import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
 import { ProviderManager } from './providers.ts'
 import { RulingManager } from './rulings.ts'
-import { appendDistillUsageEvent, attachSecretaryUsageTracker, buildStaticSecretaryAppendPrompt, createSecretaryMemoryExtension, formatWorkspaceSnapshot } from './secretary-context.ts'
+import { appendDistillUsageEvent, attachSecretaryUsageTracker, buildStaticSecretaryAppendPrompt, createSecretaryMemoryExtension, executeSecretarySteer, formatWorkspaceSnapshot } from './secretary-context.ts'
 import { buildSecretaryTools } from './secretary-tools.ts'
 import { BriefingExecutor, promptSessionStreaming, SECRETARY_SYSTEM, TaskBriefingScheduler } from './task-briefing.ts'
 import { TaskBriefDistiller } from './task-distiller.ts'
@@ -44,6 +41,7 @@ export interface SecretaryHostOptions {
   readonly getExtraSkillPaths?: () => readonly string[]
   readonly getExtraSecretaryTools?: () => readonly ToolDefinition[]
   readonly getRiskOracle?: () => ToolRiskOracle | undefined
+  readonly inlineReadonlyTimeoutMs?: number
 }
 
 const KV_SETTINGS = 'v3-settings'
@@ -225,6 +223,7 @@ export class SecretaryHost {
       memoryDir: this.memoryDir, tasks: this.tasks, rulings: this.rulings, workItems: this.workItems, memory: this.memory,
       ftsIndex: this.ftsIndex, transcriptFts: this.transcriptFts, epochInjector: this.epochInjector,
       appender: this.appender, now: this.now,
+      ...(this.opts.inlineReadonlyTimeoutMs !== undefined ? { inlineReadonlyTimeoutMs: this.opts.inlineReadonlyTimeoutMs } : {}),
       getSessionFile: () => this.secretarySessionManager?.getSessionFile(),
       getLastBossText: () => this.lastBossText,
       onTaskDispatched: taskId => { if (this.activeTurnId) this.briefing.registerBatchTask(this.activeTurnId, taskId) },
@@ -277,6 +276,14 @@ export class SecretaryHost {
     await this.briefingExec.preempt(); return true
   }
 
+  async steerChat(text: string, mode: 'steer' | 'followUp' = 'steer'): Promise<{ readonly ok: true; readonly mode: 'steer' | 'followUp'; readonly bossEntry: FeedEntry }> {
+    return executeSecretarySteer({
+      inFlight: this.bossChatInFlight, aborted: this.bossChatAborted, session: this.secretarySession,
+      now: this.now, setLastBossText: t => { this.lastBossText = t },
+      appendFeed: e => this.appendFeed(e), emitBus: (type, data, at) => this.bus.emit(type, data, at),
+    }, text, mode)
+  }
+
   async chat(text: string): Promise<{ readonly bossEntry: FeedEntry; readonly replyEntry: FeedEntry; readonly sessionId: string; readonly aborted?: boolean }> {
     const clean = text.trim()
     if (!clean) throw Object.assign(new Error('消息不能为空'), { statusCode: 400 })
@@ -296,10 +303,7 @@ export class SecretaryHost {
       }
       const aborted = this.bossChatAborted, sessionId = this.secretarySessionManager?.getSessionId() ?? 'secretary', trimmed = reply.trim()
       const finalText = aborted ? (trimmed ? `${trimmed}\n\n（已中止）` : '（已中止）') : (trimmed || '（无回复内容）')
-      const replyEntry = this.appendFeed({
-        id: `sec-${randomUUID().slice(0, 10)}`, at: this.now().toISOString(), role: 'secretary', kind: 'message',
-        text: finalText, meta: { attemptId, sessionId, ...(aborted ? { aborted: true } : {}) },
-      })
+      const replyEntry = this.appendFeed({ id: `sec-${randomUUID().slice(0, 10)}`, at: this.now().toISOString(), role: 'secretary', kind: 'message', text: finalText, meta: { attemptId, sessionId, ...(aborted ? { aborted: true } : {}) } })
       return { bossEntry, replyEntry, sessionId, ...(aborted ? { aborted: true } : {}) }
     } finally {
       this.activeTurnId = undefined; this.bossChatInFlight = false; this.bossChatAborted = false

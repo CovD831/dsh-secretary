@@ -1,5 +1,6 @@
 /** 秘书主提示词（BLUF + 80% ASD-STE100）、后台任务简报与老板拍板跟进提示词构造及流式输出辅助。 */
 import type { AgentSession } from '@earendil-works/pi-coding-agent'
+import { redactValue } from '../spine/redact.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import type { RulingRecord } from './rulings.ts'
 import { TRANSIENT_STREAM_ERR_RE, type TaskMode, type TaskRecord } from './worker-guard.ts'
@@ -85,6 +86,33 @@ export function detectHallucinatedDispatch(reply: string, executedTools: Readonl
   return HALLUCINATED_DISPATCH_RE.test(reply)
 }
 
+function summarizeToolPayload(raw: unknown, maxChars: number): string | undefined {
+  if (raw === undefined || raw === null) return undefined
+  const safe = redactValue(raw).value
+  let text = ''
+  if (typeof safe === 'string') {
+    text = safe
+  } else if (typeof safe === 'object') {
+    const rec = safe as { content?: unknown; [k: string]: unknown }
+    if (Array.isArray(rec.content)) {
+      text = rec.content
+        .map(b => (b && typeof b === 'object' && (b as { type?: unknown }).type === 'text' ? String((b as { text?: unknown }).text ?? '') : ''))
+        .filter(Boolean).join(' ')
+    }
+    if (!text) {
+      for (const k of ['title', 'query', 'question', 'taskId', 'statement', 'path', 'command', 'id', 'mode']) {
+        if (typeof rec[k] === 'string' && rec[k].trim()) { text = rec[k]; break }
+      }
+    }
+    if (!text) { try { text = JSON.stringify(safe) } catch { text = String(safe) } }
+  } else {
+    text = String(safe)
+  }
+  const clean = text.replace(/\s+/g, ' ').trim()
+  if (!clean) return undefined
+  return clean.length <= maxChars ? clean : `${clean.slice(0, maxChars - 1)}…`
+}
+
 async function runSinglePromptTurn(
   session: AgentSession,
   promptText: string,
@@ -95,15 +123,40 @@ async function runSinglePromptTurn(
 ): Promise<{ readonly reply: string; readonly lastError?: string; readonly executedTools: Set<string> }> {
   let reply = ''
   let lastError: string | undefined
+  let segmentHasText = false
+  let needsSegmentGap = false
   const executedTools = new Set<string>()
   const unsub = session.subscribe(ev => {
-    if (ev.type === 'message_update' && ev.assistantMessageEvent?.type === 'text_delta') {
+    if (ev.type === 'message_start' && ev.message.role === 'assistant') {
+      segmentHasText = false
+    } else if (ev.type === 'message_update' && ev.assistantMessageEvent?.type === 'text_delta') {
       const delta = ev.assistantMessageEvent.delta
+      if (!delta) return
+      if (needsSegmentGap && !segmentHasText && reply.trim()) {
+        const gap = reply.endsWith('\n\n') ? '' : reply.endsWith('\n') ? '\n' : '\n\n'
+        if (gap) { reply += gap; bus.emit('chat.delta', { attemptId, delta: gap, source }) }
+      }
+      needsSegmentGap = false
+      segmentHasText = true
       reply += delta
       bus.emit('chat.delta', { attemptId, delta, source })
     } else if (ev.type === 'tool_execution_start' && ev.toolName) {
       executedTools.add(ev.toolName)
+      const summary = summarizeToolPayload(ev.args, 140)
+      bus.emit('chat.tool', {
+        attemptId, source, phase: 'start', toolName: ev.toolName, toolCallId: ev.toolCallId ?? '',
+        ...(summary ? { summary } : {}),
+      })
+    } else if (ev.type === 'tool_execution_end' && ev.toolName) {
+      const summary = summarizeToolPayload(ev.result, 160)
+      bus.emit('chat.tool', {
+        attemptId, source, phase: 'end', toolName: ev.toolName, toolCallId: ev.toolCallId ?? '',
+        isError: Boolean(ev.isError),
+        ...(summary ? { summary } : {}),
+      })
     } else if (ev.type === 'message_end' && ev.message.role === 'assistant') {
+      if (segmentHasText) needsSegmentGap = true
+      segmentHasText = false
       if (Array.isArray(ev.message.content)) {
         for (const block of ev.message.content) {
           if (block && typeof block === 'object' && block.type === 'toolCall' && typeof block.name === 'string') {
