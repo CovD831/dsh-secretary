@@ -18,6 +18,7 @@ export interface IsolatedDiffReviewRequest {
   readonly changedCodeLines: number
   readonly verifySummary?: string
   readonly baseBranch?: string
+  readonly callerContext?: string
 }
 
 export type IsolatedDiffReviewer = (input: IsolatedDiffReviewRequest) => Promise<DiffReviewOutcome>
@@ -31,6 +32,7 @@ export interface IsolatedDiffReviewInput extends IsolatedDiffReviewRequest {
   readonly maxTurns?: number
   readonly maxTokens?: number
   readonly role?: keyof Settings['models']
+  readonly zeroTools?: boolean
 }
 
 const MAX_DIFF_CHARS = 16_000, DEFAULT_TIMEOUT_MS = 120_000, DEFAULT_MAX_TURNS = 6, DEFAULT_MAX_TOKENS = 100_000
@@ -132,14 +134,15 @@ export async function collectReviewDiffText(workDir: string, baseBranch?: string
   return summary.diffText
 }
 
-function buildReviewPrompt(input: IsolatedDiffReviewRequest, diffText: string): string {
+function buildReviewPrompt(input: IsolatedDiffReviewInput, diffText: string): string {
   const allChanged = [...new Set([...input.codeChangedPaths, ...input.changedPaths])]
   return [
     `## 原始任务诉求\n${input.taskPrompt}`,
     `## 改动清单（阻断项 findings[].file 必须取自下列真实相对路径）\n代码文件 (${input.codeChangedPaths.length} 个，约 ${input.changedCodeLines} 行): ${input.codeChangedPaths.join(', ') || '(无)'}\n全部改动 (${allChanged.length} 个): ${allChanged.join(', ') || '(无)'}`,
     ...(input.verifySummary?.trim() ? [`## 确定性验证摘要\n${input.verifySummary.trim().slice(0, 2000)}`] : []),
+    ...(input.callerContext?.trim() ? [`## 1-Hop 调用方上下文\n${input.callerContext.trim()}`] : []),
     `## git diff\n\`\`\`diff\n${diffText}\n\`\`\``,
-    '请按需用只读工具查证主运行时入口调用链，最终只输出严格 JSON。',
+    input.zeroTools ? '单轮 0 工具快速复核：禁止调用任何工具，请结合上下文与 diff 直接输出严格 JSON。' : '请按需用只读工具查证主运行时入口调用链，最终只输出严格 JSON。',
   ].join('\n')
 }
 
@@ -187,7 +190,8 @@ export async function runIsolatedDiffReview(input: IsolatedDiffReviewInput): Pro
     await loader.reload()
     session = (await createAgentSession({
       cwd: input.workDir, agentDir, modelRuntime: input.providers.runtime, model: resolved.model,
-      thinkingLevel: resolved.roleConfig?.thinkingLevel ?? 'low', tools: ['read', 'grep', 'find', 'ls'],
+      thinkingLevel: resolved.roleConfig?.thinkingLevel ?? 'low',
+      tools: input.zeroTools ? [] : ['read', 'grep', 'find', 'ls'],
       resourceLoader: loader, sessionManager: SessionManager.inMemory(input.workDir), settingsManager: piSettings,
     })).session
 
