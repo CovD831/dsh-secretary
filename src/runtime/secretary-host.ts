@@ -154,7 +154,7 @@ export class SecretaryHost {
     return buildWebTools({
       configStore: this.webSearch, appender: this.appender, now: this.now, ...(this.webFetchImpl ? { fetchImpl: this.webFetchImpl } : {}),
       ...(ctx?.taskId ? { taskId: ctx.taskId } : {}), getSessionId: ctx?.getSessionId ?? (() => this.getActiveSecretarySessionId()),
-      getContextText: ctx?.prompt !== undefined ? () => ctx.prompt! : () => this.lastBossText,
+      getContextText: () => this.lastBossText,
     })
   }
 

@@ -384,5 +384,23 @@ describe('Stage 7 Wave 1B: Deposit Flywheel & Claude 0500 PreToolUse Hook', () =
     })
     expect(resUnmeasured.status).toBe('failed')
     expect(resUnmeasured.error).toContain('unmeasured')
+
+    // R2-B1 & R2-M2: declaredPaths 支持 glob (src/auth/**) 与绝对路径相对化；Grep glob='.env*' 必拦截
+    const globHook = prepareClaudePreToolHook({
+      stateDir, taskId: 'tk-glob-r2', workDir,
+      policy: { forbiddenGlobs: [], allowedPrefixSets: [], rejectTraversal: true, forbidPatterns: [], commandContractEnforce: false },
+      declaredPaths: ['src/auth/**', join(workDir, 'src/a.ts')],
+    })
+    try {
+      const runHook = (p: unknown) => {
+        try { execFileSync(process.execPath, [globHook.scriptPath], { input: JSON.stringify(p), encoding: 'utf8' }); return 0 }
+        catch (e) { return (e as { status?: number }).status ?? 1 }
+      }
+      expect(runHook({ tool_name: 'Write', tool_input: { file_path: join(workDir, 'src/auth/a.ts') } })).toBe(0)
+      expect(runHook({ tool_name: 'Write', tool_input: { file_path: join(workDir, 'src/a.ts') } })).toBe(0)
+      expect(runHook({ tool_name: 'Write', tool_input: { file_path: join(workDir, 'src/other.ts') } })).toBe(2)
+      expect(runHook({ tool_name: 'Grep', tool_input: { path: '.', glob: '.env*' } })).toBe(2)
+      expect(runHook({ tool_name: 'Glob', tool_input: { pattern: '**/.env.local' } })).toBe(2)
+    } finally { cleanupClaudePreToolHook(globHook.hookDir) }
   })
 })

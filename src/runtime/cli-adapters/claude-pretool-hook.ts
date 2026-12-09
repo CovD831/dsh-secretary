@@ -1,6 +1,6 @@
 /** 只读 0500 Claude Code PreToolUse 守卫钩子：由宿主张贴至隔离 <stateDir>/hooks，拦截硬红线与 active/enforce 规则。 */
 import { chmodSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import type { PreToolGuardPolicy } from '../../modules/flywheel.ts'
 
 export interface PreparedClaudePreToolHook {
@@ -17,7 +17,7 @@ function buildPreToolHookScript(): string {
 import os from 'node:os'
 import path from 'node:path'
 
-const HARD_PATH_RE = /(?:^|\\\/)(?:\\.dsh|\\.pi|\\.ssh|\\.aws|\\.env(?:\\.[^\\/]+|rc)?|id_(?:rsa|ed25519|ecdsa)|[^\\/]+_ed25519)(?=$|\\\/)/i
+const HARD_PATH_RE = /(?:^|\\\/)(?:\\.dsh|\\.pi|\\.ssh|\\.aws|\\.env(?:[*?][^\\/]*|\\.[^\\/]+|rc)?|id_(?:rsa|ed25519|ecdsa)|[^\\/]+_ed25519)(?=$|\\\/)/i
 const BASH_ENV_RE = /(?:^|[\\s"'=/>(<;|&])\\.env(?:\\.[a-zA-Z0-9_.-]+|rc)?(?=$|[\\s"';|&>)\\]])/i
 const BASH_DIR_RE = /(?:^|[\\s"'=/>(<;|&])(?:~\\/|\\$HOME\\/|\\/[^\\s"']*\\/)?\\.(?:dsh|pi|ssh|aws)(?=$|[\\s/"';|&>)])/i
 const BASH_BYPASS_RE = /\\bosascript\\b[\\s\\S]*\\bdo\\s+shell\\s+script\\b|\\bsandbox-exec\\b/i
@@ -98,6 +98,12 @@ const toolName = String(payload.tool_name || '')
 const toolInput = payload.tool_input && typeof payload.tool_input === 'object' ? payload.tool_input : {}
 
 if (FILE_TOOLS.has(toolName)) {
+  if ((toolName === 'Grep' || toolName === 'Glob') && typeof toolInput.glob === 'string' && HARD_PATH_RE.test(toolInput.glob.replace(/\\\\/g, '/'))) {
+    deny('Hard redline blocked sensitive glob: ' + toolInput.glob)
+  }
+  if (toolName === 'Glob' && typeof toolInput.pattern === 'string' && HARD_PATH_RE.test(toolInput.pattern.replace(/\\\\/g, '/'))) {
+    deny('Hard redline blocked sensitive glob pattern: ' + toolInput.pattern)
+  }
   const paths = extractPaths(toolInput)
   for (const raw of paths) {
     const slashRaw = raw.replace(/\\\\/g, '/')
@@ -125,6 +131,7 @@ if (FILE_TOOLS.has(toolName)) {
     for (const rawSet of prefixSets) {
       const prefixes = (Array.isArray(rawSet) ? rawSet : []).map(p => String(p).trim().replace(/\\\\/g, '/').replace(/^\\.\\//, '').replace(/\\/+$/, '')).filter(Boolean)
       if (prefixes.length > 0 && !prefixes.some(pre => {
+        if (/[*?]/.test(pre)) return globToRegex(pre).test(normRel)
         const cmpPre = ci ? pre.toLowerCase() : pre
         return cmpNorm === cmpPre || cmpNorm.startsWith(cmpPre + '/')
       })) {
@@ -168,7 +175,14 @@ export function prepareClaudePreToolHook(input: {
   mkdirSync(hookDir, { recursive: true, mode: 0o700 })
   const policyPath = join(hookDir, 'policy.json')
   const scriptPath = join(hookDir, 'pretool-hook.mjs')
-  const declared = (input.declaredPaths ?? []).map(p => p.trim()).filter(Boolean)
+  const declared = (input.declaredPaths ?? []).map(raw => {
+    const t = raw.trim().replace(/\\/g, '/')
+    if (!t) return ''
+    if (!isAbsolute(t)) return t.replace(/^\.\//, '')
+    if (!input.workDir) return ''
+    const rel = relative(resolve(input.workDir), resolve(t)).replace(/\\/g, '/')
+    return rel && !rel.startsWith('..') && !isAbsolute(rel) ? rel : ''
+  }).filter(Boolean)
   const rules: PreToolGuardPolicy = declared.length > 0
     ? { ...input.policy, allowedPrefixSets: [...input.policy.allowedPrefixSets, declared], rejectTraversal: true }
     : input.policy

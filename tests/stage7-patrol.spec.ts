@@ -368,7 +368,15 @@ describe('PatrolScheduler', () => {
     sErr.upsertCustomJob({ id: 'err-job', name: 'ErrJob', workspaceId: 'ws-main', precheckCommand: 'exit 1', action: 'readonly_task' })
     const errRes = await sErr.tick()
     expect(errRes.ran.find(r => r.jobId === 'err-job')).toEqual({ jobId: 'err-job', outcome: 'error', detail: 'dispatch boom' })
-    expect(sErr.status().jobs.find(j => j.jobId === 'err-job')?.lastPrecheckResult).toBe('error')
+    const errState = sErr.status().jobs.find(j => j.jobId === 'err-job')
+    expect(errState?.lastPrecheckResult).toBe('error')
+    expect(errState?.lastTriggeredAt).toBeTruthy()
+    // R2-M3: cooldown prevents repeat alert/M0/feed spam after dispatch error
+    hErr.advanceMs(6 * 60_000)
+    const feedBefore = hErr.feed.length
+    const errRes2 = await sErr.tick()
+    expect(errRes2.ran.find(r => r.jobId === 'err-job')?.detail).toContain('cooldown')
+    expect(hErr.feed.length).toBe(feedBefore)
     hErr.store.close()
     h.store.close()
   })

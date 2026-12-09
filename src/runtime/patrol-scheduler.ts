@@ -213,7 +213,7 @@ export class PatrolScheduler {
       const cur = states[job.id] ?? this.defaultStateOf(job)
       if (!isDue(cur)) continue
       const res = await this.runCustomJob(job, cur, curSettings, signal, nowMs, nowIso, force)
-      updates[job.id] = { lastRunAt: nowIso, runCount: cur.runCount + 1, lastPrecheckResult: res.outcome, ...(res.outcome === 'triggered' && res.dispatchedOrAlerted ? { lastTriggeredAt: nowIso, triggerCount: cur.triggerCount + 1 } : {}), ...(res.outcome === 'error' && res.detail ? { lastError: res.detail } : {}) }
+      updates[job.id] = { lastRunAt: nowIso, runCount: cur.runCount + 1, lastPrecheckResult: res.outcome, ...(res.dispatchedOrAlerted ? { lastTriggeredAt: nowIso, triggerCount: cur.triggerCount + 1 } : {}), ...(res.outcome === 'error' && res.detail ? { lastError: res.detail } : {}) }
       ran.push({ jobId: job.id, outcome: res.outcome, ...(res.detail ? { detail: res.detail } : {}) })
     }
     this.mergeAndSaveStates(updates)
@@ -296,7 +296,7 @@ export class PatrolScheduler {
     if (job.action === 'readonly_task' && this.deps.dispatchReadonlyTask) {
       const base = job.taskPrompt || `巡检任务「${job.name}」预检命令返回非零退出码 ${res.exitCode}，请只读排查原因并给出简明结论。`
       try { await this.deps.dispatchReadonlyTask({ title: `巡检排查：${job.name}`, prompt: outSummary ? `${base}\n\n预检输出（已脱敏）：\n${outSummary}` : base, workspaceId: job.workspaceId }) }
-      catch (err) { return { outcome: 'error', detail: err instanceof Error ? err.message : String(err) } }
+      catch (err) { return { outcome: 'error', detail: err instanceof Error ? err.message : String(err), dispatchedOrAlerted: true } }
     }
     return { outcome: 'triggered', detail: `exit=${res.exitCode}`, dispatchedOrAlerted: true }
   }
