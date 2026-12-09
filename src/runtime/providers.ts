@@ -175,8 +175,10 @@ export class ProviderManager {
         if (byName || byCost) hits.push({ m, sameProvider: p.id === exclude?.provider })
       }
     }
-    hits.sort((a, b) => Number(b.sameProvider) - Number(a.sameProvider) || a.m.cost.input - b.m.cost.input)
-    return hits[0]?.m
+    const priced = hits.filter(h => h.m.cost.input > 0)
+    const pool = priced.length > 0 ? priced : hits
+    pool.sort((a, b) => Number(b.sameProvider) - Number(a.sameProvider) || a.m.cost.input - b.m.cost.input)
+    return pool[0]?.m
   }
 
   /** 分层解析角色模型：fastWorker/dreamer 未配置时优先自动匹配轻量模型，仅无轻量备选时回退旗舰并附告警。 */
@@ -189,6 +191,9 @@ export class ProviderManager {
     const sec = settings.models.secretary
     const secModel = sec ? this.runtime.getModel(sec.provider, sec.model) : undefined
     if (role === 'fastWorker' || role === 'dreamer') {
+      if (secModel && LIGHTWEIGHT_MODEL_RE.test(secModel.id) && !NON_CHAT_MODEL_RE.test(secModel.id)) {
+        return { model: secModel, roleConfig: sec, tier: 'lightweight', fallbackToFlagship: false }
+      }
       const light = this.findLightweightModel(sec, secModel?.cost.input)
       if (light) return { model: light, tier: 'lightweight', fallbackToFlagship: false }
       if (secModel) {

@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
-const GIT_OPTS = { encoding: 'utf8' as const, timeout: 10_000, maxBuffer: 4 * 1024 * 1024 }
+const GIT_OPTS = { encoding: 'utf8' as const, timeout: 20_000, maxBuffer: 4 * 1024 * 1024 }
 const DEFAULT_MAX_PATCH_BYTES = 24_000, DEFAULT_MAX_SUMMARY_DIFF_BYTES = 16_000, MAX_CACHE_ENTRIES = 64
 const MAX_UNTRACKED_PATCHES = 12, MAX_UNTRACKED_FILE_BYTES = 64_000, MAX_UNTRACKED_SCAN_BYTES = 512_000, MAX_UNTRACKED_LINES = 80
 const TRANSIENT_JUNK_RE = /(?:^|\/)__pycache__(?:\/|$)|\.py[co]$|(?:^|\/)\.DS_Store$/

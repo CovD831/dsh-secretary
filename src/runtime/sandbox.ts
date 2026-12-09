@@ -205,9 +205,13 @@ export function createBudgetedReadToolDefinition(cwd: string, mode: 'readonly' |
 }
 
 export function buildSandboxChildEnv(baseEnv: NodeJS.ProcessEnv, realTmp?: string): NodeJS.ProcessEnv {
-  return realTmp
-    ? { ...baseEnv, TMPDIR: realTmp, TEMP: realTmp, TMP: realTmp, XDG_CACHE_HOME: realTmp, PYTHONDONTWRITEBYTECODE: '1' }
-    : { ...baseEnv, PYTHONDONTWRITEBYTECODE: '1' }
+  if (!realTmp) return { ...baseEnv, PYTHONDONTWRITEBYTECODE: '1' }
+  const pmCache = join(realTmp, 'pm-cache')
+  return {
+    ...baseEnv, TMPDIR: realTmp, TEMP: realTmp, TMP: realTmp, PYTHONDONTWRITEBYTECODE: '1',
+    XDG_CACHE_HOME: pmCache, XDG_DATA_HOME: join(pmCache, 'data'), XDG_CONFIG_HOME: join(pmCache, 'config'),
+    npm_config_cache: join(pmCache, 'npm'), PNPM_HOME: join(pmCache, 'pnpm'), COREPACK_HOME: join(pmCache, 'corepack'),
+  }
 }
 
 /** 创建可插拔沙箱 BashOperations；在 macOS 上通过 sandbox-exec 强制写边界，缺沙箱且要求强隔离时诚实拒绝执行。 */
@@ -222,6 +226,7 @@ export function createSandboxedBashOperations(workDir: string, options: Sandboxe
     if (options.tempDir) {
       mkdirSync(options.tempDir, { recursive: true, mode: 0o700 })
       realTmp = canonicalPath(options.tempDir)
+      mkdirSync(join(realTmp, 'pm-cache'), { recursive: true, mode: 0o700 })
     }
     const profile = buildMacOsSandboxProfile(workDir, realTmp ? [realTmp] : [])
     const shell = options.shellPath ?? '/bin/bash'
