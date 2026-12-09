@@ -68,7 +68,7 @@ export function renderRulingStrip(container, state, actions, opts = {}) {
     errSlot.hidden = true
     try {
       const note = (notes.get(ruling.id) ?? '').trim()
-      const falseBlock = ruling.kind === 'tool_approval' && Boolean(falseBlocks.get(ruling.id))
+      const falseBlock = decision === 'approve' && ruling.kind === 'tool_approval' && Boolean(falseBlocks.get(ruling.id))
       await actions.resolveRuling(ruling.id, {
         decision,
         ...(selectedOptionId ? { selectedOptionId } : {}),
@@ -173,7 +173,7 @@ export function renderRulingStrip(container, state, actions, opts = {}) {
     el('input', {
       id: 'ruling-false-block', type: 'checkbox', checked: Boolean(falseBlocks.get(ruling.id)),
       onChange: e => { falseBlocks.set(ruling.id, Boolean(e.target.checked)) },
-    }), '标记为误拦') : null
+    }), '允许并标记为误拦') : null
   const metaParts = [
     ruling.workspaceId ? el('span', { className: 'ruling-meta-ws mono' }, ruling.workspaceId) : null,
     ruling.toolName ? el('span', { className: 'ruling-meta-tool mono' }, ruling.toolName) : null,

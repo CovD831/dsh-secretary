@@ -11,7 +11,7 @@ const WEB_PROVIDERS = [
 ]
 
 const draft = {
-  fetching: false, lastFetch: 0,
+  fetching: false, lastFetch: 0, lastPaused: null,
   wsDirty: false, wsEnabled: true, wsProvider: 'auto', wsBaseUrl: '', wsApiKey: '', clearApiKey: false, wsBanner: null,
   patrolBusy: false, patrolBanner: null, confirmJobId: null, formOpen: false,
   pName: '', pWs: '', pCmd: '', pAction: 'notify',
@@ -25,12 +25,13 @@ async function loadStage7Settings(state, rerender) {
   draft.lastFetch = Date.now()
   try {
     const [ws, patrol] = await Promise.all([
-      state.webSearch === undefined ? (api.webSearch?.().catch(() => null) ?? null) : state.webSearch,
-      state.patrol === undefined ? (api.patrolStatus?.().catch(() => null) ?? null) : state.patrol,
+      api.webSearch?.().catch(() => null) ?? null,
+      api.patrolStatus?.().catch(() => null) ?? null,
     ])
     if (ws !== null && ws !== undefined) state.webSearch = ws
     if (patrol !== null && patrol !== undefined) state.patrol = patrol
   } finally {
+    draft.lastFetch = Date.now()
     draft.fetching = false
   }
   rerender()
@@ -225,7 +226,11 @@ function renderPatrolSection(state, rerender) {
 }
 
 export function renderStage7SettingsSections(state, _actions, rerender) {
-  if ((state.webSearch === undefined || state.patrol === undefined) && !draft.fetching && Date.now() - draft.lastFetch > 3000) {
+  const paused = Boolean(state.settings?.paused)
+  const stale = Date.now() - draft.lastFetch > 3000
+  const pausedChanged = draft.lastPaused !== paused
+  if (!draft.fetching && (state.webSearch === undefined || state.patrol === undefined || stale || pausedChanged)) {
+    draft.lastPaused = paused
     void loadStage7Settings(state, rerender)
   }
   return [renderWebSearchSection(state, rerender), renderPatrolSection(state, rerender)]

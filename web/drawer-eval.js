@@ -95,7 +95,7 @@ function renderCalibrationAndSopBlock(state, ui, onRefreshEval, rerender, cb) {
         const res = await api.fitCalibration({})
         if (res?.ok) {
           const tVal = typeof res.scaler?.temperature === 'number' ? `T=${res.scaler.temperature.toFixed(2)}` : ''
-          const eceInfo = typeof res.eceAfter === 'number' ? ` · ECE ${res.eceAfter.toFixed(3)}` : ''
+          const eceInfo = typeof res.eceAfter?.ece === 'number' ? ` · ECE ${res.eceAfter.ece.toFixed(4)}` : ''
           ui.calibrationBanner = { kind: 'ok', text: `温度校准完成 ${tVal}${eceInfo}` }
           const fresh = await api.evalCalibration?.().catch(() => null)
           if (fresh) state.calibration = fresh

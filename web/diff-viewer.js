@@ -9,7 +9,9 @@ const ENT_MAP = { '&lt;': '<', '&gt;': '>', '&amp;': '&', '&quot;': '"' }
 
 function getDrafts(taskId, state) {
   const fromState = state?.commentDraftsByTask?.[taskId]
-  return Array.isArray(fromState) ? fromState : (Array.isArray((loadPref('commentDraftsByTask') || {})[taskId]) ? loadPref('commentDraftsByTask')[taskId] : [])
+  if (Array.isArray(fromState)) return fromState
+  const saved = loadPref('commentDraftsByTask')?.[taskId]
+  return Array.isArray(saved) ? saved : []
 }
 function saveDrafts(taskId, drafts, state) {
   if (state) { state.commentDraftsByTask = state.commentDraftsByTask && typeof state.commentDraftsByTask === 'object' ? state.commentDraftsByTask : {}; state.commentDraftsByTask[taskId] = drafts }

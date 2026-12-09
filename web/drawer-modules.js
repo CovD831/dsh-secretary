@@ -17,6 +17,7 @@ const ui = {
   stageDrafts: new Map(),
   gId: '', gName: '', gIntent: '', gRuleType: 'path_rules', gStage: 'active',
   gForbidden: '', gAllowedPrefixes: '', gRequired: '', gForbidCmd: '',
+  gMustAllow: [], gMustBlock: [], gRepairHint: '',
   pbId: '', pbName: '', pbDesc: '', pbStage: 'active', pbContent: '',
   createBanner: null, moduleBanner: null, inspected: {}, confirmDeleteId: null,
   confirmRejectModuleId: null, calibrationBanner: null, replayReport: null, replayBanner: null,
@@ -31,6 +32,9 @@ const applyGuardDraft = (draft, src) => {
     gStage: draft.stage || 'observe', gForbidden: fg.join(', '), gAllowedPrefixes: ap.join(', '),
     gForbidCmd: (draft.forbidPatterns || r.forbidPatterns || []).join(', '),
     gRequired: (draft.requiredCommands || r.requiredCommands || []).join(', '),
+    gMustAllow: Array.isArray(draft.mustAllowSamples) ? [...draft.mustAllowSamples] : [],
+    gMustBlock: Array.isArray(draft.mustBlockSamples) ? [...draft.mustBlockSamples] : [],
+    gRepairHint: typeof draft.repairHint === 'string' ? draft.repairHint : '',
   })
   ui.createBanner = { kind: 'info', text: `已从来源预填 Guard 草案（${ui.gStage} 观察态），请审阅后点击创建${src ? `：${src}` : ''}` }
 }
@@ -190,7 +194,8 @@ function renderCreateSection(state, actions, rerender) {
     const idIn = el('input', { className: 'input mono', id: 'guard-id', placeholder: '如 no-pkg-edit', value: ui.gId, onInput: e => { ui.gId = e.target.value } })
     const nameIn = el('input', { className: 'input', id: 'guard-name', placeholder: '简明中文名', value: ui.gName, onInput: e => { ui.gName = e.target.value } })
     const intentIn = el('input', { className: 'input', id: 'guard-intent', placeholder: '一句话说明要拦截什么风险', value: ui.gIntent, onInput: e => { ui.gIntent = e.target.value } })
-    const typeSel = el('select', { className: 'select mono', id: 'guard-rule-type', onChange: e => { ui.gRuleType = e.target.value; rerender() } },
+    const clearSamples = () => { ui.gMustAllow = []; ui.gMustBlock = [] }
+    const typeSel = el('select', { className: 'select mono', id: 'guard-rule-type', onChange: e => { ui.gRuleType = e.target.value; clearSamples(); rerender() } },
       el('option', { value: 'path_rules', selected: ui.gRuleType === 'path_rules' }, 'path_rules（禁改文件/通配符）'),
       el('option', { value: 'command_check', selected: ui.gRuleType === 'command_check' }, 'command_check（禁跑命令/必跑测试）'),
     )
@@ -199,12 +204,12 @@ function renderCreateSection(state, actions, rerender) {
     )
     const extraFields = ui.gRuleType === 'path_rules'
       ? [
-          field('禁止修改的路径/通配符（逗号分隔）', el('input', { className: 'input mono', id: 'guard-forbidden', placeholder: 'package.json, *.lock', value: ui.gForbidden, onInput: e => { ui.gForbidden = e.target.value } })),
-          field('仅允许目录前缀（可选，逗号分隔）', el('input', { className: 'input mono', id: 'guard-allowed-prefixes', placeholder: 'src/auth/, docs/', value: ui.gAllowedPrefixes, onInput: e => { ui.gAllowedPrefixes = e.target.value } })),
+          field('禁止修改的路径/通配符（逗号分隔）', el('input', { className: 'input mono', id: 'guard-forbidden', placeholder: 'package.json, *.lock', value: ui.gForbidden, onInput: e => { ui.gForbidden = e.target.value; clearSamples() } })),
+          field('仅允许目录前缀（可选，逗号分隔）', el('input', { className: 'input mono', id: 'guard-allowed-prefixes', placeholder: 'src/auth/, docs/', value: ui.gAllowedPrefixes, onInput: e => { ui.gAllowedPrefixes = e.target.value; clearSamples() } })),
         ]
       : [
-          field('结单必跑命令子串（逗号分隔）', el('input', { className: 'input mono', id: 'guard-required', placeholder: 'node --test, pnpm test', value: ui.gRequired, onInput: e => { ui.gRequired = e.target.value } })),
-          field('禁止执行的命令正则（可选）', el('input', { className: 'input mono', id: 'guard-forbid-cmd', placeholder: '\\|\\|\\s*true', value: ui.gForbidCmd, onInput: e => { ui.gForbidCmd = e.target.value } })),
+          field('结单必跑命令子串（逗号分隔）', el('input', { className: 'input mono', id: 'guard-required', placeholder: 'node --test, pnpm test', value: ui.gRequired, onInput: e => { ui.gRequired = e.target.value; clearSamples() } })),
+          field('禁止执行的命令正则（可选）', el('input', { className: 'input mono', id: 'guard-forbid-cmd', placeholder: '\\|\\|\\s*true', value: ui.gForbidCmd, onInput: e => { ui.gForbidCmd = e.target.value; clearSamples() } })),
         ]
     const submitBtn = el('button', {
       className: 'btn btn-primary btn-sm', id: 'btn-create-guard', type: 'button',
@@ -217,13 +222,16 @@ function renderCreateSection(state, actions, rerender) {
             ...(ui.gRuleType === 'path_rules'
               ? { forbiddenGlobs: splitLinesOrComma(ui.gForbidden), ...(ap.length ? { allowedPrefixes: ap } : {}) }
               : { requiredCommands: splitLinesOrComma(ui.gRequired), forbidPatterns: splitLinesOrComma(ui.gForbidCmd) }),
+            ...(ui.gMustAllow.length ? { mustAllowSamples: ui.gMustAllow } : {}),
+            ...(ui.gMustBlock.length ? { mustBlockSamples: ui.gMustBlock } : {}),
+            ...(ui.gRepairHint.trim() ? { repairHint: ui.gRepairHint.trim() } : {}),
           }
           const res = await api.createGuard(payload)
           if (!res.ok) { ui.createBanner = { kind: 'error', text: res.error || '自测未通过' } }
           else {
             state.modules = res.items ?? state.modules
             ui.createBanner = { kind: 'ok', text: `已沉淀 ${res.module?.id}（红绿自测 ${res.selfTest?.passed}/${res.selfTest?.total}，变异通过）` }
-            Object.assign(ui, { gId: '', gName: '', gIntent: '', gForbidden: '', gAllowedPrefixes: '', gRequired: '', gForbidCmd: '' })
+            Object.assign(ui, { gId: '', gName: '', gIntent: '', gForbidden: '', gAllowedPrefixes: '', gRequired: '', gForbidCmd: '', gMustAllow: [], gMustBlock: [], gRepairHint: '' })
             actions.renderAll({ onlyTab: 'modules', preserveFocus: true })
           }
         } catch (err) { ui.createBanner = { kind: 'error', text: `创建失败：${err.message}` } }
@@ -291,7 +299,7 @@ export function renderModulesDrawer(container, state, actions) {
       } else ui.moduleErrors.set(modId, res.reason || '切换阶段失败')
     } catch (err) { ui.moduleErrors.set(modId, err.body?.reason || err.message) }
   }
-  if (state.evalDirty || Date.now() - ui.lastEvalFetch > 1500) {
+  if (state.evalDirty || Date.now() - ui.lastEvalFetch > 15000) {
     state.evalDirty = false
     void loadEvalBundle(state, ui, rerender)
   }

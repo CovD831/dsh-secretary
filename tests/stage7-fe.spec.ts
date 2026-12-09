@@ -205,6 +205,7 @@ describe('Stage 7 Wave 2B Frontend', () => {
           draft: {
             id: 'rsi-secret-1', name: 'RSI 凭据守卫', intent: '拦截 .env 修改',
             stage: 'observe', ruleType: 'path_rules', forbiddenGlobs: ['.env*'], allowedPrefixes: ['src/'],
+            mustAllowSamples: ['src/app.ts'], mustBlockSamples: ['.env'], repairHint: '请改用环境变量',
           },
         }), { status: 200 })
       }
@@ -222,7 +223,7 @@ describe('Stage 7 Wave 2B Frontend', () => {
         }), { status: 200 })
       }
       if (u === '/api/eval/calibration/fit') {
-        return new Response(JSON.stringify({ ok: true, state: 'fitted', scaler: { temperature: 1.35, fitted: true }, eceAfter: 0.038 }), { status: 200 })
+        return new Response(JSON.stringify({ ok: true, state: 'fitted', scaler: { temperature: 1.35, fitted: true }, eceAfter: { state: 'measured', ece: 0.0421 } }), { status: 200 })
       }
       if (u === '/api/eval/sop-drafts') {
         return new Response(JSON.stringify({
@@ -259,11 +260,26 @@ describe('Stage 7 Wave 2B Frontend', () => {
     expect(container.findFirst(n => n.id === 'guard-stage').value).toBe('observe')
     expect(container.findFirst(n => n.id === 'guard-allowed-prefixes').value).toBe('src/')
 
-    // Boss clicks Create -> sends allowedPrefixes too
+    // Boss clicks Create -> sends allowedPrefixes & prefilled samples/repairHint
     container.findFirst(n => n.id === 'btn-create-guard').dispatch('click')
     await flush()
     expect(createdGuards).toHaveLength(1)
-    expect(createdGuards[0]).toMatchObject({ id: 'rsi-secret-1', stage: 'observe', allowedPrefixes: ['src/'] })
+    expect(createdGuards[0]).toMatchObject({
+      id: 'rsi-secret-1', stage: 'observe', allowedPrefixes: ['src/'],
+      mustAllowSamples: ['src/app.ts'], mustBlockSamples: ['.env'], repairHint: '请改用环境变量',
+    })
+
+    // Editing pattern input clears stale prefilled mustAllowSamples/mustBlockSamples
+    container.findFirst(n => n.dataset.prefillProposal === 'secret:env').dispatch('click')
+    await flush()
+    const forbidIn = container.findFirst(n => n.id === 'guard-forbidden')
+    forbidIn.value = '.env, *.pem'
+    forbidIn.dispatch('input')
+    container.findFirst(n => n.id === 'btn-create-guard').dispatch('click')
+    await flush()
+    expect(createdGuards).toHaveLength(2)
+    expect(createdGuards[1]).not.toHaveProperty('mustAllowSamples')
+    expect(createdGuards[1]).not.toHaveProperty('mustBlockSamples')
 
     // SOP draft quick actions: Playbook prefill
     container.findFirst(n => n.dataset.prefillSopPlaybook === 'sop.pnpm-test').dispatch('click')
@@ -275,6 +291,7 @@ describe('Stage 7 Wave 2B Frontend', () => {
     await flush()
     expect(fetchCalls).toContain('POST /api/eval/calibration/fit')
     expect(container.textContent).toContain('温度校准完成')
+    expect(container.textContent).toContain('ECE 0.0421')
 
     // Reject module override two-step confirm
     const rejBtn = container.findFirst(n => n.dataset.rejectModule === 'g-path')
@@ -322,12 +339,13 @@ describe('Stage 7 Wave 2B Frontend', () => {
     })
   })
 
-  it('ruling-strip.js renders falseBlock toggle only for tool_approval and forwards falseBlock: true', async () => {
+  it('ruling-strip.js renders falseBlock toggle only for tool_approval and forwards falseBlock: true only on approve', async () => {
     setupFakeEnv()
     const { renderRulingStrip } = await importWeb('ruling-strip.js')
     const resolved: Array<{ id: string; payload: Record<string, unknown> }> = []
     const state = {
       rulings: [
+        { id: 'r-reject', status: 'pending', kind: 'tool_approval', toolName: 'bash', question: '允许删除？' },
         { id: 'r-tool', status: 'pending', kind: 'tool_approval', toolName: 'bash', question: '允许执行测试？' },
         { id: 'r-ask', status: 'pending', kind: 'secretary_ask', question: '选方案？', options: [{ id: 'a', label: '方案A', recommended: true }] },
       ],
@@ -336,12 +354,21 @@ describe('Stage 7 Wave 2B Frontend', () => {
     const box = new FakeNode('div')
 
     renderRulingStrip(box, state, actions)
+    expect(box.textContent).toContain('允许并标记为误拦')
+    const chk0 = box.findFirst(n => n.id === 'ruling-false-block')
+    chk0.checked = true
+    chk0.dispatch('change', { target: chk0 })
+    box.findFirst(n => n.dataset.action === 'reject').dispatch('click')
+    await flush()
+    expect(resolved[0]).toEqual({ id: 'r-reject', payload: { decision: 'reject', selectedOptionId: 'reject' } })
+
+    renderRulingStrip(box, state, actions)
     const chk = box.findFirst(n => n.id === 'ruling-false-block')
     chk.checked = true
     chk.dispatch('change', { target: chk })
     box.findFirst(n => n.dataset.action === 'approve').dispatch('click')
     await flush()
-    expect(resolved[0]).toEqual({ id: 'r-tool', payload: { decision: 'approve', selectedOptionId: 'approve', falseBlock: true } })
+    expect(resolved[1]).toEqual({ id: 'r-tool', payload: { decision: 'approve', selectedOptionId: 'approve', falseBlock: true } })
 
     renderRulingStrip(box, state, actions)
     expect(box.findAll(n => n.id === 'ruling-false-block')).toHaveLength(0)
@@ -400,8 +427,9 @@ describe('Stage 7 Wave 2B Frontend', () => {
       if (u === '/api/web-search' && m === 'PUT') return new Response(JSON.stringify({ enabled: b.enabled, provider: b.provider, baseUrl: b.baseUrl, keyConfigured: true, keyMasked: 'tvly***9999' }), { status: 200 })
       if (u === '/api/web-search/test') return new Response(JSON.stringify({ ok: true, provider: 'tavily', count: 3, durationMs: 45 }), { status: 200 })
       if (u === '/api/patrol' && m === 'GET') {
+        const paused = Boolean((state.settings as { paused?: boolean }).paused)
         return new Response(JSON.stringify({
-          running: true, paused: false, tickIntervalMs: 60000,
+          running: true, paused, tickIntervalMs: 60000,
           jobs: [
             { jobId: 'stale-ticket-patrol', kind: 'builtin', name: 'Stale Ticket Patrol', lastPrecheckResult: 'idle', runCount: 2, triggerCount: 0 },
             { jobId: 'patrol-1', kind: 'custom', name: '未推送检查', lastPrecheckResult: 'triggered', lastSummary: '1 commit', runCount: 1, triggerCount: 1 },
@@ -469,6 +497,14 @@ describe('Stage 7 Wave 2B Frontend', () => {
     box.findFirst(n => n.dataset.confirmDeletePatrol === 'patrol-1').dispatch('click')
     await flush()
     expect(calls.some(c => c.url === '/api/patrol/jobs/patrol-1' && c.method === 'DELETE')).toBe(true)
+
+    // M6: flipping state.settings.paused triggers patrol re-fetch immediately
+    const patrolGetsBefore = calls.filter(c => c.url === '/api/patrol' && c.method === 'GET').length
+    ;(state.settings as { paused?: boolean }).paused = true
+    renderSettingsDrawer(box, state, { refreshAll: async () => {} })
+    await flush()
+    expect(calls.filter(c => c.url === '/api/patrol' && c.method === 'GET').length).toBeGreaterThan(patrolGetsBefore)
+    expect(box.textContent).toContain('总闸状态：暂停中')
   })
 
   it('enforces Stage 7 DESIGN.md hygiene and strict <= 300 non-blank line budgets', () => {
