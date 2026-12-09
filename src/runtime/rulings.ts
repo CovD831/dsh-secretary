@@ -33,6 +33,7 @@ export interface RulingRecord {
   readonly decision?: RulingDecision
   readonly selectedOptionId?: string
   readonly note?: string
+  readonly falseBlock?: boolean
 }
 
 export interface RulingResolution {
@@ -207,6 +208,7 @@ export class RulingManager {
     readonly decision: RulingDecision
     readonly selectedOptionId?: string
     readonly note?: string
+    readonly falseBlock?: boolean
   }): RulingRecord {
     const items = this.load()
     const idx = items.findIndex(i => i.id === id)
@@ -221,6 +223,7 @@ export class RulingManager {
       decision: input.decision,
       ...(input.selectedOptionId ? { selectedOptionId: input.selectedOptionId } : {}),
       ...(input.note ? { note: input.note } : {}),
+      ...(input.falseBlock === true ? { falseBlock: true } : {}),
     }
     items[idx] = updated
     this.save(items)
@@ -242,6 +245,7 @@ export class RulingManager {
         ...(cur.rawScore !== undefined ? { rawScore: cur.rawScore } : {}),
         ...(input.selectedOptionId ? { selectedOptionId: input.selectedOptionId } : {}),
         ...(input.note ? { note: input.note } : {}),
+        ...(input.falseBlock === true ? { falseBlock: true } : {}),
       },
     })
     this.bus.emit('ruling.decided', updated, decidedAt)
