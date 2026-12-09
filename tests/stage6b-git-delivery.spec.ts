@@ -160,6 +160,28 @@ describe('Stage 6B Wave 1A: 结构化 Diff、merge-tree 预检与单文件回滚
     expect(conflicted.behind).toBe(1)
     expect(conflicted.conflicts).toEqual(['src/app.ts'])
     expect(gitSync(['status', '--porcelain'], repo)).toBe('')
+
+    // 4) Minor 3: 未提交脏 worktree（ahead=0 提交数）与主仓改同一行 -> 必须真实探测出冲突并计入 ahead
+    const wtDirty = join(root, 'wt-dirty')
+    const provDirty = await provisionWorktree({ ticketId: 'tk-pf-dirty', executionName: 'tk-pf-dirty', targetDir: wtDirty, workspace: ws })
+    const dirtyTask: TaskRecord = {
+      id: 'tk-pf-dirty', mode: 'coding', title: 'pf-dirty', prompt: 'pf-dirty', workDir: wtDirty, editMode: 'worktree',
+      branch: provDirty.branch, status: 'completed', createdAt: new Date().toISOString(),
+    }
+    // 主仓在 wtDirty 派生后再推进一个冲突提交，而 wtDirty 保持 0 提交但有未提交脏改动
+    writeFileSync(join(repo, 'src', 'app.ts'), 'export const app = 778\nexport const keep = true\n', 'utf8')
+    gitSync(['add', 'src/app.ts'], repo)
+    gitSync(['commit', '-m', 'main conflict 2'], repo)
+
+    const headBeforeDirty = gitSync(['rev-parse', 'HEAD'], wtDirty)
+    writeFileSync(join(wtDirty, 'src', 'app.ts'), 'export const app = 888\nexport const keep = true\n', 'utf8')
+    const dirtyConflict = await checkMergePreflight(dirtyTask, ws)
+    expect(dirtyConflict.ok).toBe(true)
+    expect(dirtyConflict.canMerge).toBe(false)
+    expect(dirtyConflict.ahead).toBe(1)
+    expect(dirtyConflict.conflicts).toEqual(['src/app.ts'])
+    expect(gitSync(['rev-parse', 'HEAD'], wtDirty)).toBe(headBeforeDirty)
+    expect(gitSync(['status', '--porcelain'], wtDirty)).toBe('M src/app.ts')
   })
 
   it('3. revertWorktreeFile 回滚已改文件、删除新增文件，并严拒绝对路径/.. /.git/.env*/越界软链', async () => {
@@ -204,6 +226,46 @@ describe('Stage 6B Wave 1A: 结构化 Diff、merge-tree 预检与单文件回滚
     await expect(revertWorktreeFile(task, 'linkdir/escape/outside.txt')).rejects.toThrow()
     await expect(revertWorktreeFile(task, 'linkdir/escape/newsub/f.ts')).rejects.toThrow()
     expect(existsSync(outside)).toBe(true)
+
+    // B1 回归：字面名 * / Next.js [id] / 前导 : pathspec magic / .en[v] 绝不展开为 glob 误伤其他文件
+    await expect(revertWorktreeFile(task, ':(glob).env')).rejects.toThrow()
+    await expect(revertWorktreeFile(task, ':!src/app.ts')).rejects.toThrow()
+
+    // Repro 1: 新增字面名 * 并回滚，绝不误删其他 tracked 文件
+    writeFileSync(join(wt, '*'), 'star-file\n', 'utf8')
+    gitSync(['add', '--', '*'], wt)
+    await revertWorktreeFile(task, '*')
+    expect(existsSync(join(wt, '*'))).toBe(false)
+    expect(existsSync(join(wt, 'src', 'app.ts'))).toBe(true)
+
+    // Repro 2: 主仓基线存在 app/[id]/page.tsx 与 app/i/page.tsx，修改两者后仅回滚 app/[id]/page.tsx，app/i/page.tsx 必须保持修改状态
+    mkdirSync(join(repo, 'app', '[id]'), { recursive: true })
+    mkdirSync(join(repo, 'app', 'i'), { recursive: true })
+    writeFileSync(join(repo, 'app', '[id]', 'page.tsx'), 'export const id = 1\n', 'utf8')
+    writeFileSync(join(repo, 'app', 'i', 'page.tsx'), 'export const i = 1\n', 'utf8')
+    gitSync(['add', 'app/[id]/page.tsx', 'app/i/page.tsx'], repo)
+    gitSync(['commit', '-m', 'nextjs baseline'], repo)
+
+    const wtNx = join(root, 'wt-nx')
+    const provNx = await provisionWorktree({ ticketId: 'tk-nx', executionName: 'tk-nx', targetDir: wtNx, workspace: ws })
+    const nxTask: TaskRecord = {
+      id: 'tk-nx', mode: 'coding', title: 'nx', prompt: 'nx', workDir: wtNx, editMode: 'worktree',
+      branch: provNx.branch, status: 'completed', createdAt: new Date().toISOString(),
+    }
+    writeFileSync(join(wtNx, 'app', '[id]', 'page.tsx'), 'export const id = 2\n', 'utf8')
+    writeFileSync(join(wtNx, 'app', 'i', 'page.tsx'), 'export const i = 2\n', 'utf8')
+    writeFileSync(join(wtNx, '.env'), 'SECRET=keep\n', 'utf8')
+
+    const dDyn = await collectStructuredTaskDiff(wtNx, 'main')
+    expect(dDyn.files.some(f => f.path === 'app/[id]/page.tsx')).toBe(true)
+
+    const revNx = await revertWorktreeFile(nxTask, 'app/[id]/page.tsx')
+    expect(revNx.action).toBe('restored')
+    expect(readFileSync(join(wtNx, 'app', '[id]', 'page.tsx'), 'utf8')).toBe('export const id = 1\n')
+    expect(readFileSync(join(wtNx, 'app', 'i', 'page.tsx'), 'utf8')).toBe('export const i = 2\n')
+
+    await revertWorktreeFile(nxTask, '.en[v]')
+    expect(readFileSync(join(wtNx, '.env'), 'utf8')).toBe('SECRET=keep\n')
   })
 })
 
@@ -300,31 +362,42 @@ describe('Stage 6B Wave 1A: 检查点、批量批注返工、PR、重试与变�
       await expect(fix.runner.batchCommentAndRework(t1.id, [{ path: '../evil', line: 1, comment: 'bad' }])).rejects.toThrow()
       expect(fix.runner.get(t1.id)?.checkpoints).toBeUndefined()
 
+      // B2 并发锁回归：同 tick 并发两次 batchCommentAndRework 严格 1 成功 1 抛 409
+      const concurrent = await Promise.allSettled([
+        fix.runner.batchCommentAndRework(t1.id, [{ path: 'src/app.ts', line: 1, side: 'new', comment: 'CONCURRENT_NOTE' }]),
+        fix.runner.batchCommentAndRework(t1.id, [{ path: 'src/app.ts', line: 2, side: 'old', comment: 'CONCURRENT_NOTE_2' }]),
+      ])
+      expect(concurrent.filter(r => r.status === 'fulfilled')).toHaveLength(1)
+      const rejected = concurrent.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+      expect(rejected).toHaveLength(1)
+      expect((rejected[0]!.reason as { statusCode?: number }).statusCode).toBe(409)
+      await fix.runner.waitFor(t1.id)
+
       const rw = await fix.runner.batchCommentAndRework(t1.id, [
         { path: 'src/app.ts', line: 1, side: 'new', comment: 'FIRST_NOTE' },
         { path: 'src/app.ts', line: 2, side: 'old', comment: 'SECOND_NOTE' },
       ])
-      expect(rw.checkpoints?.length).toBe(1)
-      expect(rw.checkpoints![0]!.ref).toBe(`refs/dsh-checkpoints/${t1.id}/r1`)
-      expect(rw.comments?.length).toBe(2)
-      expect(rw.comments![0]!.side).toBe('new')
+      expect(rw.checkpoints?.length).toBe(2)
+      expect(rw.checkpoints![1]!.ref).toBe(`refs/dsh-checkpoints/${t1.id}/r2`)
+      expect(rw.comments?.length).toBe(3)
+      expect(rw.comments![1]!.side).toBe('new')
 
       const rwDone = await fix.runner.waitFor(t1.id)
       expect(rwDone?.status).toBe('completed')
       expect(rwDone?.delivery?.summary).toBe('BATCH_OK')
 
       // resolveComment 切换状态并校验 buildBatchDiffCommentReworkPrompt 只保留未解决批注
-      const c1 = rwDone!.comments![0]!.id
+      const c1 = rwDone!.comments![1]!.id
       const resolvedTask = fix.runner.resolveComment(t1.id, c1, true)
-      expect(resolvedTask.comments![0]!.resolved).toBe(true)
-      expect(resolvedTask.comments![0]!.resolvedAt).toBeTruthy()
+      expect(resolvedTask.comments![1]!.resolved).toBe(true)
+      expect(resolvedTask.comments![1]!.resolvedAt).toBeTruthy()
       const filteredPrompt = buildBatchDiffCommentReworkPrompt(resolvedTask.comments!, resolvedTask.prompt)
       expect(filteredPrompt).not.toContain('FIRST_NOTE')
       expect(filteredPrompt).toContain('SECOND_NOTE')
 
       const reopened = fix.runner.resolveComment(t1.id, c1, false)
-      expect(reopened.comments![0]!.resolved).toBe(false)
-      expect(reopened.comments![0]!.resolvedAt).toBeUndefined()
+      expect(reopened.comments![1]!.resolved).toBe(false)
+      expect(reopened.comments![1]!.resolvedAt).toBeUndefined()
     } finally {
       await fix.runner.shutdown(); fix.store.close()
     }
@@ -374,6 +447,18 @@ describe('Stage 6B Wave 1A: 检查点、批量批注返工、PR、重试与变�
     expect(pr.pushed).toBe(true)
     expect(pr.prUrl).toBe('https://github.com/acme/repo/pull/101')
     expect(gitSync(['ls-remote', '--heads', 'origin', prov.branch], wt)).toContain(prov.branch)
+
+    // Minor 3: 非 http(s) 输出绝不返回为可点击 prUrl
+    const ghBadUrl = writeExec(binDir, 'gh-badurl', `
+      const args = process.argv.slice(2);
+      if (args[0] === '--version') { console.log('gh version 2.60.0'); process.exit(0); }
+      if (args[0] === 'auth' && args[1] === 'status') { console.log('Logged in'); process.exit(0); }
+      if (args[0] === 'pr' && args[1] === 'create') { console.log('javascript:alert(1)'); process.exit(0); }
+      process.exit(1);
+    `)
+    const badPr = await createPullRequestForTask(task, ws, { ghCommand: ghBadUrl })
+    expect(badPr.ok).toBe(true)
+    expect(badPr.prUrl).toBeUndefined()
   })
 
   it('7. retryTask 支持失败/完成任务重试与切换 Harness（保留 retryOf，运行中拒收 409）；rebaseResolveConflicts 变基解决冲突', async () => {

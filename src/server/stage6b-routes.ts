@@ -22,6 +22,12 @@ const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg
 const isTaskActive = (rec: TaskRecord): boolean =>
   rec.status === 'running' || rec.status === 'queued' || rec.status === 'waiting_approval' || rec.status === 'waiting_quota'
 
+function assertTaskIdle(host: SecretaryHost, rec: TaskRecord, action: string): void {
+  if (isTaskActive(rec) || host.tasks.isTaskBusy(rec.id)) {
+    throw httpErr(409, `任务仍在运行或处理中，请等待完成后再${action}`)
+  }
+}
+
 function safeDecode(raw: string): string {
   try { return decodeURIComponent(raw) } catch { throw httpErr(400, 'URL 参数编码非法') }
 }
@@ -140,7 +146,7 @@ export function createStage6bRoutes(host: SecretaryHost, deps?: Stage6bRoutesDep
       if (method === 'GET' && diffMatch) {
         const rec = requireTask(host, diffMatch[1]!)
         const ws = rec.workspaceId ? host.getSettings().workspaces.find(w => w.id === rec.workspaceId) : undefined
-        if (!rec.worktreeCleanedAt && rec.workDir && existsSync(rec.workDir)) {
+        if (rec.editMode === 'worktree' && !rec.worktreeMergedAt && !rec.worktreeCleanedAt && rec.workDir && existsSync(rec.workDir)) {
           const diff = await collectStructuredTaskDiff(rec.workDir, ws?.baseBranch)
           if (diff.forkPoint !== null || diff.files.length > 0 || !rec.delivery?.patches?.length) {
             sendJson(200, { taskId: rec.id, ...diff })
@@ -153,9 +159,11 @@ export function createStage6bRoutes(host: SecretaryHost, deps?: Stage6bRoutesDep
 
       const commentsMatch = /^\/api\/tasks\/([^/]+)\/comments$/.exec(path)
       if (method === 'POST' && commentsMatch) {
-        const id = safeDecode(commentsMatch[1]!)
+        const rec = requireTask(host, commentsMatch[1]!)
+        assertTaskIdle(host, rec, '提交批注返工')
         const body = await readJson<Record<string, unknown>>()
-        sendJson(202, await host.tasks.batchCommentAndRework(id, parseBatchCommentsBody(body)))
+        assertTaskIdle(host, requireTask(host, commentsMatch[1]!), '提交批注返工')
+        sendJson(202, await host.tasks.batchCommentAndRework(rec.id, parseBatchCommentsBody(body)))
         return true
       }
 
@@ -172,9 +180,10 @@ export function createStage6bRoutes(host: SecretaryHost, deps?: Stage6bRoutesDep
       const revertMatch = /^\/api\/tasks\/([^/]+)\/revert-file$/.exec(path)
       if (method === 'POST' && revertMatch) {
         const rec = requireTask(host, revertMatch[1]!)
-        if (isTaskActive(rec)) throw httpErr(409, '任务仍在运行中，请等待完成后再回滚文件')
+        assertTaskIdle(host, rec, '回滚文件')
         const body = await readJson<{ path?: unknown }>()
         if (typeof body.path !== 'string' || !body.path.trim()) throw httpErr(400, '文件路径 path 不能为空')
+        assertTaskIdle(host, requireTask(host, revertMatch[1]!), '回滚文件')
         const ws = rec.workspaceId ? host.getSettings().workspaces.find(w => w.id === rec.workspaceId) : undefined
         sendJson(200, await revertWorktreeFile(rec, body.path, ws?.baseBranch))
         return true
@@ -189,14 +198,16 @@ export function createStage6bRoutes(host: SecretaryHost, deps?: Stage6bRoutesDep
 
       const rebaseMatch = /^\/api\/tasks\/([^/]+)\/rebase-resolve$/.exec(path)
       if (method === 'POST' && rebaseMatch) {
-        sendJson(202, await host.tasks.rebaseResolveConflicts(safeDecode(rebaseMatch[1]!)))
+        const rec = requireTask(host, rebaseMatch[1]!)
+        assertTaskIdle(host, rec, '变基解决冲突')
+        sendJson(202, await host.tasks.rebaseResolveConflicts(rec.id))
         return true
       }
 
       const prMatch = /^\/api\/tasks\/([^/]+)\/pr$/.exec(path)
       if (method === 'POST' && prMatch) {
         const rec = requireTask(host, prMatch[1]!)
-        if (isTaskActive(rec)) throw httpErr(409, '任务仍在运行中，请等待完成后再创建 PR')
+        assertTaskIdle(host, rec, '创建 PR')
         const ws = requireWorkspace(host, rec)
         const b = await readJson<{ title?: unknown; body?: unknown; draft?: unknown; push?: unknown }>()
         if (b.title !== undefined && typeof b.title !== 'string') throw httpErr(400, 'title 必须为字符串')
@@ -218,10 +229,11 @@ export function createStage6bRoutes(host: SecretaryHost, deps?: Stage6bRoutesDep
       const rollbackMatch = /^\/api\/tasks\/([^/]+)\/rollback$/.exec(path)
       if (method === 'POST' && rollbackMatch) {
         const rec = requireTask(host, rollbackMatch[1]!)
-        if (isTaskActive(rec)) throw httpErr(409, '任务仍在运行中，请等待完成后再回退检查点')
+        assertTaskIdle(host, rec, '回退检查点')
         const body = await readJson<{ ref?: unknown }>()
         const ref = typeof body.ref === 'string' ? body.ref.trim() : ''
         if (!ref) throw httpErr(400, '检查点引用 ref 不能为空')
+        assertTaskIdle(host, requireTask(host, rollbackMatch[1]!), '回退检查点')
         sendJson(200, await rollbackToCheckpoint(rec, ref))
         return true
       }

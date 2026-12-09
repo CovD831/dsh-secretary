@@ -177,11 +177,21 @@ describe('Stage 6B Wave 2A: HTTP Routes & worker-guard inputSummary', () => {
     expect((await reqJson(baseUrl, 'POST', `/api/tasks/${taskId}/comments`, { comments: [] })).status).toBe(400)
     expect((await reqJson(baseUrl, 'POST', `/api/tasks/${taskId}/comments`, { path: '../evil', line: 1, comment: 'x' })).status).toBe(400)
 
-    // 运行中任务触发 409 校验
+    // 运行中任务触发 409 校验（含 comments / rebase-resolve / revert-file / rollback）
     app.host.tasks.upsert({ ...app.host.tasks.get(taskId)!, status: 'running' })
+    expect((await reqJson(baseUrl, 'POST', `/api/tasks/${taskId}/comments`, { path: 'src/app.ts', line: 1, comment: 'x' })).status).toBe(409)
+    expect((await reqJson(baseUrl, 'POST', `/api/tasks/${taskId}/rebase-resolve`)).status).toBe(409)
     expect((await reqJson(baseUrl, 'POST', `/api/tasks/${taskId}/revert-file`, { path: 'src/app.ts' })).status).toBe(409)
     expect((await reqJson(baseUrl, 'POST', `/api/tasks/${taskId}/rollback`, { ref: `refs/dsh-checkpoints/${taskId}/r1` })).status).toBe(409)
     app.host.tasks.upsert({ ...app.host.tasks.get(taskId)!, status: 'completed' })
+
+    // B2 HTTP 并发返工：同时发出两个 POST /comments 必须 1 个 202、1 个 409
+    const raceComments = await Promise.all([
+      reqJson(baseUrl, 'POST', `/api/tasks/${taskId}/comments`, { path: 'src/app.ts', line: 1, comment: 'RACE_1' }),
+      reqJson(baseUrl, 'POST', `/api/tasks/${taskId}/comments`, { path: 'src/app.ts', line: 1, comment: 'RACE_2' }),
+    ])
+    expect(raceComments.map(r => r.status).sort()).toEqual([202, 409])
+    await app.host.tasks.waitFor(taskId)
 
     const batchRes = await reqJson(baseUrl, 'POST', `/api/tasks/${taskId}/comments`, {
       comments: [
@@ -196,7 +206,7 @@ describe('Stage 6B Wave 2A: HTTP Routes & worker-guard inputSummary', () => {
     const singleRes = await reqJson(baseUrl, 'POST', `/api/tasks/${taskId}/comments`, { path: 'src/app.ts', line: 1, comment: 'SINGLE_3' })
     expect(singleRes.status).toBe(202)
     const afterSingle = await app.host.tasks.waitFor(taskId)
-    expect(afterSingle?.comments?.length).toBe(3)
+    expect(afterSingle?.comments?.length).toBe(4)
     const cpRef = afterSingle!.checkpoints![0]!.ref
     const cId = afterSingle!.comments![0]!.id
 
@@ -224,6 +234,29 @@ describe('Stage 6B Wave 2A: HTTP Routes & worker-guard inputSummary', () => {
     expect(rbRes.body['ok']).toBe(true)
     expect(rbRes.body['ref']).toBe(cpRef)
     expect(readFileSync(join(afterSingle!.workDir, 'src', 'app.ts'), 'utf8')).toContain('export const app = 2')
+
+    // Minor 4: readonly / in-place / 已合并 worktree 一律走 buildFallbackDiff，绝不暴露主仓未提交改动或合并后空 diff
+    writeFileSync(join(repo, 'boss-uncommitted.ts'), 'export const secretWip = 1\n', 'utf8')
+    const roTask: TaskRecord = {
+      id: 'tk-ro-diff', mode: 'readonly', title: 'ro', prompt: 'ro', workDir: repo, editMode: 'readonly',
+      workspaceId: 'ws1', status: 'completed', createdAt: new Date().toISOString(),
+    }
+    app.host.tasks.upsert(roTask)
+    const roDiff = await reqJson(baseUrl, 'GET', '/api/tasks/tk-ro-diff/diff')
+    expect(roDiff.status).toBe(200)
+    expect(roDiff.body['forkPoint']).toBeNull()
+    expect(roDiff.body['files']).toEqual([])
+
+    const mergedWtTask: TaskRecord = {
+      id: 'tk-merged-diff', mode: 'coding', title: 'merged', prompt: 'm', workDir: repo, editMode: 'worktree',
+      workspaceId: 'ws1', branch: 'sec/merged', worktreeMergedAt: new Date().toISOString(), status: 'completed', createdAt: new Date().toISOString(),
+      delivery: { summary: 'ok', changedFiles: ['src/app.ts'], patches: [{ path: 'src/app.ts', patch: '--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1 @@\n-a\n+b' }], verifyResults: [], durationMs: 1, tokens: { input: 1, output: 1, total: 2 }, costTotal: 0 },
+    }
+    app.host.tasks.upsert(mergedWtTask)
+    const mergedDiff = await reqJson(baseUrl, 'GET', '/api/tasks/tk-merged-diff/diff')
+    expect(mergedDiff.status).toBe(200)
+    expect(mergedDiff.body['forkPoint']).toBeNull()
+    expect((mergedDiff.body['files'] as Array<{ path: string }>).map(f => f.path)).toEqual(['src/app.ts'])
 
     // cleanup worktree 后 GET /api/tasks/:id/diff 安全降级复用 delivery.patches
     const cleaned = await reqJson(baseUrl, 'POST', `/api/tasks/${taskId}/cleanup`, { discardUnmerged: true })

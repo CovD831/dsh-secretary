@@ -7,6 +7,8 @@ type WorkspaceEntry = Settings['workspaces'][number]
 import { redactValue } from '../spine/redact.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import type { StateStore } from '../storage/state-store.ts'
+import type { RuntimeEventBus } from './event-bus.ts'
+import { promptSessionStreaming } from './briefing-prompts.ts'
 import type { RulingRecord } from './rulings.ts'
 import type { DistillUsageEvent } from './task-distiller.ts'
 import { buildUsageRecordedPayload, type TaskRecord } from './worker-guard.ts'
@@ -38,31 +40,19 @@ export function clipPendingTaskContext(text: string, maxChars = MAX_PENDING_TASK
 async function waitWithTimeoutCap(promise: Promise<void>, maxWaitMs: number): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    await Promise.race([
-      promise.catch(() => undefined),
-      new Promise<void>(resolve => {
-        timer = setTimeout(resolve, maxWaitMs)
-        timer.unref?.()
-      }),
-    ])
-  } finally {
-    if (timer) clearTimeout(timer)
-  }
+    await Promise.race([promise.catch(() => undefined), new Promise<void>(r => { timer = setTimeout(r, maxWaitMs); timer.unref?.() })])
+  } finally { if (timer) clearTimeout(timer) }
 }
 
 export interface SecretaryContextExtensionDeps {
   readonly epochInjector: Pick<EpochMemoryInjector, 'residentSection' | 'prepareTurnDelta' | 'onCompactionEnded'>
-  readonly store: StateStore
-  readonly tasks: { get(id: string): TaskRecord | undefined; list(): TaskRecord[] }
+  readonly store: StateStore; readonly tasks: { get(id: string): TaskRecord | undefined; list(): TaskRecord[] }
   readonly rulings: { list(filter?: { readonly status?: RulingRecord['status'] }): RulingRecord[] }
   readonly waitForPendingDistill: (ids: readonly string[], maxWaitMs?: number) => Promise<void>
-  readonly getWorkspaces: () => readonly WorkspaceEntry[]
-  readonly getSessionId: () => string | undefined
+  readonly getWorkspaces: () => readonly WorkspaceEntry[]; readonly getSessionId: () => string | undefined
   readonly onCompactionDream?: (sessionId: string) => void
-  readonly initialWorkspaceSnapshot?: string
-  readonly initialResidentSection?: string
-  readonly distillWaitMs?: number
-  readonly maxPendingChars?: number
+  readonly initialWorkspaceSnapshot?: string; readonly initialResidentSection?: string
+  readonly distillWaitMs?: number; readonly maxPendingChars?: number
 }
 
 export function createSecretaryMemoryExtension(deps: SecretaryContextExtensionDeps): InlineExtension {
@@ -108,13 +98,7 @@ export function createSecretaryMemoryExtension(deps: SecretaryContextExtensionDe
         if (pendingTasks) parts.push(pendingTasks)
         if (parts.length === 0) return undefined
 
-        return {
-          message: {
-            customType: SECRETARY_TURN_CONTEXT_TYPE,
-            content: `${SECRETARY_TURN_CONTEXT_HEADER}\n${parts.join('\n\n')}`,
-            display: false,
-          },
-        }
+        return { message: { customType: SECRETARY_TURN_CONTEXT_TYPE, content: `${SECRETARY_TURN_CONTEXT_HEADER}\n${parts.join('\n\n')}`, display: false } }
       })
 
       pi.on('session_compact', async () => {
@@ -157,19 +141,12 @@ export function appendDistillUsageEvent(
   const suffix = task?.reworkCount ? `:r${task.reworkCount}` : ''
   try {
     appender.append({
-      id: `usage:${event.taskId}${suffix}:distill`,
-      at,
-      stream: `ticket:${event.taskId}`,
-      type: 'usage.recorded',
-      source: { kind: 'system', ref: 'task-distiller' },
-      evidence: [],
-      taint: 'trusted',
+      id: `usage:${event.taskId}${suffix}:distill`, at, stream: `ticket:${event.taskId}`, type: 'usage.recorded',
+      source: { kind: 'system', ref: 'task-distiller' }, evidence: [], taint: 'trusted',
       payload: {
         ...buildUsageRecordedPayload({
-          taskId: event.taskId,
-          mode: task?.mode ?? 'readonly',
-          ...(event.model ? { model: event.model } : {}),
-          ...(task?.workspaceId ? { workspaceId: task.workspaceId } : {}),
+          taskId: event.taskId, mode: task?.mode ?? 'readonly',
+          ...(event.model ? { model: event.model } : {}), ...(task?.workspaceId ? { workspaceId: task.workspaceId } : {}),
           tokens: { input, output, total },
         }),
         role: 'distiller',
@@ -205,31 +182,18 @@ export function attachSecretaryUsageTracker(
       prev = { ...st.tokens }
       prevCost = st.cost
       if (input <= 0 && output <= 0 && total <= 0) return
-      const sessionId = opts.getSessionId()
-      const model = opts.getModel()
+      const sessionId = opts.getSessionId(), model = opts.getModel()
       opts.appender.append({
-        id: `usage:secretary:${sessionId}:${++seq}:${opts.now().getTime()}`,
-        at: opts.now().toISOString(),
-        stream: 'session:secretary',
-        type: 'usage.recorded',
-        source: { kind: 'secretary', ref: sessionId },
-        evidence: [{ kind: 'event', ref: `session:${sessionId}` }],
-        taint: 'trusted',
+        id: `usage:secretary:${sessionId}:${++seq}:${opts.now().getTime()}`, at: opts.now().toISOString(),
+        stream: 'session:secretary', type: 'usage.recorded', source: { kind: 'secretary', ref: sessionId },
+        evidence: [{ kind: 'event', ref: `session:${sessionId}` }], taint: 'trusted',
         payload: {
           ...buildUsageRecordedPayload({
-            taskId: opts.getTurnId() ?? sessionId,
-            mode: 'readonly',
-            ...(model ? { model } : {}),
-            tokens: {
-              input, output,
-              ...(cacheRead > 0 ? { cacheRead } : {}),
-              ...(cacheWrite > 0 ? { cacheWrite } : {}),
-              total,
-            },
+            taskId: opts.getTurnId() ?? sessionId, mode: 'readonly', ...(model ? { model } : {}),
+            tokens: { input, output, ...(cacheRead > 0 ? { cacheRead } : {}), ...(cacheWrite > 0 ? { cacheWrite } : {}), total },
             ...(costTotal > 0 ? { costTotal } : {}),
           }),
-          role: 'secretary',
-          sessionId,
+          role: 'secretary', sessionId,
         },
       })
     } catch { /* ignore usage write error on main chat path */ }
@@ -272,6 +236,31 @@ export async function executeSecretarySteer<TEntry extends { readonly id: string
   return { ok: true, mode, bossEntry }
 }
 
+function hasQueuedMessages(session: AgentSession): boolean {
+  const ext = session as AgentSession & { hasPendingMessages?: () => boolean }
+  return typeof ext.hasPendingMessages === 'function' ? ext.hasPendingMessages() : (session.pendingMessageCount ?? 0) > 0
+}
+
+export async function runBossChatWithQueueDrain(
+  session: AgentSession, promptText: string, bus: RuntimeEventBus, attemptId: string, isAborted: () => boolean,
+): Promise<string> {
+  let reply = ''
+  try {
+    reply = await promptSessionStreaming(session, promptText, bus, attemptId, 'boss', isAborted)
+    for (let i = 0; i < 3 && !isAborted() && hasQueuedMessages(session); i++) {
+      const q = session.clearQueue?.()
+      const tailPrompt = [...(q?.steering ?? []), ...(q?.followUp ?? [])].map(s => s.trim()).filter(Boolean).join('\n\n')
+      if (!tailPrompt) break
+      if (reply.trim()) bus.emit('chat.delta', { attemptId, delta: '\n\n', source: 'boss' })
+      const tail = await promptSessionStreaming(session, tailPrompt, bus, attemptId, 'boss', isAborted)
+      if (tail.trim()) reply = reply.trim() ? `${reply}\n\n${tail}` : tail
+    }
+  } finally {
+    if (isAborted()) session.clearQueue?.()
+  }
+  return reply
+}
+
 export const DEFAULT_INLINE_READONLY_TIMEOUT_MS = 6_000
 const MAX_INLINE_READONLY_BYTES = 4096
 
@@ -279,20 +268,24 @@ export async function waitForInlineReadonly(
   tasks: { waitFor?(id: string): Promise<TaskRecord | undefined>; get(id: string): TaskRecord | undefined },
   taskId: string,
   timeoutMs = DEFAULT_INLINE_READONLY_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<TaskRecord | undefined> {
-  if (typeof tasks.waitFor !== 'function' || timeoutMs <= 0) return tasks.get(taskId)
+  if (typeof tasks.waitFor !== 'function' || timeoutMs <= 0 || signal?.aborted) return tasks.get(taskId)
   let timer: ReturnType<typeof setTimeout> | undefined
+  let onAbort: (() => void) | undefined
   try {
     const raced = await Promise.race([
       tasks.waitFor(taskId).catch(() => tasks.get(taskId)),
       new Promise<'timeout'>(resolve => {
         timer = setTimeout(() => resolve('timeout'), timeoutMs)
         timer.unref?.()
+        if (signal) { onAbort = () => resolve('timeout'); signal.addEventListener('abort', onAbort, { once: true }) }
       }),
     ])
     return raced === 'timeout' ? undefined : raced
   } finally {
     if (timer) clearTimeout(timer)
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort)
   }
 }
 

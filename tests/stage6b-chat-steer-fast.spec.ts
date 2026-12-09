@@ -7,8 +7,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { promptSessionStreaming } from '../src/runtime/briefing-prompts.ts'
 import { RuntimeEventBus } from '../src/runtime/event-bus.ts'
 import { RulingManager } from '../src/runtime/rulings.ts'
+import { runBossChatWithQueueDrain, waitForInlineReadonly } from '../src/runtime/secretary-context.ts'
 import { SecretaryHost } from '../src/runtime/secretary-host.ts'
 import { buildSecretaryTools } from '../src/runtime/secretary-tools.ts'
+import { peekPendingTaskContext } from '../src/runtime/workitem-wiring.ts'
 import { createSpineAppender, createSpineFlusher, ensureSpineSchema, type ShardSink } from '../src/spine/index.ts'
 import { StateStore } from '../src/storage/state-store.ts'
 
@@ -40,6 +42,8 @@ describe('Stage 6B · Muse steer, chat.tool, <6s inline readonly & ruling inputS
 
     let releaseTurn1!: () => void
     const turn1Gate = new Promise<void>(r => { releaseTurn1 = r })
+    let releaseTurn2!: () => void
+    const turn2Gate = new Promise<void>(r => { releaseTurn2 = r })
 
     const srv = createServer((req, res) => {
       let raw = ''
@@ -65,6 +69,11 @@ describe('Stage 6B · Muse steer, chat.tool, <6s inline readonly & ruling inputS
         if (lastUser.includes('LIVE_STEER_BASE')) {
           emit({ role: 'assistant', content: '第一段思考' })
           void turn1Gate.then(() => { emit({}, 'stop'); done() })
+          return
+        }
+        if (lastUser.includes('LIVE_ABORT_BASE')) {
+          emit({ role: 'assistant', content: '待中止思考' })
+          void turn2Gate.then(() => { emit({}, 'stop'); done() })
           return
         }
         if (lastUser.includes('插队纠偏A')) {
@@ -142,6 +151,13 @@ describe('Stage 6B · Muse steer, chat.tool, <6s inline readonly & ruling inputS
       const inlineChat = await host.chat('INLINE_FAST_CHECK')
       expect(inlineChat.replyEntry.text).toContain('"inlineFastPath":true')
       expect(inlineChat.replyEntry.text).toContain('快速只读结果：README 正常')
+      // Minor 2: <6s 内联快读直返后不得残留进 pendingTaskContext 或 auto 模式重复简报队列
+      expect(peekPendingTaskContext(host.store)).toEqual([])
+      host.updateSettings({ briefingMode: 'auto' })
+      await host.chat('INLINE_FAST_CHECK')
+      await new Promise(r => setTimeout(r, 150))
+      expect(host.getFeed().some(e => e.meta?.['briefing'] === true)).toBe(false)
+      host.updateSettings({ briefingMode: 'receipt' })
 
       // 2) 发起思考期长对话 -> 连续两次 steer + 一次 followUp -> 并发 chat() 仍 409 -> 放行后多段 \n\n 自然拼接
       deltas.length = 0
@@ -170,6 +186,18 @@ describe('Stage 6B · Muse steer, chat.tool, <6s inline readonly & ruling inputS
       expect(deltas.join('')).toBe('第一段思考\n\n第二段已按A纠偏\n\n第三段已按B补充\n\n第四段followUp收尾')
       expect(host.isChatInFlight()).toBe(false)
       expect(host.getFeed().some(e => e.id === s1.bossEntry.id && e.meta?.['delivery'] === 'steer')).toBe(true)
+
+      // 3) Minor 1: 中止后已入队 steer 必须被 clearQueue 清空，绝不污染下一轮对话
+      deltas.length = 0
+      const abortTurnP = host.chat('LIVE_ABORT_BASE')
+      for (let i = 0; i < 80 && !deltas.some(d => d.includes('待中止思考')); i++) await new Promise(r => setTimeout(r, 20))
+      await host.steerChat('插队纠偏A', 'steer')
+      expect(await host.abortChat()).toBe(true)
+      releaseTurn2()
+      const abortedRes = await abortTurnP
+      expect(abortedRes.aborted).toBe(true)
+      const nextCleanTurn = await host.chat('普通下一轮')
+      expect(nextCleanTurn.replyEntry.text).toBe('ok')
     } finally {
       await host.close()
     }
@@ -228,14 +256,18 @@ describe('Stage 6B · Muse steer, chat.tool, <6s inline readonly & ruling inputS
       get: vi.fn(() => baseRec),
       list: vi.fn(() => []),
     }
+    const fastOnDispatched = vi.fn(), fastOnInlineDone = vi.fn()
     const fastTools = buildSecretaryTools({
       memoryDir: '/tmp/m', tasks: fastTasks as never, rulings: {} as never, memory: {} as never,
       ftsIndex: {} as never, transcriptFts: {} as never, epochInjector: {} as never, appender: {} as never,
       now: () => new Date(), getSessionFile: () => undefined, getLastBossText: () => '', appendFeed: () => undefined,
+      onTaskDispatched: fastOnDispatched, onInlineReadonlyDone: fastOnInlineDone,
       inlineReadonlyTimeoutMs: 500,
     })
     const roFast = fastTools.find(t => t.name === 'run_readonly')!
     const fastRes = await roFast.execute('c1', { title: '快查', prompt: '查 README', waitInline: true } as never, undefined as never, undefined as never, undefined as never)
+    expect(fastOnDispatched).not.toHaveBeenCalled()
+    expect(fastOnInlineDone).toHaveBeenCalledWith('tk-fast-1')
     const fastJsonText = (fastRes.content[0] as { text: string }).text
     expect(Buffer.byteLength(fastJsonText, 'utf8')).toBeLessThanOrEqual(4096)
     const fastParsed = JSON.parse(fastJsonText) as { taskId: string; status: string; inlineFastPath?: boolean; summary?: string; tokens?: { total: number } }
@@ -254,16 +286,20 @@ describe('Stage 6B · Muse steer, chat.tool, <6s inline readonly & ruling inputS
       get: vi.fn(() => ({ ...baseRec, id: 'tk-slow-1' })),
       list: vi.fn(() => []),
     }
+    const slowOnDispatched = vi.fn(), slowOnInlineDone = vi.fn()
     const slowTools = buildSecretaryTools({
       memoryDir: '/tmp/m', tasks: slowTasks as never, rulings: {} as never, memory: {} as never,
       ftsIndex: {} as never, transcriptFts: {} as never, epochInjector: {} as never, appender: {} as never,
       now: () => new Date(), getSessionFile: () => undefined, getLastBossText: () => '', appendFeed: () => undefined,
+      onTaskDispatched: slowOnDispatched, onInlineReadonlyDone: slowOnInlineDone,
       inlineReadonlyTimeoutMs: 35,
     })
     const roSlow = slowTools.find(t => t.name === 'run_readonly')!
     const t0 = Date.now()
     const slowRes = await roSlow.execute('c2', { title: '慢查', prompt: '全仓扫描', waitInline: true } as never, undefined as never, undefined as never, undefined as never)
     expect(Date.now() - t0).toBeLessThan(200)
+    expect(slowOnDispatched).toHaveBeenCalledWith('tk-slow-1')
+    expect(slowOnInlineDone).not.toHaveBeenCalled()
     const slowParsed = JSON.parse((slowRes.content[0] as { text: string }).text) as { taskId: string; status: string; dispatched?: boolean; inlineFastPath?: boolean }
     expect(slowParsed.taskId).toBe('tk-slow-1')
     expect(slowParsed.status).toBe('running')
@@ -275,7 +311,36 @@ describe('Stage 6B · Muse steer, chat.tool, <6s inline readonly & ruling inputS
     const bgRes = await roSlow.execute('c3', { title: '并行调研', prompt: '查全部' } as never, undefined as never, undefined as never, undefined as never)
     expect(Date.now() - t1).toBeLessThan(20)
     expect(JSON.parse((bgRes.content[0] as { text: string }).text).dispatched).toBe(true)
+
+    // 4) Minor 2: waitForInlineReadonly 收到 AbortSignal 必须立即结束等待并清定时器
+    const abortCtrl = new AbortController(), tAbort = Date.now()
+    setTimeout(() => abortCtrl.abort(), 15)
+    const abortedWait = await waitForInlineReadonly(slowTasks as never, 'tk-slow-1', 5000, abortCtrl.signal)
+    expect(abortedWait).toBeUndefined()
+    expect(Date.now() - tAbort).toBeLessThan(150)
     resolveSlow({ ...baseRec, id: 'tk-slow-1', status: 'completed' })
+  })
+
+  it('Minor 1: runBossChatWithQueueDrain 消化尾部残留 steer 并在中止时清空队列', async () => {
+    const bus = new RuntimeEventBus()
+    const prompts: string[] = []
+    let listener: ((ev: unknown) => void) | undefined
+    let steeringQueue = ['TAIL_STEER']
+    const fakeSession = {
+      subscribe: (fn: (ev: unknown) => void) => { listener = fn; return () => { listener = undefined } },
+      get pendingMessageCount() { return steeringQueue.length },
+      clearQueue: () => { const out = { steering: [...steeringQueue], followUp: [] }; steeringQueue = []; return out },
+      prompt: async (text: string) => {
+        prompts.push(text)
+        listener?.({ type: 'message_start', message: { role: 'assistant' } })
+        listener?.({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: text === 'BASE' ? '主回复' : '尾部插队回复' } })
+        listener?.({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [] } })
+      },
+    } as never
+    const out = await runBossChatWithQueueDrain(fakeSession, 'BASE', bus, 'att-drain', () => false)
+    expect(prompts).toEqual(['BASE', 'TAIL_STEER'])
+    expect(out).toBe('主回复\n\n尾部插队回复')
+    expect(steeringQueue).toEqual([])
   })
 
   it('RulingManager.requestApproval 对 inputSummary 自动脱敏并截断至 ≤240 字', async () => {

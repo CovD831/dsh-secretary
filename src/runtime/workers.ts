@@ -78,27 +78,24 @@ export class TaskRunner {
   private readonly activeControllers = new Map<string, AbortController>()
   private readonly activePromises = new Map<string, Promise<TaskRecord>>()
   private readonly activePiSessions = new Map<string, ActivePiSessionHandle>()
+  private readonly reservedTasks = new Set<string>()
   private readonly pendingObserveReviews = new Set<Promise<void>>()
   private readonly shutdownCtrl = new AbortController()
   private readonly now: () => Date
-  private pendingReap?: Promise<unknown>
-  private closed = false
+  private pendingReap?: Promise<unknown>; private closed = false
 
-  constructor(private readonly deps: TaskRunnerDeps) {
-    this.now = deps.now ?? (() => new Date())
-    this.taskStore = new TaskStore(deps.store, this.now)
-  }
+  constructor(private readonly deps: TaskRunnerDeps) { this.now = deps.now ?? (() => new Date()); this.taskStore = new TaskStore(deps.store, this.now) }
 
   upsert(rec: TaskRecord): TaskRecord { return this.closed ? rec : this.taskStore.upsert(rec) }
   list(): TaskRecord[] { return this.closed ? [] : this.taskStore.list() }
   get(id: string): TaskRecord | undefined { return this.closed ? undefined : this.taskStore.get(id) }
   async waitFor(id: string): Promise<TaskRecord | undefined> { return this.activePromises.get(id) ?? this.get(id) }
+  isTaskBusy(taskId: string): boolean { return this.activeControllers.has(taskId) || this.reservedTasks.has(taskId) }
   cancel(id: string): boolean { const c = this.activeControllers.get(id); if (!c) return false; c.abort(); return true }
   private resolveWorkspace(id?: string): WorkspaceDef | undefined { const list = this.deps.getSettings().workspaces; return id ? list.find(w => w.id === id) : list[0] }
 
   async shutdown(timeoutMs = 3000): Promise<void> {
-    this.closed = true; this.shutdownCtrl.abort()
-    for (const ctrl of this.activeControllers.values()) ctrl.abort()
+    this.closed = true; this.shutdownCtrl.abort(); for (const ctrl of this.activeControllers.values()) ctrl.abort()
     const pending = [...this.activePromises.values(), ...this.pendingObserveReviews, ...(this.pendingReap ? [this.pendingReap] : [])]
     if (pending.length) await Promise.race([Promise.allSettled(pending), new Promise<void>(r => setTimeout(r, timeoutMs))])
   }
@@ -118,8 +115,7 @@ export class TaskRunner {
   }
 
   patchRecord(id: string, patch: Partial<TaskRecord>): TaskRecord | undefined {
-    const cur = this.get(id)
-    if (!cur) return undefined
+    const cur = this.get(id); if (!cur) return undefined
     const updated = this.upsert({ ...cur, ...patch }); this.deps.bus.emit('task.updated', updated); return updated
   }
 
@@ -164,8 +160,12 @@ export class TaskRunner {
     if (!cur) throw httpErr(404, `未找到任务: ${taskId}`)
     if (cur.editMode !== 'worktree' || !cur.branch || cur.worktreeMergedAt || cur.worktreeCleanedAt) throw httpErr(400, '仅未合并且未清理的 worktree 任务支持该操作')
     if (!existsSync(cur.workDir)) throw httpErr(400, '任务 worktree 目录不存在')
-    if (this.activeControllers.has(taskId)) throw httpErr(409, '任务仍在运行中，请等待完成后再操作')
+    if (this.isTaskBusy(taskId)) throw httpErr(409, '任务仍在运行或处理中，请等待完成后再操作')
     return cur
+  }
+
+  private async withTaskReservation<T>(taskId: string, fn: () => Promise<T>): Promise<T> {
+    this.reservedTasks.add(taskId); try { return await fn() } finally { this.reservedTasks.delete(taskId) }
   }
 
   private launchWorktreeRework(cur: TaskRecord, resumePrompt: string, cp: ReworkCheckpoint, extraComments: readonly DiffLineComment[] = [], isRebase = false): TaskRecord {
@@ -181,8 +181,10 @@ export class TaskRunner {
 
   async batchCommentAndRework(taskId: string, comments: readonly { readonly path: string; readonly line: number; readonly side?: 'old' | 'new'; readonly comment: string }[]): Promise<TaskRecord> {
     const cur = this.assertReworkableWorktree(taskId), notes = normalizeBatchComments(comments, this.now().toISOString())
-    const cp = await createReworkCheckpoint(cur, `r${(cur.reworkCount ?? 0) + 1}`)
-    return this.launchWorktreeRework(cur, buildBatchDiffCommentReworkPrompt(notes, cur.prompt), cp, notes)
+    return this.withTaskReservation(taskId, async () => {
+      const cp = await createReworkCheckpoint(cur, `r${(cur.reworkCount ?? 0) + 1}`)
+      return this.launchWorktreeRework(cur, buildBatchDiffCommentReworkPrompt(notes, cur.prompt), cp, notes)
+    })
   }
 
   resolveComment(taskId: string, commentId: string, resolved: boolean): TaskRecord {
@@ -197,17 +199,19 @@ export class TaskRunner {
   async retryTask(taskId: string, opts: { readonly harness?: WorkerHarnessId } = {}): Promise<TaskRecord> {
     const cur = this.get(taskId)
     if (!cur) throw httpErr(404, `未找到任务: ${taskId}`)
-    if (this.activeControllers.has(taskId) || cur.status === 'running' || cur.status === 'queued' || cur.status === 'waiting_approval' || cur.status === 'waiting_quota') throw httpErr(409, '任务仍在运行中，无法重试')
+    if (this.isTaskBusy(taskId) || cur.status === 'running' || cur.status === 'queued' || cur.status === 'waiting_approval' || cur.status === 'waiting_quota') throw httpErr(409, '任务仍在运行中，无法重试')
     return this.start({ mode: cur.mode, title: cur.title, prompt: cur.prompt, retryOf: cur.id, ...(cur.workspaceId ? { workspaceId: cur.workspaceId } : { cwd: cur.workDir }), ...(cur.workItemId ? { workItemId: cur.workItemId } : {}), ...(cur.mode === 'coding' ? { editMode: cur.editMode === 'in-place' ? 'in-place' : 'worktree' } : {}), harness: opts.harness ?? cur.harness })
   }
 
   async rebaseResolveConflicts(taskId: string): Promise<TaskRecord> {
     const cur = this.assertReworkableWorktree(taskId), ws = this.resolveWorkspace(cur.workspaceId)
     if (!ws) throw httpErr(400, '找不到关联工作区配置，无法确定基线分支')
-    const baseBranch = ws.baseBranch || 'main', cp = await createReworkCheckpoint(cur, 'rebase')
-    const withCp = this.patchRecord(taskId, { checkpoints: [...(cur.checkpoints ?? []), cp] }) ?? { ...cur, checkpoints: [...(cur.checkpoints ?? []), cp] }
-    const prep = await prepareWorktreeRebase(withCp, baseBranch)
-    return this.launchWorktreeRework({ ...withCp, checkpoints: cur.checkpoints }, buildRebaseConflictPrompt(withCp, baseBranch, prep.conflicts), cp, [], true)
+    return this.withTaskReservation(taskId, async () => {
+      const baseBranch = ws.baseBranch || 'main', cp = await createReworkCheckpoint(cur, 'rebase')
+      const withCp = this.patchRecord(taskId, { checkpoints: [...(cur.checkpoints ?? []), cp] }) ?? { ...cur, checkpoints: [...(cur.checkpoints ?? []), cp] }
+      const prep = await prepareWorktreeRebase(withCp, baseBranch)
+      return this.launchWorktreeRework({ ...withCp, checkpoints: cur.checkpoints }, buildRebaseConflictPrompt(withCp, baseBranch, prep.conflicts), cp, [], true)
+    })
   }
 
   private launchExecution(rec: TaskRecord, ws: WorkspaceDef | undefined, extra: LaunchExtra): TaskRecord {

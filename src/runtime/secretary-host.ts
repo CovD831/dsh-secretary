@@ -16,9 +16,9 @@ import { RuntimeEventBus } from './event-bus.ts'
 import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
 import { ProviderManager } from './providers.ts'
 import { RulingManager } from './rulings.ts'
-import { appendDistillUsageEvent, attachSecretaryUsageTracker, buildStaticSecretaryAppendPrompt, createSecretaryMemoryExtension, executeSecretarySteer, formatWorkspaceSnapshot } from './secretary-context.ts'
+import { appendDistillUsageEvent, attachSecretaryUsageTracker, buildStaticSecretaryAppendPrompt, createSecretaryMemoryExtension, executeSecretarySteer, formatWorkspaceSnapshot, runBossChatWithQueueDrain } from './secretary-context.ts'
 import { buildSecretaryTools } from './secretary-tools.ts'
-import { BriefingExecutor, promptSessionStreaming, SECRETARY_SYSTEM, TaskBriefingScheduler } from './task-briefing.ts'
+import { BriefingExecutor, SECRETARY_SYSTEM, TaskBriefingScheduler } from './task-briefing.ts'
 import { TaskBriefDistiller } from './task-distiller.ts'
 import { WorkItemManager } from './work-items.ts'
 import { TaskRunner, type TaskMode, type ToolRiskOracle } from './workers.ts'
@@ -33,14 +33,10 @@ export interface FeedEntry {
 }
 
 export interface SecretaryHostOptions {
-  readonly stateDir: string
-  readonly initialSettings?: Partial<Settings>
-  readonly now?: () => Date
+  readonly stateDir: string; readonly initialSettings?: Partial<Settings>; readonly now?: () => Date
   readonly getExtraExtensions?: (ctx: { readonly mode: 'secretary' | TaskMode; readonly taskId?: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer }) => readonly InlineExtension[]
-  readonly getExtraExtensionPaths?: () => readonly string[]
-  readonly getExtraSkillPaths?: () => readonly string[]
-  readonly getExtraSecretaryTools?: () => readonly ToolDefinition[]
-  readonly getRiskOracle?: () => ToolRiskOracle | undefined
+  readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: () => readonly string[]
+  readonly getExtraSecretaryTools?: () => readonly ToolDefinition[]; readonly getRiskOracle?: () => ToolRiskOracle | undefined
   readonly inlineReadonlyTimeoutMs?: number
 }
 
@@ -59,6 +55,7 @@ export class SecretaryHost {
 
   private readonly now: () => Date; private readonly releaseLock: () => void; private readonly opts: SecretaryHostOptions
   private readonly briefingExec: BriefingExecutor; private readonly briefing: TaskBriefingScheduler; private readonly distiller: TaskBriefDistiller
+  private readonly inlineDeliveredTaskIds = new Set<string>()
   private secretarySession?: AgentSession; private secretarySessionManager?: SessionManager
   private secretaryModelKey = ''; private bossChatInFlight = false; private bossChatAborted = false
   private activeTurnId?: string; private lastBossText = ''; private closed = false
@@ -111,15 +108,16 @@ export class SecretaryHost {
     this.briefingExec = new BriefingExecutor({
       bus: this.bus, now: this.now, isClosed: () => this.closed,
       hasSecretaryModel: () => Boolean(this.providers.resolveRoleModel('secretary', this.getSettings())),
-      ensureSession: () => this.ensureSecretarySession(),
-      getLeafId: () => this.secretarySessionManager?.getLeafId() ?? null,
+      ensureSession: () => this.ensureSecretarySession(), getLeafId: () => this.secretarySessionManager?.getLeafId() ?? null,
       rollbackPreempted: prevLeafId => this.rollbackSessionToLeaf(prevLeafId),
-      abortSession: async () => { await this.secretarySession?.abort() },
-      appendFeed: e => this.appendFeed(e),
+      abortSession: async () => { await this.secretarySession?.abort() }, appendFeed: e => this.appendFeed(e),
     })
     this.briefing = new TaskBriefingScheduler({
       getTask: id => this.tasks.get(id), isBossChatBusy: () => this.bossChatInFlight,
-      runBriefing: records => this.briefingExec.run(records),
+      runBriefing: records => {
+        const list = records.filter(r => !this.inlineDeliveredTaskIds.delete(r.id))
+        return list.length ? this.briefingExec.run(list) : Promise.resolve('skipped')
+      },
       runRulingFollowup: ruling => this.briefingExec.runRulingFollowup(ruling),
       owedStore: createOwedBriefingStore(this.store),
     })
@@ -227,6 +225,7 @@ export class SecretaryHost {
       getSessionFile: () => this.secretarySessionManager?.getSessionFile(),
       getLastBossText: () => this.lastBossText,
       onTaskDispatched: taskId => { if (this.activeTurnId) this.briefing.registerBatchTask(this.activeTurnId, taskId) },
+      onInlineReadonlyDone: taskId => { if (this.inlineDeliveredTaskIds.size > 200) this.inlineDeliveredTaskIds.clear(); this.inlineDeliveredTaskIds.add(taskId); removePendingTaskContext(this.store, taskId) },
       appendFeed: e => this.appendFeed(e),
     }), ...(this.opts.getExtraSecretaryTools?.() ?? [])]
 
@@ -298,7 +297,7 @@ export class SecretaryHost {
       const bossEntry = this.appendFeed({ id: `boss-${randomUUID().slice(0, 10)}`, at: this.now().toISOString(), role: 'boss', kind: 'message', text: clean })
       this.bus.emit('chat.started', { attemptId, bossEntryId: bossEntry.id, source: 'boss' })
       let reply = ''
-      try { reply = await promptSessionStreaming(session, clean, this.bus, attemptId, 'boss', () => this.bossChatAborted) } catch (err) {
+      try { reply = await runBossChatWithQueueDrain(session, clean, this.bus, attemptId, () => this.bossChatAborted) } catch (err) {
         if (!this.bossChatAborted) { this.bus.emit('chat.error', { attemptId, error: err instanceof Error ? err.message : String(err) }); throw err }
       }
       const aborted = this.bossChatAborted, sessionId = this.secretarySessionManager?.getSessionId() ?? 'secretary', trimmed = reply.trim()

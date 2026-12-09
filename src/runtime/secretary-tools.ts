@@ -32,6 +32,7 @@ export interface SecretaryToolsHost {
   getSessionFile(): string | undefined
   getLastBossText(): string
   onTaskDispatched?: (taskId: string) => void
+  onInlineReadonlyDone?: (taskId: string) => void
   appendFeed(entry: {
     readonly id: string; readonly at: string; readonly role: 'boss' | 'secretary' | 'system'
     readonly kind: 'message' | 'delivery' | 'ruling' | 'memory'; readonly text: string
@@ -94,7 +95,7 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
         title: Type.String(), prompt: Type.String(), workspace: Type.Optional(Type.String()),
         harness: HarnessParam, workItemId: Type.Optional(Type.String()), waitInline: Type.Optional(Type.Boolean()),
       }),
-      execute: async (_id, params) => {
+      execute: async (_id, params, signal) => {
         const parentFile = host.getSessionFile()
         const rec = await host.tasks.start({
           mode: 'readonly', title: params.title, prompt: params.prompt,
@@ -103,13 +104,14 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
           ...(params.workItemId ? { workItemId: params.workItemId } : {}),
           ...(parentFile ? { parentSessionFile: parentFile } : {}),
         })
-        host.onTaskDispatched?.(rec.id)
-        if (params.waitInline) {
-          const done = await waitForInlineReadonly(host.tasks, rec.id, host.inlineReadonlyTimeoutMs)
+        if (params.waitInline && !signal?.aborted) {
+          const done = await waitForInlineReadonly(host.tasks, rec.id, host.inlineReadonlyTimeoutMs, signal)
           if (done && (done.status === 'completed' || done.status === 'failed' || done.status === 'cancelled' || done.status === 'interrupted')) {
+            host.onInlineReadonlyDone?.(rec.id)
             return { content: [{ type: 'text', text: formatInlineReadonlyPayload(done) }], details: done }
           }
         }
+        host.onTaskDispatched?.(rec.id)
         return {
           content: [{ type: 'text', text: JSON.stringify({
             taskId: rec.id, status: rec.status, mode: 'readonly', workDir: rec.workDir, dispatched: true,

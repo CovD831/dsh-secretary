@@ -25,9 +25,12 @@ export interface CreatePrOptions { readonly push?: boolean; readonly title?: str
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
 const norm = (raw: string): string => raw.trim().replace(/^"(.*)"$/, '$1').replace(/\\/g, '/').replace(/^\.\//, '')
 const ignored = (p: string): boolean => !p || TRANSIENT_RE.test(p) || SENSITIVE_RE.test(p)
+const LITERAL_ENV = { GIT_LITERAL_PATHSPECS: '1' } as const
 const runCmd = (bin: string, args: readonly string[], cwd: string, env?: NodeJS.ProcessEnv, maxBuffer = 4 * 1024 * 1024) =>
   execFileAsync(bin, [...args], { cwd, encoding: 'utf8', timeout: 20_000, maxBuffer, ...(env ? { env: { ...process.env, ...env } } : {}) })
-const git = async (args: readonly string[], cwd: string, env?: NodeJS.ProcessEnv, maxBuffer?: number) => (await runCmd('git', args, cwd, env, maxBuffer)).stdout
+const git = async (args: readonly string[], cwd: string, env?: NodeJS.ProcessEnv, maxBuffer?: number) =>
+  (await runCmd('git', args, cwd, { ...LITERAL_ENV, ...env }, maxBuffer)).stdout
+const safePrUrl = (raw?: string): string | undefined => raw?.trim().split(/\s+/).find(s => /^https?:\/\/\S+$/i.test(s))
 
 function clipUtf8(text: string, maxBytes: number, suffix = '\n…(单文件 Diff 超过 64KB 已截断)'): { text: string; truncated: boolean } {
   if (Buffer.byteLength(text, 'utf8') <= maxBytes) return { text, truncated: false }
@@ -40,7 +43,7 @@ function clipUtf8(text: string, maxBytes: number, suffix = '\n…(单文件 Diff
 
 export function validateWorktreeRelPath(raw: string, rejectSensitive = false): string {
   const clean = norm(raw), segs = clean.split('/')
-  if (!clean || clean.startsWith('/') || /^[A-Za-z]:/.test(clean) || /[\r\n\0]/.test(raw) || segs.some(s => s === '..' || s === '.' || s.toLowerCase() === '.git')) {
+  if (!clean || clean.startsWith('/') || clean.startsWith(':') || /^[A-Za-z]:/.test(clean) || /[\r\n\0]/.test(raw) || segs.some(s => s === '..' || s === '.' || s.toLowerCase() === '.git')) {
     throw httpErr(400, `非法工作区相对路径：${raw}`)
   }
   if (rejectSensitive && SENSITIVE_RE.test(clean)) throw httpErr(400, `禁止操作敏感凭据文件：${clean}`)
@@ -145,7 +148,19 @@ async function probeMergeTreeConflicts(repoDir: string, baseBranch: string, bran
   }
 }
 
-/** 合并前只读预检：检查主仓分支/干净度、ahead/behind 计数与 merge-tree 冲突文件。 */
+async function createTempSnapshotCommit(workDir: string, message: string): Promise<{ headSha: string; commitSha: string }> {
+  const headSha = (await git(['rev-parse', 'HEAD'], workDir)).trim()
+  const tmpIdx = join(tmpdir(), `dsh-cp-idx-${randomUUID()}`)
+  try {
+    await git(['read-tree', 'HEAD'], workDir, { GIT_INDEX_FILE: tmpIdx }).catch(() => undefined)
+    await git(['add', '-A'], workDir, { GIT_INDEX_FILE: tmpIdx })
+    const tree = (await git(['write-tree'], workDir, { GIT_INDEX_FILE: tmpIdx })).trim()
+    const commitSha = (await git(['commit-tree', tree, '-p', headSha, '-m', message], workDir)).trim()
+    return { headSha, commitSha }
+  } finally { rmSync(tmpIdx, { force: true }) }
+}
+
+/** 合并前只读预检：检查主仓分支/干净度、ahead/behind 计数与 merge-tree 冲突文件（兼容未提交工作树）。 */
 export async function checkMergePreflight(task: TaskRecord, workspace: WorkspaceDef): Promise<MergePreflightResult> {
   const baseBranch = workspace.baseBranch || 'main', repoDir = workspace.repository
   if (task.editMode !== 'worktree' || !task.branch || !existsSync(repoDir)) return { ok: false, canMerge: false, curBranch: '', baseBranch, mainDirty: false, ahead: 0, behind: 0, conflicts: [], blockers: ['仅 worktree 隔离模式的编码任务支持合并预检'] }
@@ -162,8 +177,13 @@ export async function checkMergePreflight(task: TaskRecord, workspace: Workspace
     behind = Number(bStr) || 0; ahead = Number(aStr) || 0
   } catch (err) { return { ok: false, canMerge: false, curBranch, baseBranch, mainDirty, ahead: 0, behind: 0, conflicts: [], blockers: [...blockers, `无法计算分支提交差：${err instanceof Error ? err.message : String(err)}`] } }
   const wtDirty = existsSync(task.workDir) ? Boolean((await git(['status', '--porcelain'], task.workDir).catch(() => '')).trim()) : false
-  if (ahead === 0 && !wtDirty) blockers.push(`分支 ${task.branch} 相对 ${baseBranch} 无新改动可合并`)
-  const mt = await probeMergeTreeConflicts(repoDir, baseBranch, task.branch)
+  let mergeTarget = task.branch
+  if (wtDirty) {
+    mergeTarget = (await createTempSnapshotCommit(task.workDir, `dsh-preflight:${task.id}`)).commitSha
+    ahead += 1
+  }
+  if (ahead === 0) blockers.push(`分支 ${task.branch} 相对 ${baseBranch} 无新改动可合并`)
+  const mt = await probeMergeTreeConflicts(repoDir, baseBranch, mergeTarget)
   if (!mt.measured) return { ok: false, canMerge: false, curBranch, baseBranch, mainDirty, ahead, behind, conflicts: [], blockers: [...blockers, mt.error!] }
   if (mt.conflicts.length > 0) blockers.push(`存在 ${mt.conflicts.length} 个合并冲突文件：${mt.conflicts.join(', ')}`)
   return { ok: true, canMerge: blockers.length === 0 && mt.conflicts.length === 0, curBranch, baseBranch, mainDirty, ahead, behind, conflicts: mt.conflicts, blockers }
@@ -196,12 +216,8 @@ export async function createReworkCheckpoint(task: TaskRecord, label?: string): 
   const n = maxN + 1, ref = `${prefix}r${n}`, headSha = (await git(['rev-parse', 'HEAD'], task.workDir)).trim()
   if (!(await git(['status', '--porcelain'], task.workDir)).trim()) await git(['update-ref', ref, headSha], task.workDir)
   else {
-    const tmpIdx = join(tmpdir(), `dsh-cp-idx-${randomUUID()}`)
-    try {
-      await git(['add', '-A'], task.workDir, { GIT_INDEX_FILE: tmpIdx })
-      const tree = (await git(['write-tree'], task.workDir, { GIT_INDEX_FILE: tmpIdx })).trim()
-      await git(['update-ref', ref, (await git(['commit-tree', tree, '-p', headSha, '-m', `dsh-checkpoint:${ref}`], task.workDir)).trim()], task.workDir)
-    } finally { rmSync(tmpIdx, { force: true }) }
+    const { commitSha } = await createTempSnapshotCommit(task.workDir, `dsh-checkpoint:${ref}`)
+    await git(['update-ref', ref, commitSha], task.workDir)
   }
   return { ref, at: new Date().toISOString(), label: label || `r${n}` }
 }
@@ -227,7 +243,8 @@ export async function createPullRequestForTask(task: TaskRecord, workspace: Work
   if (task.editMode !== 'worktree' || !task.branch) throw httpErr(400, '仅 worktree 隔离模式的编码任务支持创建 PR')
   if (task.worktreeMergedAt) throw httpErr(400, '该任务分支已本地合并，无需创建 PR')
   const baseBranch = opts.baseBranch?.trim() || workspace.baseBranch || 'main'
-  if (task.prUrl) return { ok: true as const, prUrl: task.prUrl, branch: task.branch, baseBranch, pushed: false, existing: true }
+  const existingPrUrl = safePrUrl(task.prUrl)
+  if (existingPrUrl) return { ok: true as const, prUrl: existingPrUrl, branch: task.branch, baseBranch, pushed: false, existing: true }
   const cwd = existsSync(task.workDir) ? task.workDir : workspace.repository, gh = opts.ghCommand?.trim() || 'gh'
   await runCmd(gh, ['--version'], cwd).catch(() => { throw httpErr(400, '未安装 GitHub CLI (gh)，无法创建 Pull Request') })
   await runCmd(gh, ['auth', 'status'], cwd).catch(() => { throw httpErr(400, 'GitHub CLI (gh) 尚未登录，请先执行 gh auth login') })
@@ -242,7 +259,8 @@ export async function createPullRequestForTask(task: TaskRecord, workspace: Work
   }
   const title = (opts.title?.trim() || task.title || task.branch).slice(0, 200), body = opts.body?.trim() || task.delivery?.brief?.trim() || task.delivery?.summary?.trim() || task.prompt.slice(0, 1000)
   const { stdout } = await runCmd(gh, ['pr', 'create', '--base', baseBranch, '--head', task.branch, '--title', title, '--body', body, ...(opts.draft ? ['--draft'] : [])], cwd)
-  return { ok: true as const, prUrl: stdout.trim().split(/\s+/).find(s => /^https?:\/\//.test(s)) ?? stdout.trim(), branch: task.branch, baseBranch, pushed: opts.push === true }
+  const prUrl = safePrUrl(stdout)
+  return { ok: true as const, ...(prUrl ? { prUrl } : {}), branch: task.branch, baseBranch, pushed: opts.push === true }
 }
 
 export function normalizeBatchComments(comments: readonly { readonly path: string; readonly line: number; readonly side?: 'old' | 'new'; readonly comment: string }[], at: string): DiffLineComment[] {
