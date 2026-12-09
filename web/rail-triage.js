@@ -29,10 +29,12 @@ export function classifyTriage(state = {}) {
   const tasks = Array.isArray(state.tasks) ? state.tasks : []
   const rulings = (Array.isArray(state.rulings) ? state.rulings : []).filter(r => !r.status || r.status === 'pending')
   const rulingTaskIds = new Set(rulings.map(r => r.taskId).filter(Boolean))
+  const retriedIds = new Set(tasks.map(t => t.retryOf).filter(Boolean))
   const unread = state.unreadTaskIds instanceof Set ? state.unreadTaskIds : new Set(state.unreadTaskIds || [])
   const needsYouTasks = [], review = [], working = [], archive = []
   for (const t of tasks) {
-    if (NEEDS_YOU_STATUSES.has(t.status) || (t.status === 'waiting_approval' && !rulingTaskIds.has(t.id))) needsYouTasks.push(t)
+    if ((t.status === 'failed' || t.status === 'interrupted') && retriedIds.has(t.id)) archive.push(t)
+    else if (NEEDS_YOU_STATUSES.has(t.status) || (t.status === 'waiting_approval' && !rulingTaskIds.has(t.id))) needsYouTasks.push(t)
     else if (t.status === 'waiting_approval' && rulingTaskIds.has(t.id)) continue
     else if (ACTIVE_STATUSES.has(t.status)) working.push(t)
     else if (unread.has(t.id) || isUnmergedWorktree(t)) review.push(t)
@@ -82,6 +84,16 @@ function syncRailTicker(container, ui) {
   if (!hasLive && ui.timer) { clearInterval(ui.timer); ui.timer = null }
 }
 
+async function runCardAction(errMap, key, fn, ctx) {
+  errMap.delete(key)
+  try { await fn(); await ctx.onRefresh?.() }
+  catch (err) { errMap.set(key, err?.message || '操作失败'); ctx.rerender() }
+}
+const taskErrBanner = (ctx, id) => {
+  const msg = ctx.ui?.taskErrors?.get(id)
+  return msg ? el('div', { className: 'triage-inline-err inline-banner banner-error', dataset: { taskError: id } }, msg) : null
+}
+
 function makeNeedsYouCard(entry, ctx) {
   if (entry.kind === 'ruling') {
     const r = entry.ruling
@@ -103,10 +115,11 @@ function makeNeedsYouCard(entry, ctx) {
     ),
     t.error ? el('div', { className: 'inline-banner banner-error' }, t.error) : null,
     el('div', { className: 'card-actions' },
-      typeof ctx.api?.retryTask === 'function' ? el('button', { className: 'btn btn-primary btn-xs', type: 'button', dataset: { retryTask: t.id }, onClick: async () => { await ctx.api.retryTask(t.id, {}); await ctx.onRefresh?.() } }, '重试') : null,
-      typeof ctx.api?.retryTask === 'function' && retryOther ? el('button', { className: 'btn btn-xs', type: 'button', dataset: { switchRetryTask: t.id }, onClick: async () => { await ctx.api.retryTask(t.id, { harness: retryOther }); await ctx.onRefresh?.() } }, `换 ${retryOther} 重试`) : null,
+      typeof ctx.api?.retryTask === 'function' ? el('button', { className: 'btn btn-primary btn-xs', type: 'button', dataset: { retryTask: t.id }, onClick: () => void runCardAction(ctx.ui.taskErrors, t.id, () => ctx.api.retryTask(t.id, {}), ctx) }, '重试') : null,
+      typeof ctx.api?.retryTask === 'function' && retryOther ? el('button', { className: 'btn btn-xs', type: 'button', dataset: { switchRetryTask: t.id }, onClick: () => void runCardAction(ctx.ui.taskErrors, t.id, () => ctx.api.retryTask(t.id, { harness: retryOther }), ctx) }, `换 ${retryOther} 重试`) : null,
       el('button', { className: 'btn btn-ghost btn-xs', type: 'button', onClick: () => ctx.onOpenInspector?.(t.id, 'stream') }, '详情'),
     ),
+    taskErrBanner(ctx, t.id),
   )
 }
 
@@ -121,15 +134,16 @@ function makeReviewCard(t, ctx) {
   return el('article', { className: 'triage-card report-card', dataset: { taskId: t.id } },
     el('div', { className: 'row-between' },
       el('div', { className: 'meta-line' }, t.workspaceId ? el('span', { className: 'harness-tag' }, t.workspaceId) : null, el('strong', null, t.title || t.id), (additions > 0 || deletions > 0) ? el('span', { className: 'mono muted' }, `+${additions}/-${deletions}`) : null),
-      unread ? el('button', { className: 'btn btn-ghost btn-xs', type: 'button', dataset: { markRead: t.id }, onClick: () => ctx.api?.markTaskRead?.(t.id) }, '已阅') : null,
+      unread ? el('button', { className: 'btn btn-ghost btn-xs', type: 'button', dataset: { markRead: t.id }, onClick: async () => { try { await ctx.api?.markTaskRead?.(t.id) } catch (err) { ctx.ui.taskErrors.set(t.id, err?.message || '标记已阅失败'); ctx.rerender() } } }, '已阅') : null,
     ),
     briefNode,
     el('div', { className: 'card-actions' },
       el('button', { className: 'btn btn-sm', type: 'button', dataset: { reviewDiff: t.id }, onClick: () => ctx.onOpenInspector?.(t.id, 'diff') }, '审 Diff'),
       el('button', { className: 'btn btn-ghost btn-xs', type: 'button', dataset: { fullReport: t.id }, onClick: () => ctx.onOpenInspector?.(t.id, 'report') }, '完整报告'),
-      unmerged && mergeFn ? el('button', { className: 'btn btn-primary btn-xs', type: 'button', dataset: { mergeTask: t.id }, onClick: async () => { await mergeFn(t.id); await ctx.onRefresh?.() } }, '合并') : null,
-      unmerged && cleanFn ? createConfirmButton({ label: '丢弃', confirmLabel: '确认丢弃？', className: 'btn btn-danger-ghost btn-xs', onConfirm: async () => { await (ctx.api.cleanupTask ? ctx.api.cleanupTask(t.id, { discardUnmerged: true }) : ctx.api.cleanupTaskWorktree(t.id, true)); await ctx.onRefresh?.() } }) : null,
+      unmerged && mergeFn ? el('button', { className: 'btn btn-primary btn-xs', type: 'button', dataset: { mergeTask: t.id }, onClick: () => void runCardAction(ctx.ui.taskErrors, t.id, () => mergeFn(t.id), ctx) }, '合并') : null,
+      unmerged && cleanFn ? createConfirmButton({ label: '丢弃', confirmLabel: '确认丢弃？', className: 'btn btn-danger-ghost btn-xs', onConfirm: () => void runCardAction(ctx.ui.taskErrors, t.id, () => (ctx.api.cleanupTask ? ctx.api.cleanupTask(t.id, { discardUnmerged: true }) : ctx.api.cleanupTaskWorktree(t.id, true)), ctx) }) : null,
     ),
+    taskErrBanner(ctx, t.id),
   )
 }
 
@@ -147,10 +161,11 @@ function makeWorkingGroup(group, ctx) {
           el('span', { className: 'status-dot dot-ok' }), el('span', { className: 'harness-tag is-dsh' }, PHASE_LABELS[t.phase || t.status] || t.status), el('strong', null, t.title || t.id)),
         el('div', { className: 'card-actions' },
           t.createdAt ? el('span', { className: 'mono muted', dataset: { liveElapsed: t.id, elapsedSince: t.createdAt } }, fmtSec(elapsedMs)) : null,
-          typeof ctx.api?.cancelTask === 'function' ? el('button', { className: 'btn btn-danger-ghost btn-xs', type: 'button', dataset: { cancelTask: t.id }, onClick: async () => { await ctx.api.cancelTask(t.id); await ctx.onRefresh?.() } }, '中止') : null,
+          typeof ctx.api?.cancelTask === 'function' ? el('button', { className: 'btn btn-danger-ghost btn-xs', type: 'button', dataset: { cancelTask: t.id }, onClick: () => void runCardAction(ctx.ui.taskErrors, t.id, () => ctx.api.cancelTask(t.id), ctx) }, '中止') : null,
         ),
       ),
       tool ? el('div', { className: 'muted mono' }, `${tool.toolName || 'tool'}${tool.summary ? ` · ${tool.summary}` : ''}`) : null,
+      taskErrBanner(ctx, t.id),
     ))
   }
   return box
@@ -187,15 +202,15 @@ function makeWorkItemCard(item, ui, ctx) {
     const actRow = el('div', { className: 'card-actions' }, ...b.actions.map(label => el('button', {
       className: 'btn btn-xs', type: 'button', dataset: { blockerAction: label },
       onClick: async () => {
-        if (label === '去合并' && b.taskId) { await (ctx.api?.mergeTask ?? ctx.api?.mergeTaskWorktree)?.(b.taskId); await ctx.onRefresh?.() }
+        if (label === '去合并' && b.taskId) await runCardAction(ui.wiErrors, item.id, () => (ctx.api?.mergeTask ?? ctx.api?.mergeTaskWorktree)?.(b.taskId), ctx)
         else if (label === '去审 Diff' && b.taskId) ctx.onOpenInspector?.(b.taskId, 'diff')
         else if (label === '去拍板') ctx.onOpenRuling?.((ctx.state?.rulings || []).find(r => r.id === b.rulingId) || { id: b.rulingId })
-        else if (label === '取消任务' && b.taskId) { await ctx.api?.cancelTask?.(b.taskId); await ctx.onRefresh?.() }
+        else if (label === '取消任务' && b.taskId) await runCardAction(ui.wiErrors, item.id, () => ctx.api?.cancelTask?.(b.taskId), ctx)
       },
     }, label)))
     card.append(el('div', { className: 'inline-banner banner-warn wi-blocker-row', dataset: { blockerKind: b.kind } }, el('div', null, b.text), b.actions.length ? actRow : null))
   }
-  if (errText) card.append(el('div', { className: 'inline-banner banner-error' }, errText))
+  if (errText) card.append(el('div', { className: 'triage-inline-err inline-banner banner-error', dataset: { workItemError: item.id } }, errText))
   return card
 }
 
@@ -214,6 +229,7 @@ function ensureShell(container, ui) {
   const archDet = el('details', { className: 'triage-archive details-box', dataset: { triageZone: 'archive' } }, el('summary', null, '历史归档'), el('div', { className: 'field-row' }, wsSel, stSel), archList)
   const promptIn = el('input', { className: 'input', type: 'text', placeholder: '输入子任务指令…', onInput: e => { ui.dispPrompt = e.target.value } })
   const modeSel = el('select', { className: 'select select-sm', onChange: e => { ui.dispMode = e.target.value } }, el('option', { value: 'coding' }, 'coding'), el('option', { value: 'readonly' }, 'readonly'))
+  const dispErr = el('div', { className: 'triage-inline-err inline-banner banner-error', hidden: true })
   const dispDet = el('details', { className: 'triage-dispatch details-box', dataset: { triageZone: 'dispatch' } },
     el('summary', null, '手动派发任务'),
     el('div', { className: 'field-row' }, modeSel, el('button', {
@@ -221,11 +237,14 @@ function ensureShell(container, ui) {
       onClick: async () => {
         const cur = shell.ctx, prompt = ui.dispPrompt.trim()
         if (!prompt || typeof cur?.api?.startTask !== 'function') return
-        await cur.api.startTask({ mode: ui.dispMode, prompt, title: prompt.slice(0, 32), ...(cur.state?.activeWorkspaceId ? { workspaceId: cur.state.activeWorkspaceId } : {}) })
-        ui.dispPrompt = ''; promptIn.value = ''; await cur.onRefresh?.()
+        dispErr.hidden = true
+        try {
+          await cur.api.startTask({ mode: ui.dispMode, prompt, title: prompt.slice(0, 32), ...(cur.state?.activeWorkspaceId ? { workspaceId: cur.state.activeWorkspaceId } : {}) })
+          ui.dispPrompt = ''; promptIn.value = ''; await cur.onRefresh?.()
+        } catch (err) { dispErr.textContent = err?.message || '启动任务失败'; dispErr.hidden = false }
       },
     }, '启动')),
-    promptIn,
+    promptIn, dispErr,
   )
   Object.assign(shell, { archDet, wsSel, archList })
   container.replaceChildren(shell.zNeeds.sec, shell.zReview.sec, shell.zWorking.sec, shell.zWi.sec, archDet, dispDet)
@@ -233,17 +252,21 @@ function ensureShell(container, ui) {
   return shell
 }
 
+const hasArmedConfirm = (n) => Boolean(n.querySelector?.('[data-confirm-armed="true"],[data-armed="true"],[data-armed="1"]'))
 function patchZone(zone, title, items, keyFn, buildFn) {
   zone.sec.hidden = items.length === 0
   zone.head.textContent = title
-  keyedPatch(zone.list, items, keyFn, buildFn, (n, item) => { const f = buildFn(item); n.className = f.className; n.replaceChildren(...f.children) })
+  keyedPatch(zone.list, items, keyFn, buildFn, (n, item) => {
+    if (hasArmedConfirm(n) && (item?.editMode !== 'worktree' || isUnmergedWorktree(item))) return
+    const f = buildFn(item); n.className = f.className; n.replaceChildren(...f.children)
+  })
 }
 
 export function renderTriageRail(container, { state, api, onOpenInspector, onOpenRuling, onRefresh } = {}) {
   if (!container) return
   let ui = railStateMap.get(container)?.ui
-  if (!ui) ui = { wiBlockers: new Map(), wiErrors: new Map(), archWs: '', archStatus: '', dispMode: 'coding', dispPrompt: '', wsSig: '', timer: null }
-  const ctx = { state, api, onOpenInspector, onOpenRuling, onRefresh, rerender: () => renderTriageRail(container, { state, api, onOpenInspector, onOpenRuling, onRefresh }) }
+  if (!ui) ui = { wiBlockers: new Map(), wiErrors: new Map(), taskErrors: new Map(), archWs: '', archStatus: '', dispMode: 'coding', dispPrompt: '', wsSig: '', timer: null }
+  const ctx = { state, api, ui, onOpenInspector, onOpenRuling, onRefresh, rerender: () => renderTriageRail(container, { state, api, onOpenInspector, onOpenRuling, onRefresh }) }
   const shell = ensureShell(container, ui)
   shell.ctx = ctx
   const { rulings, needsYouTasks, review, working, archive } = classifyTriage(state)

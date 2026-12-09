@@ -108,7 +108,7 @@ function renderStreamTab(body, task, state, api, ui, ctx) {
         const next = await api.retryTask(task.id, opts)
         ui.banner = { kind: 'ok', text: `${okMsg} ${next?.id || ''}`.trim() }
         await ctx.onTaskUpdated?.(next)
-        if (next?.id && next.id !== task.id) ctx.onOpenTask?.(next.id, 'stream')
+        if (next?.id && next.id !== task.id && typeof ctx.onOpenTask === 'function') { ctx.onOpenTask(next.id, 'stream'); return }
       } catch (err) { ui.banner = { kind: 'error', text: err?.message || '重试失败' } }
       ctx.rerender()
     }
@@ -144,6 +144,11 @@ function renderReportTab(body, task, api, ctx) {
       el('div', { className: 'meta-line' }, el('span', { className: `status-text ${drCls}` }, `Diff 复核：${dr.kind}`), el('span', { className: 'mono muted' }, `${dr.harness || 'pi'} · ${dr.mode || ''} · ${dr.tier || ''}`)),
       dr.cause || dr.detail ? el('span', { className: 'muted' }, [dr.cause, dr.detail].filter(Boolean).join(' — ')) : null,
     ))
+  }
+  const prUrl = String(task.prUrl || '').trim()
+  if (prUrl) {
+    nodes.push(el('div', { className: 'meta-line', dataset: { inspectorPr: task.id } }, el('span', { className: 'muted' }, 'PR：'),
+      /^https?:\/\//i.test(prUrl) ? el('a', { className: 'btn btn-ghost btn-xs', href: prUrl, target: '_blank', rel: 'noopener noreferrer' }, prUrl) : el('span', { className: 'mono muted' }, prUrl)))
   }
   const summary = task.delivery?.summary || (task.error ? `**任务错误**：${task.error}` : '暂无完整报告输出。')
   nodes.push(el('section', { className: 'inspector-md' }, renderMarkdown(summary, { highlighter: highlightCode })))

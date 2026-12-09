@@ -291,6 +291,62 @@ describe('Stage 6B Wave 2C: Shell, Muse Composer, Memoized Chat & Design v3.2', 
     highBtn.dispatch('click')
     await Promise.resolve()
     expect(sent[3]).toEqual(['patchSettings', { models: { secretary: { provider: 'p1', model: 'ds-chat', thinkingLevel: 'high' } } }])
+
+    // Minor 6: sync() refreshes bottom bar meta text without rebuilding open Popover DOM
+    routeWsBtn.dispatch('click')
+    expect(popoverEl.hidden).toBe(false)
+    const popListBefore = popoverEl.children[1]
+    state.activeWorkspaceId = 'app-a'
+    composer.sync(state)
+    expect(metaWs.textContent).toBe('app-a')
+    expect(popoverEl.children[1]).toBe(popListBefore)
+    composer.closePopover()
+  })
+
+  it('Minor 7: steer 409 fallback -> chat 409 does NOT trigger onChatRollback or clear chatInFlight', async () => {
+    const env = installFakeDom()
+    cleanups.push(env.restore)
+    const mod = await importWeb<{
+      mountComposer: (opts: Record<string, unknown>) => { sync: (s: unknown) => void }
+    }>('composer.js')
+
+    const input = new MiniNode('textarea')
+    const state: Record<string, unknown> = { chatInFlight: true, streaming: { attemptId: 'real-1', text: '正在回复' } }
+    const rollbacks: number[] = []
+    const errors: string[] = []
+    const startOpts: unknown[] = []
+    let chatErr: Error = Object.assign(new Error('busy'), { status: 409 })
+
+    mod.mountComposer({
+      input,
+      getState: () => state,
+      api: {
+        steerChat: async () => { throw Object.assign(new Error('idle?'), { status: 409 }) },
+        chat: async () => { throw chatErr },
+      },
+      onChatStart: (o: unknown) => { startOpts.push(o) },
+      onChatRollback: () => { rollbacks.push(1); state.chatInFlight = false; state.streaming = null },
+      onError: (msg: string) => { if (msg) errors.push(msg) },
+    })
+
+    input.value = '继续补充'
+    input.dispatch('keydown', { key: 'Enter' })
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve()
+
+    expect(startOpts).toEqual([{ preserveStreaming: true }])
+    expect(rollbacks).toEqual([])
+    expect(state.chatInFlight).toBe(true)
+    expect(state.streaming).toEqual({ attemptId: 'real-1', text: '正在回复' })
+    expect(input.value).toBe('继续补充')
+    expect(errors).toEqual([])
+
+    // Non-409 failure DOES trigger rollback and error display
+    chatErr = Object.assign(new Error('server error'), { status: 500 })
+    input.dispatch('keydown', { key: 'Enter' })
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve()
+    expect(rollbacks).toEqual([1])
+    expect(state.chatInFlight).toBe(false)
+    expect(errors).toEqual(['server error'])
   })
 
   it('chat-feed.js appends memoized <article data-entry-id>, renders steer badges, chat.tool pills & hljs code', async () => {
@@ -348,6 +404,8 @@ describe('Stage 6B Wave 2C: Shell, Muse Composer, Memoized Chat & Design v3.2', 
     expect(appSrc).toContain('governanceBadges')
     expect(appSrc).toContain("typeof rulingOrId === 'string' ? rulingOrId : rulingOrId?.id")
     expect(appSrc).toContain('else void appActions.refreshAll()')
+    expect(appSrc).toContain('isEditingInside(dom.drawerBody)')
+    expect(appSrc).not.toContain('dom.drawerBody.contains(document.activeElement)')
     expect(appSrc).not.toContain("if (type !== 'task.started') state.taskTools.delete(data.id)")
 
     const html = readFileSync(join(WEB_DIR, 'index.html'), 'utf8')
@@ -371,6 +429,8 @@ describe('Stage 6B Wave 2C: Shell, Muse Composer, Memoized Chat & Design v3.2', 
       '.diff-workbench', '.diff-pane', '.diff-code-body', '.diff-draft-bar', '.diff-hunk-head',
       '.diff-line-btn', '.diff-split-cell', '.diff-comment-card', '.phase-bar', '.usage-bar',
       '.stream-log', '.triage-title-btn', '.triage-arch-row', '.working-group', '.wi-blocker-row',
+      '.msg-delivery-tag', '.ruling-meta-row', '.ruling-meta-badge', '.ruling-meta-summary',
+      '.live-worker-card', '.is-static', '.triage-inline-err',
     ]) {
       expect(css).toContain(cls)
     }

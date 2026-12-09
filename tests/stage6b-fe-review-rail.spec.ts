@@ -242,6 +242,79 @@ describe('Stage 6B Wave 2B: web/diff-viewer.js', () => {
     expect(calls.rollback).toEqual(['refs/dsh-checkpoints/tk-diff-1/r1'])
     expect(calls.cleanup).toEqual([{ discardUnmerged: true }])
   })
+
+  it('B2/B3: disables action buttons while in-flight and validates prUrl protocol', async () => {
+    setupDom()
+    const { renderDiffViewer } = await webMod('web/diff-viewer.js')
+    let releaseRebase!: () => void
+    let releaseBatch!: () => void
+    let releaseMerge!: () => void
+    let releasePr!: () => void
+    const rebaseSpy = vi.fn(() => new Promise(r => { releaseRebase = () => r({ ok: true }) }))
+    const batchSpy = vi.fn(() => new Promise(r => { releaseBatch = () => r(task) }))
+    const mergeSpy = vi.fn(() => new Promise(r => { releaseMerge = () => r({ ok: true }) }))
+    const prSpy = vi.fn(() => new Promise(r => { releasePr = () => r({ prUrl: 'https://github.com/o/r/pull/2' }) }))
+    const task = { id: 'tk-lock-1', editMode: 'worktree', branch: 'dsh/tk-lock', status: 'completed', prUrl: 'javascript:alert(1)' }
+    const api = {
+      taskDiff: async () => ({ totalAdditions: 1, totalDeletions: 0, files: [{ path: 'a.ts', status: 'M', additions: 1, deletions: 0, patch: '@@ -1,1 +1,1 @@\n-a\n+b', truncated: false }] }),
+      mergeCheckTask: async () => ({ ok: true, canMerge: true, baseBranch: 'main', ahead: 1, behind: 1, conflicts: [] }),
+      rebaseResolveTask: rebaseSpy,
+      batchCommentTask: batchSpy,
+      mergeTask: mergeSpy,
+      createTaskPr: prSpy,
+    }
+    const state = { commentDraftsByTask: { 'tk-lock-1': [{ path: 'a.ts', line: 1, side: 'new', comment: 'fix' }] } }
+    const root = new FakeNode('div')
+    renderDiffViewer(root, { task, state, api })
+    await flush()
+
+    // Unsafe prUrl degrades to plain text instead of <a>
+    expect(root.querySelectorAll('a').filter(a => a.attrs.get('href') === 'javascript:alert(1)')).toHaveLength(0)
+    expect(root.querySelector('[data-pr-text="tk-lock-1"]')?.textContent).toBe('javascript:alert(1)')
+
+    // Rebase button locks immediately on click and ignores double-click while pending
+    const rebaseBtn = root.findFirst(n => n.dataset.diffAction === 'rebase')
+    rebaseBtn.dispatch('click')
+    expect(rebaseBtn.disabled).toBe(true)
+    rebaseBtn.dispatch('click')
+    expect(rebaseSpy).toHaveBeenCalledTimes(1)
+    releaseRebase()
+    await flush()
+    expect(rebaseBtn.disabled).toBe(false)
+
+    // Batch comment button locks immediately on click and ignores double-click while pending
+    const batchBtn = root.findFirst(n => n.dataset.sendBatchComments === 'tk-lock-1')
+    batchBtn.dispatch('click')
+    expect(batchBtn.disabled).toBe(true)
+    batchBtn.dispatch('click')
+    expect(batchSpy).toHaveBeenCalledTimes(1)
+    releaseBatch()
+    await flush()
+
+    // Merge button locks immediately on click and ignores double-click while pending
+    const mergeBtn = root.findFirst(n => n.dataset.diffAction === 'merge')
+    mergeBtn.dispatch('click')
+    expect(mergeBtn.disabled).toBe(true)
+    mergeBtn.dispatch('click')
+    expect(mergeSpy).toHaveBeenCalledTimes(1)
+    releaseMerge()
+    await flush()
+    expect(mergeBtn.disabled).toBe(false)
+
+    // Create-PR button locks immediately on click and ignores double-click while pending
+    const taskNoPr = { id: 'tk-lock-2', editMode: 'worktree', branch: 'dsh/tk-lock-2', status: 'completed' }
+    const root2 = new FakeNode('div')
+    renderDiffViewer(root2, { task: taskNoPr, state: {}, api })
+    await flush()
+    const prBtn = root2.findFirst(n => n.dataset.diffAction === 'create-pr')
+    prBtn.dispatch('click')
+    expect(prBtn.disabled).toBe(true)
+    prBtn.dispatch('click')
+    expect(prSpy).toHaveBeenCalledTimes(1)
+    releasePr()
+    await flush()
+    expect(prBtn.disabled).toBe(false)
+  })
 })
 
 describe('Stage 6B Wave 2B: web/task-inspector.js', () => {
@@ -311,6 +384,44 @@ describe('Stage 6B Wave 2B: web/task-inspector.js', () => {
     root.findFirst(n => n.dataset.retryHarnessBtn === 'tk-insp-1').dispatch('click')
     await flush()
     expect(retryFn).toHaveBeenCalledWith('tk-insp-1', { harness: 'codex' })
+  })
+
+  it('B3 regression: keeps new inspectorTaskId after retry without old closure rerender overwrite, and validates prUrl', async () => {
+    setupDom()
+    const { renderTaskInspector, updateInspectorLive, resetInspectorState } = await webMod('web/task-inspector.js')
+    resetInspectorState()
+    const oldTask = { id: 'tk-old', title: '旧失败任务', status: 'failed', harness: 'claude', error: 'boom', prUrl: 'javascript:alert(1)' }
+    const newTask = { id: 'tk-new', title: '新重试任务', status: 'running', phase: 'running', harness: 'claude', retryOf: 'tk-old', prUrl: 'https://github.com/o/r/pull/9' }
+    const state = { tasks: [oldTask] as Array<Record<string, unknown>>, taskStreamText: new Map([['tk-new', 'new output']]), taskToolHistory: new Map(), harnesses: [] }
+    const api = {
+      retryTask: vi.fn(async () => newTask),
+      taskDiff: async () => ({ totalAdditions: 0, totalDeletions: 0, files: [] }),
+    }
+    const root = new FakeNode('div')
+    const onOpenTask = (id: string, tab: string) => {
+      const target = state.tasks.find(t => t.id === id) || newTask
+      renderTaskInspector(root, { task: target, state, api, initialTab: tab, onOpenTask })
+    }
+    renderTaskInspector(root, {
+      task: oldTask, state, api, initialTab: 'stream',
+      onTaskUpdated: (t: typeof newTask) => { if (t?.id) state.tasks.push(t) },
+      onOpenTask,
+    })
+
+    root.findFirst(n => n.dataset.retryTask === 'tk-old').dispatch('click')
+    await flush()
+
+    expect(root.dataset.inspectorTaskId).toBe('tk-new')
+    expect(root.querySelector('[data-inspector-head="tk-new"]')).not.toBeNull()
+    expect(root.querySelector('[data-inspector-head="tk-old"]')).toBeNull()
+    updateInspectorLive(root, { task: newTask, state, eventType: 'task.text', payload: {} })
+    expect(root.querySelector('[data-stream-log="tk-new"]')?.textContent).toBe('new output')
+
+    // Report tab prUrl protocol check
+    root.findFirst(n => n.dataset.tab === 'report').dispatch('click')
+    expect(root.querySelector('[data-inspector-pr="tk-new"]')?.findAll(n => n.tagName === 'A')).toHaveLength(1)
+    renderTaskInspector(root, { task: oldTask, state, api, initialTab: 'report' })
+    expect(root.querySelector('[data-inspector-pr="tk-old"]')?.findAll(n => n.tagName === 'A')).toHaveLength(0)
   })
 })
 
@@ -390,6 +501,67 @@ describe('Stage 6B Wave 2B: web/rail-triage.js', () => {
     expect(api.mergeTask).toHaveBeenCalledWith('tk-rev')
     root.findFirst(n => n.dataset.blockerAction === '去审 Diff').dispatch('click')
     expect(opened).toContainEqual(['tk-rev', 'diff'])
+  })
+
+  it('Minor 5: archives retried failed tasks, surfaces async card errors inline, and preserves armed confirm buttons', async () => {
+    setupDom()
+    const { classifyTriage, renderTriageRail } = await webMod('web/rail-triage.js')
+
+    // Retried failed/interrupted tasks move out of needsYouTasks into archive
+    const tri = classifyTriage({
+      tasks: [
+        { id: 'tk-fail-old', status: 'failed', title: '旧失败' },
+        { id: 'tk-int-old', status: 'interrupted', title: '旧中断' },
+        { id: 'tk-retry-1', status: 'running', retryOf: 'tk-fail-old', title: '重试中' },
+        { id: 'tk-retry-2', status: 'completed', retryOf: 'tk-int-old', title: '重试完成' },
+      ],
+      unreadTaskIds: new Set(['tk-fail-old']),
+      rulings: [],
+    })
+    expect(tri.needsYouTasks).toEqual([])
+    expect(tri.review).toEqual([])
+    expect(tri.working.map((t: { id: string }) => t.id)).toEqual(['tk-retry-1'])
+    expect(tri.archive.map((t: { id: string }) => t.id)).toEqual(['tk-fail-old', 'tk-int-old', 'tk-retry-2'])
+
+    const root = new FakeNode('div')
+    const state = {
+      rulings: [],
+      tasks: [
+        { id: 'tk-wt', status: 'completed', title: '待合并', editMode: 'worktree', branch: 'dsh/tk-wt', delivery: { brief: 'ok' } },
+        { id: 'tk-live', status: 'running', phase: 'running', title: '进行中' },
+      ],
+      unreadTaskIds: new Set(['tk-wt']),
+      workItems: [],
+      settings: { workspaces: [] },
+      taskTools: new Map(),
+      taskToolHistory: new Map(),
+    }
+    const api = {
+      mergeTask: vi.fn(async () => { throw new Error('合并冲突 409') }),
+      cleanupTask: vi.fn(async () => ({ ok: true })),
+      cancelTask: vi.fn(async () => { throw new Error('中止失败') }),
+    }
+    renderTriageRail(root, { state, api })
+
+    // Async errors render inline inside the card instead of failing silently
+    root.findFirst(n => n.dataset.mergeTask === 'tk-wt').dispatch('click')
+    await flush()
+    expect(root.querySelector('[data-task-error="tk-wt"]')?.textContent).toContain('合并冲突 409')
+
+    root.findFirst(n => n.dataset.cancelTask === 'tk-live').dispatch('click')
+    await flush()
+    expect(root.querySelector('[data-task-error="tk-live"]')?.textContent).toContain('中止失败')
+
+    // Armed confirm button is preserved across low-priority task.tool/phase/usage rail refreshes
+    const discardBtn = root.findFirst(n => n.tagName === 'BUTTON' && n.textContent === '丢弃')
+    discardBtn.dispatch('click')
+    expect(discardBtn.dataset.armed).toBe('true')
+    expect(discardBtn.textContent).toBe('确认丢弃？')
+
+    state.taskTools.set('tk-live', { toolName: 'read', summary: 'x.ts' })
+    renderTriageRail(root, { state, api })
+    const discardAfter = root.findFirst(n => n.tagName === 'BUTTON' && n.textContent === '确认丢弃？')
+    expect(discardAfter).toBe(discardBtn)
   })
 })
 

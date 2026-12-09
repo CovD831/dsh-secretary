@@ -153,10 +153,14 @@ export function mountComposer(opts) {
     if (!input.value) { input.value = text; savePref('composerDraft', text); syncHeight() }
   }
 
-  const startNormalChat = async (text) => {
-    onChatStart?.()
+  const startNormalChat = async (text, fromFallback = false) => {
+    onChatStart?.({ preserveStreaming: fromFallback })
     try { await api.chat(text) }
-    catch (err) { restoreDraftIfEmpty(text); onChatRollback?.(); onError?.(err instanceof Error ? err.message : String(err)) }
+    catch (err) {
+      restoreDraftIfEmpty(text)
+      if ((err?.status ?? err?.body?.statusCode) === 409) return
+      onChatRollback?.(); onError?.(err instanceof Error ? err.message : String(err))
+    }
   }
 
   const send = async (mode = 'steer') => {
@@ -174,7 +178,7 @@ export function mountComposer(opts) {
       const res = await api.steerChat(text, mode)
       if (res?.bossEntry) onBossEntry?.(res.bossEntry)
     } catch (err) {
-      if ((err?.status ?? err?.body?.statusCode) === 409) { await startNormalChat(text); return }
+      if ((err?.status ?? err?.body?.statusCode) === 409) { await startNormalChat(text, true); return }
       restoreDraftIfEmpty(text)
       onError?.(err instanceof Error ? err.message : String(err))
     }
@@ -221,7 +225,6 @@ export function mountComposer(opts) {
     const sec = settings.models?.secretary
     if (metaModel) metaModel.textContent = sec ? sec.model : (state.providers?.[0]?.models?.[0]?.id ?? '未配置')
     if (metaEffort) metaEffort.textContent = sec?.thinkingLevel || 'low'
-    if (openKind) renderPopover()
   }
 
   const fillPrompt = (text) => {

@@ -108,7 +108,7 @@ function renderChrome() {
 
 const inspectorApi = { ...api, store, markTaskRead: id => appActions.markTaskRead(id) }
 const renderFeedOnly = (opts = {}) => { renderChrome(); renderRulingStrip(dom.rulingStrip, state, feedActions); return renderChatFeed(dom.feedList, state, feedActions, opts) }
-const renderRail = (opts = {}) => { renderChrome(); if (state.railOpen && !(opts.preserveFocus && document.activeElement && dom.drawerBody.contains(document.activeElement))) renderTriageRail(dom.drawerBody, { state, api: inspectorApi, onOpenInspector: openTaskReport, onOpenRuling: focusRulingStrip, onRefresh: appActions.refreshAll }) }
+const renderRail = (opts = {}) => { renderChrome(); if (state.railOpen && !(opts.preserveFocus && isEditingInside(dom.drawerBody))) renderTriageRail(dom.drawerBody, { state, api: inspectorApi, onOpenInspector: openTaskReport, onOpenRuling: focusRulingStrip, onRefresh: appActions.refreshAll }) }
 function renderSheet(opts = {}) {
   syncSheetVisibility()
   if (state.reportTaskId) {
@@ -223,7 +223,7 @@ const appActions = {
 const composer = mountComposer({
   dom, getState: () => state, api, onError: showChatError, onOpenSheet: openSheet,
   onAfterPatch: s => { state.settings = s; renderChrome(); renderSheet({ onlyTab: 'settings', preserveFocus: true }) },
-  onChatStart: () => { state.unreadDeliveryLabel = ''; state.chatInFlight = true; state.streaming = { attemptId: 'pending', text: '', source: 'boss', tools: [] }; renderFeedOnly({ scrollPolicy: 'force' }) },
+  onChatStart: (o) => { state.unreadDeliveryLabel = ''; state.chatInFlight = true; if (!o?.preserveStreaming || !state.streaming) state.streaming = { attemptId: 'pending', text: '', source: 'boss', tools: [] }; renderFeedOnly({ scrollPolicy: 'force' }) },
   onChatRollback: () => { state.chatInFlight = false; state.streaming = null; renderFeedOnly({ scrollPolicy: 'preserve' }) },
   onBossEntry: entry => { upsertById(state.feed, entry); renderFeedOnly({ scrollPolicy: 'auto' }) }, onWorkspaceChange: wsId => { state.activeWorkspaceId = wsId; renderChrome() },
 })

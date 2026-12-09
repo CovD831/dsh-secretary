@@ -108,13 +108,16 @@ export function jumpDiffHunk(container, direction = 1) {
 function buildPreflightBar(task, ui, api, onTaskUpdated, rerender) {
   if (task.editMode !== 'worktree' || !task.branch) return null
   const mc = ui.mergeCheck, isMerged = Boolean(task.worktreeMergedAt), isCleaned = Boolean(task.worktreeCleanedAt)
-  const run = async (fn, okText) => {
-    ui.banner = null
+  const run = async (fn, okText, btn) => {
+    if (ui.actionInFlight || btn?.disabled) return
+    ui.actionInFlight = true; if (btn) btn.disabled = true; ui.banner = null
+    let res, nextTask
     try {
-      const res = await fn(), nextTask = res?.task || (res?.id === task.id ? res : undefined)
+      try { res = await fn(); nextTask = res?.task || (res?.id === task.id ? res : undefined); await onTaskUpdated?.(res?.task || res) }
+      finally { ui.actionInFlight = false; if (btn) btn.disabled = false }
       if (res?.prUrl) ui.prUrl = res.prUrl
       ui.banner = { kind: 'ok', text: typeof okText === 'function' ? okText(res) : okText }
-      await onTaskUpdated?.(res?.task || res); await ensureDiffLoaded(nextTask || task, api, () => rerender(nextTask), () => true, true)
+      await ensureDiffLoaded(nextTask || task, api, () => rerender(nextTask), () => true, true)
     } catch (err) { ui.banner = { kind: 'error', text: err?.message || String(err) }; rerender() }
   }
   const branchMeta = el('div', { className: 'meta-line mono' },
@@ -127,16 +130,16 @@ function buildPreflightBar(task, ui, api, onTaskUpdated, rerender) {
   const actions = el('div', { className: 'card-actions' })
   if (!isMerged && !isCleaned) {
     const mergeFn = api?.mergeTask ?? api?.mergeTaskWorktree, cleanFn = api?.cleanupTask ?? api?.cleanupTaskWorktree, cps = task.checkpoints || []
-    actions.append(el('button', { className: 'btn btn-primary btn-sm', type: 'button', dataset: { diffAction: 'merge' }, disabled: !mergeFn || (mc && mc.canMerge === false), onClick: () => void run(() => mergeFn(task.id), '已合并回主分支') }, '一键合并'))
+    actions.append(el('button', { className: 'btn btn-primary btn-sm', type: 'button', dataset: { diffAction: 'merge' }, disabled: !mergeFn || (mc && mc.canMerge === false), onClick: e => void run(() => mergeFn(task.id), '已合并回主分支', e.currentTarget) }, '一键合并'))
     if ((mc?.conflicts?.length > 0 || (mc?.behind ?? 0) > 0) && typeof api?.rebaseResolveTask === 'function') {
-      actions.append(el('button', { className: 'btn btn-brass btn-sm', type: 'button', dataset: { diffAction: 'rebase' }, onClick: () => void run(() => api.rebaseResolveTask(task.id), '已派原 Worker 变基解冲突') }, '派原 Worker 变基解冲突'))
+      actions.append(el('button', { className: 'btn btn-brass btn-sm', type: 'button', dataset: { diffAction: 'rebase' }, onClick: e => void run(() => api.rebaseResolveTask(task.id), '已派原 Worker 变基解冲突', e.currentTarget) }, '派原 Worker 变基解冲突'))
     }
-    const prUrl = task.prUrl || ui.prUrl
-    if (prUrl) actions.append(el('a', { className: 'btn btn-sm', href: prUrl, target: '_blank', rel: 'noopener noreferrer' }, '查看 PR'))
+    const prUrl = String(task.prUrl || ui.prUrl || '').trim()
+    if (prUrl) actions.append(/^https?:\/\//i.test(prUrl) ? el('a', { className: 'btn btn-sm', href: prUrl, target: '_blank', rel: 'noopener noreferrer' }, '查看 PR') : el('span', { className: 'mono muted', dataset: { prText: task.id } }, prUrl))
     else if (typeof api?.createTaskPr === 'function') {
       actions.append(
         el('label', { className: 'check-inline' }, el('input', { type: 'checkbox', checked: ui.pushForPr, onChange: e => { ui.pushForPr = Boolean(e.target.checked) } }), '先推送'),
-        el('button', { className: 'btn btn-sm', type: 'button', dataset: { diffAction: 'create-pr' }, onClick: () => void run(() => api.createTaskPr(task.id, { push: ui.pushForPr }), r => `已创建 PR：${r?.prUrl || '完成'}`) }, '创建 PR'),
+        el('button', { className: 'btn btn-sm', type: 'button', dataset: { diffAction: 'create-pr' }, onClick: e => void run(() => api.createTaskPr(task.id, { push: ui.pushForPr }), r => `已创建 PR：${r?.prUrl || '完成'}`, e.currentTarget) }, '创建 PR'),
       )
     }
     if (cps.length > 0 && typeof api?.rollbackTaskCheckpoint === 'function') {
@@ -282,10 +285,12 @@ export function renderDiffViewer(container, { task, state, api, onTaskUpdated } 
     el('span', { className: 'status-text status-warn' }, `已暂存 ${drafts.length} 条行级批注`),
     el('div', { className: 'card-actions' },
       el('button', { className: 'btn btn-ghost btn-xs', type: 'button', onClick: () => { saveDrafts(task.id, [], state); rerender() } }, '清空草稿'),
-      el('button', { className: 'btn btn-primary btn-sm', type: 'button', dataset: { sendBatchComments: task.id }, disabled: typeof api?.batchCommentTask !== 'function', onClick: async () => {
-        try { const u = await api.batchCommentTask(task.id, drafts); saveDrafts(task.id, [], state); ui.banner = { kind: 'ok', text: `已发送 ${drafts.length} 条批注返工` }; await onTaskUpdated?.(u); rerender(u); return }
-        catch (err) { ui.banner = { kind: 'error', text: err?.message || '发送批注失败' } }
-        rerender()
+      el('button', { className: 'btn btn-primary btn-sm', type: 'button', dataset: { sendBatchComments: task.id }, disabled: typeof api?.batchCommentTask !== 'function' || Boolean(ui.batchSending), onClick: async (e) => {
+        const btn = e.currentTarget; if (ui.batchSending || btn?.disabled) return
+        ui.batchSending = true; if (btn) btn.disabled = true
+        try { const u = await api.batchCommentTask(task.id, drafts); saveDrafts(task.id, [], state); ui.banner = { kind: 'ok', text: `已发送 ${drafts.length} 条批注返工` }; ui.batchSending = false; await onTaskUpdated?.(u); rerender(u); return }
+        catch (err) { ui.batchSending = false; ui.banner = { kind: 'error', text: err?.message || '发送批注失败' }; rerender() }
+        finally { ui.batchSending = false; if (btn) btn.disabled = typeof api?.batchCommentTask !== 'function' }
       } }, `发送 ${drafts.length} 条批注返工`),
     ),
   ) : null
