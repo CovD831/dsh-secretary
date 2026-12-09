@@ -86,6 +86,20 @@ describe('Stage 7 Wave 1A · SSRF defense & readable extraction', () => {
     const ok = await assertSafePublicUrl('https://example.com/data', publicLookup)
     expect(ok.hostname).toBe('example.com')
 
+    // Local TUN Fake-IP (198.18.0.0/15) allowed ONLY for multi-label public domains, NEVER as literal IP or bare intranet host
+    await expect(assertSafePublicUrl('http://198.18.0.1/admin', publicLookup)).rejects.toThrow(/Blocked IP/)
+    await expect(assertSafePublicUrl('http://intranet/secret', async () => [{ address: '198.18.0.2', family: 4 }])).rejects.toThrow(/Blocked hostname/)
+    const tunOk = await assertSafePublicUrl('https://wttr.in/Nanjing?format=j1', async () => [{ address: '198.18.0.143', family: 4 }])
+    expect(tunOk.hostname).toBe('wttr.in')
+
+    // bing-rss must surface failure (ok: false) when all upstreams fail instead of falsely returning ok: true with 0 items
+    const failRes = await executeWebSearch('nanjing', {
+      config: { enabled: true, provider: 'bing-rss' },
+      lookupFn: async () => [{ address: '127.0.0.1', family: 4 }],
+    })
+    expect(failRes.ok).toBe(false)
+    expect(failRes.error).toMatch(/Blocked resolved IP/)
+
     // Valid multi-hop public redirect resolves relative Location and succeeds
     let step = 0
     const validRedirectFetch: typeof fetch = async () => {

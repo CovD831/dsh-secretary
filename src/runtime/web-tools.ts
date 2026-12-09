@@ -157,16 +157,23 @@ function mapRows(rows: unknown, limit: number, snippetKeys: readonly string[], t
 async function queryProvider(provider: Exclude<WebSearchProvider, 'auto'>, query: string, cfg: StoredWebSearchConfig, limit: number, opts: WebSearchOptions, signal: AbortSignal): Promise<WebSearchItem[]> {
   const fetchFn = opts.fetchImpl ?? fetch, apiKey = cfg.apiKey?.trim()
   if (provider === 'bing-rss') {
+    let lastErr: unknown
+    let anyOk = false
     for (const host of ['cn.bing.com', 'www.bing.com']) {
       try {
         const res = await safePublicFetch(`https://${host}/search?format=rss&q=${encodeURIComponent(query)}`, {
           timeoutMs: opts.timeoutMs, signal: opts.signal, fetchImpl: opts.fetchImpl, lookupFn: opts.lookupFn,
         })
-        if (res.status < 200 || res.status >= 300) continue
+        if (res.status < 200 || res.status >= 300) { lastErr = new Error(`HTTP ${res.status} from ${host}`); continue }
+        anyOk = true
         const items = parseBingRss(res.body, limit)
         if (items.length > 0) return items
-      } catch (err) { if (opts.signal?.aborted) throw err }
+      } catch (err) {
+        if (opts.signal?.aborted) throw err
+        lastErr = err
+      }
     }
+    if (!anyOk && lastErr) throw lastErr
     return []
   }
   if (provider === 'searxng') {

@@ -26,6 +26,11 @@ function parseIpv4Octets(ip: string): [number, number, number, number] | undefin
   return nums.some(n => n < 0 || n > 255) ? undefined : [nums[0]!, nums[1]!, nums[2]!, nums[3]!]
 }
 
+function isTunFakeIp(rawIp: string): boolean {
+  const octets = parseIpv4Octets(rawIp.trim())
+  return Boolean(octets && octets[0] === 198 && (octets[1] === 18 || octets[1] === 19))
+}
+
 function isBlockedIpv4([a, b]: readonly [number, number, number, number]): boolean {
   return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b <= 127)
     || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 198 && (b === 18 || b === 19))
@@ -75,9 +80,12 @@ async function resolveSafePublicUrl(rawUrl: string, lookupFn: LookupFn = default
   if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) throw new Error(`Blocked hostname: ${host}`)
   const ipKind = isIP(host)
   if (ipKind !== 0) { if (isBlockedIp(host)) throw new Error(`Blocked IP address: ${host}`); return { url, addrs: [{ address: host, family: ipKind }] } }
+  if (!host.includes('.')) throw new Error(`Blocked hostname: ${host}`)
   const addrs = await lookupFn(host)
   if (!addrs.length) throw new Error(`DNS returned no addresses for ${host}`)
-  for (const entry of addrs) { if (isBlockedIp(entry.address)) throw new Error(`Blocked resolved IP ${entry.address} for ${host}`) }
+  for (const entry of addrs) {
+    if (isBlockedIp(entry.address) && !isTunFakeIp(entry.address)) throw new Error(`Blocked resolved IP ${entry.address} for ${host}`)
+  }
   return { url, addrs }
 }
 export async function assertSafePublicUrl(rawUrl: string, lookupFn: LookupFn = defaultLookup): Promise<URL> { return (await resolveSafePublicUrl(rawUrl, lookupFn)).url }
