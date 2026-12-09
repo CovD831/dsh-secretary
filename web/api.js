@@ -1,9 +1,11 @@
 /** 统一 HTTP API 客户端、DOM 工具与支持 sinceSeq 断线续传的 SSE 客户端。 */
+import { el } from './dom.js'
+export { el }
 
 export const SSE_EVENT_TYPES = [
-  'chat.started', 'chat.delta', 'chat.retry', 'chat.aborted', 'chat.error',
+  'chat.started', 'chat.delta', 'chat.retry', 'chat.steered', 'chat.tool', 'chat.aborted', 'chat.error',
   'feed.appended',
-  'task.started', 'task.tool', 'task.phase', 'task.usage', 'task.updated', 'task.completed', 'task.failed', 'task.cancelled',
+  'task.started', 'task.text', 'task.tool', 'task.phase', 'task.usage', 'task.updated', 'task.completed', 'task.failed', 'task.cancelled',
   'ruling.queued', 'ruling.decided', 'ruling.cancelled',
   'workitem.updated',
   'settings.updated',
@@ -126,17 +128,31 @@ export const api = {
   health: () => apiRequest('GET', '/api/health'),
   feed: (limit = 120) => apiRequest('GET', `/api/feed?limit=${limit}`),
   chat: (text) => apiRequest('POST', '/api/chat', { text }),
+  steerChat: (text, mode = 'steer') => apiRequest('POST', '/api/chat/steer', { text, mode }),
   abortChat: () => apiRequest('POST', '/api/chat/abort'),
   resetChat: () => apiRequest('POST', '/api/chat/reset'),
   tasks: () => apiRequest('GET', '/api/tasks'),
   startTask: (body) => apiRequest('POST', '/api/tasks', body),
   taskTrace: (id) => apiRequest('GET', `/api/tasks/${encodeURIComponent(id)}/trace`),
+  trace: (id) => apiRequest('GET', `/api/tasks/${encodeURIComponent(id)}/trace`),
+  taskDiff: (id) => apiRequest('GET', `/api/tasks/${encodeURIComponent(id)}/diff`),
   cancelTask: (id) => apiRequest('POST', `/api/tasks/${encodeURIComponent(id)}/cancel`),
   mergeTaskWorktree: (id) => apiRequest('POST', `/api/tasks/${encodeURIComponent(id)}/merge`),
+  mergeTask: (id) => apiRequest('POST', `/api/tasks/${encodeURIComponent(id)}/merge`),
   cleanupTaskWorktree: (id, discardUnmerged = false) => apiRequest('POST', `/api/tasks/${encodeURIComponent(id)}/cleanup`, { discardUnmerged }),
+  cleanupTask: (id, opts) => apiRequest('POST', `/api/tasks/${encodeURIComponent(id)}/cleanup`, { discardUnmerged: typeof opts === 'object' ? Boolean(opts?.discardUnmerged) : Boolean(opts) }),
   commentTaskDiff: (id, body) => apiRequest('POST', `/api/tasks/${encodeURIComponent(id)}/comment`, body),
+  batchCommentTask: (id, comments) => apiRequest('POST', `/api/tasks/${encodeURIComponent(id)}/comments`, { comments }),
+  resolveTaskComment: (id, commentId, resolved) => apiRequest('PATCH', `/api/tasks/${encodeURIComponent(id)}/comments/${encodeURIComponent(commentId)}`, { resolved }),
+  revertTaskFile: (id, path) => apiRequest('POST', `/api/tasks/${encodeURIComponent(id)}/revert-file`, { path }),
+  mergeCheckTask: (id) => apiRequest('GET', `/api/tasks/${encodeURIComponent(id)}/merge-check`),
+  rebaseResolveTask: (id) => apiRequest('POST', `/api/tasks/${encodeURIComponent(id)}/rebase-resolve`),
+  createTaskPr: (id, body = {}) => apiRequest('POST', `/api/tasks/${encodeURIComponent(id)}/pr`, body),
+  rollbackTaskCheckpoint: (id, ref) => apiRequest('POST', `/api/tasks/${encodeURIComponent(id)}/rollback`, { ref }),
+  retryTask: (id, opts = {}) => apiRequest('POST', `/api/tasks/${encodeURIComponent(id)}/retry`, opts),
   briefTask: (id) => apiRequest('POST', `/api/tasks/${encodeURIComponent(id)}/brief`),
   steerTask: (id, message, mode = 'steer') => apiRequest('POST', `/api/tasks/${encodeURIComponent(id)}/steer`, { message, mode }),
+  governanceBadges: () => apiRequest('GET', '/api/governance/badges'),
   workItems: () => apiRequest('GET', '/api/work-items'),
   createWorkItem: (body) => apiRequest('POST', '/api/work-items', body),
   closeWorkItem: (id, body) => apiRequest('POST', `/api/work-items/${encodeURIComponent(id)}/close`, body),
@@ -175,26 +191,6 @@ export const api = {
   memoryTombstone: (body) => apiRequest('POST', '/api/memory/tombstone', body),
   memoryDream: (body = { force: true }) => apiRequest('POST', '/api/memory/dream', body),
   memoryAttention: (id, action) => apiRequest('POST', `/api/memory/attention/${encodeURIComponent(id)}`, { action }),
-}
-
-export function el(tag, props, ...children) {
-  const node = document.createElement(tag)
-  if (props) {
-    for (const [k, v] of Object.entries(props)) {
-      if (v === undefined || v === null || v === false) continue
-      if (k === 'className') node.className = v
-      else if (k === 'textContent') node.textContent = v
-      else if (k === 'dataset') { for (const [dk, dv] of Object.entries(v)) node.dataset[dk] = String(dv) }
-      else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v)
-      else if (k in node && k !== 'list') node[k] = v
-      else node.setAttribute(k, v === true ? '' : String(v))
-    }
-  }
-  for (const child of children.flat()) {
-    if (child === undefined || child === null || child === false) continue
-    node.append(typeof child === 'string' || typeof child === 'number' ? document.createTextNode(String(child)) : child)
-  }
-  return node
 }
 
 export function formatTime(iso) {

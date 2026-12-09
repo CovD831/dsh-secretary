@@ -28,10 +28,12 @@
         <button class="quiet-btn" type="button" data-sheet-tab="modules">
           <img class="px-icon" src="/assets/office-ui/icon_chart.png" width="13" height="13" alt="">
           <span>工作流</span>
+          <span id="badge-nav-modules" class="nav-badge" hidden>0</span>
         </button>
         <button class="quiet-btn" type="button" data-sheet-tab="memory">
           <img class="px-icon" src="/assets/office-ui/icon_star.png" width="13" height="13" alt="">
           <span>记忆</span>
+          <span id="badge-nav-memory" class="nav-badge" hidden>0</span>
         </button>
         <button class="quiet-btn" type="button" data-sheet-tab="settings">
           <img class="px-icon" src="/assets/office-ui/icon_gear.png" width="13" height="13" alt="">
@@ -40,6 +42,7 @@
       </nav>
       <div class="topbar-right">
         <button id="btn-cmdk" class="quiet-btn" type="button">跳转 <span class="top-kbd">⌘K</span></button>
+        <button id="btn-notif" class="quiet-btn" type="button" title="切出标签页时发送桌面提醒"><span id="notif-label">提醒关</span></button>
         <button id="btn-theme" class="quiet-btn" type="button">
           <img class="px-icon" src="/assets/office-ui/icon_sun.png" width="14" height="14" alt="">
           <span id="theme-label">夜灯暗色</span>
@@ -68,17 +71,23 @@
             <div id="chat-error" class="inline-banner banner-error" role="alert" hidden></div>
             <section id="ruling-strip" class="ruling-strip" aria-label="待你拍板" hidden></section>
             <div class="composer-sheet">
+              <div id="composer-popover" class="composer-popover" hidden></div>
               <div class="composer-box">
-                <textarea id="chat-input" class="chat-input" rows="2" placeholder="输入问题、派发代码任务，或口述一条规则沉淀为工作流（Enter 发送，Shift + Enter 换行）"></textarea>
-                <button id="chat-submit" class="btn btn-primary" type="button">发送</button>
-                <button id="chat-abort" class="btn btn-danger" type="button" hidden>停止</button>
+                <textarea id="chat-input" class="chat-input" rows="2" placeholder="输入问题、派发代码任务；回复中 Enter 实时插队，⌘Enter 排到下轮，Shift+Enter 换行"></textarea>
+                <div class="composer-actions">
+                  <button id="chat-followup" class="btn btn-ghost btn-sm" type="button" hidden title="⌘Enter 排到下轮">排到下轮</button>
+                  <button id="chat-abort" class="btn btn-danger btn-sm" type="button" hidden>停止</button>
+                  <button id="chat-submit" class="btn btn-primary" type="button">发送</button>
+                </div>
               </div>
               <div class="composer-foot">
                 <div class="route-group">
-                  <button id="route-model" class="route-btn" type="button" title="点击打开模型设置">模型 <strong id="meta-model">加载中</strong></button>
+                  <button id="route-ws" class="route-btn" type="button" title="切换目标工作区">工作区 <strong id="meta-ws">未设</strong></button>
+                  <button id="route-harness" class="route-btn" type="button" title="切换默认编码执行器">执行器 <strong id="meta-harness">Pi 内置</strong></button>
+                  <button id="route-model" class="route-btn" type="button" title="切换秘书模型">模型 <strong id="meta-model">加载中</strong></button>
+                  <button id="route-effort" class="route-btn" type="button" title="切换思考强度">思考 <strong id="meta-effort">low</strong></button>
                   <button id="route-approval" class="route-btn" type="button" title="点击切换审批模式">审批 <strong id="meta-approval">-</strong></button>
-                  <button id="route-ws" class="route-btn" type="button" title="点击管理工作区">工作区 <strong id="meta-ws">0</strong></button>
-                  <button id="route-rules" class="route-btn" type="button" title="点击查看生效规则">生效规则 <strong id="meta-rules">0</strong></button>
+                  <button id="route-rules" class="route-btn" type="button" title="查看生效工作流规则">规则 <strong id="meta-rules">0</strong></button>
                 </div>
                 <button id="btn-reset-chat" class="route-btn" type="button" title="归档当前会话并开启新上下文，长期记忆保持生效">归档开新篇</button>
               </div>
@@ -87,9 +96,11 @@
         </footer>
       </main>
 
-      <aside id="studio-rail" class="studio-rail" aria-label="工作室与子进程工作台">
+      <div id="rail-resizer" class="rail-resizer" role="separator" aria-orientation="vertical" aria-label="拖拽调整右侧工作室宽度" tabindex="0"></div>
+
+      <aside id="studio-rail" class="studio-rail" aria-label="工作室与注意力分诊台">
         <div class="maquette-wrap">
-          <div class="maquette-box">
+          <div id="maquette-box" class="maquette-box">
             <div class="maquette-head">
               <div class="maquette-head-left">
                 <span id="dio-dot" class="status-dot dot-ok"></span>
@@ -100,6 +111,7 @@
                 <button id="dio-z1" class="dio-btn active" type="button">1x</button>
                 <button id="dio-z2" class="dio-btn" type="button">2x</button>
                 <button id="dio-expand" class="dio-btn" type="button">全园</button>
+                <button id="dio-collapse" class="dio-btn" type="button">收起沙盘</button>
               </div>
             </div>
             <div class="diorama-stage">
@@ -115,7 +127,7 @@
         <div class="cockpit-head">
           <div class="cockpit-head-left">
             <img class="px-icon" src="/assets/office-ui/icon_checklist.png" width="13" height="13" alt="">
-            <span class="cockpit-title">子进程与汇报台</span>
+            <span class="cockpit-title">注意力分诊台</span>
           </div>
           <span id="cockpit-sub" class="muted mono">待命</span>
         </div>
@@ -130,7 +142,7 @@
     </button>
 
     <div id="sheet-backdrop" class="modal-backdrop" hidden>
-      <div class="sheet-frame" role="dialog" aria-modal="true" aria-label="后台治理与完整报告">
+      <div id="sheet-frame" class="sheet-frame" role="dialog" aria-modal="true" aria-label="后台治理与任务审查">
         <div class="sheet-head">
           <nav id="sheet-tabs" class="sheet-tabs" role="tablist" aria-label="配置与治理页签">
             <button class="rail-tab" type="button" role="tab" data-sheet-panel="modules">
@@ -186,17 +198,8 @@
 
     <div id="cmdk-backdrop" class="modal-backdrop" hidden>
       <div class="cmdk-box">
-        <input id="cmdk-input" class="cmdk-input" type="text" placeholder="跳转到子进程台、工作流、记忆、设置或切换主题…">
-        <div id="cmdk-list" class="cmdk-list">
-          <button class="cmdk-item" data-cmd="tasks" type="button"><span>子进程、事项与 Diff / 无损轨迹</span><span class="cmdk-hint">工作室</span></button>
-          <button class="cmdk-item" data-cmd="modules" type="button"><span>工作流、M0 账本与回放评估</span><span class="cmdk-hint">浮层</span></button>
-          <button class="cmdk-item" data-cmd="memory" type="button"><span>M1–M6 长期记忆与 Dreamer</span><span class="cmdk-hint">浮层</span></button>
-          <button class="cmdk-item" data-cmd="settings" type="button"><span>BYOK 模型、异构 CLI 与工作区设置</span><span class="cmdk-hint">浮层</span></button>
-          <button class="cmdk-item" data-cmd="expand-dio" type="button"><span>展开 2x 全园像素工作室</span><span class="cmdk-hint">沙盘</span></button>
-          <button class="cmdk-item" data-cmd="toggle-rail" type="button"><span>收起 / 展开右侧工作室</span><span class="cmdk-hint">专注</span></button>
-          <button class="cmdk-item" data-cmd="theme" type="button"><span>切换暖宣纸 / 胡桃夜灯暗色</span><span class="cmdk-hint">主题</span></button>
-          <button class="cmdk-item" data-cmd="reset" type="button"><span>归档当前会话并开新篇</span><span class="cmdk-hint">会话</span></button>
-        </div>
+        <input id="cmdk-input" class="cmdk-input" type="text" placeholder="检索活跃任务、WorkItem、工作区、待裁决或动作 (↑↓ Enter Esc)…">
+        <div id="cmdk-list" class="cmdk-list"></div>
       </div>
     </div>
   </div>
