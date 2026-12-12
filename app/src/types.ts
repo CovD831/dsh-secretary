@@ -1,6 +1,7 @@
 /** 前端共享 DTO 契约（与后端 HTTP + SSE 真源保持只读投影一致）。 */
 import type { AcceptanceReport, ApprovalGrantScope, DiffLineComment, ReworkCheckpoint } from './types-focus.ts'
 export * from './types-focus.ts'
+export * from './types-gov.ts'
 
 export type WorkerHarnessId = 'pi' | 'claude' | 'codex' | 'omp' | 'dsh' | 'opencode' | 'agy' | 'gemini'
 export type CapabilityId = 'gflow' | 'colab' | 'web' | 'github' | 'cloudflare'
@@ -103,10 +104,11 @@ export interface WorkspaceDef {
   readonly baseBranch: string
   readonly branchPrefix?: string
   readonly editMode?: 'worktree' | 'in-place'
-  readonly approvalMode?: 'always-ask' | 'smart-auto' | 'auto-in-worktree'
+  readonly approvalMode?: 'always-ask' | 'smart-auto' | 'full-trust'
   readonly prepare?: string
   readonly cowPaths?: readonly string[]
   readonly verifyCommands?: readonly string[]
+  readonly maxConcurrentCoding?: number
 }
 
 export interface ProviderSummary {
@@ -114,6 +116,8 @@ export interface ProviderSummary {
   readonly name?: string
   readonly api?: string
   readonly baseUrl?: string
+  readonly keyConfigured?: boolean
+  readonly keyMasked?: string
   readonly models: readonly { readonly id: string; readonly name?: string }[]
 }
 
@@ -149,11 +153,12 @@ export interface GatewayDiscovery {
 }
 
 export interface AppSettings {
-  readonly approvalMode?: 'always-ask' | 'smart-auto' | 'auto-in-worktree'
+  readonly approvalMode?: 'always-ask' | 'smart-auto' | 'full-trust'
   readonly briefingMode?: 'auto' | 'receipt'
+  readonly maxTaskTokens?: number
   readonly paused?: boolean
   readonly models?: Record<string, { readonly provider: string; readonly model: string; readonly thinkingLevel?: string } | undefined>
-  readonly harnesses?: { readonly defaults?: Record<string, WorkerHarnessId | undefined>; readonly overrides?: Record<string, { readonly model?: string; readonly effort?: string; readonly strictIsolation?: boolean } | undefined> }
+  readonly harnesses?: { readonly defaults?: Record<string, WorkerHarnessId | undefined>; readonly overrides?: Record<string, { readonly command?: string; readonly providerId?: string; readonly model?: string; readonly effort?: string; readonly strictIsolation?: boolean } | undefined> }
   readonly profiles?: Record<string, AgentProfile>
   readonly workspaces: readonly WorkspaceDef[]
 }

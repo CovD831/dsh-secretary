@@ -238,6 +238,7 @@ export class ModuleManager {
     readonly info: LoadedModuleInfo
     readonly rule?: unknown
     readonly playbook?: unknown
+    readonly sections?: Record<string, string>
     readonly casesCount?: number
     readonly markdownBody?: string
     readonly sidecar?: unknown
@@ -245,10 +246,12 @@ export class ModuleManager {
     const entry = this.modules.get(id)
     if (!entry) return undefined
     const manifest = entry.depositPkg?.admission.admitted ? entry.depositPkg.admission.manifest : undefined
+    const sections = entry.depositPkg?.admission.admitted ? entry.depositPkg.admission.sections : undefined
     return {
       info: entry.info,
       ...(manifest?.rule ? { rule: manifest.rule } : {}),
       ...(manifest?.playbook ? { playbook: manifest.playbook } : {}),
+      ...(sections ? { sections: { ...sections } } : {}),
       ...(entry.depositPkg ? { casesCount: entry.depositPkg.cases.length } : {}),
       ...(entry.markdownBody ? { markdownBody: entry.markdownBody } : {}),
       ...(entry.sidecar ? { sidecar: entry.sidecar.manifest } : {}),
