@@ -9,6 +9,7 @@ import { buildModuleSecretaryTools, createModuleRoutes, ModuleManager } from '..
 import type { Settings } from '../policy.ts'
 import { buildConnectorSecretaryTools, buildConnectorWorkerTools, ConnectorGateway } from '../runtime/connectors/index.ts'
 import { buildThreadSecretaryTools, DirectThreadManager, ThreadSupervisorBridge } from '../runtime/direct-threads/index.ts'
+import { NotificationDispatcher } from '../runtime/notifications.ts'
 import { PatrolScheduler, runSandboxedPrecheck } from '../runtime/patrol-scheduler.ts'
 import { isOsSandboxAvailable } from '../runtime/sandbox.ts'
 import { SecretaryHost } from '../runtime/secretary-host.ts'
@@ -18,8 +19,10 @@ import { buildWorkflowSecretaryTools, WorkflowRunner } from '../runtime/workflow
 import { AttachmentStore } from '../runtime/workspace-files.ts'
 import { createConnectorRoutes } from './connector-routes.ts'
 import { createFocusRoutes } from './focus-routes.ts'
+import { createGitHubRoutes } from './github-routes.ts'
 import { SecretaryHttpServer } from './http-server.ts'
 import { createMemoryRoutes } from './memory-routes.ts'
+import { createNotificationRoutes } from './notification-routes.ts'
 import { createStage4Routes } from './stage4-routes.ts'
 import { createStage6bRoutes } from './stage6b-routes.ts'
 import { createStage7Routes } from './stage7-routes.ts'
@@ -45,6 +48,7 @@ export interface BackendApp {
   readonly threadBridge: ThreadSupervisorBridge
   readonly watches: WatchManager
   readonly connectors: ConnectorGateway
+  readonly notifier: NotificationDispatcher
   readonly workflows: WorkflowRunner
   readonly modules: ModuleManager
   readonly oracle: RuleDecisionOracle
@@ -229,6 +233,14 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     ...(options.now ? { now: options.now } : {}),
   })
 
+  const notifier = new NotificationDispatcher({
+    store: host.store,
+    vault: connectors.vault,
+    ...(host.webFetchImpl ? { fetchImpl: host.webFetchImpl } : {}),
+    ...(options.now ? { now: options.now } : {}),
+  })
+  const unsubNotifier = notifier.attachBus(host.bus)
+
   const server = new SecretaryHttpServer({
     host,
     extraRoutes: [
@@ -242,6 +254,8 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       createV4Routes(host, threads, attachments),
       createFocusRoutes(host, watches),
       createConnectorRoutes(connectors),
+      createGitHubRoutes(host, threads, connectors),
+      createNotificationRoutes(notifier),
       createWorkflowRoutes(host, workflows, threads),
       createWebStaticRoute(options.webDir ? { webDir: options.webDir } : undefined),
     ],
@@ -254,6 +268,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     threadBridge,
     watches,
     connectors,
+    notifier,
     workflows,
     modules,
     oracle,
@@ -266,6 +281,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     },
     close: async () => {
       closed = true
+      unsubNotifier()
       threadBridge?.dispose()
       await patrol.stop()
       await workflows!.shutdown()

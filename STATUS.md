@@ -1,6 +1,6 @@
 # STATUS — dsh-secretary v4 (`v3-pi-core` · Muse 双向协同 + 零明文连接器 + 单轨极薄前端版)
 
-> 更新日期：2026-12-12 ｜ 当前分支：`v3-pi-core`（S0 `a093264`；S1 `df39ef7`；S2 `632a57d`；S3 `05c32f3`；P0 Orca 对标与实测缺陷清零已收口；v2 回滚基线 `v2-superagent` @ `47d0a0b`）
+> 更新日期：2026-12-12 ｜ 当前分支：`v3-pi-core`（S0 `a093264`；S1 `df39ef7`；S2 `632a57d`；S3 `05c32f3`；P0 `452b020`；P1 GitHub 面板与飞书/Webhook 推送已收口；v2 回滚基线 `v2-superagent` @ `47d0a0b`）
 
 ## 当前基线
 
@@ -22,12 +22,15 @@
   - **高密度左栏与顶栏态势**：新增 [diff-stat.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/direct-threads/diff-stat.ts) 接入 [v4-routes.ts](file:///Users/abab/Desktop/dsh-secretary/src/server/v4-routes.ts) 为活跃 Worktree 线程附带 4s 缓存 `diffStat`；升级 [ThreadSidebar.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/sidebar/ThreadSidebar.tsx) 与 [Topbar.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/Topbar.tsx) 直出 `+N/-M` 改动量、紧凑 Token/费用微标、双击原地重命名（保留 `diffStat` 防 SSE 丢数），并修复分支名 `/th-...` 截断 Bug 与护栏 `含模块单测` 术语歧义。
   - **直连工位 Orca 级 Diff Annotator**：新增零依赖语法高亮 [code-highlight.ts](file:///Users/abab/Desktop/dsh-secretary/app/src/lib/code-highlight.ts) 接入 [DiffTableView.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/dock/DiffTableView.tsx)（含自动换行开关与 `F7`/`Shift+F7` Hunk 跳转），升级 [DiffDock.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/dock/DiffDock.tsx) 支持直连工位行内批量批注发回、持久化 `Unified/Split` 偏好与左缘拖拽调宽（`max-width` 守住中间区 ≥320px）。
   - **长方案/长回复「逐段批注」（Plan Annotator）**：新增 [plan-sections.ts](file:///Users/abab/Desktop/dsh-secretary/app/src/lib/plan-sections.ts) 与 [PlanAnnotator.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/timeline/PlanAnnotator.tsx) 接入 [TimelineList.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/timeline/TimelineList.tsx) 与 [WorkflowRunPanel.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/dock/WorkflowRunPanel.tsx) Gate 方案拍板，支持按段落/列表项圈注并打包结构化修订意见发回。
+- **v4.4 P1（右栏只读 GitHub Issues / PR & CI 面板 + 飞书/Telegram/Webhook 轻量推送通知，已验收）**：
+  - **GitHub 面板与安全反注入闭环**：新增 [github-tracker.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/github-tracker.ts) 与 [github-routes.ts](file:///Users/abab/Desktop/dsh-secretary/src/server/github-routes.ts)，优先走 Phase 3 零明文 `github` 连接器、自动降级本机只读 `gh CLI`（未配置诚实返回 `source: 'none'`）；前端新增 [GitHubTrackerPanel.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/dock/GitHubTrackerPanel.tsx) 并拆分 [DiffDockThreadPane.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/dock/DiffDockThreadPane.tsx) 接入右栏 `GitHub` 页签，支持从 Issue 一键起隔离 Worktree、展开 PR Check-Runs 并一键将失败 CI 摘要经 `[UNTRUSTED_GITHUB_DATA nonce=...]` 反注入封装回填到当前工位输入框。
+  - **零明文出站推送通知**：新增 [notifications.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/notifications.ts) 与 [notification-routes.ts](file:///Users/abab/Desktop/dsh-secretary/src/server/notification-routes.ts)，直接复用 AES-256-GCM `ConnectorVault` 加密存储 Webhook URL/签名密钥、复用 `isBlockedIp` SSRF 防护与 3xx 拦截，支持飞书（含 HMAC-SHA256 验签卡片）/ Telegram / 通用 Webhook，订阅 `ruling.queued` / 验收熔断 / 子会话需拍板 / 追踪触发并按 `dedupKey` 严格去重；前端新增 [SettingsNotificationsPanel.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/governance/SettingsNotificationsPanel.tsx) 接入「模型与工位 → 推送通知」。
 
 ## 验证真值与未提交状态
 
 - **构建、类型与体量守卫**：`pnpm typecheck`、`pnpm build:app`、`pnpm build` 全绿；`app/src/` 全部 `.ts`/`.tsx` 文件 ≤ 300 非空行、0 内联样式、0 `window.alert/confirm`、0 `transition: all`。
-- **自动化单测 + 真浏览器实机验收**：全仓 60 套单测 **439/439 PASS**（含新增 `v4-orca-parity.spec.ts` / `v4-orca-highlight.spec.ts` / `v4-orca-plan-sections.spec.ts` 11/11）；隔离实例 `http://127.0.0.1:4347` 真浏览器端到端巡检全部 14 项 P0 验收点通过（0 Console/Page 错误、0 CSP 违规、0 HTTP ≥ 400），并就地修复了巡检发现的 `thread.updated` 丢 `diffStat` 与右栏拖宽挤窄输入框问题。
-- **常驻服务**：P0 收口提交后本地 `127.0.0.1:4330` 已重启加载最新构建并通过全接口冒烟。
+- **自动化单测 + 真浏览器实机验收**：全仓 62 套单测 **447/447 PASS**（含新增 `v4-p1-github.spec.ts` 4/4 与 `v4-p1-notifications.spec.ts` 4/4）；隔离实例 `http://127.0.0.1:4348` 真浏览器端到端巡检全部 5 项 P1 + P0 回归场景全过（Issue 起 Worktree 反注入预填、PR 失败 CI 回喂、飞书渠道 URL 脱敏 + 实测投递 `200`、重命名后 `diffStat` 保活、输入框零裁切；0 Console/Page 错误、0 CSP 违规、0 HTTP ≥ 400）。
+- **常驻服务**：P1 收口提交后本地 `127.0.0.1:4330` 已重启加载最新构建并通过全接口冒烟。
 
 ## 已证伪 / 明确不做项
 
@@ -37,5 +40,5 @@
 
 ## 下一步（≤ 5 条）
 
-1. **P1（第二波 Orca 对标，按需）**：右栏只读 GitHub Issues / PR & CI 状态面板（复用 Phase 3 零明文连接器 + `gh`，支持从 Issue 一键起 Worktree 与失败 CI 回喂），以及工位待拍板 / 熔断时的飞书·Webhook 轻量通知出口。
-2. **S4（按需启动，安全红测先行）**：在 macOS Seatbelt 沙箱内实测 `ego-browser nodejs` 是否逃逸守护进程，先在工位侧硬封禁 `ego-browser`，再按需上线宿主侧 `localhost` 空白 Profile 只读 `browser_check` 与轻量 Design Mode 元素拾取。
+1. **S4（按需启动，安全红测先行）**：在 macOS Seatbelt 沙箱内先实测 `ego-browser nodejs` 是否逃逸守护进程，先在工位侧硬封禁 `ego-browser`，再按需上线宿主侧 `localhost` 空白 Profile 只读 `browser_check` 前端验收 Oracle 与轻量 Design Mode 元素拾取。
+2. **长期使用沉淀**：在 `http://127.0.0.1:4330` 配置真实的 GitHub 只读连接器与飞书群 Webhook，在日常开发流中积累真实 M0 账本与 RSI 摩擦提案。

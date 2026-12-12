@@ -254,6 +254,9 @@ export function App() {
           onFocusRefresh={wb.refreshFocus}
           onWorkflowRefresh={() => void api.listWorkflowRuns().then(wb.setWorkflowRuns)}
           onPrecipitateDraft={openPrecipitatedDraft}
+          onOpenConnectors={() => setGovTab('connectors')}
+          onSpawnedThread={(th, prompt) => { wb.setThreads(prev => [th, ...prev.filter(x => x.id !== th.id)]); setActiveId(th.id); setDrafts(prev => ({ ...prev, [th.id]: prompt })) }}
+          onPrefillPrompt={prompt => setDrafts(prev => ({ ...prev, [activeId]: prompt }))}
           onToast={flashToast}
         />
       </div>

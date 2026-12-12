@@ -3,11 +3,12 @@ import { Plug, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { api } from '../../lib/api'
 import type { AgentProfile, AppSettings, CapabilityId, HarnessProbe, ProviderSummary, WorkerHarnessId } from '../../types'
+import { SettingsNotificationsPanel } from './SettingsNotificationsPanel'
 import { SettingsOpsPanel } from './SettingsOpsPanel'
 import { SettingsRoutingPanel } from './SettingsRoutingPanel'
 import { SettingsWorkspacesPanel } from './SettingsWorkspacesPanel'
 
-type SettingsSubTab = 'profiles' | 'routing' | 'workspaces' | 'ops'
+type SettingsSubTab = 'profiles' | 'routing' | 'workspaces' | 'ops' | 'notifications'
 const HARNESS_OPTIONS: readonly WorkerHarnessId[] = ['pi', 'claude', 'codex', 'omp', 'opencode', 'gemini', 'agy', 'dsh']
 const CAP_OPTIONS: readonly CapabilityId[] = ['gflow', 'colab', 'web', 'github', 'cloudflare']
 const ROLE_PRESETS = ['lead', 'ideator', 'executor', 'reviewer'] as const
@@ -105,6 +106,7 @@ export function SettingsTab(props: {
           ['routing', '模型与路由'],
           ['workspaces', `工作区 (${props.settings.workspaces.length})`],
           ['ops', '联网 · 巡检 · 校准'],
+          ['notifications', '推送通知'],
         ] as const).map(([k, label]) => (
           <button key={k} type="button" role="tab" className={`btn btn-xs${subTab === k ? ' btn-primary' : ' btn-ghost'}`} onClick={() => setSubTab(k)}>
             {label}
@@ -222,6 +224,10 @@ export function SettingsTab(props: {
           onMessage={props.onMessage}
           onRefresh={props.onRefresh}
         />
+      )}
+
+      {subTab === 'notifications' && (
+        <SettingsNotificationsPanel onMessage={props.onMessage} />
       )}
     </div>
   )

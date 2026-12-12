@@ -1,15 +1,16 @@
-/** 右侧按需 Dock：直连工位 Live Diff 审查 + 后台工作 L1/L2/L3 无损分诊与详情审阅。 */
-import { GitMerge, GitPullRequest, RefreshCw, Trash2, X } from 'lucide-react'
+/** 右侧按需 Dock：直连工位 Live Diff 审查 + GitHub Issues/PR + 后台工作 L1/L2/L3 无损分诊与详情审阅。 */
+import { RefreshCw, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { api } from '../../lib/api'
 import type { ApprovalGrant, ApprovalGrantScope, MergePreflight, RulingItem, StructuredDiff, TaskRecord, ThreadRecord, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef } from '../../types'
-import { DiffTableView, type BatchCommentInput } from './DiffTableView'
+import { DiffDockThreadPane } from './DiffDockThreadPane'
 import { FocusInboxPanel } from './FocusInboxPanel'
+import { GitHubTrackerPanel } from './GitHubTrackerPanel'
 import { TaskDetailPanel } from './TaskDetailPanel'
 import { TaskListPanel } from './TaskListPanel'
 import { WorkflowRunPanel } from './WorkflowRunPanel'
 
-export type DockTabId = 'focus' | 'diff' | 'tasks' | 'workflows'
+export type DockTabId = 'focus' | 'diff' | 'tasks' | 'workflows' | 'github'
 
 interface DiffDockProps {
   readonly open: boolean
@@ -36,22 +37,20 @@ interface DiffDockProps {
   readonly onFocusRefresh: () => void
   readonly onWorkflowRefresh: () => void
   readonly onPrecipitateDraft: (draft: WorkflowRecipe) => void
+  readonly onOpenConnectors?: () => void
+  readonly onSpawnedThread?: (thread: ThreadRecord, prefillPrompt: string) => void
+  readonly onPrefillPrompt?: (prompt: string) => void
   readonly onToast: (msg: string) => void
 }
 
 const clampDockW = (w: number) => Math.min(920, Math.max(360, Math.round(w)))
-const readViewMode = (): 'unified' | 'split' => {
-  try { return localStorage.getItem('dsh.diff.viewMode') === 'split' ? 'split' : 'unified' } catch { return 'unified' }
-}
 
 export function DiffDock(props: DiffDockProps) {
   const [diff, setDiff] = useState<StructuredDiff | null>(null)
   const [preflight, setPreflight] = useState<MergePreflight | null>(null)
   const [selectedPath, setSelectedPath] = useState('')
-  const [viewMode, setViewMode] = useState<'unified' | 'split'>(readViewMode)
   const [loading, setLoading] = useState(false)
   const [banner, setBanner] = useState('')
-  const [armedDiscard, setArmedDiscard] = useState(false)
   const [dragging, setDragging] = useState(false)
 
   const threadRef = useRef(props.thread)
@@ -86,11 +85,6 @@ export function DiffDock(props: DiffDockProps) {
     if (props.open && props.activeTab === 'diff') void loadDiff(false)
   }, [props.open, props.activeTab, props.thread?.id, loadDiff])
 
-  const changeViewMode = (m: 'unified' | 'split') => {
-    setViewMode(m)
-    try { localStorage.setItem('dsh.diff.viewMode', m) } catch { /* ignore */ }
-  }
-
   const startResize = (e: ReactPointerEvent<HTMLButtonElement>) => {
     e.preventDefault()
     const startX = e.clientX
@@ -111,43 +105,17 @@ export function DiffDock(props: DiffDockProps) {
     window.addEventListener('pointerup', onUp)
   }
 
-  const submitThreadComments = async (items: BatchCommentInput[]) => {
-    if (!props.thread || items.length === 0) return
-    const lines = items.map((c, i) => `${i + 1}. \`${c.path}:${c.line}\`（${c.side === 'old' ? '旧' : '新'}）：${c.comment}`)
-    const text = `请按以下 Diff 行级批注修改代码：\n${lines.join('\n')}`
-    try {
-      await api.sendThreadMessage(props.thread.id, { text, delivery: 'auto' })
-      props.onToast(`已将 ${items.length} 条 Diff 批注发回当前工位`)
-      props.onThreadUpdated()
-    } catch (e) {
-      props.onToast(e instanceof Error ? e.message : String(e))
-      throw e
-    }
-  }
-
   const selectedTask = useMemo(
     () => (props.selectedTaskId ? props.tasks.find(t => t.id === props.selectedTaskId) : undefined),
     [props.tasks, props.selectedTaskId],
   )
-
-  const runAction = async (fn: () => Promise<string>) => {
-    setBanner('')
-    try { const msg = await fn(); setBanner(msg); props.onThreadUpdated(); await loadDiff(true) }
-    catch (e) { setBanner(e instanceof Error ? e.message : String(e)) }
-  }
-
-  const isWorktreeLive = Boolean(props.thread?.editMode === 'worktree' && props.thread.branch && !props.thread.worktreeMergedAt && !props.thread.worktreeCleanedAt)
 
   return (
     <aside className={`right-dock${props.open ? '' : ' is-closed'}`} aria-label="Diff 审阅与后台工作">
       <button type="button" className={`dock-resizer${dragging ? ' is-dragging' : ''}`} aria-label="拖拽调整右侧栏宽度" onPointerDown={startResize} />
       <div className="dock-head">
         <div className="dock-tabs">
-          <button
-            type="button"
-            className={`btn btn-ghost btn-xs${props.activeTab === 'focus' ? ' is-active' : ''}`}
-            onClick={() => props.onTabChange('focus')}
-          >
+          <button type="button" className={`btn btn-ghost btn-xs${props.activeTab === 'focus' ? ' is-active' : ''}`} onClick={() => props.onTabChange('focus')}>
             需我关注 {props.focusBadgeCount > 0 ? `(${props.focusBadgeCount})` : ''}
           </button>
           {props.thread && (
@@ -155,19 +123,14 @@ export function DiffDock(props: DiffDockProps) {
               Diff 审查 {diff ? `(${diff.files.length})` : ''}
             </button>
           )}
-          <button
-            type="button"
-            className={`btn btn-ghost btn-xs${props.activeTab === 'tasks' ? ' is-active' : ''}`}
-            onClick={() => props.onTabChange('tasks')}
-          >
+          <button type="button" className={`btn btn-ghost btn-xs${props.activeTab === 'tasks' ? ' is-active' : ''}`} onClick={() => props.onTabChange('tasks')}>
             后台工作 ({props.tasks.length})
           </button>
-          <button
-            type="button"
-            className={`btn btn-ghost btn-xs${props.activeTab === 'workflows' ? ' is-active' : ''}`}
-            onClick={() => props.onTabChange('workflows')}
-          >
+          <button type="button" className={`btn btn-ghost btn-xs${props.activeTab === 'workflows' ? ' is-active' : ''}`} onClick={() => props.onTabChange('workflows')}>
             流水线 ({props.workflowRuns.length})
+          </button>
+          <button type="button" className={`btn btn-ghost btn-xs${props.activeTab === 'github' ? ' is-active' : ''}`} onClick={() => props.onTabChange('github')}>
+            GitHub
           </button>
         </div>
         <div className="topbar-group">
@@ -219,63 +182,28 @@ export function DiffDock(props: DiffDockProps) {
             onToast={props.onToast}
           />
         ) : props.activeTab === 'diff' && props.thread ? (
-          <>
-            {isWorktreeLive && (
-              <div className="diff-toolbar">
-                <button
-                  type="button"
-                  className="btn btn-primary btn-xs"
-                  disabled={preflight ? !preflight.canMerge : false}
-                  onClick={() => void runAction(async () => {
-                    const r = await api.mergeThread(props.thread!.id)
-                    return `已合入 ${r.branch} → ${r.baseBranch} (${r.mergedCommit})`
-                  })}
-                >
-                  <GitMerge size={12} /> 合并回主干
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-xs"
-                  onClick={() => void runAction(async () => {
-                    const r = await api.createThreadPr(props.thread!.id, { push: true, title: props.thread!.title })
-                    return r.url ? `已创建 PR: ${r.url}` : '已创建 PR'
-                  })}
-                >
-                  <GitPullRequest size={12} /> 建 PR
-                </button>
-                <button
-                  type="button"
-                  className={`btn btn-xs ${armedDiscard ? 'btn-danger' : 'btn-ghost'}`}
-                  onClick={() => {
-                    if (!armedDiscard) { setArmedDiscard(true); return }
-                    setArmedDiscard(false)
-                    void runAction(async () => { await api.cleanupThread(props.thread!.id, true); return '已丢弃并清理 Worktree' })
-                  }}
-                  onBlur={() => setArmedDiscard(false)}
-                >
-                  <Trash2 size={12} /> {armedDiscard ? '确认丢弃?' : '丢弃分支'}
-                </button>
-                {preflight && preflight.blockers.length > 0 && (
-                  <span className="pill pill-rust">{preflight.blockers[0]}</span>
-                )}
-              </div>
-            )}
-
-            <DiffTableView
-              diff={diff}
-              loading={loading}
-              viewMode={viewMode}
-              onViewModeChange={changeViewMode}
-              selectedPath={selectedPath}
-              onSelectPath={setSelectedPath}
-              branch={props.thread.branch}
-              canRevertFile={isWorktreeLive}
-              onRevertFile={path => void runAction(async () => { await api.revertThreadFile(props.thread!.id, path); return `已回滚 ${path}` })}
-              canComment={true}
-              onSubmitBatchComments={submitThreadComments}
-              emptyText="当前工作目录干净，暂无未提交或分支改动。"
-            />
-          </>
+          <DiffDockThreadPane
+            thread={props.thread}
+            diff={diff}
+            preflight={preflight}
+            loading={loading}
+            selectedPath={selectedPath}
+            onSelectPath={setSelectedPath}
+            onRefresh={loadDiff}
+            onBanner={setBanner}
+            onThreadUpdated={props.onThreadUpdated}
+            onToast={props.onToast}
+          />
+        ) : props.activeTab === 'github' ? (
+          <GitHubTrackerPanel
+            workspaces={props.workspaces}
+            activeWorkspaceId={props.thread?.workspaceId}
+            activeThread={props.thread}
+            onSpawnedThread={props.onSpawnedThread}
+            onPrefillPrompt={props.onPrefillPrompt}
+            onOpenConnectors={props.onOpenConnectors}
+            onToast={props.onToast}
+          />
         ) : props.activeTab === 'workflows' ? (
           <WorkflowRunPanel
             runs={props.workflowRuns}
