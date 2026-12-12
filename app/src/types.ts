@@ -69,6 +69,7 @@ export interface ThreadRecord {
   readonly queueHeld?: boolean
   readonly queuedMessages?: readonly QueuedMessage[]
   readonly lastReport?: ThreadSupervisorReport
+  readonly diffStat?: { readonly additions: number; readonly deletions: number; readonly files: number }
   readonly worktreeMergedAt?: string
   readonly worktreeCleanedAt?: string
   readonly createdAt: string

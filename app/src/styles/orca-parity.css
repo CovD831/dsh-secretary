@@ -1,0 +1,54 @@
+/* Orca 对标 P0 样式：零依赖 Diff 语法高亮、右栏拖拽调宽柄、左栏高密度改动徽标/原地重命名、方案逐段批注（零内联样式，严守 tokens.css） */
+.hl-kw { color: var(--hl-keyword); font-weight: 500; }
+.hl-str { color: var(--hl-string); }
+.hl-num { color: var(--hl-number); }
+.hl-fn { color: var(--hl-title); }
+.hl-cmt { color: var(--hl-comment); font-style: italic; }
+
+/* 右栏左侧拖拽调宽柄与 Diff 换行/Hunk 焦点 */
+.right-dock { position: relative; }
+.dock-resizer {
+  position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; z-index: 5;
+  cursor: col-resize; background: transparent; border: none; padding: 0;
+  transition: background-color 140ms var(--ease);
+}
+.dock-resizer:hover, .dock-resizer.is-dragging { background: var(--brass-line); }
+.diff-table.is-wrap td:not(.diff-ln) { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+.diff-row-hunk.is-focused td { background: var(--brass-wash); color: var(--brass); font-weight: 600; }
+.diff-ln.is-clickable { cursor: pointer; }
+.diff-ln.is-clickable:hover { color: var(--brass); background: var(--bg-wash); }
+
+/* 左栏高密度改动徽标与双击原地重命名 */
+.diff-stat-chip { display: inline-flex; align-items: center; gap: 3px; font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.diff-stat-add { color: var(--sage); font-weight: 600; }
+.diff-stat-del { color: var(--rust); font-weight: 600; }
+.nav-rename-input {
+  flex: 1 1 auto; min-width: 0; height: 24px; padding: 1px 6px; font-size: var(--text-sm);
+  border: 1px solid var(--brass); border-radius: var(--r-sm); background: var(--bg-sheet); color: var(--ink);
+}
+
+/* 方案/长回复逐段批注（Line-by-Line Plan Commenting） */
+.plan-annotate-wrap { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.plan-sec {
+  border: 1px solid var(--line-soft); border-radius: var(--r-sm); background: var(--bg-sheet);
+  padding: 6px 9px; display: flex; flex-direction: column; gap: 5px;
+  transition: border-color 120ms var(--ease);
+}
+.plan-sec:hover { border-color: var(--line-mid); }
+.plan-sec.has-notes { border-color: var(--brass-line); background: var(--brass-wash); }
+.plan-sec-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.plan-sec-body { flex: 1 1 auto; min-width: 0; }
+.plan-sec-btn { flex: 0 0 auto; opacity: 0.72; }
+.plan-sec:hover .plan-sec-btn, .plan-sec-btn:focus-visible { opacity: 1; }
+.plan-note-chip {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 4px 7px; border-radius: var(--r-sm); background: var(--bg-panel);
+  border: 1px solid var(--line-soft); font-size: var(--text-xs);
+}
+.plan-basket {
+  border: 1px solid var(--brass-line); border-radius: var(--r-md); background: var(--bg-sheet);
+  padding: 8px 10px; display: flex; flex-direction: column; gap: 6px;
+}
+
+/* 修正紧凑型 select 文字贴近右侧箭头 */
+.select.select-sm { padding-right: 24px; }
