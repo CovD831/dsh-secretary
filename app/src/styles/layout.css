@@ -87,6 +87,7 @@
 .btn-xs { height: 24px; padding: 0 7px; font-size: var(--text-xs); }
 .btn-primary { background: var(--sage); border-color: var(--sage); color: var(--sage-ink); }
 .btn-primary:hover:not(:disabled) { background: var(--sage-hover); border-color: var(--sage-hover); }
+.btn-primary .pill { background: var(--bg-sheet); color: var(--ink); }
 .btn-brass { background: var(--brass); border-color: var(--brass); color: var(--sage-ink); }
 .btn-danger { background: var(--rust-wash); border-color: var(--rust); color: var(--rust); }
 .btn-ghost { background: transparent; border-color: transparent; color: var(--ink-secondary); }

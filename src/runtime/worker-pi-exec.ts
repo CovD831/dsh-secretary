@@ -11,6 +11,7 @@ import { buildCapabilityPrompt, resolveCapabilitySandboxOpts } from './capabilit
 import { classifyDiffRiskTier, runSettleDiffPipeline, toDiffReviewDelivery, type DiffReviewPipelineResult, type PostHocDepositEntry } from './diff-review-pipeline.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import { collectForkPointChangedFiles } from './git-diff.ts'
+import type { AcceptanceGate } from './acceptance-settle.ts'
 import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
 import { isQuotaRateLimitError } from './long-run-control.ts'
 import { createInactivityWatchdog, DEFAULT_IDLE_TIMEOUT_MS, type InactivityWatchdog } from './process-control.ts'
@@ -48,6 +49,7 @@ export interface ExecutePiTaskContext {
   readonly upsert: (rec: TaskRecord) => TaskRecord; readonly finishFailed: (initial: TaskRecord, error: string, sessionId?: string, sessionFile?: string, tokens?: TaskTokenUsage) => TaskRecord
   readonly isClosed: () => boolean; readonly now: () => Date; readonly diffReviewStage: ModuleStage; readonly deposits?: readonly PostHocDepositEntry[]
   readonly onBackgroundReview?: (p: Promise<void>) => void; readonly runDiffReview: IsolatedDiffReviewer
+  readonly acceptanceGate?: AcceptanceGate; readonly protectedPaths?: readonly string[]
   readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer }) => readonly InlineExtension[]
   readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: () => readonly string[]; readonly getRiskOracle?: () => ToolRiskOracle | undefined
   readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string; readonly prompt: string; readonly getSessionId: () => string | undefined }) => readonly ToolDefinition[]
@@ -102,10 +104,11 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       let activeWatchdog: InactivityWatchdog | undefined
       const guardExt = createWorkerGuardExtension({
         task: initial, approvalMode: ctx.approvalMode, verifyCommands: ctx.verifyCommands, ...(sandbox ? { sandboxOps: sandbox.operations } : {}),
-        signal: ctx.signal, bus: ctx.bus, rulings: ctx.rulings, patches, verifyResults,
+        signal: ctx.signal, bus: ctx.bus, rulings: ctx.rulings, patches, verifyResults, ...(ctx.acceptanceGate ? { acceptanceMode: true } : {}), ...(ctx.protectedPaths?.length ? { protectedPaths: ctx.protectedPaths } : {}),
         setStatus: status => { ctx.upsert({ ...curTask(), status }); if (status === 'waiting_approval') activeWatchdog?.pause(); else if (status === 'running') activeWatchdog?.touch() },
         ...(ctx.getRiskOracle ? { getRiskOracle: ctx.getRiskOracle } : {}),
       })
+      const reviewBlockers: string[] = []
       let hasDepositReview = false, settled = false, failedOrCancelled = false, depositReviewInFlight = 0
       const reviewHarness = settings.harnesses?.defaults?.diffReview ?? 'pi'
       const trackedRunDiffReview: IsolatedDiffReviewer = async req => {
@@ -210,7 +213,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
           deposits: ctx.deposits, getSettings: ctx.getSettings, providers: ctx.providers, verifyResults, signal: ctx.signal,
           shutdownSignal: ctx.shutdownSignal, onPhase: p => { patchTask({ phase: p }); stream.emitPhase(p) },
           onBackgroundReview: ctx.onBackgroundReview, onObserveComplete: diffTracker.onObserveComplete,
-          canRework: true, recollectVerify: async () => verifyResults,
+          canRework: !ctx.acceptanceGate, recollectVerify: async () => verifyResults,
           rework: async p => {
             lastModelError = undefined; watchdog.touch(); promptActive = true
             try { await session.prompt(p) } catch (err) { return { ok: false, error: err instanceof Error ? err.message : String(err) } } finally { promptActive = false; watchdog.pause() }
@@ -220,7 +223,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
         syncUsage()
         if (!diffRes.aborted && diffRes.lastResult) diffTracker.recordSync(diffRes.lastResult)
         if (diffRes.aborted) { cleanupSession(); stream.flushText(); return cancelOut(sessionId, sessionFile) }
-        if (!diffRes.ok) breakerReason = diffRes.error ?? 'Diff 复核未通过'
+        if (!diffRes.ok) { if (ctx.acceptanceGate) reviewBlockers.push(diffRes.error ?? 'Diff 复核未通过'); else breakerReason = diffRes.error ?? 'Diff 复核未通过' }
       }
       cleanupSession(); stream.flushText(); stream.emitUsage(totUsage, totCost)
       const endedAt = ctx.now().toISOString()
@@ -240,7 +243,11 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
         else diffTracker.setFallback({ kind: 'allow', tier: 'fast', harness: reviewHarness, mode: ctx.diffReviewStage, at: endedAt })
       }
       const latestDiffReview = diffTracker.latest()
-      const delivery: DeliveryCard = { summary: assistantText.trim() || '任务已完成', changedFiles, patches: finalPatches, verifyResults, durationMs: Date.now() - t0, tokens: { input: totUsage.input, output: totUsage.output, total: totUsage.total }, costTotal: totCost, ...(sandbox ? { sandboxMode: sandbox.mode } : {}), ...(latestDiffReview ? { diffReview: latestDiffReview } : {}), sessionId }
+      let delivery: DeliveryCard = { summary: assistantText.trim() || '任务已完成', changedFiles, patches: finalPatches, verifyResults, durationMs: Date.now() - t0, tokens: { input: totUsage.input, output: totUsage.output, total: totUsage.total }, costTotal: totCost, ...(sandbox ? { sandboxMode: sandbox.mode } : {}), ...(latestDiffReview ? { diffReview: latestDiffReview } : {}), sessionId }
+      const gate = initial.mode === 'coding' && ctx.acceptanceGate ? await ctx.acceptanceGate({ changedFiles, blockers: reviewBlockers }) : undefined
+      if (gate) delivery = { ...delivery, acceptanceReport: gate.report }
+      if (gate?.kind === 'halt') { failedOrCancelled = true; recordUsage('failed'); ctx.upsert({ ...curTask(), delivery }); return ctx.finishFailed(curTask(), gate.error ?? '验收未通过', sessionId, sessionFile, totUsage) }
+      if (gate?.kind === 'rework') { recordUsage('completed'); return ctx.upsert({ ...curTask(), sessionId, ...(sessionFile ? { sessionFile } : {}), tokens: totUsage, delivery }) }
       const done = ctx.upsert({ ...curTask(), status: 'completed', phase: undefined, nextRetryAt: undefined, sessionId, ...(sessionFile ? { sessionFile } : {}), tokens: totUsage, endedAt, delivery })
       recordUsage('completed')
       ctx.appender.append({ id: `task:ended:${initial.id}${initial.reworkCount ? `:r${initial.reworkCount}` : ''}`, at: endedAt, stream: `ticket:${initial.id}`, type: 'ticket.ended', source: { kind: 'system', ref: 'task-runner' }, evidence: [{ kind: 'event', ref: `session:${sessionId}` }], taint: 'trusted', payload: { ticketId: initial.id, outcome: 'completed', mode: initial.mode, changedFiles, sessionId } })

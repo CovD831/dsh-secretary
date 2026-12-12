@@ -9,6 +9,7 @@ import { collectForkPointDiffSummary } from './git-diff.ts'
 import type { ProviderManager } from './providers.ts'
 import { checkReadonlyToolGuard } from './sandbox.ts'
 import { computeBillableTaskTokens } from './worker-guard.ts'
+import { ACCEPTANCE_JUDGE_SYSTEM_HINT, buildAcceptanceJudgePrompt, parseAcceptanceVerdicts, type AcceptanceItem } from './work-item-acceptance.ts'
 
 export interface IsolatedDiffReviewRequest {
   readonly taskPrompt: string
@@ -19,6 +20,7 @@ export interface IsolatedDiffReviewRequest {
   readonly verifySummary?: string
   readonly baseBranch?: string
   readonly callerContext?: string
+  readonly acceptanceItems?: readonly AcceptanceItem[]
 }
 
 export type IsolatedDiffReviewer = (input: IsolatedDiffReviewRequest) => Promise<DiffReviewOutcome>
@@ -120,8 +122,8 @@ export function parseDiffReviewOutcome(rawText: string, reviewerModel?: string):
     const line = typeof item['line'] === 'number' && Number.isInteger(item['line']) && item['line'] > 0 ? item['line'] : undefined
     findings.push({ severity, file, ...(line !== undefined ? { line } : {}), issue, evidence })
   }
-  const summary = trimStr(obj['summary'])
-  return { status: 'ok', verdict, findings, ...(summary ? { summary } : {}), ...(reviewerModel ? { reviewerModel } : {}) }
+  const summary = trimStr(obj['summary']), acceptanceVerdicts = parseAcceptanceVerdicts(obj['acceptanceVerdicts'])
+  return { status: 'ok', verdict, findings, ...(summary ? { summary } : {}), ...(reviewerModel ? { reviewerModel } : {}), ...(acceptanceVerdicts ? { acceptanceVerdicts } : {}) }
 }
 
 export async function collectReviewDiffText(workDir: string, baseBranch?: string): Promise<string> {
@@ -141,6 +143,7 @@ function buildReviewPrompt(input: IsolatedDiffReviewInput, diffText: string): st
     `## 改动清单（阻断项 findings[].file 必须取自下列真实相对路径）\n代码文件 (${input.codeChangedPaths.length} 个，约 ${input.changedCodeLines} 行): ${input.codeChangedPaths.join(', ') || '(无)'}\n全部改动 (${allChanged.length} 个): ${allChanged.join(', ') || '(无)'}`,
     ...(input.verifySummary?.trim() ? [`## 确定性验证摘要\n${input.verifySummary.trim().slice(0, 2000)}`] : []),
     ...(input.callerContext?.trim() ? [`## 1-Hop 调用方上下文\n${input.callerContext.trim()}`] : []),
+    ...(input.acceptanceItems?.length ? [buildAcceptanceJudgePrompt(input.acceptanceItems)] : []),
     `## git diff\n\`\`\`diff\n${diffText}\n\`\`\``,
     input.zeroTools ? '单轮 0 工具快速复核：禁止调用任何工具，请结合上下文与 diff 直接输出严格 JSON。' : '请按需用只读工具查证主运行时入口调用链，最终只输出严格 JSON。',
   ].join('\n')
@@ -185,7 +188,7 @@ export async function runIsolatedDiffReview(input: IsolatedDiffReviewInput): Pro
     const loader = new DefaultResourceLoader({
       cwd: input.workDir, agentDir, settingsManager: piSettings,
       noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
-      systemPrompt: REVIEW_SYSTEM_PROMPT, extensionFactories: [guardExt],
+      systemPrompt: input.acceptanceItems?.length ? `${REVIEW_SYSTEM_PROMPT}\n${ACCEPTANCE_JUDGE_SYSTEM_HINT}` : REVIEW_SYSTEM_PROMPT, extensionFactories: [guardExt],
     })
     await loader.reload()
     session = (await createAgentSession({

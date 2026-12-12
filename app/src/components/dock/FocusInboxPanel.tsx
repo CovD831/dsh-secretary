@@ -2,7 +2,9 @@
 import { Bell, Check, ChevronRight, Plus, RefreshCw, ShieldCheck, ThumbsDown, ThumbsUp, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
 import { api } from '../../lib/api'
-import type { ApprovalGrant, ApprovalGrantScope, RulingItem, TaskRecord, ThreadRecord, WatchItem, WorkspaceDef } from '../../types'
+import { waitingGates } from '../../lib/focus-count'
+import type { ApprovalGrant, ApprovalGrantScope, RulingItem, TaskRecord, ThreadRecord, WatchItem, WorkflowRunRecord, WorkspaceDef } from '../../types'
+import { WorkflowGateCards, WorkflowRunningRows } from './FocusWorkflowCards'
 
 interface FocusInboxPanelProps {
   readonly rulings: readonly RulingItem[]
@@ -10,12 +12,15 @@ interface FocusInboxPanelProps {
   readonly watches: readonly WatchItem[]
   readonly threads: readonly ThreadRecord[]
   readonly tasks: readonly TaskRecord[]
+  readonly workflowRuns: readonly WorkflowRunRecord[]
   readonly workspaces: readonly WorkspaceDef[]
   readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
   readonly onRevokeGrant: (id: string) => Promise<void>
   readonly onOpenThread: (threadId: string) => void
   readonly onOpenTask: (taskId: string) => void
+  readonly onOpenWorkflows: () => void
   readonly onRefreshFocus: () => void
+  readonly onRefreshWorkflows: () => void
   readonly onToast: (msg: string) => void
 }
 
@@ -41,6 +46,10 @@ export function FocusInboxPanel(props: FocusInboxPanelProps) {
   const triggeredWatches = props.watches.filter(w => w.status === 'triggered')
   const activeWatches = props.watches.filter(w => w.status === 'active' || w.status === 'snoozed')
   const runningTasks = props.tasks.filter(t => t.status === 'running' || t.status === 'queued' || t.status === 'waiting_approval')
+  const gates = waitingGates(props.workflowRuns)
+  const gateRulingIds = new Set(gates.map(g => g.rulingId))
+  const plainRulings = props.rulings.filter(r => !gateRulingIds.has(r.id))
+  const runningRuns = props.workflowRuns.filter(r => r.status === 'running')
 
   const handleCreateWatch = async () => {
     if (!title.trim()) { props.onToast('请先填写追踪标题'); return }
@@ -71,7 +80,7 @@ export function FocusInboxPanel(props: FocusInboxPanelProps) {
     finally { setBusyId('') }
   }
 
-  const emptyAll = props.rulings.length === 0 && props.watches.length === 0 && attentionThreads.length === 0 && runningThreads.length === 0 && runningTasks.length === 0
+  const emptyAll = plainRulings.length === 0 && gates.length === 0 && runningRuns.length === 0 && props.watches.length === 0 && attentionThreads.length === 0 && runningThreads.length === 0 && runningTasks.length === 0
 
   return (
     <div className="gov-list">
@@ -79,10 +88,10 @@ export function FocusInboxPanel(props: FocusInboxPanelProps) {
         <div className="banner-info">目前无待拍板项或阻塞追踪，系统运行安静。可在下方添加关注事项，或在总秘频道随口交代提醒。</div>
       )}
 
-      {props.rulings.length > 0 && (
+      {plainRulings.length > 0 && (
         <div className="field">
-          <span className="field-label">待拍板审批 ({props.rulings.length})</span>
-          {props.rulings.map(r => (
+          <span className="field-label">待拍板审批 ({plainRulings.length})</span>
+          {plainRulings.map(r => (
             <div key={r.id} className="delivery-receipt">
               <div className="delivery-receipt-head">
                 <span className="topbar-group">
@@ -108,9 +117,11 @@ export function FocusInboxPanel(props: FocusInboxPanelProps) {
         </div>
       )}
 
-      {(attentionThreads.length > 0 || runningThreads.length > 0 || runningTasks.length > 0) && (
+      <WorkflowGateCards gates={gates} onOpenWorkflows={props.onOpenWorkflows} onResolved={() => { props.onRefreshFocus(); props.onRefreshWorkflows() }} onToast={props.onToast} />
+
+      {(attentionThreads.length > 0 || runningThreads.length > 0 || runningTasks.length > 0 || runningRuns.length > 0) && (
         <div className="field">
-          <span className="field-label">子会话与队列动态 ({attentionThreads.length + runningThreads.length + runningTasks.length})</span>
+          <span className="field-label">子会话与队列动态 ({attentionThreads.length + runningThreads.length + runningTasks.length + runningRuns.length})</span>
           {attentionThreads.map(th => (
             <div key={th.id} className="gov-row">
               <div className="gov-row-main">
@@ -136,6 +147,7 @@ export function FocusInboxPanel(props: FocusInboxPanelProps) {
               </button>
             </div>
           ))}
+          <WorkflowRunningRows runs={runningRuns} onOpenWorkflows={props.onOpenWorkflows} />
           {runningTasks.map(tk => (
             <div key={tk.id} className="gov-row">
               <div className="gov-row-main">

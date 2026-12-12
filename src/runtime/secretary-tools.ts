@@ -8,6 +8,7 @@ import type { SpineAppender } from '../spine/types.ts'
 import type { RulingManager } from './rulings.ts'
 import { formatInlineReadonlyPayload, waitForInlineReadonly } from './secretary-context.ts'
 import { buildFallbackBrief } from './task-distiller.ts'
+import { acceptanceFromRunTask } from './work-item-acceptance.ts'
 import type { WorkItemManager } from './work-items.ts'
 import type { TaskRecord } from './worker-guard.ts'
 import type { TaskRunner } from './workers.ts'
@@ -132,19 +133,21 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
         workspace: Type.Optional(Type.String()),
         verifyCommands: Type.Optional(Type.Array(Type.String())),
         harness: HarnessParam, workItemId: Type.Optional(Type.String()), doneMeans: Type.Optional(Type.String()), declaredPaths: Type.Optional(Type.Array(Type.String())),
+        acceptanceItems: Type.Optional(Type.Array(Type.Object({ id: Type.Optional(Type.String()), criterion: Type.String(), command: Type.Optional(Type.String()), required: Type.Optional(Type.Boolean()) }))), protectedPaths: Type.Optional(Type.Array(Type.String())),
       }),
       execute: async (_id, params) => {
-        const parentFile = host.getSessionFile()
+        const parentFile = host.getSessionFile(), acceptance = acceptanceFromRunTask(params)
         let createdId: string | undefined
         let workItemId = params.workItemId
-        if (!workItemId && params.doneMeans?.trim() && host.workItems) {
+        if (!workItemId && (params.doneMeans?.trim() || acceptance) && host.workItems) {
           createdId = host.workItems.create({
             title: params.title,
-            doneMeans: params.doneMeans.trim(),
+            ...(params.doneMeans?.trim() ? { doneMeans: params.doneMeans.trim() } : {}),
+            ...(acceptance ? { acceptance } : {}),
             ...(params.workspace ? { workspaceId: params.workspace } : {}),
           }).id
           workItemId = createdId
-        }
+        } else if (workItemId && acceptance) host.workItems?.updateAcceptance(workItemId, acceptance)
         let rec: Awaited<ReturnType<typeof host.tasks.start>>
         try {
           rec = await host.tasks.start({

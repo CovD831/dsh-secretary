@@ -153,3 +153,99 @@ export interface ConnectorTestResult {
   readonly preview?: string
   readonly error?: string
 }
+
+/** S1 冻结验收单与逐条验收报告（确定性命令与独立模型核验严格分开计数）。 */
+export interface DiffLineComment {
+  readonly id: string
+  readonly path: string
+  readonly line: number
+  readonly side?: 'old' | 'new'
+  readonly comment: string
+  readonly at: string
+  readonly resolved?: boolean
+  readonly resolvedAt?: string
+}
+
+export interface ReworkCheckpoint {
+  readonly ref: string
+  readonly at: string
+  readonly label: string
+}
+
+export type AcceptanceItemStatus = 'pass' | 'fail' | 'unmeasured' | 'non_discriminative'
+
+export interface AcceptanceItem {
+  readonly id: string
+  readonly criterion: string
+  readonly command?: string
+  readonly required: boolean
+}
+
+export interface AcceptanceBaselineProbe {
+  readonly command: string
+  readonly exitCode: number | null
+  readonly discriminative: boolean
+  readonly outputTail?: string
+}
+
+export interface AcceptanceContract {
+  readonly items: readonly AcceptanceItem[]
+  readonly commands: readonly string[]
+  readonly protectedPaths: readonly string[]
+  readonly frozenHashes: Readonly<Record<string, string>>
+  readonly frozenHash: string
+  readonly frozenAt: string
+  readonly maxReworkRounds: number
+  readonly baselineProbes?: readonly AcceptanceBaselineProbe[]
+}
+
+export interface AcceptanceItemVerdict {
+  readonly id: string
+  readonly criterion: string
+  readonly kind: 'deterministic' | 'rubric'
+  readonly status: AcceptanceItemStatus
+  readonly command?: string
+  readonly evidence: string
+  readonly fixInstruction?: string
+}
+
+export interface AcceptanceCounts {
+  readonly passed: number
+  readonly failed: number
+  readonly unmeasured: number
+  readonly nonDiscriminative: number
+  readonly total: number
+}
+
+export type AcceptanceHaltReason = 'passed' | '2-strike' | 'budget_exhausted' | 'unmeasured' | 'tampered'
+
+export interface AcceptanceReport {
+  readonly workItemId?: string
+  readonly round: number
+  readonly maxRounds: number
+  readonly overall: 'pass' | 'fail' | 'unmeasured'
+  readonly haltedReason?: AcceptanceHaltReason
+  readonly deterministic: AcceptanceCounts
+  readonly rubric: AcceptanceCounts
+  readonly items: readonly AcceptanceItemVerdict[]
+  readonly tamperBlockers?: readonly string[]
+  readonly failureFingerprints: readonly string[]
+  readonly at: string
+}
+
+export interface WorkItemRecord {
+  readonly id: string
+  readonly number: number
+  readonly title: string
+  readonly doneMeans?: string
+  readonly status: 'working' | 'needs_you' | 'ready_to_merge' | 'done' | 'cancelled'
+  readonly workspaceId?: string
+  readonly taskIds: readonly string[]
+  readonly rulingIds: readonly string[]
+  readonly primaryWorktreeTaskId?: string
+  readonly acceptance?: AcceptanceContract
+  readonly latestAcceptanceReport?: AcceptanceReport
+  readonly createdAt: string
+  readonly updatedAt: string
+  readonly closedAt?: string
+}

@@ -4,7 +4,7 @@ import { api } from '../lib/api'
 import { connectSse, type ConnState, type StreamEvent } from '../lib/sse'
 import type {
   AppSettings, ApprovalGrant, ApprovalGrantScope, FeedEntry, HarnessProbe, ProviderSummary, RulingItem,
-  TaskRecord, ThreadRecord, ThreadTimelineItem, WatchItem, WorkflowRecipe, WorkflowRunRecord,
+  TaskRecord, ThreadRecord, ThreadTimelineItem, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord,
 } from '../types'
 
 export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: string) => string) => void, flashToast: (msg: string) => void) {
@@ -29,12 +29,13 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
   const [watches, setWatches] = useState<WatchItem[]>([])
   const [workflows, setWorkflows] = useState<WorkflowRecipe[]>([])
   const [workflowRuns, setWorkflowRuns] = useState<WorkflowRunRecord[]>([])
+  const [workItems, setWorkItems] = useState<WorkItemRecord[]>([])
 
   const activeIdRef = useRef(activeId)
   activeIdRef.current = activeId
 
   const bootstrap = useCallback(async () => {
-    const [st, prov, ths, fd, tks, rls, grs, wts, hl, wfs, wfr] = await Promise.all([
+    const [st, prov, ths, fd, tks, rls, grs, wts, hl, wfs, wfr, wis] = await Promise.all([
       api.getSettings().catch(() => ({ workspaces: [] } as AppSettings)),
       api.listProviders().catch(() => []),
       api.listThreads().catch(() => []),
@@ -46,9 +47,10 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
       api.health().catch(() => ({ ok: true, latestSeq: 0, chatInFlight: false })),
       api.listWorkflows().catch(() => []),
       api.listWorkflowRuns().catch(() => []),
+      api.listWorkItems().catch(() => []),
     ])
     setSettings(st); setProviders(prov); setThreads(ths); setFeed(fd.items); setTasks(tks); setRulings(rls)
-    setGrants(grs); setWatches(wts); setWorkflows(wfs); setWorkflowRuns(wfr)
+    setGrants(grs); setWatches(wts); setWorkflows(wfs); setWorkflowRuns(wfr); setWorkItems(wis)
     secBusyRef.current = Boolean(hl.chatInFlight)
     setSecBusy(Boolean(hl.chatInFlight))
     setSseStartSeq(prev => (prev === null ? Math.max(fd.latestSeq, hl.latestSeq) : prev))
@@ -118,6 +120,10 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
           const run = ev.data as WorkflowRunRecord
           setWorkflowRuns(prev => [run, ...prev.filter(r => r.id !== run.id)].slice(0, 60))
         }
+        else if (ev.type === 'workitem.updated') {
+          const wi = (d.workItem ?? ev.data) as WorkItemRecord
+          if (wi?.id) setWorkItems(prev => [wi, ...prev.filter(x => x.id !== wi.id)])
+        }
         else if (ev.type === 'settings.updated') { setSettings(ev.data as AppSettings) }
       },
     })
@@ -141,6 +147,10 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
     flashToast('已撤销快捷授权')
   }, [flashToast])
 
+  const refreshTasks = useCallback(() => {
+    void Promise.all([api.listTasks().then(setTasks), api.listWorkItems().then(setWorkItems)]).catch(() => undefined)
+  }, [])
+
   const refreshFocus = useCallback(() => {
     void Promise.all([
       api.listRulings().then(setRulings), api.listGrants().then(setGrants),
@@ -152,7 +162,7 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
     conn, settings, providers, harnesses, threads, setThreads, timeline, hasMore,
     feed, secBusy, setSecBusy, secBusyRef, secStream, setSecStream, secTools, setSecTools,
     tasks, setTasks, rulings, setRulings, grants, setGrants, watches, setWatches,
-    workflows, setWorkflows, workflowRuns, setWorkflowRuns,
+    workflows, setWorkflows, workflowRuns, setWorkflowRuns, workItems, refreshTasks,
     resolveRuling, revokeGrant, refreshFocus, bootstrap, loadMoreTimeline,
   }
 }

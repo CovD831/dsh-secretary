@@ -3,6 +3,7 @@ import { BookmarkPlus, Check, ExternalLink, SkipForward, Square, X } from 'lucid
 import { useState } from 'react'
 import { api } from '../../lib/api'
 import type { WorkflowRecipe, WorkflowRunRecord, WorkflowStepRun } from '../../types'
+import { StreamingMarkdown } from '../timeline/StreamingMarkdown'
 
 function statusPillClass(status: string): string {
   if (status === 'completed') return 'pill-sage'
@@ -18,6 +19,18 @@ function statusLabel(status: string): string {
     completed: '已完成', skipped: '已自动折叠', failed: '失败', cancelled: '已中止',
   }
   return map[status] ?? status
+}
+
+/** 步骤产出按 Markdown 完整渲染（零字数硬截断），折叠时不挂载渲染树。 */
+function StepOutput(props: { readonly step: WorkflowStepRun; readonly defaultOpen: boolean }) {
+  const [open, setOpen] = useState(props.defaultOpen)
+  const out = props.step.output ?? ''
+  return (
+    <details className="wf-step-out" open={open} onToggle={e => setOpen(e.currentTarget.open)}>
+      <summary>查看本步输出（{out.length} 字）</summary>
+      {open && <div className="wf-step-md"><StreamingMarkdown text={out} streaming={props.step.status === 'running'} /></div>}
+    </details>
+  )
 }
 
 export function WorkflowRunPanel(props: {
@@ -158,12 +171,7 @@ export function WorkflowRunPanel(props: {
                   </div>
                 )}
 
-                {step.output && (
-                  <details className="wf-step-out" open={step.status === 'waiting_gate' || idx === activeRun.steps.length - 1}>
-                    <summary>查看本步输出（{step.output.length} 字）</summary>
-                    <pre className="wf-step-pre">{step.output.slice(0, 2400)}</pre>
-                  </details>
-                )}
+                {step.output && <StepOutput key={`${activeRun.id}-${step.id}`} step={step} defaultOpen={step.status === 'waiting_gate' || idx === activeRun.steps.length - 1} />}
               </div>
             ))}
           </div>

@@ -1,8 +1,8 @@
 /** 强类型 REST API 客户端：与后端所有路由路径和 JSON 字段（items / entries）100% 对齐。 */
 import type {
-  AgentProfile, AppSettings, ApprovalGrant, ApprovalGrantScope, AttachmentRef, CapabilityId, ConnectorPreset, ConnectorTestResult, ExternalAppTarget, FeedEntry, GatewayDiscovery,
+  AcceptanceItem, AgentProfile, AppSettings, ApprovalGrant, ApprovalGrantScope, AttachmentRef, CapabilityId, ConnectorPreset, ConnectorTestResult, ExternalAppTarget, FeedEntry, GatewayDiscovery,
   HarnessProbe, ImportableSession, MergePreflight, ProviderSummary, PublicConnectorView, RulingItem, StructuredDiff,
-  TaskRecord, TaskTraceEvent, ThreadRecord, ThreadTimelineItem, UpsertConnectorPayload, WatchItem, WorkerHarnessId, WorkflowRecipe, WorkflowRunRecord,
+  TaskRecord, TaskTraceEvent, ThreadRecord, ThreadTimelineItem, UpsertConnectorPayload, WatchItem, WorkItemRecord, WorkerHarnessId, WorkflowRecipe, WorkflowRunRecord,
 } from '../types'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -99,6 +99,20 @@ export const api = {
   cancelTask: (id: string) => request<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: '{}' }),
   mergeTask: (id: string) => request<{ ok?: boolean; branch?: string; baseBranch?: string; mergedCommit?: string; task?: TaskRecord }>(`/api/tasks/${encodeURIComponent(id)}/merge`, { method: 'POST', body: '{}' }),
   cleanupTask: (id: string, discardUnmerged = false) => request<{ ok?: boolean; task?: TaskRecord }>(`/api/tasks/${encodeURIComponent(id)}/cleanup`, { method: 'POST', body: JSON.stringify({ discardUnmerged }) }),
+  submitTaskComments: (id: string, comments: Array<{ path: string; line: number; side?: 'old' | 'new'; comment: string }>) =>
+    request<TaskRecord>(`/api/tasks/${encodeURIComponent(id)}/comments`, { method: 'POST', body: JSON.stringify({ comments }) }),
+  resolveTaskComment: (id: string, commentId: string, resolved: boolean) =>
+    request<TaskRecord>(`/api/tasks/${encodeURIComponent(id)}/comments/${encodeURIComponent(commentId)}`, { method: 'PATCH', body: JSON.stringify({ resolved }) }),
+  getTaskMergeCheck: (id: string) => request<MergePreflight>(`/api/tasks/${encodeURIComponent(id)}/merge-check`),
+  rebaseTask: (id: string) => request<TaskRecord>(`/api/tasks/${encodeURIComponent(id)}/rebase-resolve`, { method: 'POST', body: '{}' }),
+  revertTaskFile: (id: string, path: string) => request<unknown>(`/api/tasks/${encodeURIComponent(id)}/revert-file`, { method: 'POST', body: JSON.stringify({ path }) }),
+
+  // WorkItem 冻结验收单（S1）
+  listWorkItems: () => request<{ items?: WorkItemRecord[] }>('/api/work-items').then(r => r.items ?? []),
+  updateWorkItemAcceptance: (id: string, body: { doneMeans?: string; items?: AcceptanceItem[]; commands?: string[]; protectedPaths?: string[]; maxReworkRounds?: number; rerunTaskId?: string }) =>
+    request<{ workItem: WorkItemRecord; task?: TaskRecord }>(`/api/work-items/${encodeURIComponent(id)}/acceptance`, { method: 'PATCH', body: JSON.stringify(body) }),
+  reverifyWorkItem: (id: string, taskId?: string) =>
+    request<{ workItem: WorkItemRecord; task: TaskRecord }>(`/api/work-items/${encodeURIComponent(id)}/reverify`, { method: 'POST', body: JSON.stringify(taskId ? { taskId } : {}) }),
   listRulings: () => request<{ items?: RulingItem[]; rulings?: RulingItem[] }>('/api/rulings?status=pending').then(r => r.items ?? r.rulings ?? []),
   resolveRuling: (id: string, decision: 'approve' | 'reject', note?: string, falseBlock?: boolean, grantScope?: ApprovalGrantScope) =>
     request<unknown>(`/api/rulings/${encodeURIComponent(id)}`, {

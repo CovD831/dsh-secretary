@@ -16,6 +16,7 @@ import type { RuntimeEventBus } from './event-bus.ts'
 import {
   evaluateExternalChangedPaths, gitChangedFiles, mergeTokenUsage, runVerifyCommandsInWorkdir, toTaskTokenUsage,
 } from './external-worker-helpers.ts'
+import type { AcceptanceGate } from './acceptance-settle.ts'
 import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
 import { isQuotaRateLimitError } from './long-run-control.ts'
 import type { ProviderManager } from './providers.ts'
@@ -24,6 +25,7 @@ import {
   appendUsageRecordedEvent, awaitQuotaBackoff, createDiffReviewTracker, createTaskStreamEmitter, injectCodingCapsule,
 } from './worker-exec-shared.ts'
 import type { DeliveryCard, TaskRecord, TaskTokenUsage, VerifyCommandOutcome } from './worker-guard.ts'
+import { protectedGlobs } from './work-item-acceptance.ts'
 import { collectGitDeliveryPatches } from './worktree-delivery.ts'
 
 export {
@@ -47,6 +49,7 @@ export interface ExecuteExternalTaskContext {
   readonly diffReviewStage?: ModuleStage; readonly deposits?: readonly PostHocDepositEntry[]
   readonly onBackgroundReview?: (p: Promise<void>) => void; readonly setActivePgid?: (id: string, pgid: number | null) => void
   readonly runDiffReview?: IsolatedDiffReviewer
+  readonly acceptanceGate?: AcceptanceGate; readonly protectedPaths?: readonly string[]
 }
 
 export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Promise<TaskRecord> {
@@ -139,7 +142,7 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
       const spendForbids = ctx.task.spendGateApproved ? [] : EXTERNAL_CAPABILITY_SPEND_PATTERNS
       preparedHook = prepareClaudePreToolHook({
         stateDir: ctx.stateDir, taskId: ctx.task.id, workDir: ctx.task.workDir,
-        policy: { ...basePolicy, forbidPatterns: [...basePolicy.forbidPatterns, ...spendForbids] },
+        policy: { ...basePolicy, forbidPatterns: [...basePolicy.forbidPatterns, ...spendForbids], forbiddenGlobs: [...basePolicy.forbiddenGlobs, ...protectedGlobs(ctx.protectedPaths ?? [])] },
         ...(declaredPaths?.length ? { declaredPaths } : {}),
       })
     }
@@ -195,7 +198,7 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
           shutdownSignal: ctx.shutdownSignal ?? ctx.signal, onPhase: p => { patchTask({ phase: p }); stream.emitPhase(p) },
           onBackgroundReview: ctx.onBackgroundReview, onObserveComplete: diffTracker.onObserveComplete,
           ...(ctx.runDiffReview ? { runPiReview: ctx.runDiffReview } : {}),
-          canRework: Boolean(sessionId), recollectVerify: collectState,
+          canRework: Boolean(sessionId) && !ctx.acceptanceGate, recollectVerify: collectState,
           rework: async rwPrompt => {
             const rwRes = await runOnce(rwPrompt, sessionId!)
             if (rwRes.externalSessionId) persistSessionId(rwRes.externalSessionId)
@@ -218,7 +221,7 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
         const blockers = review.status === 'ok' && review.verdict === 'request_changes' ? review.findings.filter(f => f.severity === 'critical' || f.severity === 'high') : []
         if (blockers.length > 0) {
           const lines = blockers.map(b => `- [${b.severity}] ${b.file}${b.line ? `:${b.line}` : ''}: ${b.issue}`)
-          if (sessionId) {
+          if (sessionId && !ctx.acceptanceGate) {
             const rwRes = await runOnce(['独立对抗 Diff 复核发现阻断问题，请在当前目录修复并重新验证：', ...lines].join('\n'), sessionId)
             if (rwRes.externalSessionId) persistSessionId(rwRes.externalSessionId)
             totalTokens = mergeTokenUsage(totalTokens, rwRes.tokens); totalCost += rwRes.costTotal ?? 0
@@ -242,13 +245,20 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
     traceRec.recordFinish({ ...res, tokens: totalTokens, costTotal: totalCost })
     const blockerNote = unaddressedBlockers.length > 0 ? `\n\n[Diff 复核阻断]\n${unaddressedBlockers.join('\n')}` : ''
     const latestDiffReview = diffTracker.latest()
-    const delivery: DeliveryCard = {
+    let delivery: DeliveryCard = {
       summary: (res.summary || '任务已完成') + blockerNote, changedFiles, patches, verifyResults, durationMs: Date.now() - t0,
       tokens: { input: tokenUsage?.input ?? 0, output: tokenUsage?.output ?? 0, total: tokenUsage?.total ?? 0 },
       costTotal: totalCost, sandboxMode: res.sandboxMode, preToolGuardStatus: res.preToolGuardStatus ?? 'unmeasured', harness,
       ...(latestDiffReview ? { diffReview: latestDiffReview } : {}), ...(sessionId ? { sessionId } : {}),
     }
-    const failedVerify = verifyResults.filter(v => v.exitCode !== 0)
+    let gate: Awaited<ReturnType<AcceptanceGate>> | undefined
+    if (ctx.acceptanceGate && ctx.task.mode === 'coding') {
+      gate = await ctx.acceptanceGate({ changedFiles, blockers: unaddressedBlockers, verifyResults })
+      delivery = { ...delivery, acceptanceReport: gate.report }; unaddressedBlockers = []
+    }
+    const failedVerify = gate ? [] : verifyResults.filter(v => v.exitCode !== 0)
+    if (gate?.kind === 'rework') { recordUsage(tokenUsage, 'completed'); return ctx.upsert({ ...curTask(), phase: undefined, nextRetryAt: undefined, ...(sessionId ? { externalSessionId: sessionId } : {}), ...(tokenUsage ? { tokens: tokenUsage } : {}), delivery }) }
+    if (gate?.kind === 'halt') { recordUsage(tokenUsage, 'failed'); return ctx.finishFailed(ctx.upsert({ ...curTask(), phase: undefined, nextRetryAt: undefined, delivery }), gate.error ?? '验收未通过', undefined, traceFile, tokenUsage) }
     if (failedVerify.length > 0 || unaddressedBlockers.length > 0) {
       recordUsage(tokenUsage, 'failed')
       const reasons = [...(failedVerify.length > 0 ? [`验证命令失败：${failedVerify.map(v => `${v.command} (exit ${v.exitCode})`).join('; ')}`] : []), ...(unaddressedBlockers.length > 0 ? [`Diff 复核发现阻断问题：\n${unaddressedBlockers.join('\n')}`] : [])]

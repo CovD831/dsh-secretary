@@ -6,6 +6,7 @@ import { deriveGrantEligibility } from './approval-grants.ts'
 import { classifyCapabilityCommand } from './capabilities.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import type { RulingManager } from './rulings.ts'
+import { isProtectedPath } from './work-item-acceptance.ts'
 import { checkReadonlyToolGuard, classifyToolRisk, isHardRedline, SAFE_READ_TOOLS } from './sandbox.ts'
 import {
   DEFAULT_READ_NUDGE_TURNS, DEFAULT_READONLY_WRAPUP_TURN,
@@ -35,6 +36,8 @@ export interface WorkerGuardInput {
   readonly getRiskOracle?: () => ToolRiskOracle | undefined
   readonly readNudgeTurns?: readonly number[]
   readonly readonlyWrapUpTurn?: number
+  readonly acceptanceMode?: boolean
+  readonly protectedPaths?: readonly string[]
 }
 
 function extractInputSummary(raw: unknown): string | undefined {
@@ -74,6 +77,10 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
             }
           }
           return undefined
+        }
+        const editTarget = (ev.toolName === 'edit' || ev.toolName === 'write') ? String((ev.input as { path?: unknown })?.path ?? '') : ''
+        if (editTarget && input.protectedPaths?.length && isProtectedPath(input.task.workDir, editTarget, input.protectedPaths)) {
+          return { block: true, reason: `受保护验收文件禁止修改（${editTarget}）：测试与验收脚本已冻结，请只改实现代码` }
         }
         if (SAFE_READ_TOOLS.has(ev.toolName)) {
           const blocked = checkReadonlyToolGuard(ev.toolName, ev.input, input.task.workDir, true)
@@ -210,7 +217,7 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
             input.verifyResults.push({ command: cmd, exitCode: res.exitCode, outputTail: out.slice(-800) })
             if (res.exitCode !== 0) allPassed = false
           }
-          if (!allPassed && !verifyRetried) {
+          if (!allPassed && !verifyRetried && !input.acceptanceMode) {
             verifyRetried = true
             const summary = input.verifyResults.map(r => `$ ${r.command} => exit ${r.exitCode}\n${r.outputTail}`).join('\n---\n')
             return {

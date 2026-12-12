@@ -105,7 +105,7 @@
   max-width: 820px; width: 100%; margin: 0 auto 8px; padding: 10px 12px; border-radius: var(--r-md);
   border: 1px solid var(--brass-line); background: var(--brass-wash); display: flex; flex-direction: column; gap: 7px;
 }
-.ruling-dock-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--text-sm); font-weight: 500; }
+.ruling-dock-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: var(--text-sm); font-weight: 500; }
 .ruling-dock-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
 .queue-strip {
@@ -135,7 +135,7 @@
 
 .composer-input-row { display: flex; align-items: flex-end; gap: 8px; padding: 8px 10px; }
 .composer-textarea {
-  flex: 1 1 auto; border: none; background: transparent; resize: none; outline: none;
+  flex: 1 1 auto; min-width: 0; border: none; background: transparent; resize: none; outline: none;
   font-size: var(--text-body); line-height: 1.5; min-height: 36px; max-height: 180px; height: var(--composer-h);
 }
 .composer-textarea:focus-visible { outline: none; }

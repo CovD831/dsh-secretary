@@ -8,11 +8,13 @@ import { redactValue } from '../spine/redact.ts'
 import { TaskStore } from '../storage/task-store.ts'
 import { checkMandateIsolation, deriveBranchName, provisionWorktree, type WorkspaceDef } from '../workspaces/index.ts'
 import type { WorkerHarnessId } from './cli-adapters/types.ts'
+import { createAcceptanceGate, ensureAcceptanceFrozen, mergeAcceptanceCommands } from './acceptance-settle.ts'
 import { executeExternalTask } from './external-worker-exec.ts'
 import { abortWorktreeRebase, buildBatchDiffCommentReworkPrompt, buildRebaseConflictPrompt, createReworkCheckpoint, finalizeWorktreeRebase, normalizeBatchComments, prepareWorktreeRebase } from './git-delivery-ops.ts'
 import { reapOrphanProcessGroups, runWorkspacePrepare } from './long-run-control.ts'
 import { DEFAULT_TASK_TOKEN_BUDGET, type DiffLineComment, type ReworkCheckpoint, type TaskPhase, type TaskRecord, type TaskTokenUsage } from './worker-guard.ts'
 import { executePiTask, type ActivePiSessionHandle } from './worker-pi-exec.ts'
+import { buildAcceptanceReworkPrompt, type AcceptanceContract } from './work-item-acceptance.ts'
 import { createTaskDiffReviewer, KV_MODULE_STAGES, loadPostHocDepositsFromState, type StartTaskInput, type TaskRunnerDeps } from './worker-runner-helpers.ts'
 
 export { filterTransientChangedFiles, gitChangedFiles } from './external-worker-exec.ts'
@@ -35,6 +37,7 @@ export class TaskRunner {
   private readonly activePromises = new Map<string, Promise<TaskRecord>>()
   private readonly activePiSessions = new Map<string, ActivePiSessionHandle>()
   private readonly reservedTasks = new Set<string>()
+  private readonly pendingAcceptance = new Map<string, string>()
   private readonly pendingObserveReviews = new Set<Promise<void>>()
   private readonly shutdownCtrl = new AbortController()
   private readonly now: () => Date
@@ -118,6 +121,7 @@ export class TaskRunner {
       ...(input.workItemId ? { workItemId: input.workItemId } : {}), ...(input.retryOf ? { retryOf: input.retryOf } : {}),
       ...(input.declaredPaths?.length ? { declaredPaths: input.declaredPaths } : {}), ...(ws ? { workspaceId: ws.id } : {}), ...(branch ? { branch } : {}),
     }
+    if (input.acceptance && input.workItemId) this.deps.workItems?.updateAcceptance(input.workItemId, input.acceptance)
     this.upsert(initial); this.appendTicketEvent(`task:started:${id}`, createdAt, id, 'ticket.created', { ticketId: id, mode: input.mode, editMode: resolvedEditMode, workspace: ws?.id, ...(input.retryOf ? { retryOf: input.retryOf } : {}) })
     this.deps.bus.emit('task.started', initial, createdAt); return this.launchExecution(initial, ws, input)
   }
@@ -181,6 +185,34 @@ export class TaskRunner {
     })
   }
 
+  /** 基于当前验收单对同 worktree 发起重验返工（必要时先从 fork point 重冻结基线）；手动重验清空上轮失败指纹。 */
+  async reverifyAcceptance(taskId: string, hint?: string): Promise<TaskRecord> {
+    const cur = this.assertReworkableWorktree(taskId), ws = this.resolveWorkspace(cur.workspaceId)
+    if (!cur.workItemId || !this.deps.workItems?.get(cur.workItemId)?.acceptance) throw httpErr(400, '该任务所属事项尚未配置验收单')
+    return this.withTaskReservation(taskId, async () => {
+      await this.freezeAcceptance(cur, ws, true)
+      const wi = this.deps.workItems!.get(cur.workItemId!)!, last = wi.latestAcceptanceReport
+      const prompt = [hint ?? '老板更新了验收单，请对照最新验收标准复查并补齐缺口。', ...(last ? [buildAcceptanceReworkPrompt(last, cur.prompt)] : [`原始任务：${cur.prompt.slice(0, 600)}`])].join('\n\n')
+      const cp = await createReworkCheckpoint(cur, `acc-verify-r${(cur.reworkCount ?? 0) + 1}`)
+      return this.launchWorktreeRework({ ...cur, acceptanceFailureFingerprints: [] }, prompt, cp)
+    })
+  }
+
+  private freezeAcceptance(task: TaskRecord, ws: WorkspaceDef | undefined, fromBase: boolean, signal?: AbortSignal): Promise<AcceptanceContract | undefined> {
+    if (!this.deps.workItems) return Promise.resolve(undefined)
+    return ensureAcceptanceFrozen({ stateDir: this.deps.stateDir, workItems: this.deps.workItems, task, ...(ws?.baseBranch ? { baseBranch: ws.baseBranch } : {}), fromBase, ...(this.deps.acceptanceOps ? { ops: this.deps.acceptanceOps } : {}), ...(signal ? { signal } : {}), now: this.now })
+  }
+
+  private async relaunchForAcceptance(res: TaskRecord, prompt: string, isRebase: boolean): Promise<TaskRecord> {
+    const cur = this.get(res.id)
+    if (!cur || this.closed) return res
+    try {
+      const cp = await createReworkCheckpoint(cur, `acc-r${(cur.reworkCount ?? 0) + 1}`)
+      this.launchWorktreeRework(cur, prompt, cp, [], isRebase)
+      return (await this.activePromises.get(res.id)) ?? this.get(res.id) ?? res
+    } catch (err) { return this.finishFailed(cur, `验收返工启动失败：${err instanceof Error ? err.message : String(err)}`) }
+  }
+
   private launchExecution(rec: TaskRecord, ws: WorkspaceDef | undefined, extra: LaunchExtra): TaskRecord {
     const { quotaRetryCount: _q, nextRetryAt: _n, ...clean } = rec
     const cleanRec: TaskRecord = (rec.quotaRetryCount !== undefined || rec.nextRetryAt !== undefined)
@@ -188,15 +220,17 @@ export class TaskRunner {
       : rec
     const settings = this.deps.getSettings(), ctrl = new AbortController()
     this.activeControllers.set(cleanRec.id, ctrl)
-    const verifyCommands = cleanRec.mode === 'coding' ? (extra.verifyCommands?.length ? extra.verifyCommands : (ws?.verifyCommands ?? [])) : []
+    const verifyCommands = cleanRec.mode === 'coding' ? mergeAcceptanceCommands(extra.verifyCommands?.length ? extra.verifyCommands : (ws?.verifyCommands ?? []), this.deps.workItems, cleanRec) : []
     const maxTokens = extra.maxTokens ?? settings.maxTaskTokens ?? DEFAULT_TASK_TOKEN_BUDGET[cleanRec.mode]
     const promise = this.execute(cleanRec, ws, { ...extra, approvalMode: ws?.approvalMode ?? settings.approvalMode, verifyCommands, signal: ctrl.signal, maxTurns: extra.maxTurns ?? DEFAULT_MAX_TURNS[cleanRec.mode], maxTokens }).then(async res => {
+      const pendingPrompt = this.pendingAcceptance.get(res.id)
+      if (pendingPrompt !== undefined) { this.pendingAcceptance.delete(res.id); return this.relaunchForAcceptance(res, pendingPrompt, Boolean(extra.isRebase)) }
       if (!extra.isRebase) return res
       if (res.status !== 'completed') { await abortWorktreeRebase(res.workDir); return res }
       const fin = await finalizeWorktreeRebase(res.workDir, ws?.baseBranch)
       if (!fin.ok) return this.finishFailed(res, fin.error)
       return fin.rebased && res.delivery ? (this.patchRecord(res.id, { delivery: { ...res.delivery, changedFiles: fin.changedFiles!, patches: fin.patches! } }) ?? res) : res
-    }).finally(() => { this.activeControllers.delete(cleanRec.id); this.activePromises.delete(cleanRec.id); this.taskStore.prune(200) })
+    }).finally(() => { if (this.activeControllers.get(cleanRec.id) === ctrl) this.activeControllers.delete(cleanRec.id); if (this.activePromises.get(cleanRec.id) === promise) this.activePromises.delete(cleanRec.id); this.taskStore.prune(200) })
     this.activePromises.set(cleanRec.id, promise); return cleanRec
   }
 
@@ -206,7 +240,7 @@ export class TaskRunner {
   }
 
   private async execute(initial: TaskRecord, ws: WorkspaceDef | undefined, opts: ExecuteOpts): Promise<TaskRecord> {
-    let active = initial
+    let active = initial, acceptance: AcceptanceContract | undefined
     try {
       if (active.editMode === 'worktree' && !opts.isRework) {
         const prov = await provisionWorktree({ ticketId: active.id, workspace: ws!, executionName: active.id, targetDir: active.workDir, appender: this.deps.appender, signal: opts.signal })
@@ -222,6 +256,7 @@ export class TaskRunner {
         if (!prep.ok) return this.finishFailed(active, `workspace.prepare 执行失败：${prep.error ?? 'unknown error'}`)
       }
       if (active.phase !== 'running') this.setPhase(active.id, 'running')
+      acceptance = await this.freezeAcceptance(active, ws, Boolean(opts.isRework), opts.signal)
     } catch (err) {
       return (this.closed || opts.signal.aborted) ? this.finishCancelled(active) : this.finishFailed(active, err instanceof Error ? err.message : String(err))
     }
@@ -236,11 +271,13 @@ export class TaskRunner {
       bus: this.deps.bus, getSettings: this.deps.getSettings, providers: this.deps.providers, reviewSignal,
     })
     const declaredPaths = opts.declaredPaths?.length ? opts.declaredPaths : initial.declaredPaths
+    const acceptanceGate = acceptance && this.deps.workItems ? createAcceptanceGate({ stateDir: this.deps.stateDir, workItems: this.deps.workItems, workItemId: active.workItemId!, contract: acceptance, task: active, getTask: id => this.get(id), patchTask: (id, p) => this.patchRecord(id, p), runDiffReview, ...(this.deps.acceptanceOps ? { ops: this.deps.acceptanceOps } : {}), signal: opts.signal, now: this.now, onRework: p => { this.pendingAcceptance.set(active.id, p) } }) : undefined
     const common = {
       stateDir: this.deps.stateDir, sessionsDir: this.deps.sessionsDir, memoryDir: this.deps.memoryDir ?? join(this.deps.stateDir, 'memory'),
       bus: this.deps.bus, appender: this.deps.appender, providers: this.deps.providers, getSettings: this.deps.getSettings,
       getTask: (id: string) => this.get(id), upsert: (r: TaskRecord) => this.upsert(r), finishFailed: (...a: Parameters<TaskRunner['finishFailed']>) => this.finishFailed(...a),
       isClosed: () => this.closed, now: this.now, signal: opts.signal, shutdownSignal: this.shutdownCtrl.signal,
+      ...(acceptanceGate ? { acceptanceGate, protectedPaths: acceptance!.protectedPaths } : {}),
       verifyCommands: opts.verifyCommands, maxTokens: opts.maxTokens, maxTurns: opts.maxTurns, diffReviewStage, deposits, onBackgroundReview: trackBg,
       ...(declaredPaths?.length ? { declaredPaths } : {}),
       ...((opts.idleTimeoutMs ?? this.deps.idleTimeoutMs) !== undefined ? { idleTimeoutMs: opts.idleTimeoutMs ?? this.deps.idleTimeoutMs } : {}),

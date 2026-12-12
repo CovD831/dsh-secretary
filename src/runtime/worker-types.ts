@@ -1,6 +1,7 @@
 /** Worker 任务核心类型、Token 净消耗口径与固定运行提示词常量。 */
 import type { CapabilityId } from '../policy.ts'
 import type { HarnessEffort, WorkerHarnessId } from './cli-adapters/types.ts'
+import type { AcceptanceReport } from './work-item-acceptance.ts'
 
 export type TaskMode = 'readonly' | 'coding'
 export type TaskStatus = 'queued' | 'running' | 'waiting_approval' | 'waiting_quota' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
@@ -39,6 +40,7 @@ export interface DeliveryCard {
   readonly preToolGuardStatus?: 'enforced' | 'unmeasured'
   readonly harness?: WorkerHarnessId
   readonly diffReview?: DiffReviewDelivery
+  readonly acceptanceReport?: AcceptanceReport
 }
 
 export interface DiffLineComment {
@@ -113,6 +115,7 @@ export interface TaskRecord {
   readonly workflowStepId?: string
   readonly externalSessionId?: string
   readonly reworkCount?: number
+  readonly acceptanceFailureFingerprints?: readonly string[]
   readonly comments?: readonly DiffLineComment[]
   readonly checkpoints?: readonly ReworkCheckpoint[]
   readonly prUrl?: string

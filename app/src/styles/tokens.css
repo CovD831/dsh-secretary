@@ -89,6 +89,7 @@
   --hl-number: #f2bc61;
   --hl-title: #8ec0ea;
   --hl-comment: #8a7b6c;
+  color-scheme: dark;
 }
 
 *, *::before, *::after { box-sizing: border-box; }

@@ -10,6 +10,13 @@ export interface DiffReviewFinding {
   readonly evidence: string
 }
 
+export interface RawAcceptanceVerdict {
+  readonly id: string
+  readonly status: 'pass' | 'fail' | 'unmeasured'
+  readonly evidence: string
+  readonly fixInstruction?: string
+}
+
 export type DiffReviewOutcome =
   | {
       readonly status: 'ok'
@@ -17,6 +24,7 @@ export type DiffReviewOutcome =
       readonly findings: readonly DiffReviewFinding[]
       readonly summary?: string
       readonly reviewerModel?: string
+      readonly acceptanceVerdicts?: readonly RawAcceptanceVerdict[]
     }
   | {
       readonly status: 'unavailable' | 'timeout' | 'parse-failed'

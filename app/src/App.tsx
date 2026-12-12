@@ -9,7 +9,9 @@ import { ThreadSidebar } from './components/sidebar/ThreadSidebar'
 import { TimelineList } from './components/timeline/TimelineList'
 import { Topbar } from './components/Topbar'
 import { useWorkbenchData } from './hooks/useWorkbenchData'
+import { useWorkbenchHotkeys } from './hooks/useWorkbenchHotkeys'
 import { api } from './lib/api'
+import { computeFocusBadge } from './lib/focus-count'
 import { classifyTaskGroups } from './lib/summary-cleaner'
 import type { WorkerHarnessId, WorkflowRecipe } from './types'
 
@@ -44,30 +46,21 @@ export function App() {
 
   const wb = useWorkbenchData(activeId, setActiveId, flashToast)
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setShowCmdK(v => !v) }
-      else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); setSidebarCollapsed(v => !v) }
-      else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'd') {
-        e.preventDefault()
-        setDockTab(activeIdRef.current === 'secretary' ? 'tasks' : 'diff')
-        setDockOpen(v => !v)
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  useWorkbenchHotkeys({
+    cmdK: () => setShowCmdK(v => !v),
+    sidebar: () => setSidebarCollapsed(v => !v),
+    dock: () => { setDockTab(activeIdRef.current === 'secretary' ? 'tasks' : 'diff'); setDockOpen(v => !v) },
+  })
 
   const activeThread = useMemo(() => wb.threads.find(t => t.id === activeId), [wb.threads, activeId])
   const taskGroups = useMemo(() => classifyTaskGroups(wb.tasks), [wb.tasks])
   const attentionTasks = taskGroups.attention.length
   const runningTasks = taskGroups.running.length
   const activeWorkflowsCount = useMemo(() => wb.workflowRuns.filter(r => r.status === 'running' || r.status === 'waiting_gate').length, [wb.workflowRuns])
-  const focusBadgeCount = useMemo(() => {
-    const triggeredWatches = wb.watches.filter(w => w.status === 'triggered').length
-    const attentionThreads = wb.threads.filter(t => t.status === 'waiting_approval' || t.status === 'error' || Boolean(t.lastReport?.needsBoss)).length
-    return wb.rulings.length + triggeredWatches + attentionThreads + attentionTasks
-  }, [wb.rulings.length, wb.watches, wb.threads, attentionTasks])
+  const focusBadgeCount = useMemo(
+    () => computeFocusBadge({ rulings: wb.rulings, watches: wb.watches, threads: wb.threads, runs: wb.workflowRuns, attentionTasks }),
+    [wb.rulings, wb.watches, wb.threads, wb.workflowRuns, attentionTasks],
+  )
 
   const toggleDockTab = useCallback((tab: DockTabId) => {
     setDockOpen(open => (open && dockTab === tab ? false : true))
@@ -243,6 +236,7 @@ export function App() {
           workspaces={wb.settings.workspaces}
           focusBadgeCount={focusBadgeCount}
           workflowRuns={wb.workflowRuns}
+          workItems={wb.workItems}
           selectedTaskId={selectedTaskId}
           onSelectTask={setSelectedTaskId}
           onOpenThread={setActiveId}
@@ -251,7 +245,7 @@ export function App() {
           onTabChange={setDockTab}
           onClose={() => setDockOpen(false)}
           onThreadUpdated={() => void api.listThreads().then(wb.setThreads)}
-          onTaskUpdated={() => void api.listTasks().then(wb.setTasks)}
+          onTaskUpdated={wb.refreshTasks}
           onFocusRefresh={wb.refreshFocus}
           onWorkflowRefresh={() => void api.listWorkflowRuns().then(wb.setWorkflowRuns)}
           onPrecipitateDraft={openPrecipitatedDraft}

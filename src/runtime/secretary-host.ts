@@ -106,7 +106,7 @@ export class SecretaryHost {
       ...(opts.getExtraExtensionPaths ? { getExtraExtensionPaths: opts.getExtraExtensionPaths } : {}),
       ...(opts.getExtraSkillPaths ? { getExtraSkillPaths: opts.getExtraSkillPaths } : {}),
       getExtraWorkerTools: ctx => [...this.buildConfiguredWebTools(ctx), ...(opts.getExtraWorkerTools?.(ctx) ?? [])],
-      ...(opts.getRiskOracle ? { getRiskOracle: opts.getRiskOracle } : {}), now: this.now,
+      ...(opts.getRiskOracle ? { getRiskOracle: opts.getRiskOracle } : {}), now: this.now, workItems: this.workItems,
     })
     this.briefingExec = new BriefingExecutor({
       bus: this.bus, now: this.now, isClosed: () => this.closed,

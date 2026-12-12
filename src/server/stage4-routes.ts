@@ -1,5 +1,6 @@
 /** Stage 4 控制面扩展路由：WorkItem 事项管理、行内 Diff 批注返工与外部 CLI Harness 探测。 */
 import { probeHarnesses } from '../runtime/cli-adapters/registry.ts'
+import type { AcceptanceInput } from '../runtime/work-item-acceptance.ts'
 import type { SecretaryHost } from '../runtime/secretary-host.ts'
 import type { ExtraRouteHandler } from './http-server.ts'
 
@@ -65,6 +66,39 @@ export function createStage4Routes(host: SecretaryHost): ExtraRouteHandler {
         } else {
           sendJson(parsed.status, { error: parsed.message })
         }
+      }
+      return true
+    }
+
+    const accMatch = /^\/api\/work-items\/([^/]+)\/(acceptance|reverify)$/.exec(path)
+    if (accMatch && ((method === 'PATCH' && accMatch[2] === 'acceptance') || (method === 'POST' && accMatch[2] === 'reverify'))) {
+      const id = safeDecode(accMatch[1]!)
+      if (!id) { sendJson(400, { error: 'URL 参数编码非法' }); return true }
+      const item = host.workItems.get(id)
+      if (!item) { sendJson(404, { error: `未找到事项: ${id}` }); return true }
+      try {
+        const body = await readJson<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>))
+        const taskId = typeof (body['rerunTaskId'] ?? body['taskId']) === 'string' ? String(body['rerunTaskId'] ?? body['taskId']).trim() : (accMatch[2] === 'reverify' ? item.primaryWorktreeTaskId : undefined)
+        if (accMatch[2] === 'reverify') {
+          if (!item.acceptance) { sendJson(400, { error: '该事项尚未配置验收单' }); return true }
+          if (!taskId || !item.taskIds.includes(taskId)) { sendJson(400, { error: '缺少属于该事项的 worktree 任务（taskId 或 primaryWorktreeTaskId）' }); return true }
+          const task = await host.tasks.reverifyAcceptance(taskId)
+          sendJson(202, { workItem: host.workItems.get(id) ?? item, task })
+          return true
+        }
+        const strs = (v: unknown): string[] | undefined => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : undefined)
+        const items = Array.isArray(body['items']) ? body['items'] as AcceptanceInput['items'] : undefined
+        const updated = host.workItems.updateAcceptance(id, {
+          ...(typeof body['doneMeans'] === 'string' ? { doneMeans: body['doneMeans'] } : {}), ...(items ? { items } : {}),
+          ...(strs(body['commands']) ? { commands: strs(body['commands'])! } : {}), ...(strs(body['protectedPaths']) ? { protectedPaths: strs(body['protectedPaths'])! } : {}),
+          ...(typeof body['maxReworkRounds'] === 'number' ? { maxReworkRounds: body['maxReworkRounds'] } : {}),
+        })
+        const idle = taskId && item.taskIds.includes(taskId) && !host.tasks.isTaskBusy(taskId)
+        const task = idle ? await host.tasks.reverifyAcceptance(taskId, '老板修改了验收单，请对照最新验收标准复查并补齐缺口。') : undefined
+        sendJson(200, { workItem: host.workItems.get(id) ?? updated, ...(task ? { task } : {}) })
+      } catch (err) {
+        const parsed = readStatusError(err)
+        sendJson(parsed.status, { error: parsed.message })
       }
       return true
     }

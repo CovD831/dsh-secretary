@@ -1,6 +1,6 @@
 # STATUS — dsh-secretary v4 (`v3-pi-core` · Muse 双向协同 + 零明文连接器版)
 
-> 更新日期：2026-12-12 ｜ 当前分支：`v3-pi-core`（v4/v4.1 基线 `f22cd36`；Phase 1–3 `011a9f6`；S0 止血拆壳已收口；v2 回滚基线 `v2-superagent` @ `47d0a0b`）
+> 更新日期：2026-12-12 ｜ 当前分支：`v3-pi-core`（v4/v4.1 `f22cd36`；Phase 1–3 `011a9f6`；S0 `a093264`；S1 单一主干验收闭环已收口；v2 回滚基线 `v2-superagent` @ `47d0a0b`）
 
 ## 当前基线
 
@@ -19,24 +19,27 @@
 - **v4.3 S0（止血修 Bug + 超行核心文件纯拆壳，已验收）**：
   - 修复 `/ideate-ship` 盲审 Bug：[types.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/workflows/types.ts) / [runner.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/workflows/runner.ts) / [store.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/workflows/store.ts) 支持 `cwdFromStep` 与 `{{steps.<id>.files}}` / `{{steps.<id>.diff}}`，复核步骤落在实现 Worktree 并直接接收宿主采集的真实 `git diff`。
   - 修复 `spendGateApproved` 语义耦合 Bug：`gate` 新增显式 `authorizesSpend?: boolean`（默认 `false`，仅 `/google-ops` 扣费门置 `true`），批准 Spec 不再顺带撤掉下游扣费拦截。
-  - 4 个超行核心文件按职责纯拆分（零行为变更、全量兼容重导出）：`worker-guard.ts`（219）+ `worker-types.ts`（144）、`worker-pi-exec.ts`（250）+ `worker-exec-shared.ts`（101）、`external-worker-exec.ts`（267）+ `external-worker-helpers.ts`（82）、`workers.ts`（254）+ `worker-runner-helpers.ts`（88）。
+  - 4 个超行核心文件按职责纯拆分（零行为变更、全量兼容重导出）：`worker-guard.ts` + `worker-types.ts`、`worker-pi-exec.ts` + `worker-exec-shared.ts`、`external-worker-exec.ts` + `external-worker-helpers.ts`、`workers.ts` + `worker-runner-helpers.ts`。
+- **v4.3 S1（单一主干自我迭代验收闭环 + FocusInbox 补齐 + Diff 行内批量批注返工，已验收）**：
+  - **冻结验收单与防作弊快照**：新增 [work-item-acceptance.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/work-item-acceptance.ts)、[acceptance-freeze.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/acceptance-freeze.ts) 与 [acceptance-settle.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/acceptance-settle.ts)，复活 [work-items.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/work-items.ts) `doneMeans` 为结构化 `AcceptanceContract`（基线红测防空洞绿灯、受保护路径 SHA-256 快照防作弊、Pi 写前拦截 + Claude `PreToolUse` 双重防线、确定性命令与独立模型逐条判定分立计数、三态诚实 `UNMEASURED` 不洗白）。
+  - **单一外层返工与 2-strike 熔断**：接通 `workers.ts` / `worker-pi-exec.ts` / `external-worker-exec.ts` 唯一结单闸门（启用验收闭环时压平内层嵌套重试，Pi 与外部 CLI 统一走泛化 `launchWorktreeRework`、同指纹 2-strike 熔断与预算上限）；[stage4-routes.ts](file:///Users/abab/Desktop/dsh-secretary/src/server/stage4-routes.ts) 新增 `PATCH /api/work-items/:id/acceptance` 与 `POST /api/work-items/:id/reverify`。
+  - **前端验收卡、焦点收件箱与批注返工**：新增 [AcceptanceReportCard.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/dock/AcceptanceReportCard.tsx)（确定性/独立核验分开计数 + 就地改验收单重跑）、[DiffCommentDrawer.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/dock/DiffCommentDrawer.tsx) 与 [TaskDiffTab.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/dock/TaskDiffTab.tsx)（移植行内批量批注返工 + 已解决切换 + 单文件回滚）、[FocusWorkflowCards.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/dock/FocusWorkflowCards.tsx)（`FocusInbox` 补齐 `workflowRuns` 行内 Gate 拍板），并升级 [WorkflowRunPanel.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/dock/WorkflowRunPanel.tsx) 为 `StreamingMarkdown` 渲染。
 
 ## 验证真值与未提交状态
 
-- **构建、类型与体量守卫**：`pnpm typecheck`、`pnpm build:app`（gzip `127.99 kB` JS + `5.43 kB` CSS）、`pnpm build` 全部 exit `0`；S0 涉及的 11 个前后端核心文件全部 ≤ 298 非空行、注释率 ≤ 2.0%。
-- **自动化单测**：全仓 60 套单测 **464/464 PASS**（含新增 S0 先红后绿工作流回归测试 `tests/v4-workflows.spec.ts` 3/3；需原生 `/opt/homebrew/bin` 在 PATH 前）。
-- **常驻服务实机冒烟**：本地常驻 `127.0.0.1:4330` 已加载最新构建并验证健康检查与 Phase 1–3 / S0 核心接口。
-- **未提交状态**：S0 已锁定提交，工作树干净。
+- **构建、类型与体量守卫**：`pnpm typecheck`、`pnpm build:app`（gzip `134.51 kB` JS + `6.16 kB` CSS）、`pnpm build` 全部 exit `0`；`app/src/` 0 内联样式、0 `alert/confirm`、0 `transition: all`；S1 全部新增产品文件均 ≤ 288 非空行、注释率 ≤ 6%。
+- **自动化单测**：全仓 61 套单测 **471/471 PASS**（含新增 `tests/v4-s1-acceptance-loop.spec.ts` 7/7，覆盖遗漏返工收敛、2-strike/预算熔断、防篡改快照还原与写前拦截、超时/缺裁判 `UNMEASURED`、基线无区分力、验收单改写重跑及 Pi/外部 CLI 双轨同闸；需原生 `/opt/homebrew/bin` 在 PATH 前）。
+- **隔离实机浏览器验收（临时进程 `127.0.0.1:4345`，已关停清理）**：5/5 核心路径全绿（FocusInbox 流水线待拍板、`WorkflowRunPanel` Markdown 渲染、验收卡分立计数与表单、Diff 批注已解决 `200` + 打包返工 `202` 实跑第 3 轮、`905px` 窄视口 0 整页溢出），0 Console 错误、0 CSP 违例、37 次请求 0 HTTP ≥ 400；顺带修复了暗色滚动条 `color-scheme: dark`、主按钮内徽标对比度与窄屏待拍板/输入区换行微瑕并重建。
+- **常驻服务与未提交状态**：S1 已锁定提交，本地 `127.0.0.1:4330` 已重启加载最新构建并通过健康与接口冒烟。
 
 ## 已证伪 / 明确不做项
 
 - **不在 `dsh-secretary` 内重复造 Magpie**；**不迁基座至 `nanoMuse` / `OpenBot` / `diggerhq/openmuse`**；**不做重型 IDE 壳与明文凭据注入**。
-- **不做第 4 套平行返工轨道（`verify_loop` / 独立 `acceptance/` / `demand-queue.ts`）**：Opus 5.5 终审确认统一收敛至 `WorkItem.doneMeans` + 现有结单管线 + `launchWorktreeRework` 单一主干。
+- **不做第 4 套平行返工轨道（`verify_loop` / 独立 `acceptance/` / `demand-queue.ts`）**：统一收敛至 `WorkItem.acceptance` + 现有结单管线 + `launchWorktreeRework` 单一主干。
 - **暂缓外部站点写操作（`ego-browser web_ops`）、跨 CLI 本地连接器代理与 Codex `app-server` 长连接**；`ego-browser` 在工位内禁直接暴露，待 Seatbelt 红测后再按需提供宿主侧 `localhost` 空白 Profile `browser_check`。
 
 ## 下一步（≤ 5 条）
 
-1. **S1（下一个 Sprint 最紧实切口）**：复活 `WorkItem.doneMeans` 为结构化冻结验收单（基线红测 + 受保护路径快照防作弊），接通现有结单管线与 `launchWorktreeRework`（Pi + 外部 CLI 统一、2-strike 熔断）；前端交付卡分开计数确定性/模型判定、`FocusInbox` 补 `workflowRuns`、移植 Diff 批注返工。
-2. **S2**：`TaskRunner` 引入按工作区编码并发信号量（激活 `queued`）+ 全局串行合并锁（合并前变基最新主干并重跑验收单）+ `ThreadSidebar` 展示 `lastReport.brief`、`origin` 与排队数。
-3. **S3**：治理页对齐旧 `web/`（按开放 `hooks` 动态分组展示可插拔模块 + 账本/回放/RSI 提案 + 记忆 history/revert + 配方 Zod 报错与只读步骤预览），随后退役 65 个旧 `web/` 文件。
-4. **S4（按需）**：先跑 `ego-browser` Seatbelt 逃逸红测，再按需上线宿主侧 `localhost` 只读 `browser_check` 前端验收 Oracle。
+1. **S2（下一个推荐 Sprint）**：`TaskRunner` 引入按工作区编码并发信号量（激活 `queued`）+ 全局串行合并锁（合并前变基最新主干并重跑验收单）+ `ThreadSidebar` 展示 `lastReport.brief`、`origin` 与排队数。
+2. **S3**：治理页对齐旧 `web/`（按开放 `hooks` 动态分组展示可插拔模块 + 账本/回放/RSI 提案 + 记忆 history/revert + 配方 Zod 报错与只读步骤预览），随后退役 65 个旧 `web/` 文件。
+3. **S4（按需）**：先跑 `ego-browser` Seatbelt 逃逸红测，再按需上线宿主侧 `localhost` 只读 `browser_check` 前端验收 Oracle。

@@ -1,6 +1,7 @@
 /** L1 后台任务扫描列表：按紧急度分组、去噪单句结论先行、支持筛选搜索，点击任一项无损进入 L2/L3 详情。 */
 import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Clock, Code2, Eye, GitBranch, Search, Sparkles } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import { compactAcceptance } from '../../lib/acceptance-format'
 import {
   classifyTaskGroups, extractL1Conclusion, formatDuration, formatRelativeTime, formatTaskStatus,
 } from '../../lib/summary-cleaner'
@@ -44,6 +45,7 @@ export function TaskListPanel(props: {
     const filesCount = t.delivery?.changedFiles?.length ?? 0
     const verifyList = t.delivery?.verifyResults ?? []
     const verifyPassed = verifyList.filter(v => v.exitCode === 0).length
+    const acc = t.delivery?.acceptanceReport ? compactAcceptance(t.delivery.acceptanceReport) : null
     const hasAiBrief = t.delivery?.briefStatus === 'ready' && Boolean(t.delivery?.brief?.trim())
 
     return (
@@ -74,6 +76,8 @@ export function TaskListPanel(props: {
               验证 {verifyPassed}/{verifyList.length}
             </span>
           )}
+          {acc && <span className={`pill pill-${acc.tone} mono`} title="确定性命令与独立模型核验分开计数">{acc.text}</span>}
+          {acc?.halt && <span className={`pill pill-${acc.halt.tone}`}>{acc.halt.label}</span>}
           {dur && <span className="task-meta-chip mono"><Clock size={10} /> {dur}</span>}
           {hasAiBrief && <span className="task-meta-chip" title="已由提炼器生成结构化简报"><Sparkles size={10} /> 简报</span>}
         </div>

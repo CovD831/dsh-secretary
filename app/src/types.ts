@@ -1,5 +1,5 @@
 /** 前端共享 DTO 契约（与后端 HTTP + SSE 真源保持只读投影一致）。 */
-import type { ApprovalGrantScope } from './types-focus.ts'
+import type { AcceptanceReport, ApprovalGrantScope, DiffLineComment, ReworkCheckpoint } from './types-focus.ts'
 export * from './types-focus.ts'
 
 export type WorkerHarnessId = 'pi' | 'claude' | 'codex' | 'omp' | 'dsh' | 'opencode' | 'agy' | 'gemini'
@@ -204,6 +204,7 @@ export interface TaskDelivery {
   readonly tokens?: TokenUsage
   readonly costTotal?: number
   readonly sandboxMode?: string
+  readonly acceptanceReport?: AcceptanceReport
 }
 
 export interface TaskRecord {
@@ -225,6 +226,10 @@ export interface TaskRecord {
   readonly worktreeMergedAt?: string
   readonly worktreeCleanedAt?: string
   readonly delivery?: TaskDelivery
+  readonly workItemId?: string
+  readonly reworkCount?: number
+  readonly comments?: readonly DiffLineComment[]
+  readonly checkpoints?: readonly ReworkCheckpoint[]
 }
 
 export interface TaskTraceEvent {

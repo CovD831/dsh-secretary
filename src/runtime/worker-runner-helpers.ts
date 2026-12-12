@@ -1,7 +1,7 @@
 /** TaskRunner 契约类型、事后 Deposit 加载与统一异构 Diff 复核器构造。 */
 import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import type { InlineExtension, ToolDefinition } from '@earendil-works/pi-coding-agent'
+import type { BashOperations, InlineExtension, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { loadDepositPackage } from '../judgement/deposit.ts'
 import type { ModuleStage } from '../modules/types.ts'
 import type { CapabilityId, Settings } from '../policy.ts'
@@ -14,6 +14,8 @@ import { runIsolatedDiffReview, type IsolatedDiffReviewer } from './isolated-ver
 import type { ProviderManager } from './providers.ts'
 import type { RulingManager } from './rulings.ts'
 import type { TaskMode, ToolRiskOracle } from './worker-types.ts'
+import type { WorkItemManager } from './work-items.ts'
+import type { AcceptanceContract } from './work-item-acceptance.ts'
 
 export const KV_MODULE_STAGES = 'v3-module-stages'
 
@@ -27,6 +29,7 @@ export interface StartTaskInput {
   readonly editMode?: 'worktree' | 'in-place'; readonly verifyCommands?: readonly string[]
   readonly declaredPaths?: readonly string[]; readonly maxTokens?: number; readonly maxTurns?: number
   readonly idleTimeoutMs?: number; readonly parentSessionFile?: string; readonly retryOf?: string
+  readonly acceptance?: AcceptanceContract
 }
 
 export interface TaskRunnerDeps {
@@ -39,6 +42,7 @@ export interface TaskRunnerDeps {
   readonly getRiskOracle?: () => ToolRiskOracle | undefined; readonly idleTimeoutMs?: number; readonly now?: () => Date
   readonly getDiffReviewStage?: () => ModuleStage; readonly getPostHocDeposits?: () => readonly PostHocDepositEntry[]
   readonly quotaBackoffBaseMs?: number; readonly quotaBackoffMaxMs?: number
+  readonly workItems?: WorkItemManager; readonly acceptanceOps?: BashOperations
 }
 
 export async function loadPostHocDepositsFromState(stateDir: string, store: StateStore): Promise<readonly PostHocDepositEntry[]> {
@@ -70,7 +74,7 @@ export function createTaskDiffReviewer(inp: {
     if (inp.diffReviewStage === 'active' || inp.diffReviewStage === 'enforce') {
       inp.bus.emit('task.phase', { id: inp.taskId, phase: 'diff_review' })
     }
-    if (reviewHarness !== 'pi') {
+    if (reviewHarness !== 'pi' && !req.acceptanceItems?.length) {
       const res = await runDiffReviewPipeline({
         taskId: inp.taskId, taskPrompt: req.taskPrompt, workDir: req.workDir, stateDir: inp.stateDir, stage: 'active',
         getSettings: inp.getSettings, providers: inp.providers, verifySummary: req.verifySummary, signal: inp.reviewSignal,

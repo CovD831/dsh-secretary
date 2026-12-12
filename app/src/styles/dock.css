@@ -147,9 +147,72 @@
 .wf-gate-box { display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
 .wf-step-out { font-size: var(--text-xs); color: var(--ink-secondary); }
 .wf-step-out summary { cursor: pointer; user-select: none; }
-.wf-step-pre {
-  margin: 6px 0 0; padding: 8px; border-radius: var(--r-sm);
+.wf-step-md {
+  margin: 6px 0 0; padding: 8px 10px; border-radius: var(--r-sm);
   background: var(--bg-panel); border: 1px solid var(--line-soft);
-  white-space: pre-wrap; word-break: break-word; font-family: var(--font-mono);
-  font-size: var(--text-xs); max-height: 240px; overflow: auto;
+  font-size: var(--text-sm); max-height: 420px; overflow: auto; overflow-wrap: anywhere;
 }
+.wf-gate-note { font-size: var(--text-xs); overflow-wrap: anywhere; }
+
+/* S1 逐条验收报告卡（确定性命令与独立核验分开计数） */
+.acc-card { border: 1px solid var(--line-mid); border-radius: var(--r-md); background: var(--bg-sheet); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.acc-card.is-good { border-color: var(--sage); }
+.acc-card.is-bad { border-color: var(--rust); }
+.acc-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.acc-title { display: inline-flex; align-items: center; gap: 5px; border: none; background: transparent; padding: 0; cursor: pointer; font-size: var(--text-sm); font-weight: 600; color: var(--ink); }
+.acc-chev { transition: transform 140ms var(--ease); }
+.acc-chev.is-open { transform: rotate(180deg); }
+.acc-counts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.acc-alert { display: flex; align-items: flex-start; gap: 7px; padding: 7px 10px; border-radius: var(--r-sm); font-size: var(--text-xs); line-height: 1.5; overflow-wrap: anywhere; }
+.acc-alert.is-rust { background: var(--rust-wash); color: var(--rust); border: 1px solid var(--rust); }
+.acc-alert.is-brass { background: var(--brass-wash); color: var(--brass); border: 1px solid var(--brass-line); }
+.acc-alert svg { flex: 0 0 auto; margin-top: 2px; }
+.acc-alert-list { margin: 3px 0 0; padding-left: 16px; }
+.acc-items { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.acc-item { border: 1px solid var(--line-soft); border-radius: var(--r-sm); padding: 7px 9px; display: flex; flex-direction: column; gap: 4px; background: var(--bg-panel); min-width: 0; }
+.acc-item.is-fail { border-color: var(--rust); }
+.acc-item.is-unmeasured, .acc-item.is-non_discriminative { border-color: var(--brass-line); }
+.acc-item-head { display: flex; align-items: flex-start; gap: 6px; flex-wrap: wrap; }
+.acc-item-text { flex: 1 1 160px; min-width: 0; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.acc-item-cmd { font-size: var(--text-xs); color: var(--ink-secondary); overflow-wrap: anywhere; }
+.acc-fix { font-size: var(--text-xs); color: var(--rust); overflow-wrap: anywhere; }
+.acc-evidence { font-size: var(--text-xs); color: var(--ink-secondary); }
+.acc-evidence summary { cursor: pointer; user-select: none; }
+.acc-evidence .tool-pre { margin-top: 5px; max-height: 200px; }
+.acc-none { font-size: var(--text-xs); }
+.acc-probe { margin-left: 6px; }
+.acc-frozen { font-size: var(--text-xs); overflow-wrap: anywhere; }
+.acc-edit { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line-soft); padding-top: 8px; }
+.acc-edit-item { display: flex; flex-direction: column; gap: 4px; }
+.acc-edit-item-row { display: flex; align-items: center; gap: 6px; }
+.acc-edit-item-row .input { flex: 1 1 auto; min-width: 0; }
+.acc-edit-add { align-self: flex-start; }
+.acc-edit-rounds { width: 72px; }
+
+/* S1 Diff 行内批量批注返工 */
+.diff-code { position: relative; }
+.diff-code.is-commentable { cursor: pointer; }
+.diff-code.is-commentable:hover { background: var(--bg-wash); }
+.diff-cmt-btn {
+  position: absolute; right: 4px; top: 1px; width: 18px; height: 18px; padding: 0; display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--line-mid); border-radius: var(--r-sm); background: var(--bg-sheet); color: var(--brass); cursor: pointer;
+  opacity: 0; transition: opacity 120ms var(--ease);
+}
+.diff-code:hover .diff-cmt-btn, .diff-cmt-btn:focus-visible { opacity: 1; }
+.diff-comment-row td { white-space: normal; background: var(--bg-panel); padding: 6px 8px; font-family: var(--font-ui); }
+.diff-cmt-box, .diff-cmt-list { position: sticky; left: 0; width: min(520px, calc(var(--dock-w) - 64px)); display: flex; flex-direction: column; gap: 6px; }
+.diff-cmt-input {
+  width: 100%; resize: vertical; padding: 6px 8px; border-radius: var(--r-sm); border: 1px solid var(--line-mid);
+  background: var(--bg-sheet); color: var(--ink); font-size: var(--text-xs); line-height: 1.5;
+}
+.diff-cmt-item { display: flex; align-items: flex-start; gap: 6px; flex-wrap: wrap; padding: 5px 7px; border-radius: var(--r-sm); border: 1px solid var(--brass-line); background: var(--brass-wash); }
+.diff-cmt-item.is-resolved { border-color: var(--line-soft); background: var(--sage-wash); opacity: 0.8; }
+.diff-cmt-text { flex: 1 1 140px; min-width: 0; font-size: var(--text-xs); overflow-wrap: anywhere; white-space: pre-wrap; }
+.diff-basket { position: sticky; top: 0; z-index: 2; border: 1px solid var(--brass-line); border-radius: var(--r-md); background: var(--bg-sheet); padding: 7px 9px; display: flex; flex-direction: column; gap: 6px; }
+.diff-basket-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.diff-basket-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; max-height: 140px; overflow-y: auto; }
+.diff-basket-item { display: flex; align-items: center; gap: 6px; font-size: var(--text-xs); min-width: 0; }
+.diff-basket-loc { flex: 0 1 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-secondary); }
+.diff-basket-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.merge-check { display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border-radius: var(--r-md); border: 1px solid var(--brass-line); background: var(--brass-wash); align-items: flex-start; }
+.merge-check-line { font-size: var(--text-xs); overflow-wrap: anywhere; }

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { StateStore } from '../storage/state-store.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import type { RulingRecord } from './rulings.ts'
+import { normalizeAcceptanceInput, type AcceptanceContract, type AcceptanceInput, type AcceptanceReport } from './work-item-acceptance.ts'
 import type { TaskRecord } from './worker-guard.ts'
 
 export type WorkItemStatus = 'working' | 'needs_you' | 'ready_to_merge' | 'done' | 'cancelled'
@@ -18,6 +19,9 @@ export interface WorkItemRecord {
   readonly rulingIds: readonly string[]
   readonly primaryWorktreeTaskId?: string
   readonly closeNote?: string
+  readonly acceptance?: AcceptanceContract
+  readonly latestAcceptanceReport?: AcceptanceReport
+  readonly lastFailureFingerprints?: readonly string[]
   readonly createdAt: string
   readonly updatedAt: string
   readonly closedAt?: string
@@ -88,6 +92,7 @@ export class WorkItemManager {
     readonly doneMeans?: string
     readonly workspaceId?: string
     readonly taskId?: string
+    readonly acceptance?: AcceptanceInput | AcceptanceContract
   }): WorkItemRecord {
     const nowIso = this.now().toISOString()
     const item = this.store.atomic(() => {
@@ -98,6 +103,7 @@ export class WorkItemManager {
         number: nextNum,
         title: input.title.trim(),
         ...(input.doneMeans ? { doneMeans: input.doneMeans } : {}),
+        ...(input.acceptance ? { acceptance: 'frozenHash' in input.acceptance ? input.acceptance : normalizeAcceptanceInput(input.acceptance) } : {}),
         status: 'working',
         ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
         taskIds: input.taskId ? [input.taskId] : [],
@@ -110,6 +116,30 @@ export class WorkItemManager {
     })
     this.bus.emit('workitem.updated', item, nowIso)
     return item
+  }
+
+  private patchItem(id: string, fn: (cur: WorkItemRecord) => Partial<WorkItemRecord>): WorkItemRecord | undefined {
+    const items = this.load(), idx = items.findIndex(i => i.id === id)
+    if (idx < 0) return undefined
+    const nowIso = this.now().toISOString(), updated: WorkItemRecord = { ...items[idx]!, ...fn(items[idx]!), updatedAt: nowIso }
+    const next = [...items]
+    next[idx] = updated
+    this.save(next)
+    this.bus.emit('workitem.updated', updated, nowIso)
+    return updated
+  }
+
+  /** 更新验收单：传入已冻结契约则原样落盘；传入输入补丁则与现有合并并回到「待冻结」。 */
+  updateAcceptance(id: string, patch: AcceptanceInput | AcceptanceContract): WorkItemRecord | undefined {
+    return this.patchItem(id, cur => {
+      const acceptance = 'frozenHash' in patch ? patch : normalizeAcceptanceInput(patch, cur.acceptance)
+      const doneMeans = 'doneMeans' in patch ? patch.doneMeans?.trim() : undefined
+      return { acceptance, ...(doneMeans ? { doneMeans } : {}) }
+    })
+  }
+
+  recordAcceptanceReport(id: string, report: AcceptanceReport): WorkItemRecord | undefined {
+    return this.patchItem(id, () => ({ latestAcceptanceReport: report, lastFailureFingerprints: report.failureFingerprints }))
   }
 
   linkTask(itemId: string, taskId: string, isWorktree = false): WorkItemRecord | undefined {

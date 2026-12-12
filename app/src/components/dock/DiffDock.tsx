@@ -2,7 +2,7 @@
 import { GitMerge, GitPullRequest, RefreshCw, Trash2, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../lib/api'
-import type { ApprovalGrant, ApprovalGrantScope, MergePreflight, RulingItem, StructuredDiff, TaskRecord, ThreadRecord, WatchItem, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef } from '../../types'
+import type { ApprovalGrant, ApprovalGrantScope, MergePreflight, RulingItem, StructuredDiff, TaskRecord, ThreadRecord, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef } from '../../types'
 import { DiffTableView } from './DiffTableView'
 import { FocusInboxPanel } from './FocusInboxPanel'
 import { TaskDetailPanel } from './TaskDetailPanel'
@@ -23,6 +23,7 @@ interface DiffDockProps {
   readonly workspaces: readonly WorkspaceDef[]
   readonly focusBadgeCount: number
   readonly workflowRuns: readonly WorkflowRunRecord[]
+  readonly workItems: readonly WorkItemRecord[]
   readonly selectedTaskId: string | null
   readonly onSelectTask: (id: string | null) => void
   readonly onOpenThread: (id: string) => void
@@ -153,12 +154,15 @@ export function DiffDock(props: DiffDockProps) {
             watches={props.watches}
             threads={props.threads}
             tasks={props.tasks}
+            workflowRuns={props.workflowRuns}
             workspaces={props.workspaces}
             onResolveRuling={props.onResolveRuling}
             onRevokeGrant={props.onRevokeGrant}
             onOpenThread={props.onOpenThread}
             onOpenTask={tid => { props.onSelectTask(tid); props.onTabChange('tasks') }}
+            onOpenWorkflows={() => props.onTabChange('workflows')}
             onRefreshFocus={props.onFocusRefresh}
+            onRefreshWorkflows={props.onWorkflowRefresh}
             onToast={props.onToast}
           />
         ) : props.activeTab === 'diff' && props.thread ? (
@@ -228,6 +232,7 @@ export function DiffDock(props: DiffDockProps) {
         ) : selectedTask ? (
           <TaskDetailPanel
             task={selectedTask}
+            workItems={props.workItems}
             onBack={() => props.onSelectTask(null)}
             onTaskUpdated={props.onTaskUpdated}
             onToast={props.onToast}
