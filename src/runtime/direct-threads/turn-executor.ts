@@ -14,8 +14,8 @@ import { ClaudeDirectDriver } from './claude-driver.ts'
 import { ExternalDirectDriver } from './external-driver.ts'
 import { PiDirectDriver } from './pi-driver.ts'
 import type {
-  AssistantMessageItem, DirectSessionDriver, DirectTurnInput, ReasoningItem,
-  ThreadRecord, ThreadTimelineItem, ToolCallItem,
+  AssistantMessageItem, DirectSessionDriver, DirectTurnInput, DirectTurnOutcome, ReasoningItem,
+  ThreadRecord, ThreadTimelineItem, ThreadTurnOrigin, ToolCallItem,
 } from './types.ts'
 
 export interface CreateDriverDeps {
@@ -58,6 +58,7 @@ export interface ExecuteDirectTurnDeps {
   readonly rec: ThreadRecord
   readonly driver: DirectSessionDriver
   readonly input: DirectTurnInput
+  readonly origin?: ThreadTurnOrigin
   readonly threadStore: ThreadStore
   readonly bus: RuntimeEventBus
   readonly appender: SpineAppender
@@ -66,17 +67,21 @@ export interface ExecuteDirectTurnDeps {
   readonly getThread: (id: string) => ThreadRecord | undefined
   readonly emitUpdated: (rec: ThreadRecord) => ThreadRecord
   readonly appendAndEmit: (threadId: string, item: ThreadTimelineItem) => ThreadTimelineItem
-  readonly onTurnEnded?: (rec: ThreadRecord) => void
+  readonly onTurnEnded?: (rec: ThreadRecord, outcome: DirectTurnOutcome) => void
   readonly onDrainNext: (threadId: string) => void
 }
 
 export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<void> {
   const threadId = deps.rec.id
+  const turnId = `trn-${randomUUID().slice(0, 10)}`
+  const origin: ThreadTurnOrigin = deps.origin ?? 'boss'
   let assistantId = `a-${randomUUID().slice(0, 10)}`
   let reasoningId = `r-${randomUUID().slice(0, 10)}`
   let assistantItem: AssistantMessageItem | undefined
   let reasoningItem: ReasoningItem | undefined
   const toolItems = new Map<string, ToolCallItem>()
+  const toolSummaries: string[] = []
+  let streamedAssistant = ''
   let deltaBuf = '', reasonBuf = '', flushTimer: ReturnType<typeof setTimeout> | undefined
 
   const sealActiveAssistant = () => {
@@ -137,7 +142,7 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
       const cur = deps.getThread(threadId)
       if (cur) deps.threadStore.upsertThread({ ...cur, activePgid: pgid ?? undefined })
     },
-    onAssistantDelta: d => { deltaBuf += d; scheduleFlush() },
+    onAssistantDelta: d => { streamedAssistant += d; deltaBuf += d; scheduleFlush() },
     onReasoningDelta: d => { reasonBuf += d; scheduleFlush() },
     onToolStart: t => {
       flushDeltas()
@@ -157,6 +162,10 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
         : { id: `tc-${t.callId || randomUUID().slice(0, 8)}`, kind: 'tool_call', createdAt: deps.now().toISOString(), callId: t.callId, name: t.name, category: 'other', status: t.status, outputPreview: t.outputPreview, diffPreview: t.diffPreview, durationMs: t.durationMs }
       toolItems.set(t.callId, item)
       deps.appendAndEmit(threadId, item)
+      if (toolSummaries.length < 12) {
+        const detail = item.summary ? `(${item.summary.slice(0, 60)})` : ''
+        toolSummaries.push(`${item.name}${detail}:${t.status}`)
+      }
     },
     onUsage: (tokens, costTotal) => {
       const cur = deps.getThread(threadId)
@@ -192,12 +201,22 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
     lastError: result.error,
     activePgid: undefined,
   })
+  const endedAt = deps.now().toISOString()
   deps.appender.append({
-    id: `thread-turn:${threadId}:${Date.now()}`, at: deps.now().toISOString(), stream: `thread:${threadId}`,
+    id: `thread-turn:${threadId}:${turnId}`, at: endedAt, stream: `thread:${threadId}`,
     type: 'thread.turn_ended', source: { kind: 'system', ref: 'direct-threads' }, evidence: [], taint: 'trusted',
-    payload: { threadId, harness: settled.harness, workspaceId: settled.workspaceId, aborted: Boolean(result.aborted), error: result.error },
+    payload: { threadId, turnId, origin, harness: settled.harness, workspaceId: settled.workspaceId, aborted: Boolean(result.aborted), error: result.error },
   })
-  deps.onTurnEnded?.(settled)
+  deps.onTurnEnded?.(settled, {
+    turnId,
+    origin,
+    prompt: deps.input.prompt,
+    assistantText: result.assistantText.trim() || streamedAssistant.trim(),
+    toolSummaries,
+    ...(result.error ? { error: result.error } : {}),
+    ...(result.aborted ? { aborted: true } : {}),
+    endedAt,
+  })
   if (!result.aborted && !result.error && !settled.queueHeld && (settled.queuedMessages?.length ?? 0) > 0) {
     deps.onDrainNext(threadId)
   }

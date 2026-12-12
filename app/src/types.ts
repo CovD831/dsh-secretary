@@ -31,6 +31,16 @@ export interface QueuedMessage {
   readonly createdAt: string
 }
 
+export interface ThreadSupervisorReport {
+  readonly turnId: string
+  readonly at: string
+  readonly origin: 'boss' | 'secretary' | 'handoff'
+  readonly status: 'completed' | 'error' | 'aborted'
+  readonly brief: string
+  readonly needsBoss?: boolean
+  readonly toolCount?: number
+}
+
 export interface ThreadRecord {
   readonly id: string
   readonly title: string
@@ -55,6 +65,7 @@ export interface ThreadRecord {
   readonly lastError?: string
   readonly queueHeld?: boolean
   readonly queuedMessages?: readonly QueuedMessage[]
+  readonly lastReport?: ThreadSupervisorReport
   readonly worktreeMergedAt?: string
   readonly worktreeCleanedAt?: string
   readonly createdAt: string
@@ -63,7 +74,7 @@ export interface ThreadRecord {
 }
 
 export type ThreadTimelineItem =
-  | { readonly id: string; readonly kind: 'user_message'; readonly createdAt: string; readonly text: string; readonly delivery?: 'direct' | 'steer' | 'queue' | 'interrupt'; readonly files?: readonly string[]; readonly attachments?: readonly AttachmentRef[] }
+  | { readonly id: string; readonly kind: 'user_message'; readonly createdAt: string; readonly text: string; readonly origin?: 'boss' | 'secretary' | 'handoff'; readonly delivery?: 'direct' | 'steer' | 'queue' | 'interrupt'; readonly files?: readonly string[]; readonly attachments?: readonly AttachmentRef[] }
   | { readonly id: string; readonly kind: 'assistant_message'; readonly createdAt: string; readonly updatedAt?: string; readonly text: string; readonly streaming?: boolean; readonly harness?: WorkerHarnessId; readonly model?: string }
   | { readonly id: string; readonly kind: 'reasoning'; readonly createdAt: string; readonly text: string; readonly streaming?: boolean; readonly durationMs?: number }
   | { readonly id: string; readonly kind: 'tool_call'; readonly createdAt: string; readonly updatedAt?: string; readonly callId?: string; readonly name: string; readonly category: ToolCallCategory; readonly status: ToolCallStatus; readonly summary?: string; readonly inputPreview?: string; readonly outputPreview?: string; readonly diffPreview?: string; readonly durationMs?: number }

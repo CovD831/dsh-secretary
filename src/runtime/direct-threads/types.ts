@@ -6,8 +6,30 @@ import type { TaskTokenUsage } from '../worker-guard.ts'
 export type ThreadStatus = 'idle' | 'running' | 'waiting_approval' | 'error'
 export type ThreadEditMode = 'worktree' | 'in-place'
 export type ThreadDeliveryMode = 'auto' | 'steer' | 'queue' | 'interrupt'
+export type ThreadTurnOrigin = 'boss' | 'secretary' | 'handoff'
 export type ToolCallCategory = 'read' | 'edit' | 'bash' | 'search' | 'web' | 'mcp' | 'other'
 export type ToolCallStatus = 'running' | 'completed' | 'failed' | 'canceled'
+
+export interface ThreadSupervisorReport {
+  readonly turnId: string
+  readonly at: string
+  readonly origin: ThreadTurnOrigin
+  readonly status: 'completed' | 'error' | 'aborted'
+  readonly brief: string
+  readonly needsBoss?: boolean
+  readonly toolCount?: number
+}
+
+export interface DirectTurnOutcome {
+  readonly turnId: string
+  readonly origin: ThreadTurnOrigin
+  readonly prompt: string
+  readonly assistantText: string
+  readonly toolSummaries: readonly string[]
+  readonly error?: string
+  readonly aborted?: boolean
+  readonly endedAt: string
+}
 
 export interface ThreadAttachmentRef {
   readonly id: string
@@ -20,6 +42,7 @@ export interface ThreadAttachmentRef {
 export interface QueuedThreadMessage {
   readonly id: string
   readonly text: string
+  readonly origin?: ThreadTurnOrigin
   readonly files?: readonly string[]
   readonly attachments?: readonly ThreadAttachmentRef[]
   readonly createdAt: string
@@ -52,6 +75,7 @@ export interface ThreadRecord {
   readonly lastError?: string
   readonly queueHeld?: boolean
   readonly queuedMessages?: readonly QueuedThreadMessage[]
+  readonly lastReport?: ThreadSupervisorReport
   readonly worktreeMergedAt?: string
   readonly worktreeCleanedAt?: string
   readonly createdAt: string
@@ -64,6 +88,7 @@ export interface UserMessageItem {
   readonly kind: 'user_message'
   readonly createdAt: string
   readonly text: string
+  readonly origin?: ThreadTurnOrigin
   readonly delivery?: 'direct' | 'steer' | 'queue' | 'interrupt'
   readonly files?: readonly string[]
   readonly attachments?: readonly ThreadAttachmentRef[]
@@ -198,7 +223,7 @@ export interface CreateThreadInput {
 }
 
 export interface SendMessageInput {
-  readonly text: string; readonly delivery?: ThreadDeliveryMode
+  readonly text: string; readonly delivery?: ThreadDeliveryMode; readonly origin?: ThreadTurnOrigin
   readonly files?: readonly string[]; readonly attachmentIds?: readonly string[]
 }
 

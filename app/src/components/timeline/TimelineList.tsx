@@ -19,6 +19,7 @@ interface TimelineListProps {
   readonly onLoadMore?: () => void
   readonly onStarterPick?: (prompt: string) => void
   readonly onOpenTask?: (taskId?: string) => void
+  readonly onOpenThread?: (threadId: string) => void
 }
 
 const STARTERS = [
@@ -92,9 +93,12 @@ export function TimelineList(props: TimelineListProps) {
                       ))}
                     </div>
                   )}
-                  {item.delivery && item.delivery !== 'direct' && (
+                  {(item.origin === 'secretary' || (item.delivery && item.delivery !== 'direct')) && (
                     <div className="msg-meta">
-                      <span className="pill pill-brass">{item.delivery === 'steer' ? '实时插队' : item.delivery === 'interrupt' ? '打断切入' : '队列发送'}</span>
+                      {item.origin === 'secretary' && <span className="pill pill-sage">总秘派发</span>}
+                      {item.delivery && item.delivery !== 'direct' && (
+                        <span className="pill pill-brass">{item.delivery === 'steer' ? '实时插队' : item.delivery === 'interrupt' ? '打断切入' : '队列发送'}</span>
+                      )}
                     </div>
                   )}
                 </article>
@@ -150,6 +154,33 @@ export function TimelineList(props: TimelineListProps) {
               )
             }
             const linkedTask = entry.taskId ? taskMap.get(entry.taskId) : undefined
+            const linkedThreadId = typeof entry.meta?.threadId === 'string' ? entry.meta.threadId : undefined
+            if (entry.kind === 'delivery' && linkedThreadId) {
+              const repStatus = String(entry.meta?.status ?? 'completed')
+              const needsBoss = Boolean(entry.meta?.needsBoss)
+              const tone = repStatus === 'error' || needsBoss ? 'rust' : 'sage'
+              const label = repStatus === 'error' ? '子会话异常' : needsBoss ? '待拍板' : '子会话汇报'
+              const title = typeof entry.meta?.threadTitle === 'string' && entry.meta.threadTitle ? entry.meta.threadTitle : linkedThreadId
+              const brief = typeof entry.meta?.brief === 'string' && entry.meta.brief ? entry.meta.brief : entry.text
+              return (
+                <article key={entry.id} className="delivery-receipt">
+                  <div className="delivery-receipt-head">
+                    <span className="topbar-group">
+                      <span className={`pill pill-${tone}`}>{label}</span>
+                      <strong>{title}</strong>
+                    </span>
+                    <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onOpenThread?.(linkedThreadId)}>
+                      进入子会话 <ChevronRight size={13} />
+                    </button>
+                  </div>
+                  <div className="delivery-receipt-lead">{brief}</div>
+                  <div className="nav-row-meta mono">
+                    {typeof entry.meta?.workspaceId === 'string' && entry.meta.workspaceId ? <span>{entry.meta.workspaceId}</span> : null}
+                    {typeof entry.meta?.harness === 'string' && entry.meta.harness ? <span>{entry.meta.harness}</span> : null}
+                  </div>
+                </article>
+              )
+            }
             if (entry.kind === 'delivery' && linkedTask) {
               const st = formatTaskStatus(linkedTask.status)
               const dur = formatDuration(linkedTask.delivery?.durationMs)

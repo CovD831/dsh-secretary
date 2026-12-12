@@ -196,6 +196,7 @@ export function App() {
             onLoadMore={() => { if (activeThread) void wb.loadMoreTimeline(activeThread.id) }}
             onStarterPick={text => setDrafts(prev => ({ ...prev, [activeId]: text }))}
             onOpenTask={openTaskInspector}
+            onOpenThread={setActiveId}
           />
 
           <RichComposer

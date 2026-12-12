@@ -90,6 +90,7 @@
 }
 .delivery-receipt-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--text-sm); }
 .delivery-receipt-lead { font-size: var(--text-sm); color: var(--ink-secondary); line-height: 1.5; }
+.delivery-receipt .nav-row-meta { padding-left: 0; }
 
 .scroll-end-pill {
   position: absolute; bottom: 12px; right: 20px; z-index: 20;

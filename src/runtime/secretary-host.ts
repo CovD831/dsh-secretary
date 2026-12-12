@@ -35,6 +35,8 @@ export interface SecretaryHostOptions {
   readonly getExtraExtensions?: (ctx: { readonly mode: 'secretary' | TaskMode; readonly taskId?: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer }) => readonly InlineExtension[]
   readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: () => readonly string[]
   readonly getExtraSecretaryTools?: () => readonly ToolDefinition[]; readonly getRiskOracle?: () => ToolRiskOracle | undefined
+  readonly consumeExtraTurnContext?: (maxWaitMs?: number) => Promise<string>
+  readonly onSecretarySessionReset?: () => void
   readonly inlineReadonlyTimeoutMs?: number; readonly webFetchImpl?: typeof fetch
 }
 
@@ -205,6 +207,7 @@ export class SecretaryHost {
     const memoryHook = createSecretaryMemoryExtension({
       epochInjector: this.epochInjector, store: this.store, tasks: this.tasks, rulings: this.rulings,
       waitForPendingDistill: (ids, ms) => this.distiller.waitForPending(ids, ms),
+      ...(this.opts.consumeExtraTurnContext ? { consumeExtraTurnContext: this.opts.consumeExtraTurnContext } : {}),
       getWorkspaces: () => this.getSettings().workspaces,
       getSessionId: () => this.getActiveSecretarySessionId(),
       onCompactionDream: sid => { if (!this.closed) void this.dreamer.onCompactionEnded(sid).catch(() => undefined) },
@@ -248,7 +251,7 @@ export class SecretaryHost {
 
   async resetSecretarySession(): Promise<{ readonly ok: true; readonly previousSessionFile?: string }> {
     if (this.bossChatInFlight) throw Object.assign(new Error('秘书正在回复中，请先停止当前回复再新建会话'), { statusCode: 409 })
-    this.briefing.resetSessionEpoch(); clearPendingTaskContext(this.store)
+    this.briefing.resetSessionEpoch(); clearPendingTaskContext(this.store); this.opts.onSecretarySessionReset?.()
     await this.briefingExec.preempt()
     const prev = this.secretarySessionManager?.getSessionFile() ?? this.store.getRaw<{ sessionFile?: string }>(KV_SECRETARY_SESSION)?.sessionFile
     this.secretarySession?.dispose(); this.secretarySession = undefined; this.secretarySessionManager = undefined; this.secretaryModelKey = ''

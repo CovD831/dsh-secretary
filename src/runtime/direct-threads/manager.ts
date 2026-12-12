@@ -20,8 +20,8 @@ import type { ToolRiskOracle } from '../worker-guard.ts'
 import type { AttachmentStore } from '../workspace-files.ts'
 import { createDirectSessionDriver, executeDirectTurn } from './turn-executor.ts'
 import type {
-  CreateThreadInput, DirectSessionDriver, QueuedThreadMessage, SendMessageInput, SendMessageOutcome,
-  ThreadDeliveryMode, ThreadEditMode, ThreadRecord, ThreadTimelineItem,
+  CreateThreadInput, DirectSessionDriver, DirectTurnOutcome, QueuedThreadMessage, SendMessageInput, SendMessageOutcome,
+  ThreadDeliveryMode, ThreadEditMode, ThreadRecord, ThreadSupervisorReport, ThreadTimelineItem, ThreadTurnOrigin,
 } from './types.ts'
 
 export type { CreateThreadInput, SendMessageInput, SendMessageOutcome } from './types.ts'
@@ -35,7 +35,7 @@ export interface DirectThreadManagerDeps {
   readonly rulings: RulingManager; readonly attachments: AttachmentStore; readonly getSettings: () => Settings
   readonly getExtraExtensions?: (ctx: { readonly mode: 'coding'; readonly taskId: string; readonly workDir: string }) => readonly InlineExtension[]
   readonly getExtraWorkerTools?: () => readonly ToolDefinition[]; readonly getRiskOracle?: () => ToolRiskOracle | undefined
-  readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined; readonly onTurnEnded?: (rec: ThreadRecord) => void
+  readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined; readonly onTurnEnded?: (rec: ThreadRecord, outcome: DirectTurnOutcome) => void
   readonly createDriverOverride?: (rec: ThreadRecord) => DirectSessionDriver; readonly now?: () => Date; readonly homeDir?: string
 }
 
@@ -74,6 +74,12 @@ export class DirectThreadManager {
     const saved = this.threadStore.upsertThread({ ...rec, updatedAt: this.now().toISOString() })
     this.deps.bus.emit('thread.updated', saved)
     return saved
+  }
+
+  patchReport(threadId: string, report: ThreadSupervisorReport): ThreadRecord | undefined {
+    const cur = this.get(threadId)
+    if (!cur) return undefined
+    return this.emitUpdated({ ...cur, lastReport: report })
   }
 
   private appendAndEmit(threadId: string, item: ThreadTimelineItem): ThreadTimelineItem {
@@ -214,6 +220,7 @@ export class DirectThreadManager {
     const attRefs = resolvedAtts.map(a => this.deps.attachments.toRef(a))
     const files = (input.files ?? []).map(f => f.trim()).filter(Boolean)
     const requested: ThreadDeliveryMode = input.delivery ?? 'auto'
+    const origin: ThreadTurnOrigin = input.origin ?? 'boss'
     const driver = this.getOrCreateDriver(rec)
     const busy = driver.isBusy() || rec.status === 'running' || rec.status === 'waiting_approval'
 
@@ -224,12 +231,12 @@ export class DirectThreadManager {
         if ((requested === 'steer' || requested === 'auto') && driver.canSteer && driver.steer && await driver.steer(text)) {
           const item = this.appendAndEmit(threadId, {
             id: `u-${randomUUID().slice(0, 10)}`, kind: 'user_message', createdAt: this.now().toISOString(),
-            text, delivery: 'steer', ...(files.length ? { files } : {}), ...(attRefs.length ? { attachments: attRefs } : {}),
+            text, origin, delivery: 'steer', ...(files.length ? { files } : {}), ...(attRefs.length ? { attachments: attRefs } : {}),
           })
           return { ok: true, threadId, appliedDelivery: 'steer', item }
         }
         const queued: QueuedThreadMessage = {
-          id: `q-${randomUUID().slice(0, 8)}`, text, ...(files.length ? { files } : {}),
+          id: `q-${randomUUID().slice(0, 8)}`, text, origin, ...(files.length ? { files } : {}),
           ...(attRefs.length ? { attachments: attRefs } : {}), createdAt: this.now().toISOString(),
         }
         this.emitUpdated({ ...rec, queueHeld: false, queuedMessages: [...(rec.queuedMessages ?? []), queued] })
@@ -241,14 +248,14 @@ export class DirectThreadManager {
 
     const userItem = this.appendAndEmit(threadId, {
       id: `u-${randomUUID().slice(0, 10)}`, kind: 'user_message', createdAt: this.now().toISOString(),
-      text, delivery: requested === 'interrupt' ? 'interrupt' : 'direct',
+      text, origin, delivery: requested === 'interrupt' ? 'interrupt' : 'direct',
       ...(files.length ? { files } : {}), ...(attRefs.length ? { attachments: attRefs } : {}),
     })
     const nextTitle = rec.title.includes(' · ') && this.threadStore.listItems(threadId, { limit: 3 }).rows.length <= 1
       ? text.replace(/\s+/g, ' ').slice(0, 48) : rec.title
     const runningRec = this.emitUpdated({ ...rec, title: nextTitle, status: 'running', lastError: undefined, queueHeld: false })
     void executeDirectTurn({
-      rec: runningRec, driver, input: { prompt: text, files, attachments: resolvedAtts },
+      rec: runningRec, driver, input: { prompt: text, files, attachments: resolvedAtts }, origin,
       threadStore: this.threadStore, bus: this.deps.bus, appender: this.deps.appender, now: this.now,
       isClosed: () => this.closed, getThread: id => this.get(id), emitUpdated: r => this.emitUpdated(r),
       appendAndEmit: (tid, it) => this.appendAndEmit(tid, it), onTurnEnded: this.deps.onTurnEnded,
@@ -262,7 +269,7 @@ export class DirectThreadManager {
     if (!cur || cur.queueHeld || !cur.queuedMessages?.length) return
     const [next, ...rest] = cur.queuedMessages
     this.emitUpdated({ ...cur, queuedMessages: rest })
-    await this.sendMessage(threadId, { text: next!.text, delivery: 'auto', files: next!.files, attachmentIds: next!.attachments?.map(a => a.id) })
+    await this.sendMessage(threadId, { text: next!.text, delivery: 'auto', origin: next!.origin, files: next!.files, attachmentIds: next!.attachments?.map(a => a.id) })
   }
 
   async abort(threadId: string): Promise<boolean> {
@@ -283,7 +290,7 @@ export class DirectThreadManager {
     const list = cur.queuedMessages ?? [], target = list.find(q => q.id === queueId)
     if (!target) throw httpErr(404, `未找到排队消息: ${queueId}`)
     this.emitUpdated({ ...cur, queueHeld: false, queuedMessages: list.filter(q => q.id !== queueId) })
-    return this.sendMessage(threadId, { text: target.text, delivery: 'interrupt', files: target.files, attachmentIds: target.attachments?.map(a => a.id) })
+    return this.sendMessage(threadId, { text: target.text, delivery: 'interrupt', origin: target.origin, files: target.files, attachmentIds: target.attachments?.map(a => a.id) })
   }
 
   removeQueued(threadId: string, queueId: string): ThreadRecord {
@@ -307,7 +314,7 @@ export class DirectThreadManager {
     const updated = this.emitUpdated({ ...cur, harness: targetHarness, canSteer: targetHarness === 'pi', externalSessionId: undefined, sessionFile: undefined })
     if (note?.trim() || recent) {
       const prompt = `[跨执行器交接上下文：原执行器 ${fromHarness}]\n${recent ? `近期对话摘要：\n${recent}\n\n` : ''}${note?.trim() || '请接手当前工作目录继续协助开发。'}`
-      await this.sendMessage(threadId, { text: prompt, delivery: 'auto' })
+      await this.sendMessage(threadId, { text: prompt, delivery: 'auto', origin: 'handoff' })
     }
     return this.get(threadId) ?? updated
   }

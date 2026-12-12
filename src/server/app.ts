@@ -7,7 +7,7 @@ import { KV } from '../kv.ts'
 import { extractPreToolGuardPolicy } from '../modules/flywheel.ts'
 import { buildModuleSecretaryTools, createModuleRoutes, ModuleManager } from '../modules/index.ts'
 import type { Settings } from '../policy.ts'
-import { DirectThreadManager } from '../runtime/direct-threads/index.ts'
+import { buildThreadSecretaryTools, DirectThreadManager, ThreadSupervisorBridge } from '../runtime/direct-threads/index.ts'
 import { PatrolScheduler } from '../runtime/patrol-scheduler.ts'
 import { SecretaryHost } from '../runtime/secretary-host.ts'
 import { buildWorkflowSecretaryTools, WorkflowRunner } from '../runtime/workflows/index.ts'
@@ -36,6 +36,7 @@ export interface BackendAppOptions {
 export interface BackendApp {
   readonly host: SecretaryHost
   readonly threads: DirectThreadManager
+  readonly threadBridge: ThreadSupervisorBridge
   readonly workflows: WorkflowRunner
   readonly modules: ModuleManager
   readonly oracle: RuleDecisionOracle
@@ -67,6 +68,9 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   let modules: ModuleManager | undefined
   let oracle: RuleDecisionOracle | undefined
   let workflows: WorkflowRunner | undefined
+  let threads: DirectThreadManager | undefined
+  let threadBridge: ThreadSupervisorBridge | undefined
+  let closed = false
 
   const host = await SecretaryHost.create({
     stateDir,
@@ -87,7 +91,10 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     getExtraSecretaryTools: () => [
       ...buildModuleSecretaryTools(() => modules),
       ...buildWorkflowSecretaryTools(() => workflows),
+      ...buildThreadSecretaryTools(() => threads),
     ],
+    consumeExtraTurnContext: maxWaitMs => threadBridge ? threadBridge.consumePendingPrompt(maxWaitMs) : Promise.resolve(''),
+    onSecretarySessionReset: () => { threadBridge?.clearPending() },
     getRiskOracle: () => oracle,
   })
 
@@ -131,7 +138,17 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   })
 
   const attachments = new AttachmentStore(stateDir)
-  const threads = new DirectThreadManager({
+  threadBridge = new ThreadSupervisorBridge({
+    store: host.store,
+    appender: host.appender,
+    bus: host.bus,
+    complete: host.providers.createTextCompletionFn(() => host.getSettings(), 'fastWorker'),
+    patchReport: (tid, rep) => threads?.patchReport(tid, rep),
+    appendFeed: e => host.appendFeed(e),
+    isClosed: () => closed,
+    ...(options.now ? { now: options.now } : {}),
+  })
+  threads = new DirectThreadManager({
     stateDir,
     sessionsDir: host.sessionsDir,
     store: host.store,
@@ -146,7 +163,8 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       : [],
     getRiskOracle: () => oracle,
     getPreToolPolicy: () => extractPreToolGuardPolicy([]),
-    onTurnEnded: rec => {
+    onTurnEnded: (rec, outcome) => {
+      void threadBridge?.recordTurnEnded(rec, outcome)
       if (!host.getSettings().paused && rec.sessionFile && host.providers.resolveRoleModel('dreamer', host.getSettings())) {
         const sid = host.traceStore.listSessions().find(s => s.filePath === rec.sessionFile)?.sessionId
         if (sid) void host.dreamer.runNow({ sessionId: sid, force: false, runDeep: false, trigger: 'ticket_end', ...(rec.workspaceId ? { defaultWorkspace: rec.workspaceId } : {}) }).catch(() => undefined)
@@ -187,6 +205,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   return {
     host,
     threads,
+    threadBridge,
     workflows,
     modules,
     oracle,
@@ -198,9 +217,11 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       return bound
     },
     close: async () => {
+      closed = true
+      threadBridge?.dispose()
       await patrol.stop()
       await workflows!.shutdown()
-      await threads.close()
+      await threads!.close()
       await server.close()
       await host.close()
     },

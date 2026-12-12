@@ -49,6 +49,7 @@ export interface SecretaryContextExtensionDeps {
   readonly store: StateStore; readonly tasks: { get(id: string): TaskRecord | undefined; list(): TaskRecord[] }
   readonly rulings: { list(filter?: { readonly status?: RulingRecord['status'] }): RulingRecord[] }
   readonly waitForPendingDistill: (ids: readonly string[], maxWaitMs?: number) => Promise<void>
+  readonly consumeExtraTurnContext?: (maxWaitMs?: number) => Promise<string>
   readonly getWorkspaces: () => readonly WorkspaceEntry[]; readonly getSessionId: () => string | undefined
   readonly onCompactionDream?: (sessionId: string) => void
   readonly initialWorkspaceSnapshot?: string; readonly initialResidentSection?: string
@@ -71,7 +72,7 @@ export function createSecretaryMemoryExtension(deps: SecretaryContextExtensionDe
         const isInternalNotice = rawPrompt.startsWith('[系统通知：') || rawPrompt.startsWith('[系统硬校验拦截：')
         if (isInternalNotice) return undefined
 
-        const [delta, rawPending] = rawPrompt
+        const [delta, rawPending, extraCtx] = rawPrompt
           ? await Promise.all([
               deps.epochInjector.prepareTurnDelta(rawPrompt),
               consumePendingTaskContextAsync(
@@ -80,8 +81,9 @@ export function createSecretaryMemoryExtension(deps: SecretaryContextExtensionDe
                 (ids, ms) => waitWithTimeoutCap(deps.waitForPendingDistill(ids, Math.min(ms ?? waitCapMs, waitCapMs)), waitCapMs),
                 waitCapMs,
               ),
+              deps.consumeExtraTurnContext ? deps.consumeExtraTurnContext(waitCapMs).catch(() => '') : Promise.resolve(''),
             ])
-          : [{ text: '' }, '']
+          : [{ text: '' }, '', '']
 
         const parts: string[] = []
         if (pendingCompactionContext) {
@@ -96,6 +98,7 @@ export function createSecretaryMemoryExtension(deps: SecretaryContextExtensionDe
         if (delta.text.trim()) parts.push(delta.text.trim())
         const pendingTasks = clipPendingTaskContext(rawPending, maxPendingChars)
         if (pendingTasks) parts.push(pendingTasks)
+        if (extraCtx.trim()) parts.push(extraCtx.trim())
         if (parts.length === 0) return undefined
 
         return { message: { customType: SECRETARY_TURN_CONTEXT_TYPE, content: `${SECRETARY_TURN_CONTEXT_HEADER}\n${parts.join('\n\n')}`, display: false } }
