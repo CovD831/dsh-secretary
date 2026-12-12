@@ -55,7 +55,7 @@ export function ModuleCard(props: {
           <div className="gov-card-meta">
             <span>{m.builtin ? '内置' : '用户沉淀'}</span>
             <span>· {m.kind}</span>
-            <span>· {m.hasCases ? '含红绿用例' : '无用例'}</span>
+            <span>· {m.hasCases ? '含模块单测' : '无用例'}</span>
             {row && (
               <span className="mono">
                 · 触发 {row.triggers} / 拦 {row.denyCount} / 观 {row.wouldBlockCount} / 误拦 {row.bossRejectCount}

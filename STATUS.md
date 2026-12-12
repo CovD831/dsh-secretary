@@ -1,6 +1,6 @@
 # STATUS — dsh-secretary v4 (`v3-pi-core` · Muse 双向协同 + 零明文连接器 + 单轨极薄前端版)
 
-> 更新日期：2026-12-12 ｜ 当前分支：`v3-pi-core`（v4/v4.1 `f22cd36`；Phase 1–3 `011a9f6`；S0 `a093264`；S1 `df39ef7`；S2 `632a57d`；S3 治理模块化视图与旧 `web/` 退役已收口；v2 回滚基线 `v2-superagent` @ `47d0a0b`）
+> 更新日期：2026-12-12 ｜ 当前分支：`v3-pi-core`（S0 `a093264`；S1 `df39ef7`；S2 `632a57d`；S3 `05c32f3`；P0 Orca 对标与实测缺陷清零已收口；v2 回滚基线 `v2-superagent` @ `47d0a0b`）
 
 ## 当前基线
 
@@ -18,12 +18,16 @@
   - **配方校验与只读步骤预览**：新增 [recipe-validate.ts](file:///Users/abab/Desktop/dsh-secretary/app/src/components/governance/recipe-validate.ts) 升级 [WorkflowRecipesTab.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/governance/WorkflowRecipesTab.tsx)，保留 JSON 文本域同时提供实时精确路径报错与只读步骤流预览（Profile、模式、能力包、`cwdFromStep`、`authorizesSpend`、`skipIfSameTargetAs`）。
   - **记忆治理与设置全补齐**：新增 [MemoryTab.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/governance/MemoryTab.tsx)（可信度三卡仪表、做梦巩固、M6 确认、M1–M4 撤销、`git revert` 历史回滚与即时召回）及 [SettingsRoutingPanel.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/governance/SettingsRoutingPanel.tsx)、[SettingsWorkspacesPanel.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/governance/SettingsWorkspacesPanel.tsx)、[SettingsOpsPanel.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/governance/SettingsOpsPanel.tsx)（BYOK 探活、角色路由、工作区 `maxConcurrentCoding`、联网检索、零 Token 巡检调度与温度校准）。
   - **彻底退役旧 `web/` 双轨**：已删除全部 65 个旧 `web/` 文件、3 套纯旧前端单测及 [web-static.ts](file:///Users/abab/Desktop/dsh-secretary/src/server/web-static.ts) 中的 `?legacy=1` 回退分支，全仓轻装运行。
+- **v4.4 P0（对标并反超 `stablyai/orca` 交互 + 实机跑测缺陷清零，已验收）**：
+  - **高密度左栏与顶栏态势**：新增 [diff-stat.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/direct-threads/diff-stat.ts) 接入 [v4-routes.ts](file:///Users/abab/Desktop/dsh-secretary/src/server/v4-routes.ts) 为活跃 Worktree 线程附带 4s 缓存 `diffStat`；升级 [ThreadSidebar.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/sidebar/ThreadSidebar.tsx) 与 [Topbar.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/Topbar.tsx) 直出 `+N/-M` 改动量、紧凑 Token/费用微标、双击原地重命名（保留 `diffStat` 防 SSE 丢数），并修复分支名 `/th-...` 截断 Bug 与护栏 `含模块单测` 术语歧义。
+  - **直连工位 Orca 级 Diff Annotator**：新增零依赖语法高亮 [code-highlight.ts](file:///Users/abab/Desktop/dsh-secretary/app/src/lib/code-highlight.ts) 接入 [DiffTableView.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/dock/DiffTableView.tsx)（含自动换行开关与 `F7`/`Shift+F7` Hunk 跳转），升级 [DiffDock.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/dock/DiffDock.tsx) 支持直连工位行内批量批注发回、持久化 `Unified/Split` 偏好与左缘拖拽调宽（`max-width` 守住中间区 ≥320px）。
+  - **长方案/长回复「逐段批注」（Plan Annotator）**：新增 [plan-sections.ts](file:///Users/abab/Desktop/dsh-secretary/app/src/lib/plan-sections.ts) 与 [PlanAnnotator.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/timeline/PlanAnnotator.tsx) 接入 [TimelineList.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/timeline/TimelineList.tsx) 与 [WorkflowRunPanel.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/dock/WorkflowRunPanel.tsx) Gate 方案拍板，支持按段落/列表项圈注并打包结构化修订意见发回。
 
 ## 验证真值与未提交状态
 
 - **构建、类型与体量守卫**：`pnpm typecheck`、`pnpm build:app`、`pnpm build` 全绿；`app/src/` 全部 `.ts`/`.tsx` 文件 ≤ 300 非空行、0 内联样式、0 `window.alert/confirm`、0 `transition: all`。
-- **自动化单测 + 真浏览器实机验收**：全仓 Vitest 全绿（含新增 [v4-s3-governance.spec.ts](file:///Users/abab/Desktop/dsh-secretary/tests/v4-s3-governance.spec.ts) 3/3）；隔离实例 `http://127.0.0.1:4346` 真浏览器巡检全部 5 项治理页签与 905px 亮/暗双主题均通过（0 Console/Page 错误、0 CSP 违规、47 请求 0 个 HTTP ≥ 400、0 横向溢出）。
-- **常驻服务**：S3 收口提交后本地 `127.0.0.1:4330` 已重启加载最新构建并通过全接口冒烟。
+- **自动化单测 + 真浏览器实机验收**：全仓 60 套单测 **439/439 PASS**（含新增 `v4-orca-parity.spec.ts` / `v4-orca-highlight.spec.ts` / `v4-orca-plan-sections.spec.ts` 11/11）；隔离实例 `http://127.0.0.1:4347` 真浏览器端到端巡检全部 14 项 P0 验收点通过（0 Console/Page 错误、0 CSP 违规、0 HTTP ≥ 400），并就地修复了巡检发现的 `thread.updated` 丢 `diffStat` 与右栏拖宽挤窄输入框问题。
+- **常驻服务**：P0 收口提交后本地 `127.0.0.1:4330` 已重启加载最新构建并通过全接口冒烟。
 
 ## 已证伪 / 明确不做项
 
@@ -33,5 +37,5 @@
 
 ## 下一步（≤ 5 条）
 
-1. **日常高强度实机使用 S0–S3**：在真实开发需求上跑通 `/ideate-ship` + 冻结验收单返工 + 队列排队 + 模块化治理页，收集真实摩擦用于沉淀新 Guard / Playbook。
-2. **S4（按需启动，安全红测先行）**：在 macOS Seatbelt 沙箱内实测 `ego-browser nodejs` 是否逃逸守护进程，先在工位侧硬封禁 `ego-browser`，再按需上线宿主侧 `localhost` 空白 Profile 只读 `browser_check` 前端验收 Oracle。
+1. **P1（第二波 Orca 对标，按需）**：右栏只读 GitHub Issues / PR & CI 状态面板（复用 Phase 3 零明文连接器 + `gh`，支持从 Issue 一键起 Worktree 与失败 CI 回喂），以及工位待拍板 / 熔断时的飞书·Webhook 轻量通知出口。
+2. **S4（按需启动，安全红测先行）**：在 macOS Seatbelt 沙箱内实测 `ego-browser nodejs` 是否逃逸守护进程，先在工位侧硬封禁 `ego-browser`，再按需上线宿主侧 `localhost` 空白 Profile 只读 `browser_check` 与轻量 Design Mode 元素拾取。

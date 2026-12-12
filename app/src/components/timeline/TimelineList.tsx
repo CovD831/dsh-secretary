@@ -1,9 +1,11 @@
 /** 统一主时间线视图：支持直连线程 Paseo 级回合折叠与总秘结构化交付卡，内置 Disclosure Hold 与回底胶囊。 */
 import { ArrowDown, ArrowRightLeft, ChevronRight, FileCode2, ShieldAlert } from 'lucide-react'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { DisclosureProvider, useTimelineScrollController } from '../../hooks/useDisclosureHold'
+import { isAnnotatablePlan } from '../../lib/plan-sections'
 import { extractL1Conclusion, formatDuration, formatTaskStatus } from '../../lib/summary-cleaner'
 import type { FeedEntry, TaskRecord, ThreadTimelineItem } from '../../types'
+import { PlanAnnotator } from './PlanAnnotator'
 import { StreamingMarkdown } from './StreamingMarkdown'
 import { ReasoningBlock, ToolCallCard } from './ToolCallCard'
 import { groupTimelineItems, TurnCollapseGroup } from './TurnCollapseGroup'
@@ -21,6 +23,7 @@ interface TimelineListProps {
   readonly onOpenTask?: (taskId?: string) => void
   readonly onOpenThread?: (threadId: string) => void
   readonly onOpenFocus?: () => void
+  readonly onSendPlanFeedback?: (text: string) => Promise<void> | void
 }
 
 const STARTERS = [
@@ -41,6 +44,7 @@ export function TimelineList(props: TimelineListProps) {
 
   const segments = useMemo(() => (props.mode === 'thread' ? groupTimelineItems(props.items) : []), [props.mode, props.items])
   const taskMap = useMemo(() => new Map((props.tasks ?? []).map(t => [t.id, t])), [props.tasks])
+  const [annotatingId, setAnnotatingId] = useState<string | null>(null)
 
   return (
     <DisclosureProvider value={{ holdTrigger, isPinnedBottom, scrollToBottom }}>
@@ -122,14 +126,23 @@ export function TimelineList(props: TimelineListProps) {
               )
             }
             if (item.kind === 'assistant_message') {
+              const canAnnotate = Boolean(!item.streaming && props.onSendPlanFeedback && isAnnotatablePlan(item.text))
+              const isAnnotating = canAnnotate && annotatingId === item.id
               return (
                 <article key={item.id} className="msg-assistant">
                   <div className="msg-meta">
                     <span className="pill">{item.harness ?? 'agent'}</span>
                     {item.model && <span className="mono">{item.model}</span>}
                     {item.streaming && <span className="pill pill-brass">输出中…</span>}
+                    {canAnnotate && (
+                      <button type="button" className="btn btn-ghost btn-xs" onClick={() => setAnnotatingId(isAnnotating ? null : item.id)}>
+                        {isAnnotating ? '退出批注' : '逐段批注'}
+                      </button>
+                    )}
                   </div>
-                  <StreamingMarkdown text={item.text} streaming={Boolean(item.streaming)} />
+                  {isAnnotating
+                    ? <PlanAnnotator text={item.text} onSubmitFeedback={props.onSendPlanFeedback!} onClose={() => setAnnotatingId(null)} />
+                    : <StreamingMarkdown text={item.text} streaming={Boolean(item.streaming)} />}
                 </article>
               )
             }
@@ -232,6 +245,8 @@ export function TimelineList(props: TimelineListProps) {
                 </article>
               )
             }
+            const canAnnotate = Boolean(props.onSendPlanFeedback && isAnnotatablePlan(entry.text))
+            const isAnnotating = canAnnotate && annotatingId === entry.id
             return (
               <article key={entry.id} className="msg-assistant">
                 <div className="msg-meta">
@@ -241,8 +256,15 @@ export function TimelineList(props: TimelineListProps) {
                       查看交付 <ChevronRight size={12} />
                     </button>
                   )}
+                  {canAnnotate && (
+                    <button type="button" className="btn btn-ghost btn-xs" onClick={() => setAnnotatingId(isAnnotating ? null : entry.id)}>
+                      {isAnnotating ? '退出批注' : '逐段批注'}
+                    </button>
+                  )}
                 </div>
-                <StreamingMarkdown text={entry.text} />
+                {isAnnotating
+                  ? <PlanAnnotator text={entry.text} onSubmitFeedback={props.onSendPlanFeedback!} onClose={() => setAnnotatingId(null)} />
+                  : <StreamingMarkdown text={entry.text} />}
               </article>
             )
           })}

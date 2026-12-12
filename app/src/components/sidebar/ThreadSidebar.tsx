@@ -31,6 +31,16 @@ interface ThreadSidebarProps {
   readonly onToggleTheme: () => void
   readonly onArchive: (id: string) => void
   readonly onDelete: (id: string) => void
+  readonly onRename?: (id: string, title: string) => void
+}
+
+function formatBranch(branch: string): string {
+  const clean = branch.replace(/^sec\//, '')
+  return clean.length > 18 ? `${clean.slice(0, 17)}…` : clean
+}
+
+function formatCompactTokens(total: number): string {
+  return total >= 1000 ? `${(total / 1000).toFixed(1)}k` : String(total)
 }
 
 function dotClass(status: ThreadRecord['status']): string {
@@ -42,6 +52,8 @@ function dotClass(status: ThreadRecord['status']): string {
 
 export function ThreadSidebar(props: ThreadSidebarProps) {
   const [armedDelete, setArmedDelete] = useState<string | null>(null)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [draftTitle, setDraftTitle] = useState('')
   const grouped = new Map<string, ThreadRecord[]>()
 
   for (const ws of props.workspaces) grouped.set(ws.id, [])
@@ -146,15 +158,37 @@ export function ThreadSidebar(props: ThreadSidebarProps) {
                 return (
                   <div key={th.id} className={`nav-row${props.activeId === th.id ? ' is-active' : ''}`}>
                     <div className="nav-row-top">
-                      <button
-                        type="button"
-                        className="nav-row-main"
-                        title={th.title}
-                        onClick={() => props.onSelect(th.id)}
-                      >
-                        <span className={dotClass(th.status)} />
-                        <span className="nav-row-title-text">{th.title}</span>
-                      </button>
+                      {editingId === th.id ? (
+                        <input
+                          className="nav-rename-input"
+                          autoFocus
+                          value={draftTitle}
+                          onChange={e => setDraftTitle(e.target.value)}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              const next = draftTitle.trim()
+                              if (next && next !== th.title) props.onRename?.(th.id, next)
+                              setEditingId(null)
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault()
+                              setEditingId(null)
+                            }
+                          }}
+                          onBlur={() => setEditingId(null)}
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          className="nav-row-main"
+                          title={th.title}
+                          onClick={() => props.onSelect(th.id)}
+                          onDoubleClick={() => { setEditingId(th.id); setDraftTitle(th.title) }}
+                        >
+                          <span className={dotClass(th.status)} />
+                          <span className="nav-row-title-text">{th.title}</span>
+                        </button>
+                      )}
                       <span className={`nav-row-actions${isArmed ? ' is-visible' : ''}`}>
                         <button type="button" className="btn btn-ghost btn-xs" title="归档" onClick={() => props.onArchive(th.id)}>
                           <Archive size={12} />
@@ -179,7 +213,19 @@ export function ThreadSidebar(props: ThreadSidebarProps) {
                       {th.lastReport?.needsBoss && <span className="pill pill-rust">待拍板</span>}
                       {(th.queuedMessages?.length ?? 0) > 0 && <span className="pill pill-slate tabular">排队 {th.queuedMessages!.length}</span>}
                       {th.editMode === 'worktree' && th.branch && (
-                        <span className="mono"><GitBranch size={10} /> {th.branch.slice(-14)}</span>
+                        <span className="mono" title={th.branch}><GitBranch size={10} /> {formatBranch(th.branch)}</span>
+                      )}
+                      {th.diffStat && (th.diffStat.additions > 0 || th.diffStat.deletions > 0) && (
+                        <span className="diff-stat-chip mono">
+                          <span className="diff-stat-add">+{th.diffStat.additions}</span>
+                          <span className="diff-stat-del">-{th.diffStat.deletions}</span>
+                        </span>
+                      )}
+                      {th.tokens && th.tokens.total > 0 && (
+                        <span className="mono muted tabular">
+                          {formatCompactTokens(th.tokens.total)}
+                          {typeof th.costTotal === 'number' && th.costTotal > 0 ? ` · $${th.costTotal.toFixed(2)}` : ''}
+                        </span>
                       )}
                       {th.importedFrom && <span className="pill pill-slate">已接管</span>}
                     </div>

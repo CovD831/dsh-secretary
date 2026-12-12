@@ -5,8 +5,9 @@
 .hl-fn { color: var(--hl-title); }
 .hl-cmt { color: var(--hl-comment); font-style: italic; }
 
-/* 右栏左侧拖拽调宽柄与 Diff 换行/Hunk 焦点 */
-.right-dock { position: relative; }
+/* 右栏左侧拖拽调宽柄与 Diff 换行/Hunk 焦点（守住中间时间线 ≥320px 可读空间） */
+.right-dock { position: relative; max-width: min(72vw, calc(100% - 320px)); }
+.composer-row { flex-wrap: wrap; }
 .dock-resizer {
   position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; z-index: 5;
   cursor: col-resize; background: transparent; border: none; padding: 0;

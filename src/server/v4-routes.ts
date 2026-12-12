@@ -3,6 +3,7 @@ import type { IncomingMessage } from 'node:http'
 import { existsSync } from 'node:fs'
 import { CapabilityIdSchema, WorkerHarnessIdSchema, type CapabilityId } from '../policy.ts'
 import type { DirectThreadManager, ThreadDeliveryMode, ThreadEditMode, ThreadRecord } from '../runtime/direct-threads/index.ts'
+import { attachThreadDiffStats } from '../runtime/direct-threads/diff-stat.ts'
 import { checkMergePreflight, collectStructuredTaskDiff, createPullRequestForTask, revertWorktreeFile } from '../runtime/git-delivery-ops.ts'
 import type { SecretaryHost } from '../runtime/secretary-host.ts'
 import type { TaskRecord } from '../runtime/worker-guard.ts'
@@ -81,7 +82,8 @@ export function createV4Routes(host: SecretaryHost, threads: DirectThreadManager
         const includeArchived = url.searchParams.get('includeArchived') === '1' || url.searchParams.get('includeArchived') === 'true'
         const workspaceId = optStr(url.searchParams.get('workspaceId'))
         const limit = Number(url.searchParams.get('limit') || 200)
-        sendJson(200, { threads: threads.list({ includeArchived, workspaceId, limit }) })
+        const enriched = await attachThreadDiffStats(threads.list({ includeArchived, workspaceId, limit }))
+        sendJson(200, { threads: enriched })
         return true
       }
 

@@ -1,6 +1,7 @@
 /** 复用型 Git Diff 视图（Unified / Split 双模式 + 文件列表 + 单文件回滚 + 行内批量批注返工），供直连工位与后台任务共用。 */
-import { Columns2, MessageSquarePlus, RotateCcw, Rows3 } from 'lucide-react'
-import { Fragment, useMemo, useState, type ReactNode } from 'react'
+import { ChevronDown, ChevronUp, Columns2, MessageSquarePlus, RotateCcw, Rows3, WrapText } from 'lucide-react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { highlightCodeLine } from '../../lib/code-highlight'
 import { buildSplitRows, parseUnifiedPatch, type DiffLine } from '../../lib/diff-parser'
 import type { DiffLineComment, StructuredDiff } from '../../types'
 import { ExistingComments, InlineCommentBox, StagedBasket, sameAnchor, type DiffAnchor, type StagedComment } from './DiffCommentDrawer'
@@ -12,6 +13,15 @@ const lineAnchor = (path: string, ln: DiffLine | undefined): DiffAnchor | null =
   if (!ln || ln.type === 'hunk') return null
   if (ln.type === 'del') return ln.oldLine === null ? null : { path, line: ln.oldLine, side: 'old' }
   return ln.newLine === null ? null : { path, line: ln.newLine, side: 'new' }
+}
+const readWrapPref = () => {
+  try { return localStorage.getItem('dsh.diff.wrap') === '1' } catch { return false }
+}
+function renderHighlighted(text: string, filePath?: string): ReactNode {
+  if (!text) return null
+  return highlightCodeLine(text, filePath).map((tok, i) =>
+    tok.cls ? <span key={i} className={tok.cls}>{tok.text}</span> : tok.text,
+  )
 }
 
 export function DiffTableView(props: {
@@ -34,6 +44,9 @@ export function DiffTableView(props: {
   const [open, setOpen] = useState<DiffAnchor | null>(null)
   const [staged, setStaged] = useState<StagedComment[]>([])
   const [submitting, setSubmitting] = useState(false)
+  const [wrap, setWrap] = useState(readWrapPref)
+  const [hunkIdx, setHunkIdx] = useState(0)
+  const tableRef = useRef<HTMLTableElement>(null)
 
   const activeFile = useMemo(
     () => props.diff?.files.find(f => f.path === props.selectedPath) ?? props.diff?.files[0],
@@ -41,8 +54,46 @@ export function DiffTableView(props: {
   )
   const parsedLines = useMemo(() => parseUnifiedPatch(activeFile?.patch ?? ''), [activeFile])
   const splitRows = useMemo(() => (props.viewMode === 'split' ? buildSplitRows(parsedLines) : []), [props.viewMode, parsedLines])
+  const unifiedHunkIdx = useMemo(() => {
+    let c = 0
+    return parsedLines.map(l => (l.type === 'hunk' ? c++ : -1))
+  }, [parsedLines])
+  const splitHunkIdx = useMemo(() => {
+    let c = 0
+    return splitRows.map(r => (r.type === 'hunk' ? c++ : -1))
+  }, [splitRows])
+  const hunkCount = useMemo(() => parsedLines.filter(l => l.type === 'hunk').length, [parsedLines])
   const path = activeFile?.path ?? ''
   const commentable = Boolean(props.canComment && props.onSubmitBatchComments)
+
+  useEffect(() => { setHunkIdx(0) }, [path])
+
+  const toggleWrap = () => {
+    setWrap(prev => {
+      const next = !prev
+      try { localStorage.setItem('dsh.diff.wrap', next ? '1' : '0') } catch { /* ignore */ }
+      return next
+    })
+  }
+
+  const jumpHunk = useCallback((dir: 1 | -1) => {
+    if (hunkCount === 0) return
+    const next = (hunkIdx + dir + hunkCount) % hunkCount
+    setHunkIdx(next)
+    const row = tableRef.current?.querySelectorAll('tr.diff-row-hunk')[next]
+    row?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }, [hunkCount, hunkIdx])
+
+  useEffect(() => {
+    if (hunkCount === 0) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'F7') return
+      e.preventDefault()
+      jumpHunk(e.shiftKey ? -1 : 1)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [hunkCount, jumpHunk])
 
   const begin = (a: DiffAnchor | null) => {
     if (!commentable || !a || window.getSelection()?.toString()) return
@@ -106,6 +157,20 @@ export function DiffTableView(props: {
           {props.branch && <span className="pill mono">{props.branch}</span>}
         </div>
         <div className="topbar-group">
+          {hunkCount > 0 && (
+            <>
+              <button type="button" className="btn btn-ghost btn-xs" onClick={() => jumpHunk(-1)} title="上一个 Hunk (Shift+F7)" aria-label="上一个 Hunk">
+                <ChevronUp size={13} />
+              </button>
+              <span className="pill mono">{hunkIdx + 1}/{hunkCount}</span>
+              <button type="button" className="btn btn-ghost btn-xs" onClick={() => jumpHunk(1)} title="下一个 Hunk (F7)" aria-label="下一个 Hunk">
+                <ChevronDown size={13} />
+              </button>
+            </>
+          )}
+          <button type="button" className={`btn btn-ghost btn-xs${wrap ? ' is-active' : ''}`} onClick={toggleWrap} title="自动换行" aria-label="自动换行">
+            <WrapText size={13} />
+          </button>
           <button type="button" className={`btn btn-ghost btn-xs${props.viewMode === 'unified' ? ' is-active' : ''}`} onClick={() => props.onViewModeChange('unified')} title="Unified 视图">
             <Rows3 size={13} />
           </button>
@@ -149,33 +214,38 @@ export function DiffTableView(props: {
                   </button>
                 </div>
               )}
-              <table className="diff-table">
+              <table ref={tableRef} className={`diff-table${wrap ? ' is-wrap' : ''}`}>
                 <tbody>
                   {props.viewMode === 'unified'
                     ? parsedLines.map((ln, idx) => {
                         const a = lineAnchor(path, ln)
+                        const hOrd = unifiedHunkIdx[idx] ?? -1
+                        const focused = hOrd >= 0 && hOrd === hunkIdx
+                        const lnCls = `diff-ln${commentable && a ? ' is-clickable' : ''}`
                         return (
                           <Fragment key={idx}>
-                            <tr className={rowClass(ln.type)}>
-                              <td className="diff-ln">{ln.oldLine ?? ''}</td>
-                              <td className="diff-ln">{ln.newLine ?? ''}</td>
-                              {codeCell(a, '', <>{ln.type === 'add' ? '+' : ln.type === 'del' ? '-' : ' '}{ln.text}</>)}
+                            <tr className={`${rowClass(ln.type)}${focused ? ' is-focused' : ''}`}>
+                              <td className={lnCls} onClick={() => begin(a)}>{ln.oldLine ?? ''}</td>
+                              <td className={lnCls} onClick={() => begin(a)}>{ln.newLine ?? ''}</td>
+                              {codeCell(a, '', ln.type === 'hunk' ? ln.text : <>{ln.type === 'add' ? '+' : ln.type === 'del' ? '-' : ' '}{renderHighlighted(ln.text, path)}</>)}
                             </tr>
                             {extras(a, 3)}
                           </Fragment>
                         )
                       })
                     : splitRows.map((row, idx) => {
-                        if (row.type === 'hunk') return <tr key={idx} className="diff-row-hunk"><td colSpan={4}>{row.hunkHeader}</td></tr>
+                        const hOrd = splitHunkIdx[idx] ?? -1
+                        if (row.type === 'hunk') return <tr key={idx} className={`diff-row-hunk${hOrd === hunkIdx ? ' is-focused' : ''}`}><td colSpan={4}>{row.hunkHeader}</td></tr>
                         const rightA = lineAnchor(path, row.right)
                         const leftA = row.left?.type === 'del' ? lineAnchor(path, row.left) : null
+                        const leftClickA = leftA ?? (row.left?.type === 'context' ? rightA : null)
                         return (
                           <Fragment key={idx}>
                             <tr>
-                              <td className={`diff-ln${row.left?.type === 'del' ? ' diff-row-del' : ''}`}>{row.left?.oldLine ?? ''}</td>
-                              {codeCell(leftA ?? (row.left?.type === 'context' ? rightA : null), row.left?.type === 'del' ? 'diff-row-del' : '', row.left?.text ?? '')}
-                              <td className={`diff-ln${row.right?.type === 'add' ? ' diff-row-add' : ''}`}>{row.right?.newLine ?? ''}</td>
-                              {codeCell(rightA, row.right?.type === 'add' ? 'diff-row-add' : '', row.right?.text ?? '')}
+                              <td className={`diff-ln${row.left?.type === 'del' ? ' diff-row-del' : ''}${commentable && leftClickA ? ' is-clickable' : ''}`} onClick={() => begin(leftClickA)}>{row.left?.oldLine ?? ''}</td>
+                              {codeCell(leftClickA, row.left?.type === 'del' ? 'diff-row-del' : '', renderHighlighted(row.left?.text ?? '', path))}
+                              <td className={`diff-ln${row.right?.type === 'add' ? ' diff-row-add' : ''}${commentable && rightA ? ' is-clickable' : ''}`} onClick={() => begin(rightA)}>{row.right?.newLine ?? ''}</td>
+                              {codeCell(rightA, row.right?.type === 'add' ? 'diff-row-add' : '', renderHighlighted(row.right?.text ?? '', path))}
                             </tr>
                             {extras(leftA, 4)}
                             {extras(rightA, 4)}

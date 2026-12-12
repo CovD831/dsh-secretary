@@ -1,9 +1,9 @@
 /** 右侧按需 Dock：直连工位 Live Diff 审查 + 后台工作 L1/L2/L3 无损分诊与详情审阅。 */
 import { GitMerge, GitPullRequest, RefreshCw, Trash2, X } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { api } from '../../lib/api'
 import type { ApprovalGrant, ApprovalGrantScope, MergePreflight, RulingItem, StructuredDiff, TaskRecord, ThreadRecord, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef } from '../../types'
-import { DiffTableView } from './DiffTableView'
+import { DiffTableView, type BatchCommentInput } from './DiffTableView'
 import { FocusInboxPanel } from './FocusInboxPanel'
 import { TaskDetailPanel } from './TaskDetailPanel'
 import { TaskListPanel } from './TaskListPanel'
@@ -39,14 +39,20 @@ interface DiffDockProps {
   readonly onToast: (msg: string) => void
 }
 
+const clampDockW = (w: number) => Math.min(920, Math.max(360, Math.round(w)))
+const readViewMode = (): 'unified' | 'split' => {
+  try { return localStorage.getItem('dsh.diff.viewMode') === 'split' ? 'split' : 'unified' } catch { return 'unified' }
+}
+
 export function DiffDock(props: DiffDockProps) {
   const [diff, setDiff] = useState<StructuredDiff | null>(null)
   const [preflight, setPreflight] = useState<MergePreflight | null>(null)
   const [selectedPath, setSelectedPath] = useState('')
-  const [viewMode, setViewMode] = useState<'unified' | 'split'>('unified')
+  const [viewMode, setViewMode] = useState<'unified' | 'split'>(readViewMode)
   const [loading, setLoading] = useState(false)
   const [banner, setBanner] = useState('')
   const [armedDiscard, setArmedDiscard] = useState(false)
+  const [dragging, setDragging] = useState(false)
 
   const threadRef = useRef(props.thread)
   threadRef.current = props.thread
@@ -70,8 +76,54 @@ export function DiffDock(props: DiffDockProps) {
   }, [])
 
   useEffect(() => {
+    try {
+      const raw = Number(localStorage.getItem('dsh.dock.width'))
+      if (Number.isFinite(raw) && raw > 0) document.documentElement.style.setProperty('--dock-w', `${clampDockW(raw)}px`)
+    } catch { /* ignore */ }
+  }, [])
+
+  useEffect(() => {
     if (props.open && props.activeTab === 'diff') void loadDiff(false)
   }, [props.open, props.activeTab, props.thread?.id, loadDiff])
+
+  const changeViewMode = (m: 'unified' | 'split') => {
+    setViewMode(m)
+    try { localStorage.setItem('dsh.diff.viewMode', m) } catch { /* ignore */ }
+  }
+
+  const startResize = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    e.preventDefault()
+    const startX = e.clientX
+    const startW = e.currentTarget.parentElement?.getBoundingClientRect().width || 520
+    let lastW = clampDockW(startW)
+    setDragging(true)
+    const onMove = (ev: PointerEvent) => {
+      lastW = clampDockW(startW + (startX - ev.clientX))
+      document.documentElement.style.setProperty('--dock-w', `${lastW}px`)
+    }
+    const onUp = () => {
+      setDragging(false)
+      try { localStorage.setItem('dsh.dock.width', String(lastW)) } catch { /* ignore */ }
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }
+
+  const submitThreadComments = async (items: BatchCommentInput[]) => {
+    if (!props.thread || items.length === 0) return
+    const lines = items.map((c, i) => `${i + 1}. \`${c.path}:${c.line}\`（${c.side === 'old' ? '旧' : '新'}）：${c.comment}`)
+    const text = `请按以下 Diff 行级批注修改代码：\n${lines.join('\n')}`
+    try {
+      await api.sendThreadMessage(props.thread.id, { text, delivery: 'auto' })
+      props.onToast(`已将 ${items.length} 条 Diff 批注发回当前工位`)
+      props.onThreadUpdated()
+    } catch (e) {
+      props.onToast(e instanceof Error ? e.message : String(e))
+      throw e
+    }
+  }
 
   const selectedTask = useMemo(
     () => (props.selectedTaskId ? props.tasks.find(t => t.id === props.selectedTaskId) : undefined),
@@ -88,6 +140,7 @@ export function DiffDock(props: DiffDockProps) {
 
   return (
     <aside className={`right-dock${props.open ? '' : ' is-closed'}`} aria-label="Diff 审阅与后台工作">
+      <button type="button" className={`dock-resizer${dragging ? ' is-dragging' : ''}`} aria-label="拖拽调整右侧栏宽度" onPointerDown={startResize} />
       <div className="dock-head">
         <div className="dock-tabs">
           <button
@@ -212,12 +265,14 @@ export function DiffDock(props: DiffDockProps) {
               diff={diff}
               loading={loading}
               viewMode={viewMode}
-              onViewModeChange={setViewMode}
+              onViewModeChange={changeViewMode}
               selectedPath={selectedPath}
               onSelectPath={setSelectedPath}
               branch={props.thread.branch}
               canRevertFile={isWorktreeLive}
               onRevertFile={path => void runAction(async () => { await api.revertThreadFile(props.thread!.id, path); return `已回滚 ${path}` })}
+              canComment={true}
+              onSubmitBatchComments={submitThreadComments}
               emptyText="当前工作目录干净，暂无未提交或分支改动。"
             />
           </>

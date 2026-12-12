@@ -43,6 +43,22 @@ export function Topbar(props: {
             </span>
           )}
           {props.activeThread?.branch && <span className="pill pill-slate mono">{props.activeThread.branch}</span>}
+          {props.activeThread?.diffStat && (props.activeThread.diffStat.additions > 0 || props.activeThread.diffStat.deletions > 0) && (
+            <span className="diff-stat-chip mono">
+              <span className="diff-stat-add">+{props.activeThread.diffStat.additions}</span>
+              <span className="diff-stat-del">-{props.activeThread.diffStat.deletions}</span>
+            </span>
+          )}
+          {props.activeThread?.tokens && props.activeThread.tokens.total > 0 && (
+            <span className="pill mono tabular">
+              {props.activeThread.tokens.total >= 1000
+                ? `${(props.activeThread.tokens.total / 1000).toFixed(1)}k`
+                : props.activeThread.tokens.total} tok
+              {typeof props.activeThread.costTotal === 'number' && props.activeThread.costTotal > 0
+                ? ` · $${props.activeThread.costTotal.toFixed(2)}`
+                : ''}
+            </span>
+          )}
           {props.toast && <span className="pill pill-brass">{props.toast}</span>}
         </div>
       </div>

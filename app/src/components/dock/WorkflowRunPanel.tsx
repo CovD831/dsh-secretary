@@ -1,8 +1,9 @@
 /** 多步协同工作流实时进度面板：每步真实 (Harness+模型)、同源折叠标识、行内 Gate 拍板与一键沉淀。 */
-import { BookmarkPlus, Check, ExternalLink, SkipForward, Square, X } from 'lucide-react'
+import { BookmarkPlus, Check, ExternalLink, MessageSquarePlus, SkipForward, Square, X } from 'lucide-react'
 import { useState } from 'react'
 import { api } from '../../lib/api'
 import type { WorkflowRecipe, WorkflowRunRecord, WorkflowStepRun } from '../../types'
+import { PlanAnnotator } from '../timeline/PlanAnnotator'
 import { StreamingMarkdown } from '../timeline/StreamingMarkdown'
 
 function statusPillClass(status: string): string {
@@ -42,6 +43,7 @@ export function WorkflowRunPanel(props: {
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [gateNotes, setGateNotes] = useState<Record<string, string>>({})
+  const [annotatingGateId, setAnnotatingGateId] = useState<string | null>(null)
   const [busyId, setBusyId] = useState('')
 
   const activeRun = props.runs.find(r => r.id === selectedId) ?? props.runs[0]
@@ -152,24 +154,45 @@ export function WorkflowRunPanel(props: {
                   </div>
                 )}
 
-                {step.status === 'waiting_gate' && step.rulingId && (
-                  <div className="wf-gate-box">
-                    <input
-                      className="input"
-                      value={gateNotes[step.rulingId] ?? ''}
-                      onChange={e => setGateNotes(prev => ({ ...prev, [step.rulingId!]: e.target.value }))}
-                      placeholder="可选：补充微调意见，将原样注入下游步骤…"
-                    />
-                    <div className="topbar-group">
-                      <button type="button" className="btn btn-primary btn-xs" disabled={busyId === step.rulingId} onClick={() => void resolveGate(step, 'approve')}>
-                        <Check size={12} /> 拍板放行
-                      </button>
-                      <button type="button" className="btn btn-danger btn-xs" disabled={busyId === step.rulingId} onClick={() => void resolveGate(step, 'reject')}>
-                        <X size={12} /> 中止流水线
-                      </button>
+                {step.status === 'waiting_gate' && step.rulingId && (() => {
+                  const rulingId = step.rulingId
+                  const gatePlanText = step.output?.trim()
+                    ? step.output
+                    : [...activeRun.steps.slice(0, idx)].reverse().find(s => Boolean(s.output?.trim()))?.output
+                  const isAnnotating = annotatingGateId === rulingId && Boolean(gatePlanText)
+                  return (
+                    <div className="wf-gate-box">
+                      <textarea
+                        className="diff-cmt-input"
+                        rows={2}
+                        value={gateNotes[rulingId] ?? ''}
+                        onChange={e => setGateNotes(prev => ({ ...prev, [rulingId]: e.target.value }))}
+                        placeholder="可选：补充微调意见，将原样注入下游步骤…"
+                      />
+                      <div className="topbar-group">
+                        <button type="button" className="btn btn-primary btn-xs" disabled={busyId === rulingId} onClick={() => void resolveGate(step, 'approve')}>
+                          <Check size={12} /> 拍板放行
+                        </button>
+                        <button type="button" className="btn btn-danger btn-xs" disabled={busyId === rulingId} onClick={() => void resolveGate(step, 'reject')}>
+                          <X size={12} /> 中止流水线
+                        </button>
+                        {gatePlanText && (
+                          <button type="button" className="btn btn-ghost btn-xs" onClick={() => setAnnotatingGateId(isAnnotating ? null : rulingId)}>
+                            <MessageSquarePlus size={12} /> {isAnnotating ? '收起批注' : '逐段批注方案'}
+                          </button>
+                        )}
+                      </div>
+                      {isAnnotating && gatePlanText && (
+                        <PlanAnnotator
+                          text={gatePlanText}
+                          submitLabel="填入拍板意见"
+                          onSubmitFeedback={text => setGateNotes(prev => ({ ...prev, [rulingId]: prev[rulingId] ? `${prev[rulingId]}\n\n${text}` : text }))}
+                          onClose={() => setAnnotatingGateId(null)}
+                        />
+                      )}
                     </div>
-                  </div>
-                )}
+                  )
+                })()}
 
                 {step.output && <StepOutput key={`${activeRun.id}-${step.id}`} step={step} defaultOpen={step.status === 'waiting_gate' || idx === activeRun.steps.length - 1} />}
               </div>

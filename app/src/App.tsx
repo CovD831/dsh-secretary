@@ -185,6 +185,7 @@ export function App() {
           onOpenCmdK={() => setShowCmdK(true)}
           onToggleTheme={() => setTheme(t => (t === 'dark' ? 'light' : 'dark'))}
           onArchive={id => { void api.updateThread(id, { archived: true }).then(() => { if (activeId === id) setActiveId('secretary') }) }}
+          onRename={(id, title) => { void api.updateThread(id, { title }).then(th => { wb.setThreads(prev => prev.map(x => x.id === id ? { ...x, title: th.title } : x)); flashToast('已重命名工位') }) }}
           onDelete={id => { void api.deleteThread(id) }}
         />
 
@@ -202,6 +203,7 @@ export function App() {
             onOpenTask={openTaskInspector}
             onOpenThread={setActiveId}
             onOpenFocus={() => { setDockTab('focus'); setDockOpen(true) }}
+            onSendPlanFeedback={text => handleSend({ text, delivery: 'auto', files: [], attachmentIds: [] })}
           />
 
           <RichComposer

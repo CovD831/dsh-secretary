@@ -81,8 +81,10 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
         if (ev.type === 'thread.updated') {
           const th = ev.data as ThreadRecord
           setThreads(prev => {
+            const existing = prev.find(x => x.id === th.id)
+            const merged: ThreadRecord = th.diffStat ? th : (existing?.diffStat ? { ...th, diffStat: existing.diffStat } : th)
             const rest = prev.filter(x => x.id !== th.id)
-            return th.archivedAt ? rest : [th, ...rest]
+            return merged.archivedAt ? rest : [merged, ...rest]
           })
         } else if (ev.type === 'thread.deleted') {
           const id = String(d.id ?? '')
