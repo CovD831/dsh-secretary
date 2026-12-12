@@ -1,0 +1,154 @@
+/** 工作区管理子面板：增删 Git 工作区、原地切换 editMode、配置 S2 编码并发上限（1–4）与清理过期 Worktree。 */
+import { FolderPlus, Trash2 } from 'lucide-react'
+import { useState } from 'react'
+import { api } from '../../lib/api'
+import { govApi } from '../../lib/api-gov'
+import type { WorkspaceDef } from '../../types'
+
+export function SettingsWorkspacesPanel(props: {
+  readonly workspaces: readonly WorkspaceDef[]
+  readonly onMessage: (msg: string) => void
+  readonly onRefresh: () => void
+}) {
+  const [wsId, setWsId] = useState('')
+  const [wsRepo, setWsRepo] = useState('')
+  const [wsBranch, setWsBranch] = useState('main')
+  const [wsEditMode, setWsEditMode] = useState<'worktree' | 'in-place'>('worktree')
+  const [wsMaxConc, setWsMaxConc] = useState(1)
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const persistList = async (next: readonly WorkspaceDef[], okText: string) => {
+    setBusy(true)
+    try {
+      await govApi.putWorkspaces(next)
+      props.onMessage(okText)
+      props.onRefresh()
+    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
+    finally { setBusy(false) }
+  }
+
+  const addWorkspace = async () => {
+    const id = wsId.trim(), repository = wsRepo.trim()
+    if (!id || !repository) { props.onMessage('请填写工作区别名和仓库绝对路径'); return }
+    const next: WorkspaceDef[] = [
+      ...props.workspaces,
+      { id, repository, baseBranch: wsBranch.trim() || 'main', editMode: wsEditMode, maxConcurrentCoding: wsMaxConc },
+    ]
+    await persistList(next, `已保存工作区 ${id}`)
+    setWsId(''); setWsRepo('')
+  }
+
+  const pickRepoDir = async () => {
+    try {
+      const r = await api.pickDirectory()
+      if (r.path) {
+        setWsRepo(r.path)
+        if (!wsId) setWsId(r.path.split('/').filter(Boolean).pop()?.toLowerCase().replace(/[^a-z0-9-]+/g, '-') ?? '')
+      }
+    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
+  }
+
+  const runGc = async () => {
+    setBusy(true)
+    try {
+      const res = await govApi.gcWorkspaces()
+      props.onMessage(`Worktree 清理完成（清理 ${res.removed ?? res.pruned ?? 0} 项）`)
+    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
+    finally { setBusy(false) }
+  }
+
+  return (
+    <div className="gov-section">
+      <div className="gov-section-head">
+        <h3 className="gov-section-title">工作区与并发上限（{props.workspaces.length}）</h3>
+        <button type="button" className="btn btn-ghost btn-xs" disabled={busy} onClick={() => void runGc()}>清理过期 Worktree</button>
+      </div>
+
+      <div className="field">
+        <div className="field-row">
+          <input className="input mono" value={wsId} onChange={e => setWsId(e.target.value)} placeholder="工作区别名（小写字母/数字/连字符）" />
+          <input className="input mono" value={wsBranch} onChange={e => setWsBranch(e.target.value)} placeholder="基线分支（默认 main）" />
+        </div>
+        <div className="topbar-group">
+          <input className="input mono" value={wsRepo} onChange={e => setWsRepo(e.target.value)} placeholder="仓库绝对路径" />
+          <button type="button" className="btn btn-sm" onClick={() => void pickRepoDir()}>选目录</button>
+          <select className="select select-sm" value={wsEditMode} onChange={e => setWsEditMode(e.target.value as 'worktree' | 'in-place')}>
+            <option value="worktree">worktree</option>
+            <option value="in-place">in-place</option>
+          </select>
+          <select className="select select-sm mono" title="编码并发槽上限" value={wsMaxConc} onChange={e => setWsMaxConc(Number(e.target.value))}>
+            {[1, 2, 3, 4].map(n => <option key={n} value={n}>并发 {n}</option>)}
+          </select>
+          <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void addWorkspace()}>
+            <FolderPlus size={13} /> 添加
+          </button>
+        </div>
+      </div>
+
+      <div className="gov-list">
+        {props.workspaces.length === 0 ? (
+          <div className="muted">尚未注册工作区。</div>
+        ) : props.workspaces.map(w => (
+          <div key={w.id} className="gov-card">
+            <div className="gov-card-head">
+              <div className="gov-row-main">
+                <span className="gov-row-title">{w.id} <span className="pill mono">{w.baseBranch}</span></span>
+                <span className="gov-row-sub mono">{w.repository}</span>
+              </div>
+              <div className="topbar-group">
+                <select
+                  className="select select-sm mono"
+                  aria-label={`${w.id} 编辑模式`}
+                  value={w.editMode ?? 'worktree'}
+                  disabled={busy}
+                  onChange={e => {
+                    const nextMode = e.target.value as 'worktree' | 'in-place'
+                    void persistList(props.workspaces.map(x => x.id === w.id ? { ...x, editMode: nextMode } : x), `已切换 ${w.id} 为 ${nextMode}`)
+                  }}
+                >
+                  <option value="worktree">worktree</option>
+                  <option value="in-place">in-place</option>
+                </select>
+                <select
+                  className="select select-sm mono"
+                  aria-label={`${w.id} 编码并发上限`}
+                  value={w.maxConcurrentCoding ?? 1}
+                  disabled={busy}
+                  onChange={e => {
+                    const nextMax = Number(e.target.value)
+                    void persistList(props.workspaces.map(x => x.id === w.id ? { ...x, maxConcurrentCoding: nextMax } : x), `已更新 ${w.id} 编码并发上限为 ${nextMax}`)
+                  }}
+                >
+                  {[1, 2, 3, 4].map(n => <option key={n} value={n}>并发 {n}</option>)}
+                </select>
+                {confirmRemoveId === w.id ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-xs"
+                      onClick={() => {
+                        setConfirmRemoveId(null)
+                        void persistList(props.workspaces.filter(x => x.id !== w.id), `已移除工作区 ${w.id}`)
+                      }}
+                    >
+                      确认移除
+                    </button>
+                    <button type="button" className="btn btn-ghost btn-xs" onClick={() => setConfirmRemoveId(null)}>取消</button>
+                  </>
+                ) : (
+                  <button type="button" className="btn btn-ghost btn-xs" title="移除工作区" onClick={() => setConfirmRemoveId(w.id)}>
+                    <Trash2 size={12} />
+                  </button>
+                )}
+              </div>
+            </div>
+            {w.verifyCommands && w.verifyCommands.length > 0 && (
+              <div className="gov-row-sub mono">验证命令：{w.verifyCommands.join(' && ')}</div>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}

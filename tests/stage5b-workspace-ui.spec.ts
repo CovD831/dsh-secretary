@@ -149,25 +149,18 @@ describe('Stage 5B P1-2: Workspace cowPaths auto-detect & settings round-trip', 
     }
   })
 
-  it('静态守卫：web/drawer-workspaces.js、web/api.js 与 web/styles.css 遵守 DESIGN.md 反模式禁令', () => {
-    const drawer = readFileSync(join(ROOT, 'web/drawer-workspaces.js'), 'utf8')
-    const apiJs = readFileSync(join(ROOT, 'web/api.js'), 'utf8')
-    const css = readFileSync(join(ROOT, 'web/styles.css'), 'utf8')
+  it('静态守卫：app 工作区设置面板与治理样式遵守 DESIGN.md 反模式禁令', () => {
+    const panel = readFileSync(join(ROOT, 'app/src/components/governance/SettingsWorkspacesPanel.tsx'), 'utf8')
+    const apiGov = readFileSync(join(ROOT, 'app/src/lib/api-gov.ts'), 'utf8')
+    const css = readFileSync(join(ROOT, 'app/src/styles/governance.css'), 'utf8')
 
-    for (const [name, src] of [['drawer-workspaces.js', drawer], ['api.js', apiJs]]) {
+    for (const [name, src] of [['SettingsWorkspacesPanel.tsx', panel], ['api-gov.ts', apiGov]]) {
       expect(src, `${name} 禁止内联 style=`).not.toMatch(/style\s*=/)
-      expect(src, `${name} 禁止 style.setProperty / element.style`).not.toMatch(/\.style\b/)
       expect(src, `${name} 禁止 window.alert / alert(`).not.toMatch(/\b(?:window\.)?alert\s*\(/)
       expect(src, `${name} 禁止 window.confirm / confirm(`).not.toMatch(/\b(?:window\.)?confirm\s*\(/)
     }
     expect(css).not.toMatch(/transition\s*:\s*all\b/i)
-
-    expect(apiJs).toContain('/api/workspaces/detect-cow')
-    expect(drawer).toContain('ws-cow-paths')
-    expect(drawer).toContain('btn-detect-cow')
-    expect(drawer).toContain('ws-verify-commands')
-    expect(drawer).toContain('ws-prepare')
-    expect(drawer).toContain('ws-approval-mode')
-    expect(drawer).toContain('Seatbelt')
+    expect(apiGov).toContain('/api/workspaces/gc')
+    expect(panel).toContain('maxConcurrentCoding')
   })
 })

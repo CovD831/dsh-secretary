@@ -178,7 +178,7 @@ describe('Wave 2–4: Paseo stream performance, CSP hygiene & dual-track static 
     }
   })
 
-  it('Serves app/dist/ by default with strict CSP and supports ?legacy=1 fallback to web/', async () => {
+  it('Serves app/dist/ exclusively with strict CSP after retiring legacy web/', async () => {
     const distIdx = join(process.cwd(), 'app', 'dist', 'index.html')
     expect(existsSync(distIdx)).toBe(true)
     const stateDir = mkdtempSync(join(tmpdir(), 'v4-static-'))
@@ -192,20 +192,11 @@ describe('Wave 2–4: Paseo stream performance, CSP hygiene & dual-track static 
       const v4Html = await v4Res.text()
       expect(v4Html).toContain('<div id="root"></div>')
 
+      // ?legacy=1 已退役：不再设置 dsh_ui=legacy，继续直出 app/dist/
       const legacyRes = await fetch(`http://127.0.0.1:${port}/?legacy=1`)
       expect(legacyRes.status).toBe(200)
-      const legacyCookie = legacyRes.headers.get('set-cookie') ?? ''
-      expect(legacyCookie).toContain('dsh_ui=legacy')
-      const legacyHtml = await legacyRes.text()
-      expect(legacyHtml).toContain('id="studio-rail"')
-
-      const legacyCss = await fetch(`http://127.0.0.1:${port}/styles.css`, { headers: { cookie: 'dsh_ui=legacy' } })
-      expect(legacyCss.status).toBe(200)
-      expect(legacyCss.headers.get('content-type')).toContain('text/css')
-
-      const backRes = await fetch(`http://127.0.0.1:${port}/?legacy=0`, { headers: { cookie: 'dsh_ui=legacy' } })
-      expect(backRes.status).toBe(200)
-      expect(await backRes.text()).toContain('<div id="root"></div>')
+      expect(legacyRes.headers.get('set-cookie') ?? '').not.toContain('dsh_ui=legacy')
+      expect(await legacyRes.text()).toContain('<div id="root"></div>')
     } finally {
       await app.close()
     }

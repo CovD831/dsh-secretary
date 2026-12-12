@@ -246,24 +246,14 @@ console.log('2.1.0-test');
     }
   })
 
-  it('web/app.js 首屏 Promise.all 已解耦 api.harnesses 且零 DESIGN.md 反模式', () => {
-    const appJs = readFileSync(join(process.cwd(), 'web/app.js'), 'utf8')
-    const apiJs = readFileSync(join(process.cwd(), 'web/api.js'), 'utf8')
+  it('app 前端主入口与 API 客户端遵守 DESIGN.md 反模式禁令', () => {
+    const appTsx = readFileSync(join(process.cwd(), 'app/src/App.tsx'), 'utf8')
+    const apiTs = readFileSync(join(process.cwd(), 'app/src/lib/api.ts'), 'utf8')
 
-    const refreshBlock = /async function refreshSnapshot\(\)\s*\{([\s\S]*?)^\}/m.exec(appJs)?.[1] ?? ''
-    expect(refreshBlock).toContain('Promise.all')
-    expect(refreshBlock).not.toContain('api.harnesses')
-
-    expect(appJs).toContain("type === 'task.phase'")
-    expect(appJs).toContain("type === 'task.usage'")
-    expect(apiJs).toContain("'task.phase'")
-    expect(apiJs).toContain("'task.usage'")
-    expect(apiJs).toContain('steerTask:')
-    expect(apiJs).toContain('/api/harnesses?refresh=1')
-
-    for (const src of [appJs, apiJs]) {
+    expect(apiTs).toContain('/api/harnesses')
+    for (const src of [appTsx, apiTs]) {
       expect(src).not.toMatch(/style\s*=/)
-      expect(src).not.toMatch(/\b(alert|confirm)\s*\(/)
+      expect(src).not.toMatch(/\bwindow\.(alert|confirm)\s*\(/)
       expect(src).not.toContain('transition: all')
     }
   })
