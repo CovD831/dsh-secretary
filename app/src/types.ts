@@ -2,6 +2,7 @@
 import type { AcceptanceReport, ApprovalGrantScope, DiffLineComment, ReworkCheckpoint } from './types-focus.ts'
 export * from './types-focus.ts'
 export * from './types-gov.ts'
+export * from './types-p1.ts'
 
 export type WorkerHarnessId = 'pi' | 'claude' | 'codex' | 'omp' | 'dsh' | 'opencode' | 'agy' | 'gemini'
 export type CapabilityId = 'gflow' | 'colab' | 'web' | 'github' | 'cloudflare'
