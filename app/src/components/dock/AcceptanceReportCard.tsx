@@ -12,10 +12,16 @@ function VerdictRow({ v }: { readonly v: AcceptanceItemVerdict }) {
     <li className={`acc-item is-${v.status}`}>
       <div className="acc-item-head">
         <span className={`pill pill-${meta.tone} mono`}>{meta.label}</span>
-        <span className="pill pill-slate">{v.kind === 'deterministic' ? '命令' : '模型'}</span>
+        <span className="pill pill-slate">{v.kind === 'deterministic' ? (v.browserCheckUrl ? '浏览器' : '命令') : '模型'}</span>
         <span className="acc-item-text">{v.criterion}</span>
       </div>
       {v.command && <code className="mono acc-item-cmd">{v.command}</code>}
+      {v.browserCheckUrl && <code className="mono acc-item-cmd">{v.browserCheckUrl}</code>}
+      {v.screenshotUrl && (
+        <a className="acc-shot-link" href={v.screenshotUrl} target="_blank" rel="noreferrer">
+          <img className="acc-shot-img" src={v.screenshotUrl} alt="浏览器验收截图" loading="lazy" />
+        </a>
+      )}
       {v.fixInstruction && v.status !== 'pass' && <div className="acc-fix"><strong>修复指引：</strong>{v.fixInstruction}</div>}
       {v.evidence && (
         <details className="acc-evidence">
@@ -108,8 +114,9 @@ export function AcceptanceReportCard(props: {
             <ul className="acc-items">
               {contract.items.map(i => (
                 <li key={i.id} className="acc-item">
-                  <div className="acc-item-head"><span className="pill pill-slate">{i.command ? '命令' : '模型'}</span><span className="acc-item-text">{i.criterion}</span></div>
+                  <div className="acc-item-head"><span className="pill pill-slate">{i.command ? '命令' : i.browserCheck ? '浏览器' : '模型'}</span><span className="acc-item-text">{i.criterion}</span></div>
                   {i.command && <code className="mono acc-item-cmd">{i.command}</code>}
+                  {!i.command && i.browserCheck && <code className="mono acc-item-cmd">{i.browserCheck.url}</code>}
                 </li>
               ))}
               <li className="muted acc-none">验收单已冻结，尚无验收报告。</li>

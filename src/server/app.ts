@@ -17,6 +17,7 @@ import { WatchManager } from '../runtime/watches.ts'
 import { buildWatchSecretaryTools } from '../runtime/watch-tools.ts'
 import { buildWorkflowSecretaryTools, WorkflowRunner } from '../runtime/workflows/index.ts'
 import { AttachmentStore } from '../runtime/workspace-files.ts'
+import { createBrowserCheckRoutes } from './browser-check-routes.ts'
 import { createConnectorRoutes } from './connector-routes.ts'
 import { createFocusRoutes } from './focus-routes.ts'
 import { createGitHubRoutes } from './github-routes.ts'
@@ -254,6 +255,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       createV4Routes(host, threads, attachments),
       createFocusRoutes(host, watches),
       createConnectorRoutes(connectors),
+      createBrowserCheckRoutes(host),
       createGitHubRoutes(host, threads, connectors),
       createNotificationRoutes(notifier),
       createWorkflowRoutes(host, workflows, threads),

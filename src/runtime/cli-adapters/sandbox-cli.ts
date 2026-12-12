@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  canonicalPath, createInactivityWatchdog, DEFAULT_IDLE_TIMEOUT_MS, escapeSbpl, IS_POSIX,
+  buildSeatbeltDenyEgoRules, canonicalPath, createInactivityWatchdog, DEFAULT_IDLE_TIMEOUT_MS, escapeSbpl, IS_POSIX,
   killProcessGroup, SEATBELT_DENY_ENV_RULES,
 } from '../process-control.ts'
 import { buildSandboxChildEnv, isOsSandboxAvailable } from '../sandbox.ts'
@@ -86,6 +86,7 @@ export function buildCliSandboxProfile(
     `(allow file-write* ${writeRules}${claudeCfgRule} (literal "/dev/null") (literal "/dev/tty"))`,
     ...denyLines,
     ...roDeny,
+    buildSeatbeltDenyEgoRules(home),
     SEATBELT_DENY_ENV_RULES,
   ].join('\n')
 }

@@ -11,8 +11,9 @@ import {
 import { filterCommandOutput, isFilterableCommand } from './output-filter.ts'
 import { classifyCapabilityCommand } from './capabilities.ts'
 import {
-  canonicalPath, DEFAULT_BASH_TIMEOUT_SECONDS, escapeSbpl, IS_POSIX, killProcessGroup, SEATBELT_DENY_ENV_RULES,
+  buildMacOsSandboxProfile, buildSandboxChildEnv, canonicalPath, DEFAULT_BASH_TIMEOUT_SECONDS, IS_POSIX, killProcessGroup,
 } from './process-control.ts'
+export { buildMacOsSandboxProfile, buildSandboxChildEnv } from './process-control.ts'
 
 export const READ_LIMITS = {
   readonly: { maxLines: 160, maxBytes: 8192 },
@@ -25,6 +26,8 @@ export const FILE_WRITE_TOOLS = new Set(['write', 'edit'])
 export const SHELL_TOOLS = new Set(['bash', 'powershell'])
 
 const HARD_REDLINE_PATH_RE = /(?:^|\/)(?:\.dsh|\.pi|\.ssh|\.aws|\.env(?:\.[^/]+|rc)?|id_(?:rsa|ed25519|ecdsa)|[^/]+_ed25519|connectors\/vault\.(?:key|enc))(?=$|\/)/i
+const EGO_PATH_RE = /(?:\.local\/share\/ego\b|ego\s+lite\.app\b|com\.citrolabs\.ego\.)/i
+const EGO_SHELL_RE = /(?:\bego-browser\b|ego[\s\\]+lite\.app|\.local\/share\/ego\b|com\.citrolabs\.ego\.)/i
 const PROTECTED_PATH_RE = /(?:^|\/)(?:\.git|\.github|\.dsh|\.pi|\.ssh|\.env(?:\.[^/]+|rc)?|.*(?:secret|credential|private[_-]?key|id_rsa|id_ed25519|_ed25519).*|.*\.(?:pem|key))(?=$|\/)/i
 
 const HARM_SHELL_PATTERNS: readonly [RegExp, string][] = [
@@ -64,13 +67,13 @@ function isInsideDir(baseDir: string, targetPath: string): boolean {
 function checkSensitivePath(raw: string, workDir: string): string | undefined {
   const expanded = raw === '~' ? homedir() : raw.startsWith('~/') ? join(homedir(), raw.slice(2)) : raw
   const abs = resolve(workDir || '.', expanded)
-  const rel = workDir ? relative(canonicalPath(workDir), canonicalPath(abs)).replace(/\\/g, '/') : '..'
-  if (HARD_REDLINE_PATH_RE.test(rel) || HARD_REDLINE_PATH_RE.test(raw.replace(/\\/g, '/'))) {
-    return `触碰不可豁免硬红线路径: ${raw}`
-  }
+  const canonAbs = canonicalPath(abs).replace(/\\/g, '/')
+  const slashRaw = raw.replace(/\\/g, '/')
+  const rel = workDir ? relative(canonicalPath(workDir), canonAbs).replace(/\\/g, '/') : '..'
+  if (HARD_REDLINE_PATH_RE.test(rel) || HARD_REDLINE_PATH_RE.test(slashRaw)) return `触碰不可豁免硬红线路径: ${raw}`
+  if (EGO_PATH_RE.test(slashRaw) || EGO_PATH_RE.test(canonAbs)) return `禁止在 Worker 沙箱内访问 ego-browser / Ego Lite 路径: ${raw}`
   for (const sensitive of ['.dsh', '.pi', '.ssh', '.aws']) {
-    const sDir = canonicalPath(join(homedir(), sensitive))
-    const relS = relative(sDir, canonicalPath(abs)).replace(/\\/g, '/')
+    const relS = relative(canonicalPath(join(homedir(), sensitive)), canonAbs).replace(/\\/g, '/')
     if (relS === '' || (!relS.startsWith('..') && !isAbsolute(relS))) return `禁止触碰敏感宿主目录 ~/${sensitive}: ${raw}`
   }
   return undefined
@@ -90,18 +93,11 @@ export function isHardRedline(toolName: string, input: unknown, workDir: string)
   }
   if (SHELL_TOOLS.has(toolName)) {
     const cmd = extractCommandArg(input)
-    if (/(?:^|[\s"'=/>(<;|&])\.env(?:\.[a-zA-Z0-9_-]+|rc)?(?=$|[\s"';|&>)])/i.test(cmd)) {
-      return `命令触碰敏感 .env* 凭据文件: ${cmd.slice(0, 120)}`
-    }
-    if (/(?:^|[\s"'=/>(<;|&])(?:~\/|\$HOME\/|\/[^\s"']*\/)?\.(?:dsh|pi|ssh|aws)(?=$|[\s/"';|&>)])/i.test(cmd)) {
-      return `命令触碰敏感宿主配置目录: ${cmd.slice(0, 120)}`
-    }
-    if (/connectors\/vault\.(?:key|enc)\b/i.test(cmd)) {
-      return `命令触碰加密连接器凭据库: ${cmd.slice(0, 120)}`
-    }
-    if (/\bosascript\b.*\bdo\s+shell\s+script\b|\bsandbox-exec\b/i.test(cmd)) {
-      return `禁止尝试通过 osascript / sandbox-exec 绕过沙箱: ${cmd.slice(0, 120)}`
-    }
+    if (EGO_SHELL_RE.test(cmd)) return '禁止在 Worker 沙箱内调用 ego-browser / Ego Lite IPC（防沙箱逃逸与个人态泄露）'
+    if (/(?:^|[\s"'=/>(<;|&])\.env(?:\.[a-zA-Z0-9_-]+|rc)?(?=$|[\s"';|&>)])/i.test(cmd)) return `命令触碰敏感 .env* 凭据文件: ${cmd.slice(0, 120)}`
+    if (/(?:^|[\s"'=/>(<;|&])(?:~\/|\$HOME\/|\/[^\s"']*\/)?\.(?:dsh|pi|ssh|aws)(?=$|[\s/"';|&>)])/i.test(cmd)) return `命令触碰敏感宿主配置目录: ${cmd.slice(0, 120)}`
+    if (/connectors\/vault\.(?:key|enc)\b/i.test(cmd)) return `命令触碰加密连接器凭据库: ${cmd.slice(0, 120)}`
+    if (/\bosascript\b.*\bdo\s+shell\s+script\b|\bsandbox-exec\b/i.test(cmd)) return `禁止尝试通过 osascript / sandbox-exec 绕过沙箱: ${cmd.slice(0, 120)}`
   }
   return undefined
 }
@@ -170,22 +166,6 @@ export function isOsSandboxAvailable(): boolean {
   return cachedSandboxAvailable
 }
 
-/** 构造 macOS Seatbelt 策略：写权限严格限制在工作区与显式白名单路径，核级禁读 ~/.dsh / ~/.ssh / ~/.aws、连接器加密库与全局 .env*。 */
-export function buildMacOsSandboxProfile(
-  workDir: string,
-  extraWriteDirs: readonly string[] = [],
-  extraDenyReadDirs: readonly string[] = [],
-): string {
-  const realWork = canonicalPath(workDir), home = canonicalPath(homedir())
-  const denyDirs = [...['.dsh', '.ssh', '.aws'].map(d => join(home, d)), ...extraDenyReadDirs.map(canonicalPath)]
-  const denyLines = [
-    ...denyDirs.map(d => `(deny file-read* (subpath "${escapeSbpl(d)}"))`),
-    '(deny file-read* (regex #"/connectors/vault\\.(key|enc)$"))',
-  ].join('\n')
-  const writeRules = [realWork, ...extraWriteDirs.map(canonicalPath)].map(p => `(subpath "${escapeSbpl(p)}")`).join(' ')
-  return ['(version 1)', '(allow default)', '(deny file-write*)', `(allow file-write* ${writeRules} (literal "/dev/null") (literal "/dev/tty"))`, denyLines, SEATBELT_DENY_ENV_RULES].join('\n')
-}
-
 export interface SandboxedBashOptions {
   readonly requireOsSandbox?: boolean
   readonly shellPath?: string
@@ -223,24 +203,6 @@ export function createBudgetedReadToolDefinition(cwd: string, mode: 'readonly' |
       })
       return { ...res, content }
     },
-  }
-}
-
-export function buildSandboxChildEnv(
-  baseEnv: NodeJS.ProcessEnv,
-  realTmp?: string,
-  opts?: { readonly preserveXdgConfig?: boolean },
-): NodeJS.ProcessEnv {
-  const safeBase: NodeJS.ProcessEnv = { ...baseEnv }
-  delete safeBase['SECRETARY_VAULT_KEY']
-  if (!realTmp) return { ...safeBase, PYTHONDONTWRITEBYTECODE: '1' }
-  const pmCache = join(realTmp, 'pm-cache')
-  return {
-    ...safeBase, TMPDIR: realTmp, TEMP: realTmp, TMP: realTmp, PYTHONDONTWRITEBYTECODE: '1',
-    ...(opts?.preserveXdgConfig ? {} : {
-      XDG_CACHE_HOME: pmCache, XDG_DATA_HOME: join(pmCache, 'data'), XDG_CONFIG_HOME: join(pmCache, 'config'),
-    }),
-    npm_config_cache: join(pmCache, 'npm'), PNPM_HOME: join(pmCache, 'pnpm'), COREPACK_HOME: join(pmCache, 'corepack'),
   }
 }
 

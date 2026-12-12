@@ -18,9 +18,11 @@ import os from 'node:os'
 import path from 'node:path'
 
 const HARD_PATH_RE = /(?:^|\\\/)(?:\\.dsh|\\.pi|\\.ssh|\\.aws|\\.env(?:[*?][^\\/]*|\\.[^\\/]+|rc)?|id_(?:rsa|ed25519|ecdsa)|[^\\/]+_ed25519)(?=$|\\\/)/i
+const EGO_PATH_RE = /(?:\\.local\\\/share\\\/ego\\b|ego\\s+lite\\.app\\b|com\\.citrolabs\\.ego\\.)/i
 const BASH_ENV_RE = /(?:^|[\\s"'=/>(<;|&])\\.env(?:\\.[a-zA-Z0-9_.-]+|rc)?(?=$|[\\s"';|&>)\\]])/i
 const BASH_DIR_RE = /(?:^|[\\s"'=/>(<;|&])(?:~\\/|\\$HOME\\/|\\/[^\\s"']*\\/)?\\.(?:dsh|pi|ssh|aws)(?=$|[\\s/"';|&>)])/i
 const BASH_BYPASS_RE = /\\bosascript\\b[\\s\\S]*\\bdo\\s+shell\\s+script\\b|\\bsandbox-exec\\b/i
+const BASH_EGO_RE = /(?:\\bego-browser\\b|ego[\\s\\\\]+lite\\.app|\\.local\\\/share\\\/ego\\b|com\\.citrolabs\\.ego\\.)/i
 const VERIFY_CMD_RE = /\\b(?:test|vitest|jest|pytest|mocha|ava|tap|tsc|typecheck|check|build|lint|eslint|biome|mypy|ruff|phpunit|rspec|cargo\\s+test|go\\s+test|npm\\s+run\\s+(?:test|check|build|lint)|pnpm\\s+(?:test|check|build|lint))\\b/i
 const SWALLOW_RE = /(?:\\|\\|\\s*(?:true|:|exit\\s+0)(?=\\s|$|[;&|])|;\\s*(?:true|:|exit\\s+0)(?=\\s|$|[;&|])|\\|\\s*(?:tail|head|cat|true|:|exit\\s+0)(?=\\s|$|[;&|]))/i
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
@@ -112,6 +114,7 @@ if (FILE_TOOLS.has(toolName)) {
     const canonTarget = canonical(targetAbs).replace(/\\\\/g, '/')
     const rel = workDir ? path.relative(canonical(workDir), canonTarget).replace(/\\\\/g, '/') : slashRaw
     if (HARD_PATH_RE.test(slashRaw) || HARD_PATH_RE.test(rel) || HARD_PATH_RE.test(canonTarget)) deny('Hard redline blocked sensitive path: ' + raw)
+    if (EGO_PATH_RE.test(slashRaw) || EGO_PATH_RE.test(rel) || EGO_PATH_RE.test(canonTarget)) deny('Hard redline blocked ego-browser / Ego Lite path: ' + raw)
     for (const dir of ['.ssh', '.aws', '.dsh', '.pi']) {
       if (isInside(path.join(os.homedir(), dir), targetAbs)) deny('Hard redline blocked host directory ~/' + dir + ': ' + raw)
     }
@@ -147,6 +150,7 @@ if (toolName === 'Bash') {
     if (BASH_ENV_RE.test(cmd)) deny('Hard redline blocked .env access in command')
     if (BASH_DIR_RE.test(cmd)) deny('Hard redline blocked sensitive host dir (~/.ssh|~/.aws|~/.dsh|~/.pi)')
     if (BASH_BYPASS_RE.test(cmd)) deny('Hard redline blocked sandbox bypass (sandbox-exec / osascript)')
+    if (BASH_EGO_RE.test(cmd)) deny('Hard redline blocked ego-browser / Ego Lite IPC escape')
     for (const pat of rules.forbidPatterns || []) {
       let matched = cmd.includes(pat)
       if (!matched) { try { matched = new RegExp(pat).test(cmd) } catch {} }

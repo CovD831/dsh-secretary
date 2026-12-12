@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto'
 import { isAbsolute, relative, resolve } from 'node:path'
 import type { RawAcceptanceVerdict } from '../judgement/gates/diff-review.ts'
+import { normalizeBrowserCheckSpec, type BrowserCheckResult, type BrowserCheckSpec } from './browser-check-types.ts'
 import type { VerifyCommandOutcome } from './worker-types.ts'
 
 import { isUnmeasuredExit } from './acceptance-freeze.ts'
@@ -9,7 +10,7 @@ import { isUnmeasuredExit } from './acceptance-freeze.ts'
 export { freezeAcceptanceInWorktree, verifyAndRestoreProtectedPaths } from './acceptance-freeze.ts'
 
 export type AcceptanceItemStatus = 'pass' | 'fail' | 'unmeasured' | 'non_discriminative'
-export interface AcceptanceItem { readonly id: string; readonly criterion: string; readonly command?: string; readonly required: boolean }
+export interface AcceptanceItem { readonly id: string; readonly criterion: string; readonly command?: string; readonly browserCheck?: BrowserCheckSpec; readonly required: boolean }
 export interface AcceptanceBaselineProbe { readonly command: string; readonly exitCode: number | null; readonly discriminative: boolean; readonly outputTail?: string }
 export interface AcceptanceContract {
   readonly items: readonly AcceptanceItem[]; readonly commands: readonly string[]; readonly protectedPaths: readonly string[]
@@ -18,7 +19,7 @@ export interface AcceptanceContract {
 }
 export interface AcceptanceItemVerdict {
   readonly id: string; readonly criterion: string; readonly kind: 'deterministic' | 'rubric'; readonly status: AcceptanceItemStatus
-  readonly command?: string; readonly evidence: string; readonly fixInstruction?: string
+  readonly command?: string; readonly browserCheckUrl?: string; readonly screenshotUrl?: string; readonly evidence: string; readonly fixInstruction?: string
 }
 export interface AcceptanceCounts { readonly passed: number; readonly failed: number; readonly unmeasured: number; readonly nonDiscriminative: number; readonly total: number }
 export interface AcceptanceReport {
@@ -29,7 +30,7 @@ export interface AcceptanceReport {
 }
 export interface AcceptanceInput {
   readonly doneMeans?: string; readonly commands?: readonly string[]; readonly protectedPaths?: readonly string[]; readonly maxReworkRounds?: number
-  readonly items?: ReadonlyArray<string | { readonly id?: string; readonly criterion: string; readonly command?: string; readonly required?: boolean }>
+  readonly items?: ReadonlyArray<string | { readonly id?: string; readonly criterion: string; readonly command?: string; readonly browserCheck?: BrowserCheckSpec; readonly required?: boolean }>
 }
 
 export const DEFAULT_MAX_REWORK_ROUNDS = 2
@@ -56,8 +57,10 @@ export function normalizeAcceptanceInput(input: AcceptanceInput | string, prev?:
   const items: AcceptanceItem[] = rawItems.map((it, i) => {
     const o = typeof it === 'string' ? { criterion: it } : it
     const criterion = o.criterion.trim(), command = ('command' in o ? o.command : undefined)?.trim()
+    const browserCheck = 'browserCheck' in o && o.browserCheck !== undefined ? normalizeBrowserCheckSpec(o.browserCheck) : undefined
     if (!criterion) throw httpErr(400, `第 ${i + 1} 条验收标准不能为空`)
-    return { id: ('id' in o && o.id?.trim()) || `ac-${i + 1}`, criterion, ...(command ? { command } : {}), required: !('required' in o) || o.required !== false }
+    if (command && browserCheck) throw httpErr(400, `第 ${i + 1} 条验收标准不能同时设置 command 与 browserCheck，请拆分为两条`)
+    return { id: ('id' in o && o.id?.trim()) || `ac-${i + 1}`, criterion, ...(command ? { command } : {}), ...(browserCheck ? { browserCheck } : {}), required: !('required' in o) || o.required !== false }
   })
   if (new Set(items.map(i => i.id)).size !== items.length) throw httpErr(400, '验收标准 id 不能重复')
   const rounds = inp.maxReworkRounds ?? prev?.maxReworkRounds ?? DEFAULT_MAX_REWORK_ROUNDS
@@ -107,12 +110,33 @@ const countOf = (vs: readonly AcceptanceItemVerdict[]): AcceptanceCounts => ({
 
 export interface BuildAcceptanceReportInput {
   readonly contract: AcceptanceContract; readonly workItemId?: string; readonly round: number; readonly commandResults: readonly VerifyCommandOutcome[]
+  readonly browserCheckResults?: readonly { readonly itemId: string; readonly result: BrowserCheckResult }[]
   readonly judge?: { readonly status: 'ok'; readonly verdicts: readonly RawAcceptanceVerdict[] } | { readonly status: 'unavailable'; readonly detail: string }
   readonly tamperBlockers?: readonly string[]; readonly extraFailures?: readonly string[]; readonly at: string
 }
 
 export function computeFailureFingerprints(items: readonly AcceptanceItemVerdict[], tamperBlockers: readonly string[] = [], extraFailures: readonly string[] = []): string[] {
   return uniq([...items.filter(i => i.status === 'fail').map(i => `${i.kind}:${i.id}`), ...tamperBlockers.map(b => `tamper:${b.split('：').pop()}`), ...extraFailures.map(t => `extra:${t.slice(0, 80)}`)]).sort()
+}
+
+function formatBrowserEvidence(r: BrowserCheckResult): string {
+  const parts = [`${r.url} (HTTP ${r.httpStatus ?? 'N/A'}, ${r.durationMs}ms)`]
+  if (r.reason) parts.push(`原因：${r.reason}`)
+  if (r.consoleErrors.length) parts.push(`consoleErrors(${r.consoleErrors.length}): ${r.consoleErrors.join('; ')}`)
+  if (r.pageErrors.length) parts.push(`pageErrors(${r.pageErrors.length}): ${r.pageErrors.join('; ')}`)
+  if (r.failedRequests.length) parts.push(`failedRequests(${r.failedRequests.length}): ${r.failedRequests.map(q => `${q.status} ${q.url}`).join('; ')}`)
+  if (r.assertionResults.length) parts.push(`断言: ${r.assertionResults.map(a => `${a.passed ? '✓' : '✗'} ${a.assertion.kind}${a.detail ? `(${a.detail})` : ''}`).join('; ')}`)
+  return parts.join('\n').slice(0, 1200)
+}
+
+function formatBrowserFix(r: BrowserCheckResult): string {
+  const issues = [
+    ...(r.consoleErrors.length ? [`控制台错误: ${r.consoleErrors.join('; ')}`] : []),
+    ...(r.pageErrors.length ? [`页面异常: ${r.pageErrors.join('; ')}`] : []),
+    ...(r.failedRequests.length ? [`请求失败: ${r.failedRequests.map(q => `${q.status} ${q.url}`).join('; ')}`] : []),
+    ...r.assertionResults.filter(a => !a.passed).map(a => `断言未过 ${a.assertion.kind}: ${a.detail}`),
+  ]
+  return (issues.length ? issues.join('；') : `修复 ${r.url} 浏览器检查失败（HTTP ${r.httpStatus ?? 'N/A'}）`).slice(0, 600)
 }
 
 /** 确定性命令与独立模型判定分立计数；无区分力命令不计 pass；超时/缺判/无证据一律 unmeasured。 */
@@ -130,6 +154,16 @@ export function buildAcceptanceReport(inp: BuildAcceptanceReportInput): Acceptan
   const covered = new Set<string>()
   for (const it of inp.contract.items) {
     if (it.command) { covered.add(it.command); detRow(it.id, it.criterion, it.command, it.required, false); continue }
+    if (it.browserCheck) {
+      const r = inp.browserCheckResults?.find(x => x.itemId === it.id)?.result
+      if (!r) {
+        rows.push({ required: it.required, standalone: false, v: { id: it.id, criterion: it.criterion, kind: 'deterministic', status: 'unmeasured', browserCheckUrl: it.browserCheck.url, evidence: '宿主未执行浏览器验收检查' } })
+      } else {
+        const screenshotUrl = r.screenshotFile ? `/api/browser-checks/${r.screenshotFile}` : undefined
+        rows.push({ required: it.required, standalone: false, v: { id: it.id, criterion: it.criterion, kind: 'deterministic', status: r.status, browserCheckUrl: r.url, ...(screenshotUrl ? { screenshotUrl } : {}), evidence: formatBrowserEvidence(r), ...(r.status === 'fail' ? { fixInstruction: formatBrowserFix(r) } : {}) } })
+      }
+      continue
+    }
     const j = inp.judge?.status === 'ok' ? inp.judge.verdicts.find(x => x.id === it.id) : undefined
     const ok = j && (j.status !== 'pass' || j.evidence.length > 0)
     const status: AcceptanceItemStatus = ok ? j.status : 'unmeasured'
@@ -154,7 +188,7 @@ export function buildAcceptanceReport(inp: BuildAcceptanceReportInput): Acceptan
 export function buildAcceptanceReworkPrompt(report: AcceptanceReport, originalPrompt = ''): string {
   const bad = report.items.filter(i => i.status === 'fail' || i.status === 'unmeasured')
   return [`需求验收第 ${report.round}/${report.maxRounds} 轮未通过，请在当前 worktree 内精准补齐（只修未通过项，勿重写已通过部分）：`,
-    ...bad.map(i => `- [${i.id}] ${i.criterion}（${i.kind === 'deterministic' ? `命令 ${i.command}` : '模型核验'}，${i.status}）\n  证据：${i.evidence.slice(0, 500)}${i.fixInstruction ? `\n  修复指引：${i.fixInstruction}` : ''}`),
+    ...bad.map(i => `- [${i.id}] ${i.criterion}（${i.kind === 'deterministic' ? (i.browserCheckUrl ? `浏览器检查 ${i.browserCheckUrl}` : `命令 ${i.command}`) : '模型核验'}，${i.status}）\n  证据：${i.evidence.slice(0, 500)}${i.fixInstruction ? `\n  修复指引：${i.fixInstruction}` : ''}`),
     ...(report.tamperBlockers?.length ? ['【防篡改】以下受保护验收文件被改动，已从冻结快照还原；严禁再修改测试/验收脚本，只能改实现代码：', ...report.tamperBlockers.map(b => `- ${b}`)] : []),
     ...(originalPrompt ? [`原始任务：${originalPrompt.slice(0, 600)}`] : [])].join('\n')
 }

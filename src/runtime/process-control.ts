@@ -1,5 +1,6 @@
 /** 共享进程组控制、不活跃看门狗与 macOS Seatbelt `.env*` 核级阻断原语。 */
 import { realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 
 export const IS_POSIX = process.platform !== 'win32'
@@ -81,5 +82,53 @@ export function createInactivityWatchdog(opts: {
     touch: () => { if (!stopped && !fired) arm() },
     pause: () => { if (!stopped) clear() },
     stop: () => { stopped = true; clear() },
+  }
+}
+
+export function buildSeatbeltDenyEgoRules(home: string): string {
+  const escHome = escapeSbpl(home)
+  return [
+    '(deny process-exec (regex #"(^|/)ego-browser$"))',
+    '(deny process-exec (subpath "/Applications/ego lite.app"))',
+    '(deny process-exec (subpath "/Applications/Ego Lite.app"))',
+    `(deny process-exec (subpath "${escHome}/.local/share/ego"))`,
+    `(deny file-read* (subpath "${escHome}/.local/share/ego"))`,
+    `(deny file-read* (subpath "${escHome}/Library/Application Support/ego"))`,
+    `(deny file-read* (subpath "${escHome}/Library/Application Support/ego lite"))`,
+    '(deny file-read* (regex #"/com\\.citrolabs\\.ego\\."))',
+    '(deny network-outbound (remote unix-socket (path-regex #"/com\\.citrolabs\\.ego\\.")))',
+  ].join('\n')
+}
+
+export function buildMacOsSandboxProfile(
+  workDir: string,
+  extraWriteDirs: readonly string[] = [],
+  extraDenyReadDirs: readonly string[] = [],
+): string {
+  const realWork = canonicalPath(workDir), home = canonicalPath(homedir())
+  const denyDirs = [...['.dsh', '.ssh', '.aws'].map(d => join(home, d)), ...extraDenyReadDirs.map(canonicalPath)]
+  const denyLines = [
+    ...denyDirs.map(d => `(deny file-read* (subpath "${escapeSbpl(d)}"))`),
+    '(deny file-read* (regex #"/connectors/vault\\.(key|enc)$"))',
+  ].join('\n')
+  const writeRules = [realWork, ...extraWriteDirs.map(canonicalPath)].map(p => `(subpath "${escapeSbpl(p)}")`).join(' ')
+  return ['(version 1)', '(allow default)', '(deny file-write*)', `(allow file-write* ${writeRules} (literal "/dev/null") (literal "/dev/tty"))`, denyLines, buildSeatbeltDenyEgoRules(home), SEATBELT_DENY_ENV_RULES].join('\n')
+}
+
+export function buildSandboxChildEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  realTmp?: string,
+  opts?: { readonly preserveXdgConfig?: boolean },
+): NodeJS.ProcessEnv {
+  const safeBase: NodeJS.ProcessEnv = { ...baseEnv }
+  delete safeBase['SECRETARY_VAULT_KEY']
+  if (!realTmp) return { ...safeBase, PYTHONDONTWRITEBYTECODE: '1' }
+  const pmCache = join(realTmp, 'pm-cache')
+  return {
+    ...safeBase, TMPDIR: realTmp, TEMP: realTmp, TMP: realTmp, PYTHONDONTWRITEBYTECODE: '1',
+    ...(opts?.preserveXdgConfig ? {} : {
+      XDG_CACHE_HOME: pmCache, XDG_DATA_HOME: join(pmCache, 'data'), XDG_CONFIG_HOME: join(pmCache, 'config'),
+    }),
+    npm_config_cache: join(pmCache, 'npm'), PNPM_HOME: join(pmCache, 'pnpm'), COREPACK_HOME: join(pmCache, 'corepack'),
   }
 }

@@ -133,7 +133,8 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
         workspace: Type.Optional(Type.String()),
         verifyCommands: Type.Optional(Type.Array(Type.String())),
         harness: HarnessParam, workItemId: Type.Optional(Type.String()), doneMeans: Type.Optional(Type.String()), declaredPaths: Type.Optional(Type.Array(Type.String())),
-        acceptanceItems: Type.Optional(Type.Array(Type.Object({ id: Type.Optional(Type.String()), criterion: Type.String(), command: Type.Optional(Type.String()), required: Type.Optional(Type.Boolean()) }))), protectedPaths: Type.Optional(Type.Array(Type.String())),
+        acceptanceItems: Type.Optional(Type.Array(Type.Object({ id: Type.Optional(Type.String()), criterion: Type.String(), command: Type.Optional(Type.String()), required: Type.Optional(Type.Boolean()),
+          browserCheck: Type.Optional(Type.Object({ url: Type.String(), captureScreenshot: Type.Optional(Type.Boolean()), assertions: Type.Optional(Type.Array(Type.Union([Type.Object({ kind: Type.Literal('selector_exists'), selector: Type.String() }), Type.Object({ kind: Type.Literal('text_contains'), text: Type.String(), selector: Type.Optional(Type.String()) }), Type.Object({ kind: Type.Literal('no_horizontal_overflow') }), Type.Object({ kind: Type.Literal('title_contains'), text: Type.String() })]))) })) }))), protectedPaths: Type.Optional(Type.Array(Type.String())),
       }),
       execute: async (_id, params) => {
         const parentFile = host.getSessionFile(), acceptance = acceptanceFromRunTask(params)

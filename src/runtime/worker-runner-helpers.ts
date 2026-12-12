@@ -8,6 +8,7 @@ import type { ApprovalMode, CapabilityId, Settings } from '../policy.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import type { StateStore } from '../storage/state-store.ts'
 import { createAcceptanceGate } from './acceptance-settle.ts'
+import { runBrowserCheck } from './browser-check.ts'
 import type { HarnessEffort, WorkerHarnessId } from './cli-adapters/types.ts'
 import { classifyDiffRiskTier, collectCallerContextSlice, getStage3ReviewBudget, runDiffReviewPipeline, type PostHocDepositEntry } from './diff-review-pipeline.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
@@ -141,7 +142,7 @@ export async function dispatchTaskWorker(inp: {
   const declaredPaths = inp.declaredPaths?.length ? inp.declaredPaths : inp.initial.declaredPaths
   const acceptanceGate = inp.acceptance && deps.workItems ? createAcceptanceGate({
     stateDir: deps.stateDir, workItems: deps.workItems, workItemId: active.workItemId!, contract: inp.acceptance,
-    task: active, getTask: inp.getTask, patchTask: inp.patchRecord, runDiffReview,
+    task: active, getTask: inp.getTask, patchTask: inp.patchRecord, runDiffReview, runBrowserCheck,
     ...(deps.acceptanceOps ? { ops: deps.acceptanceOps } : {}), signal: inp.signal, now: inp.now,
     onRework: p => inp.onPendingAcceptance(active.id, p),
   }) : undefined

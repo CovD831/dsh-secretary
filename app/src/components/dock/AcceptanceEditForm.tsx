@@ -26,7 +26,15 @@ export function AcceptanceEditForm(props: {
 
   const save = async () => {
     const cleaned = items
-      .map(it => ({ ...it, criterion: it.criterion.trim(), command: it.command?.trim() || undefined }))
+      .map(it => {
+        const bUrl = it.browserCheck?.url.trim()
+        return {
+          ...it,
+          criterion: it.criterion.trim(),
+          command: it.command?.trim() || undefined,
+          browserCheck: bUrl ? { ...(it.browserCheck ?? {}), url: bUrl, captureScreenshot: it.browserCheck?.captureScreenshot ?? true } : undefined,
+        }
+      })
       .filter(it => it.criterion)
     const cmds = toLines(commands)
     if (cleaned.length === 0 && cmds.length === 0) { props.onToast('请至少保留一条验收标准或命令'); return }
@@ -57,6 +65,15 @@ export function AcceptanceEditForm(props: {
         {items.map((it, idx) => (
           <div key={it.id} className="acc-edit-item">
             <input className="input" value={it.criterion} onChange={e => patchItem(idx, { criterion: e.target.value })} placeholder="验收标准（自然语言，交独立模型核验）" />
+            <input
+              className="input mono"
+              value={it.browserCheck?.url ?? ''}
+              onChange={e => {
+                const url = e.target.value
+                patchItem(idx, { browserCheck: url ? { ...(it.browserCheck ?? {}), url, captureScreenshot: it.browserCheck?.captureScreenshot ?? true } : undefined })
+              }}
+              placeholder="可选：本机前端验收 URL（如 http://127.0.0.1:4330/）"
+            />
             <div className="acc-edit-item-row">
               <input className="input mono" value={it.command ?? ''} onChange={e => patchItem(idx, { command: e.target.value })} placeholder="可选：确定性验证命令（退出码 0 即通过）" />
               <label className="check-label">

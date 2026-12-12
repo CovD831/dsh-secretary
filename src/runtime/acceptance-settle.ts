@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { BashOperations } from '@earendil-works/pi-coding-agent'
 import { runAcceptanceCommands, verifyAndRestoreProtectedPaths, freezeAcceptanceInWorktree } from './acceptance-freeze.ts'
+import type { BrowserCheckResult, BrowserCheckRunner } from './browser-check-types.ts'
 import { resolveForkPoint } from './git-diff.ts'
 import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
 import { allAcceptanceCommands, buildAcceptanceReport, buildAcceptanceReworkPrompt, type AcceptanceContract, type AcceptanceReport } from './work-item-acceptance.ts'
@@ -32,7 +33,7 @@ export function decideAcceptance(a: { readonly report: AcceptanceReport; readonl
 export interface AcceptanceGateDeps {
   readonly stateDir: string; readonly workItems: WorkItemManager; readonly workItemId: string; readonly contract: AcceptanceContract
   readonly task: TaskRecord; readonly getTask: (id: string) => TaskRecord | undefined; readonly patchTask: (id: string, patch: Partial<TaskRecord>) => unknown
-  readonly runDiffReview?: IsolatedDiffReviewer; readonly ops?: BashOperations; readonly signal: AbortSignal; readonly now: () => Date
+  readonly runDiffReview?: IsolatedDiffReviewer; readonly runBrowserCheck?: BrowserCheckRunner; readonly ops?: BashOperations; readonly signal: AbortSignal; readonly now: () => Date
   readonly onRework: (prompt: string) => void
 }
 
@@ -41,7 +42,18 @@ export function createAcceptanceGate(d: AcceptanceGateDeps): AcceptanceGate {
     const cur = d.getTask(d.task.id) ?? d.task, workDir = d.task.workDir, reworkCount = cur.reworkCount ?? 0
     const { tamperBlockers } = verifyAndRestoreProtectedPaths({ stateDir: d.stateDir, workItemId: d.workItemId, workDir, contract: d.contract })
     const commandResults = await runAcceptanceCommands(workDir, allAcceptanceCommands(d.contract), d.ops, d.signal)
-    const rubric = d.contract.items.filter(i => !i.command)
+    const browserCheckResults: Array<{ readonly itemId: string; readonly result: BrowserCheckResult }> = []
+    for (const it of d.contract.items.filter(i => !i.command && i.browserCheck)) {
+      const spec = it.browserCheck!
+      const result: BrowserCheckResult = d.runBrowserCheck
+        ? await d.runBrowserCheck(spec, { stateDir: d.stateDir, signal: d.signal }).catch(err => ({
+            status: 'unmeasured' as const, url: spec.url, consoleErrors: [], pageErrors: [], failedRequests: [], assertionResults: [], durationMs: 0,
+            reason: err instanceof Error ? err.message : String(err),
+          }))
+        : { status: 'unmeasured', url: spec.url, consoleErrors: [], pageErrors: [], failedRequests: [], assertionResults: [], durationMs: 0, reason: '未配置浏览器验收执行器' }
+      browserCheckResults.push({ itemId: it.id, result })
+    }
+    const rubric = d.contract.items.filter(i => !i.command && !i.browserCheck)
     let judge: Parameters<typeof buildAcceptanceReport>[0]['judge']
     if (rubric.length) {
       const verifySummary = commandResults.map(r => `$ ${r.command} => exit ${r.exitCode}`).join('\n')
@@ -53,7 +65,7 @@ export function createAcceptanceGate(d: AcceptanceGateDeps): AcceptanceGate {
     }
     const contractCmds = new Set(allAcceptanceCommands(d.contract))
     const extra = [...(inp.blockers ?? []), ...(inp.verifyResults ?? []).filter(v => v.exitCode !== 0 && !contractCmds.has(v.command)).map(v => `验证命令失败：${v.command} (exit ${v.exitCode})`)]
-    const report = buildAcceptanceReport({ contract: d.contract, workItemId: d.workItemId, round: reworkCount + 1, commandResults, ...(judge ? { judge } : {}), tamperBlockers, ...(extra.length ? { extraFailures: extra } : {}), at: d.now().toISOString() })
+    const report = buildAcceptanceReport({ contract: d.contract, workItemId: d.workItemId, round: reworkCount + 1, commandResults, ...(browserCheckResults.length ? { browserCheckResults } : {}), ...(judge ? { judge } : {}), tamperBlockers, ...(extra.length ? { extraFailures: extra } : {}), at: d.now().toISOString() })
     const res = decideAcceptance({ report, prevFingerprints: cur.acceptanceFailureFingerprints, reworkCount, maxReworkRounds: d.contract.maxReworkRounds })
     d.workItems.recordAcceptanceReport(d.workItemId, res.report)
     d.patchTask(d.task.id, { acceptanceFailureFingerprints: res.report.overall === 'fail' ? res.report.failureFingerprints : [] })

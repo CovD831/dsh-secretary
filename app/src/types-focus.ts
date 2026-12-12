@@ -172,12 +172,28 @@ export interface ReworkCheckpoint {
   readonly label: string
 }
 
+export type BrowserCheckAssertion =
+  | { readonly kind: 'selector_exists'; readonly selector: string }
+  | { readonly kind: 'text_contains'; readonly text: string; readonly selector?: string }
+  | { readonly kind: 'no_horizontal_overflow' }
+  | { readonly kind: 'title_contains'; readonly text: string }
+
+export interface BrowserCheckSpec {
+  readonly url: string
+  readonly viewport?: { readonly width: number; readonly height: number }
+  readonly waitMs?: number
+  readonly timeoutMs?: number
+  readonly assertions?: readonly BrowserCheckAssertion[]
+  readonly captureScreenshot?: boolean
+}
+
 export type AcceptanceItemStatus = 'pass' | 'fail' | 'unmeasured' | 'non_discriminative'
 
 export interface AcceptanceItem {
   readonly id: string
   readonly criterion: string
   readonly command?: string
+  readonly browserCheck?: BrowserCheckSpec
   readonly required: boolean
 }
 
@@ -205,6 +221,8 @@ export interface AcceptanceItemVerdict {
   readonly kind: 'deterministic' | 'rubric'
   readonly status: AcceptanceItemStatus
   readonly command?: string
+  readonly browserCheckUrl?: string
+  readonly screenshotUrl?: string
   readonly evidence: string
   readonly fixInstruction?: string
 }
