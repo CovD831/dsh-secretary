@@ -4,20 +4,38 @@ import { join } from 'node:path'
 import type { BashOperations, InlineExtension, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { loadDepositPackage } from '../judgement/deposit.ts'
 import type { ModuleStage } from '../modules/types.ts'
-import type { CapabilityId, Settings } from '../policy.ts'
+import type { ApprovalMode, CapabilityId, Settings } from '../policy.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import type { StateStore } from '../storage/state-store.ts'
+import { createAcceptanceGate } from './acceptance-settle.ts'
 import type { HarnessEffort, WorkerHarnessId } from './cli-adapters/types.ts'
 import { classifyDiffRiskTier, collectCallerContextSlice, getStage3ReviewBudget, runDiffReviewPipeline, type PostHocDepositEntry } from './diff-review-pipeline.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
+import { executeExternalTask } from './external-worker-exec.ts'
 import { runIsolatedDiffReview, type IsolatedDiffReviewer } from './isolated-verifier.ts'
 import type { ProviderManager } from './providers.ts'
 import type { RulingManager } from './rulings.ts'
-import type { TaskMode, ToolRiskOracle } from './worker-types.ts'
+import { executePiTask, type ActivePiSessionHandle } from './worker-pi-exec.ts'
+import type { TaskMode, TaskRecord, TaskTokenUsage, ToolRiskOracle } from './worker-types.ts'
 import type { WorkItemManager } from './work-items.ts'
 import type { AcceptanceContract } from './work-item-acceptance.ts'
 
 export const KV_MODULE_STAGES = 'v3-module-stages'
+
+export function reconcileStaleTasks(
+  taskStore: { list(): TaskRecord[]; upsert(r: TaskRecord): TaskRecord; prune(max: number): number },
+  isActive: (id: string) => boolean,
+  endedAt: string,
+): number {
+  let changed = 0
+  for (const t of taskStore.list()) {
+    if ((t.status !== 'running' && t.status !== 'queued' && t.status !== 'waiting_approval' && t.status !== 'waiting_quota') || isActive(t.id)) continue
+    changed += 1
+    taskStore.upsert({ ...t, status: 'cancelled', phase: undefined, nextRetryAt: undefined, endedAt, error: t.error ?? '服务重启，原后台任务已中断' })
+  }
+  taskStore.prune(200)
+  return changed
+}
 
 export interface StartTaskInput {
   readonly mode: TaskMode; readonly title: string; readonly prompt: string; readonly workspaceId?: string
@@ -42,6 +60,7 @@ export interface TaskRunnerDeps {
   readonly getRiskOracle?: () => ToolRiskOracle | undefined; readonly idleTimeoutMs?: number; readonly now?: () => Date
   readonly getDiffReviewStage?: () => ModuleStage; readonly getPostHocDeposits?: () => readonly PostHocDepositEntry[]
   readonly quotaBackoffBaseMs?: number; readonly quotaBackoffMaxMs?: number
+  readonly maxConcurrentCodingPerWorkspace?: number
   readonly workItems?: WorkItemManager; readonly acceptanceOps?: BashOperations
 }
 
@@ -94,4 +113,64 @@ export function createTaskDiffReviewer(inp: {
       stateDir: inp.stateDir, providers: inp.providers, getSettings: inp.getSettings, signal: inp.reviewSignal,
     })
   }
+}
+
+export async function dispatchTaskWorker(inp: {
+  readonly deps: TaskRunnerDeps; readonly active: TaskRecord; readonly initial: TaskRecord
+  readonly acceptance?: AcceptanceContract; readonly approvalMode: ApprovalMode; readonly verifyCommands: readonly string[]
+  readonly signal: AbortSignal; readonly shutdownSignal: AbortSignal; readonly maxTurns: number; readonly maxTokens: number
+  readonly idleTimeoutMs?: number; readonly declaredPaths?: readonly string[]; readonly resumePrompt?: string
+  readonly resumeExternalSessionId?: string; readonly parentSessionFile?: string
+  readonly getTask: (id: string) => TaskRecord | undefined; readonly upsert: (r: TaskRecord) => TaskRecord
+  readonly patchRecord: (id: string, p: Partial<TaskRecord>) => TaskRecord | undefined
+  readonly finishFailed: (initial: TaskRecord, error: string, sessionId?: string, sessionFile?: string, tokens?: TaskTokenUsage) => TaskRecord
+  readonly isClosed: () => boolean; readonly now: () => Date; readonly trackBg: (p: Promise<void>) => void
+  readonly onPendingAcceptance: (taskId: string, prompt: string) => void
+  readonly setActivePgid: (taskId: string, pgid: number | null) => void
+  readonly registerPiSession: (id: string, s: ActivePiSessionHandle) => void; readonly unregisterPiSession: (id: string) => void
+}): Promise<TaskRecord> {
+  const { deps, active } = inp
+  const stages = deps.store.getRaw<Record<string, ModuleStage>>(KV_MODULE_STAGES)
+  const diffReviewStage: ModuleStage = deps.getDiffReviewStage?.() ?? stages?.['verify.diff-review'] ?? 'observe'
+  const deposits = active.mode === 'coding' ? (deps.getPostHocDeposits ? deps.getPostHocDeposits() : await loadPostHocDepositsFromState(deps.stateDir, deps.store)) : []
+  const reviewSignal = AbortSignal.any([inp.signal, inp.shutdownSignal])
+  const runDiffReview = createTaskDiffReviewer({
+    taskId: active.id, stateDir: deps.stateDir, diffReviewStage,
+    bus: deps.bus, getSettings: deps.getSettings, providers: deps.providers, reviewSignal,
+  })
+  const declaredPaths = inp.declaredPaths?.length ? inp.declaredPaths : inp.initial.declaredPaths
+  const acceptanceGate = inp.acceptance && deps.workItems ? createAcceptanceGate({
+    stateDir: deps.stateDir, workItems: deps.workItems, workItemId: active.workItemId!, contract: inp.acceptance,
+    task: active, getTask: inp.getTask, patchTask: inp.patchRecord, runDiffReview,
+    ...(deps.acceptanceOps ? { ops: deps.acceptanceOps } : {}), signal: inp.signal, now: inp.now,
+    onRework: p => inp.onPendingAcceptance(active.id, p),
+  }) : undefined
+  const common = {
+    stateDir: deps.stateDir, sessionsDir: deps.sessionsDir, memoryDir: deps.memoryDir ?? join(deps.stateDir, 'memory'),
+    bus: deps.bus, appender: deps.appender, providers: deps.providers, getSettings: deps.getSettings,
+    getTask: inp.getTask, upsert: inp.upsert, finishFailed: inp.finishFailed,
+    isClosed: inp.isClosed, now: inp.now, signal: inp.signal, shutdownSignal: inp.shutdownSignal,
+    ...(acceptanceGate ? { acceptanceGate, protectedPaths: inp.acceptance!.protectedPaths } : {}),
+    verifyCommands: inp.verifyCommands, maxTokens: inp.maxTokens, maxTurns: inp.maxTurns, diffReviewStage, deposits, onBackgroundReview: inp.trackBg,
+    ...(declaredPaths?.length ? { declaredPaths } : {}),
+    ...((inp.idleTimeoutMs ?? deps.idleTimeoutMs) !== undefined ? { idleTimeoutMs: inp.idleTimeoutMs ?? deps.idleTimeoutMs } : {}),
+    ...(deps.quotaBackoffBaseMs !== undefined ? { quotaBackoffBaseMs: deps.quotaBackoffBaseMs } : {}),
+    ...(deps.quotaBackoffMaxMs !== undefined ? { quotaBackoffMaxMs: deps.quotaBackoffMaxMs } : {}),
+  }
+  if (active.harness && active.harness !== 'pi') {
+    return executeExternalTask({
+      ...common, task: active, prompt: inp.resumePrompt ?? active.prompt, setActivePgid: inp.setActivePgid,
+      ...(inp.resumeExternalSessionId ? { resumeSessionId: inp.resumeExternalSessionId } : {}),
+    })
+  }
+  return executePiTask({
+    ...common, task: active, prompt: active.prompt, approvalMode: inp.approvalMode, rulings: deps.rulings, runDiffReview,
+    ...(inp.resumePrompt ? { resumePrompt: inp.resumePrompt } : {}), ...(inp.parentSessionFile ? { parentSessionFile: inp.parentSessionFile } : {}),
+    ...(deps.getExtraExtensions ? { getExtraExtensions: deps.getExtraExtensions } : {}),
+    ...(deps.getExtraExtensionPaths ? { getExtraExtensionPaths: deps.getExtraExtensionPaths } : {}),
+    ...(deps.getExtraSkillPaths ? { getExtraSkillPaths: deps.getExtraSkillPaths } : {}),
+    ...(deps.getExtraWorkerTools ? { getExtraWorkerTools: deps.getExtraWorkerTools } : {}),
+    ...(deps.getRiskOracle ? { getRiskOracle: deps.getRiskOracle } : {}),
+    registerPiSession: inp.registerPiSession, unregisterPiSession: inp.unregisterPiSession,
+  })
 }

@@ -49,7 +49,8 @@
 .nav-row-title { font-size: var(--text-sm); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 auto; }
 .nav-row-actions { display: none; align-items: center; gap: 2px; flex: 0 0 auto; }
 .nav-row:hover .nav-row-actions, .nav-row:focus-within .nav-row-actions, .nav-row-actions.is-visible { display: inline-flex; }
-.nav-row-meta { display: flex; align-items: center; gap: 6px; padding-left: 13px; font-size: var(--text-xs); color: var(--ink-muted); }
+.nav-row-meta { display: flex; align-items: center; gap: 6px; padding-left: 13px; font-size: var(--text-xs); color: var(--ink-muted); flex-wrap: wrap; }
+.nav-row-brief { font-size: var(--text-xs); color: var(--ink-secondary); padding-left: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 
 .sidebar-footer {
   flex: 0 0 auto; border-top: 1px solid var(--line-soft); padding: 8px;

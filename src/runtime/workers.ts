@@ -2,20 +2,19 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ModuleStage } from '../modules/types.ts'
 import type { ApprovalMode } from '../policy.ts'
 import { redactValue } from '../spine/redact.ts'
 import { TaskStore } from '../storage/task-store.ts'
 import { checkMandateIsolation, deriveBranchName, provisionWorktree, type WorkspaceDef } from '../workspaces/index.ts'
 import type { WorkerHarnessId } from './cli-adapters/types.ts'
-import { createAcceptanceGate, ensureAcceptanceFrozen, mergeAcceptanceCommands } from './acceptance-settle.ts'
-import { executeExternalTask } from './external-worker-exec.ts'
+import { ensureAcceptanceFrozen, mergeAcceptanceCommands } from './acceptance-settle.ts'
 import { abortWorktreeRebase, buildBatchDiffCommentReworkPrompt, buildRebaseConflictPrompt, createReworkCheckpoint, finalizeWorktreeRebase, normalizeBatchComments, prepareWorktreeRebase } from './git-delivery-ops.ts'
 import { reapOrphanProcessGroups, runWorkspacePrepare } from './long-run-control.ts'
 import { DEFAULT_TASK_TOKEN_BUDGET, type DiffLineComment, type ReworkCheckpoint, type TaskPhase, type TaskRecord, type TaskTokenUsage } from './worker-guard.ts'
-import { executePiTask, type ActivePiSessionHandle } from './worker-pi-exec.ts'
+import type { ActivePiSessionHandle } from './worker-pi-exec.ts'
 import { buildAcceptanceReworkPrompt, type AcceptanceContract } from './work-item-acceptance.ts'
-import { createTaskDiffReviewer, KV_MODULE_STAGES, loadPostHocDepositsFromState, type StartTaskInput, type TaskRunnerDeps } from './worker-runner-helpers.ts'
+import { dispatchTaskWorker, reconcileStaleTasks, type StartTaskInput, type TaskRunnerDeps } from './worker-runner-helpers.ts'
+import { WorkspaceCodingSemaphore } from './workspace-semaphore.ts'
 
 export { filterTransientChangedFiles, gitChangedFiles } from './external-worker-exec.ts'
 export { computeBillableTaskTokens, DEFAULT_TASK_TOKEN_BUDGET, type DeliveryCard, type DiffLineComment, type TaskMode, type TaskPhase, type TaskRecord, type TaskStatus, type TaskTokenUsage, type ToolRiskOracle, type VerifyCommandOutcome } from './worker-guard.ts'
@@ -39,6 +38,7 @@ export class TaskRunner {
   private readonly reservedTasks = new Set<string>()
   private readonly pendingAcceptance = new Map<string, string>()
   private readonly pendingObserveReviews = new Set<Promise<void>>()
+  private readonly codingSemaphore = new WorkspaceCodingSemaphore()
   private readonly shutdownCtrl = new AbortController()
   private readonly now: () => Date
   private pendingReap?: Promise<unknown>; private closed = false
@@ -49,12 +49,14 @@ export class TaskRunner {
   list(): TaskRecord[] { return this.closed ? [] : this.taskStore.list() }
   get(id: string): TaskRecord | undefined { return this.closed ? undefined : this.taskStore.get(id) }
   async waitFor(id: string): Promise<TaskRecord | undefined> { return this.activePromises.get(id) ?? this.get(id) }
-  isTaskBusy(taskId: string): boolean { return this.activeControllers.has(taskId) || this.reservedTasks.has(taskId) }
-  cancel(id: string): boolean { const c = this.activeControllers.get(id); if (!c) return false; c.abort(); return true }
+  isTaskBusy(taskId: string): boolean { return this.activeControllers.has(taskId) || this.reservedTasks.has(taskId) || this.codingSemaphore.isQueued(taskId) }
+  cancel(id: string): boolean { if (this.codingSemaphore.cancelQueued(id)) return true; const c = this.activeControllers.get(id); if (!c) return false; c.abort(); return true }
   private resolveWorkspace(id?: string): WorkspaceDef | undefined { const list = this.deps.getSettings().workspaces; return id ? list.find(w => w.id === id) : list[0] }
+  private codingSlotKey(rec: Pick<TaskRecord, 'workspaceId' | 'workDir'>, ws?: WorkspaceDef): string { return ws?.id ?? rec.workspaceId ?? rec.workDir }
+  private codingSlotLimit(ws?: WorkspaceDef): number { return ws?.maxConcurrentCoding ?? this.deps.maxConcurrentCodingPerWorkspace ?? 1 }
 
   async shutdown(timeoutMs = 3000): Promise<void> {
-    this.closed = true; this.shutdownCtrl.abort(); for (const ctrl of this.activeControllers.values()) ctrl.abort()
+    this.closed = true; this.shutdownCtrl.abort(); this.codingSemaphore.cancelAllQueued(); for (const ctrl of this.activeControllers.values()) ctrl.abort()
     const pending = [...this.activePromises.values(), ...this.pendingObserveReviews, ...(this.pendingReap ? [this.pendingReap] : [])]
     if (pending.length) await Promise.race([Promise.allSettled(pending), new Promise<void>(r => setTimeout(r, timeoutMs))])
   }
@@ -62,15 +64,7 @@ export class TaskRunner {
   /** 启动时先收割 SQLite 中遗留孤儿 PGID，再清理孤儿运行中/限流等待任务，保持兼容同步返回。 */
   reconcileStaleOnBoot(): number {
     this.pendingReap = reapOrphanProcessGroups(this.taskStore).catch(() => undefined)
-    const endedAt = this.now().toISOString()
-    let changed = 0
-    for (const t of this.taskStore.list()) {
-      if ((t.status !== 'running' && t.status !== 'queued' && t.status !== 'waiting_approval' && t.status !== 'waiting_quota') || this.activeControllers.has(t.id)) continue
-      changed += 1
-      this.taskStore.upsert({ ...t, status: 'cancelled', phase: undefined, nextRetryAt: undefined, endedAt, error: t.error ?? '服务重启，原后台任务已中断' })
-    }
-    this.taskStore.prune(200)
-    return changed
+    return reconcileStaleTasks(this.taskStore, id => this.activeControllers.has(id), this.now().toISOString())
   }
 
   patchRecord(id: string, patch: Partial<TaskRecord>): TaskRecord | undefined {
@@ -123,7 +117,8 @@ export class TaskRunner {
     }
     if (input.acceptance && input.workItemId) this.deps.workItems?.updateAcceptance(input.workItemId, input.acceptance)
     this.upsert(initial); this.appendTicketEvent(`task:started:${id}`, createdAt, id, 'ticket.created', { ticketId: id, mode: input.mode, editMode: resolvedEditMode, workspace: ws?.id, ...(input.retryOf ? { retryOf: input.retryOf } : {}) })
-    this.deps.bus.emit('task.started', initial, createdAt); return this.launchExecution(initial, ws, input)
+    const launched = this.launchExecution(initial, ws, input)
+    this.deps.bus.emit('task.started', launched, createdAt); return launched
   }
 
   private assertReworkableWorktree(taskId: string): TaskRecord {
@@ -214,6 +209,31 @@ export class TaskRunner {
   }
 
   private launchExecution(rec: TaskRecord, ws: WorkspaceDef | undefined, extra: LaunchExtra): TaskRecord {
+    if (rec.mode !== 'coding') return this.runAcquiredExecution(rec, ws, extra)
+    const slotKey = this.codingSlotKey(rec, ws), limit = this.codingSlotLimit(ws)
+    let resolveWait!: (r: TaskRecord) => void
+    const waitPromise = new Promise<TaskRecord>(r => { resolveWait = r })
+    const acquired = this.codingSemaphore.tryAcquireOrEnqueue(slotKey, rec.id, limit, {
+      start: () => {
+        if (this.closed) { const c = this.finishCancelled(this.get(rec.id) ?? rec); resolveWait(c); return }
+        const cur = this.get(rec.id) ?? rec
+        const started = this.upsert({ ...cur, status: 'running', phase: rec.phase ?? 'running' })
+        this.deps.bus.emit('task.updated', started)
+        this.runAcquiredExecution(started, ws, extra, slotKey, limit)
+        void this.activePromises.get(rec.id)?.then(resolveWait, () => resolveWait(this.get(rec.id) ?? started))
+      },
+      cancel: () => {
+        const c = this.finishCancelled(this.get(rec.id) ?? rec)
+        if (this.activePromises.get(rec.id) === waitPromise) this.activePromises.delete(rec.id)
+        resolveWait(c)
+      },
+    })
+    if (acquired) return this.runAcquiredExecution(rec, ws, extra, slotKey, limit)
+    const queued = this.upsert({ ...rec, status: 'queued', phase: undefined })
+    this.activePromises.set(rec.id, waitPromise); this.deps.bus.emit('task.updated', queued); return queued
+  }
+
+  private runAcquiredExecution(rec: TaskRecord, ws: WorkspaceDef | undefined, extra: LaunchExtra, slotKey?: string, slotLimit = 1): TaskRecord {
     const { quotaRetryCount: _q, nextRetryAt: _n, ...clean } = rec
     const cleanRec: TaskRecord = (rec.quotaRetryCount !== undefined || rec.nextRetryAt !== undefined)
       ? this.upsert({ ...clean, quotaRetryCount: undefined, nextRetryAt: undefined })
@@ -230,7 +250,14 @@ export class TaskRunner {
       const fin = await finalizeWorktreeRebase(res.workDir, ws?.baseBranch)
       if (!fin.ok) return this.finishFailed(res, fin.error)
       return fin.rebased && res.delivery ? (this.patchRecord(res.id, { delivery: { ...res.delivery, changedFiles: fin.changedFiles!, patches: fin.patches! } }) ?? res) : res
-    }).finally(() => { if (this.activeControllers.get(cleanRec.id) === ctrl) this.activeControllers.delete(cleanRec.id); if (this.activePromises.get(cleanRec.id) === promise) this.activePromises.delete(cleanRec.id); this.taskStore.prune(200) })
+    }).finally(() => {
+      if (this.activeControllers.get(cleanRec.id) === ctrl) this.activeControllers.delete(cleanRec.id)
+      if (this.activePromises.get(cleanRec.id) === promise) {
+        this.activePromises.delete(cleanRec.id)
+        if (slotKey) this.codingSemaphore.release(slotKey, cleanRec.id, slotLimit)
+      }
+      this.taskStore.prune(200)
+    })
     this.activePromises.set(cleanRec.id, promise); return cleanRec
   }
 
@@ -261,39 +288,19 @@ export class TaskRunner {
       return (this.closed || opts.signal.aborted) ? this.finishCancelled(active) : this.finishFailed(active, err instanceof Error ? err.message : String(err))
     }
 
-    const stages = this.deps.store.getRaw<Record<string, ModuleStage>>(KV_MODULE_STAGES)
-    const diffReviewStage: ModuleStage = this.deps.getDiffReviewStage?.() ?? stages?.['verify.diff-review'] ?? 'observe'
-    const deposits = active.mode === 'coding' ? (this.deps.getPostHocDeposits ? this.deps.getPostHocDeposits() : await loadPostHocDepositsFromState(this.deps.stateDir, this.deps.store)) : []
-    const trackBg = (p: Promise<void>) => { this.pendingObserveReviews.add(p); p.finally(() => this.pendingObserveReviews.delete(p)) }
-    const reviewSignal = AbortSignal.any([opts.signal, this.shutdownCtrl.signal])
-    const runDiffReview = createTaskDiffReviewer({
-      taskId: active.id, stateDir: this.deps.stateDir, diffReviewStage,
-      bus: this.deps.bus, getSettings: this.deps.getSettings, providers: this.deps.providers, reviewSignal,
-    })
-    const declaredPaths = opts.declaredPaths?.length ? opts.declaredPaths : initial.declaredPaths
-    const acceptanceGate = acceptance && this.deps.workItems ? createAcceptanceGate({ stateDir: this.deps.stateDir, workItems: this.deps.workItems, workItemId: active.workItemId!, contract: acceptance, task: active, getTask: id => this.get(id), patchTask: (id, p) => this.patchRecord(id, p), runDiffReview, ...(this.deps.acceptanceOps ? { ops: this.deps.acceptanceOps } : {}), signal: opts.signal, now: this.now, onRework: p => { this.pendingAcceptance.set(active.id, p) } }) : undefined
-    const common = {
-      stateDir: this.deps.stateDir, sessionsDir: this.deps.sessionsDir, memoryDir: this.deps.memoryDir ?? join(this.deps.stateDir, 'memory'),
-      bus: this.deps.bus, appender: this.deps.appender, providers: this.deps.providers, getSettings: this.deps.getSettings,
-      getTask: (id: string) => this.get(id), upsert: (r: TaskRecord) => this.upsert(r), finishFailed: (...a: Parameters<TaskRunner['finishFailed']>) => this.finishFailed(...a),
-      isClosed: () => this.closed, now: this.now, signal: opts.signal, shutdownSignal: this.shutdownCtrl.signal,
-      ...(acceptanceGate ? { acceptanceGate, protectedPaths: acceptance!.protectedPaths } : {}),
-      verifyCommands: opts.verifyCommands, maxTokens: opts.maxTokens, maxTurns: opts.maxTurns, diffReviewStage, deposits, onBackgroundReview: trackBg,
-      ...(declaredPaths?.length ? { declaredPaths } : {}),
-      ...((opts.idleTimeoutMs ?? this.deps.idleTimeoutMs) !== undefined ? { idleTimeoutMs: opts.idleTimeoutMs ?? this.deps.idleTimeoutMs } : {}),
-      ...(this.deps.quotaBackoffBaseMs !== undefined ? { quotaBackoffBaseMs: this.deps.quotaBackoffBaseMs } : {}),
-      ...(this.deps.quotaBackoffMaxMs !== undefined ? { quotaBackoffMaxMs: this.deps.quotaBackoffMaxMs } : {}),
-    }
-    if (active.harness && active.harness !== 'pi') {
-      return executeExternalTask({ ...common, task: active, prompt: opts.resumePrompt ?? active.prompt, setActivePgid: (id, pgid) => this.taskStore.setActivePgid(id, pgid), ...(opts.resumeExternalSessionId ? { resumeSessionId: opts.resumeExternalSessionId } : {}) })
-    }
-    return executePiTask({
-      ...common, task: active, prompt: active.prompt, approvalMode: opts.approvalMode, rulings: this.deps.rulings, runDiffReview,
-      ...(opts.resumePrompt ? { resumePrompt: opts.resumePrompt } : {}), ...(opts.parentSessionFile ? { parentSessionFile: opts.parentSessionFile } : {}),
-      ...(this.deps.getExtraExtensions ? { getExtraExtensions: this.deps.getExtraExtensions } : {}),
-      ...(this.deps.getExtraExtensionPaths ? { getExtraExtensionPaths: this.deps.getExtraExtensionPaths } : {}),
-      ...(this.deps.getExtraSkillPaths ? { getExtraSkillPaths: this.deps.getExtraSkillPaths } : {}), ...(this.deps.getExtraWorkerTools ? { getExtraWorkerTools: this.deps.getExtraWorkerTools } : {}),
-      ...(this.deps.getRiskOracle ? { getRiskOracle: this.deps.getRiskOracle } : {}),
+    return dispatchTaskWorker({
+      deps: this.deps, active, initial, acceptance, approvalMode: opts.approvalMode, verifyCommands: opts.verifyCommands,
+      signal: opts.signal, shutdownSignal: this.shutdownCtrl.signal, maxTurns: opts.maxTurns, maxTokens: opts.maxTokens,
+      ...(opts.idleTimeoutMs !== undefined ? { idleTimeoutMs: opts.idleTimeoutMs } : {}),
+      ...(opts.declaredPaths?.length ? { declaredPaths: opts.declaredPaths } : {}),
+      ...(opts.resumePrompt ? { resumePrompt: opts.resumePrompt } : {}),
+      ...(opts.resumeExternalSessionId ? { resumeExternalSessionId: opts.resumeExternalSessionId } : {}),
+      ...(opts.parentSessionFile ? { parentSessionFile: opts.parentSessionFile } : {}),
+      getTask: id => this.get(id), upsert: r => this.upsert(r), patchRecord: (id, p) => this.patchRecord(id, p),
+      finishFailed: (...a) => this.finishFailed(...a), isClosed: () => this.closed, now: this.now,
+      trackBg: p => { this.pendingObserveReviews.add(p); p.finally(() => this.pendingObserveReviews.delete(p)) },
+      onPendingAcceptance: (id, prompt) => { this.pendingAcceptance.set(id, prompt) },
+      setActivePgid: (id, pgid) => this.taskStore.setActivePgid(id, pgid),
       registerPiSession: (id, s) => this.activePiSessions.set(id, s), unregisterPiSession: id => this.activePiSessions.delete(id),
     })
   }

@@ -202,7 +202,11 @@ export class SecretaryHttpServer {
       if (!rec) { send(404, { error: '任务不存在' }); return }
       const ws = host.getSettings().workspaces.find(w => w.id === rec.workspaceId)
       if (!ws) { send(400, { error: '找不到该任务对应的工作区配置' }); return }
-      const outcome = await mergeWorktreeTask(rec, ws)
+      const wi = rec.workItemId ? host.workItems.get(rec.workItemId) : host.workItems.findByTask(rec.id)
+      const outcome = await mergeWorktreeTask(rec, ws, {
+        stateDir: host.stateDir,
+        ...(wi ? { workItem: wi, onAcceptanceReport: r => { host.workItems.recordAcceptanceReport(wi.id, r) } } : {}),
+      })
       const nowIso = new Date().toISOString()
       const updated = host.tasks.patchRecord(rec.id, { worktreeMergedAt: nowIso, ...(outcome.worktreeRemoved ? { worktreeCleanedAt: nowIso } : {}) })
       send(200, { ...outcome, task: updated })

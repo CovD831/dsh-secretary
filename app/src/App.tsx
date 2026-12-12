@@ -55,7 +55,8 @@ export function App() {
   const activeThread = useMemo(() => wb.threads.find(t => t.id === activeId), [wb.threads, activeId])
   const taskGroups = useMemo(() => classifyTaskGroups(wb.tasks), [wb.tasks])
   const attentionTasks = taskGroups.attention.length
-  const runningTasks = taskGroups.running.length
+  const queuedTasks = useMemo(() => wb.tasks.filter(t => t.status === 'queued').length, [wb.tasks])
+  const runningTasks = Math.max(0, taskGroups.running.length - queuedTasks)
   const activeWorkflowsCount = useMemo(() => wb.workflowRuns.filter(r => r.status === 'running' || r.status === 'waiting_gate').length, [wb.workflowRuns])
   const focusBadgeCount = useMemo(
     () => computeFocusBadge({ rulings: wb.rulings, watches: wb.watches, threads: wb.threads, runs: wb.workflowRuns, attentionTasks }),
@@ -149,6 +150,7 @@ export function App() {
         dockTab={dockTab}
         attentionTasksCount={attentionTasks}
         runningTasksCount={runningTasks}
+        queuedTasksCount={queuedTasks}
         totalTasksCount={wb.tasks.length}
         focusBadgeCount={focusBadgeCount}
         activeWorkflowsCount={activeWorkflowsCount}
@@ -171,6 +173,7 @@ export function App() {
           focusBadgeCount={focusBadgeCount}
           attentionTasksCount={attentionTasks}
           runningTasksCount={runningTasks}
+          queuedTasksCount={queuedTasks}
           totalTasksCount={wb.tasks.length}
           secretaryBusy={wb.secBusy}
           onSelect={setActiveId}

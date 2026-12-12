@@ -62,6 +62,7 @@ export const WorkspaceDefSchema = z.object({
   editMode: EditModeSchema.optional(),
   cowPaths: z.array(z.string().min(1)).optional(),
   verifyCommands: z.array(z.string().min(1)).optional(),
+  maxConcurrentCoding: z.number().int().min(1).max(4).optional(),
 })
 
 export const SettingsSchema = z.object({

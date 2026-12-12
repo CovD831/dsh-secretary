@@ -13,6 +13,7 @@ export function Topbar(props: {
   readonly dockTab: DockTabId
   readonly attentionTasksCount: number
   readonly runningTasksCount: number
+  readonly queuedTasksCount: number
   readonly totalTasksCount: number
   readonly focusBadgeCount: number
   readonly activeWorkflowsCount: number
@@ -92,9 +93,10 @@ export function Topbar(props: {
           <Inbox size={14} /> 后台工作
           {badgeCount > 0 ? (
             <span className={`pill ${badgeTone} tabular`}>{badgeCount}</span>
-          ) : props.totalTasksCount > 0 ? (
+          ) : props.queuedTasksCount === 0 && props.totalTasksCount > 0 ? (
             <span className="muted mono">{props.totalTasksCount}</span>
           ) : null}
+          {props.queuedTasksCount > 0 && <span className="pill pill-slate tabular">排队 {props.queuedTasksCount}</span>}
         </button>
       </div>
     </header>

@@ -18,6 +18,7 @@ interface ThreadSidebarProps {
   readonly focusBadgeCount: number
   readonly attentionTasksCount: number
   readonly runningTasksCount: number
+  readonly queuedTasksCount: number
   readonly totalTasksCount: number
   readonly secretaryBusy: boolean
   readonly onSelect: (id: string) => void
@@ -105,7 +106,8 @@ export function ThreadSidebar(props: ThreadSidebarProps) {
               <span className="topbar-group">
                 {props.attentionTasksCount > 0 && <span className="pill pill-rust tabular">{props.attentionTasksCount} 需处理</span>}
                 {props.runningTasksCount > 0 && <span className="pill pill-brass tabular">{props.runningTasksCount} 运行</span>}
-                {props.attentionTasksCount === 0 && props.runningTasksCount === 0 && (
+                {props.queuedTasksCount > 0 && <span className="pill pill-slate tabular">{props.queuedTasksCount} 排队</span>}
+                {props.attentionTasksCount === 0 && props.runningTasksCount === 0 && props.queuedTasksCount === 0 && (
                   <span className="muted mono">{props.totalTasksCount}</span>
                 )}
               </span>
@@ -173,11 +175,19 @@ export function ThreadSidebar(props: ThreadSidebarProps) {
                     </div>
                     <div className="nav-row-meta" onClick={() => props.onSelect(th.id)}>
                       <span className="mono">{th.harness}</span>
+                      {th.lastReport?.origin === 'secretary' && <span className="pill pill-sage">总秘</span>}
+                      {th.lastReport?.needsBoss && <span className="pill pill-rust">待拍板</span>}
+                      {(th.queuedMessages?.length ?? 0) > 0 && <span className="pill pill-slate tabular">排队 {th.queuedMessages!.length}</span>}
                       {th.editMode === 'worktree' && th.branch && (
                         <span className="mono"><GitBranch size={10} /> {th.branch.slice(-14)}</span>
                       )}
                       {th.importedFrom && <span className="pill pill-slate">已接管</span>}
                     </div>
+                    {th.lastReport?.brief && (
+                      <div className="nav-row-brief" title={th.lastReport.brief} onClick={() => props.onSelect(th.id)}>
+                        {th.lastReport.brief}
+                      </div>
+                    )}
                   </div>
                 )
               })}

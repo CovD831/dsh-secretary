@@ -25,6 +25,7 @@ export interface WorkspaceDef {
   editMode?: 'worktree' | 'in-place'
   cowPaths?: readonly string[]
   verifyCommands?: readonly string[]
+  maxConcurrentCoding?: number
 }
 
 export interface WorktreeObservation {
