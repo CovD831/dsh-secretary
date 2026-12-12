@@ -122,6 +122,33 @@ describe('v4 P1 github tracker & routes', () => {
     expect(ciPrompt).toMatch(/\[\/UNTRUSTED_GITHUB_DATA nonce=[0-9a-f]{12}\]/)
   })
 
+  it('Fine-grained PAT 无 Checks 权限 (check-runs 403) 时自动降级聚合 actions/runs 与 commit status', async () => {
+    const stateDir = makeTempDir('p1-gh-fgpat-')
+    const app = await createBackendApp({ stateDir, includeBuiltinDeposits: false })
+    const srv: Server = createServer((req, res) => {
+      const p = new URL(req.url ?? '/', 'http://127.0.0.1').pathname
+      res.setHeader('content-type', 'application/json')
+      if (p === '/repos/acme/demo/issues') res.end('[]')
+      else if (p === '/repos/acme/demo/pulls') res.end(JSON.stringify([{ number: 20, title: 'FG PR', state: 'open', draft: false, head: { ref: 'fg', sha: 'sha-fg' }, base: { ref: 'main' }, html_url: 'https://github.com/acme/demo/pull/20', user: { login: 'u' }, updated_at: '' }]))
+      else if (p === '/repos/acme/demo/commits/sha-fg/check-runs') { res.statusCode = 403; res.end('{"message":"Resource not accessible by personal access token"}') }
+      else if (p === '/repos/acme/demo/actions/runs') res.end(JSON.stringify({ workflow_runs: [{ name: 'CI', status: 'completed', conclusion: 'failure', html_url: 'https://github.com/acme/demo/actions/runs/1' }] }))
+      else if (p === '/repos/acme/demo/commits/sha-fg/status') res.end(JSON.stringify({ statuses: [{ context: 'deploy/vercel', state: 'success', target_url: 'https://vercel.com/1' }] }))
+      else { res.statusCode = 404; res.end('{}') }
+    })
+    await new Promise<void>(r => srv.listen(0, '127.0.0.1', () => r()))
+    const url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`
+    try {
+      app.connectors.upsert({ id: 'gh-fg', preset: 'github', baseUrl: url, allowPrivateHost: true, secret: 'github_pat_mock', readOnly: true, enabled: true })
+      const res = await fetchWorkspaceGitHubOverview({ workspace: makeWs(stateDir), connectors: app.connectors, resolveRepo: async () => 'acme/demo' })
+      expect(res.ok).toBe(true)
+      expect(res.prs[0]?.checkStatus).toBe('failure')
+      expect(res.prs[0]?.checks.map(c => `${c.name}:${c.conclusion}`)).toEqual(['CI:failure', 'deploy/vercel:success'])
+    } finally {
+      await new Promise<void>(r => srv.close(() => r()))
+      await app.close()
+    }
+  })
+
   it('createGitHubRoutes 3 个端点 HTTP 端到端测试', async () => {
     const stateDir = makeTempDir('p1-gh-http-')
     const ws = makeWs(stateDir)

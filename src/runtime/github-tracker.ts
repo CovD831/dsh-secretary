@@ -134,6 +134,30 @@ function mapCheckRuns(raw: unknown): GitHubCheckItem[] {
   })
 }
 
+function mapActionsRuns(raw: unknown): GitHubCheckItem[] {
+  const rec = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : undefined
+  const runs = Array.isArray(rec?.workflow_runs) ? rec.workflow_runs : []
+  return runs.filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object')).map(r => {
+    const detailsUrl = typeof r.html_url === 'string' && r.html_url ? r.html_url : undefined
+    return { name: String(r.name ?? 'workflow'), status: String(r.status ?? ''), conclusion: typeof r.conclusion === 'string' ? r.conclusion : null, ...(detailsUrl ? { detailsUrl } : {}) }
+  })
+}
+
+function mapCommitStatuses(raw: unknown): GitHubCheckItem[] {
+  const rec = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : undefined
+  const list = Array.isArray(rec?.statuses) ? rec.statuses : []
+  return list.filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object')).map(s => {
+    const st = String(s.state ?? '').toLowerCase()
+    const detailsUrl = typeof s.target_url === 'string' && s.target_url ? s.target_url : undefined
+    return {
+      name: String(s.context ?? 'status'),
+      status: st === 'pending' ? 'in_progress' : 'completed',
+      conclusion: st === 'success' ? 'success' : (st === 'failure' || st === 'error' ? 'failure' : null),
+      ...(detailsUrl ? { detailsUrl } : {}),
+    }
+  })
+}
+
 async function mapPullsWithChecks(
   rawPulls: unknown,
   fetchChecks: (headSha: string) => Promise<GitHubCheckItem[]>,
@@ -196,7 +220,12 @@ export async function fetchWorkspaceGitHubOverview(opts: FetchGitHubOverviewOpti
       const issues = mapIssues(JSON.parse(issuesRes.body))
       const prs = await mapPullsWithChecks(JSON.parse(pullsRes.body), async sha => {
         const chk = await connectors.call({ connectorId: ghConn.id, method: 'GET', path: `/repos/${repo}/commits/${sha}/check-runs`, query: { per_page: 20 } }, { readOnlyOnly: true })
-        return chk.ok ? mapCheckRuns(JSON.parse(chk.body)) : []
+        if (chk.ok) return mapCheckRuns(JSON.parse(chk.body))
+        const [actRes, stRes] = await Promise.all([
+          connectors.call({ connectorId: ghConn.id, method: 'GET', path: `/repos/${repo}/actions/runs`, query: { head_sha: sha, per_page: 20 } }, { readOnlyOnly: true }),
+          connectors.call({ connectorId: ghConn.id, method: 'GET', path: `/repos/${repo}/commits/${sha}/status` }, { readOnlyOnly: true }),
+        ])
+        return [...(actRes.ok ? mapActionsRuns(JSON.parse(actRes.body)) : []), ...(stRes.ok ? mapCommitStatuses(JSON.parse(stRes.body)) : [])]
       })
       return cacheAndReturn(opts.workspace.id, nowMs, { ok: true, source: 'connector', repo, issues, prs, fetchedAt })
     } catch (err) {
