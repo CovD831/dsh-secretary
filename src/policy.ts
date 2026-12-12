@@ -13,9 +13,12 @@ export type EditMode = z.infer<typeof EditModeSchema>
 
 export const IsolationTierSchema = z.enum(['I1', 'I2', 'I3', 'I4', 'I5'])
 
-export const WorkerHarnessIdSchema = z.enum(['pi', 'claude', 'codex', 'dsh', 'opencode', 'agy', 'gemini'])
+export const WorkerHarnessIdSchema = z.enum(['pi', 'claude', 'codex', 'omp', 'dsh', 'opencode', 'agy', 'gemini'])
 
 export const HarnessEffortSchema = z.enum(['low', 'medium', 'high', 'xhigh', 'max'])
+
+export const CapabilityIdSchema = z.enum(['gflow', 'colab', 'web'])
+export type CapabilityId = z.infer<typeof CapabilityIdSchema>
 
 export const CliHarnessOverrideSchema = z.object({
   command: z.string().trim().min(1).optional(),
@@ -24,8 +27,21 @@ export const CliHarnessOverrideSchema = z.object({
   providerId: z.string().trim().min(1).optional(),
   extraArgs: z.array(z.string()).optional(),
   enabled: z.boolean().optional(),
+  strictIsolation: z.boolean().optional(),
   isolatedHome: z.string().trim().min(1).optional(),
 })
+
+export const AgentProfileSchema = z.object({
+  label: z.string().trim().min(1).optional(),
+  harness: WorkerHarnessIdSchema,
+  provider: z.string().trim().min(1).optional(),
+  model: z.string().trim().min(1).optional(),
+  effort: HarnessEffortSchema.optional(),
+  capabilities: z.array(CapabilityIdSchema).optional(),
+  strictIsolation: z.boolean().optional(),
+  fallbackProfile: z.string().trim().min(1).optional(),
+})
+export type AgentProfile = z.infer<typeof AgentProfileSchema>
 
 export const RoleModelSchema = z.object({
   provider: z.string().trim().min(1),
@@ -70,6 +86,7 @@ export const SettingsSchema = z.object({
     }).optional(),
     overrides: z.record(z.string(), CliHarnessOverrideSchema).optional(),
   }).optional(),
+  profiles: z.record(z.string(), AgentProfileSchema).optional(),
   workspaces: z.array(WorkspaceDefSchema).default([]).superRefine((list, ctx) => {
     const seen = new Set<string>()
     for (const item of list) {

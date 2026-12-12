@@ -5,3 +5,5 @@ lib/
 coverage/
 
 .local/
+app/node_modules/
+app/dist/

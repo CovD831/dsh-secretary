@@ -19,6 +19,8 @@
   },
   "scripts": {
     "build": "tsdown",
+    "build:app": "cd app && ./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/vite build",
+    "dev:app": "cd app && ./node_modules/.bin/vite",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "check": "pnpm typecheck && pnpm test && pnpm build",

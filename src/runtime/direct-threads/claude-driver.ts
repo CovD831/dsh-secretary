@@ -1,0 +1,182 @@
+/** Claude Code 原生双向 stream-json 长会话驱动：零冷启多轮、Seatbelt + 0500 PreToolUse 守卫、结构化流与中断恢复。 */
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { PreToolGuardPolicy } from '../../modules/flywheel.ts'
+import type { Settings } from '../../policy.ts'
+import { cleanupClaudePreToolHook, prepareClaudePreToolHook, type PreparedClaudePreToolHook } from '../cli-adapters/claude-pretool-hook.ts'
+import { spawnSandboxedCli, type SandboxedCliHandle } from '../cli-adapters/sandbox-cli.ts'
+import { EXTERNAL_CAPABILITY_SPEND_PATTERNS, resolveCapabilitySandboxOpts } from '../capabilities.ts'
+import type { ProviderManager } from '../providers.ts'
+import { applyClaudeStreamLine, type ClaudePendingTurn } from './claude-parser.ts'
+import type { DirectSessionDriver, DirectTurnCallbacks, DirectTurnInput, DirectTurnResult, ThreadRecord } from './types.ts'
+
+export interface ClaudeDirectDriverDeps {
+  readonly thread: ThreadRecord
+  readonly stateDir: string
+  readonly getSettings: () => Settings
+  readonly providers?: ProviderManager
+  readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined
+}
+
+const DEFAULT_POLICY: PreToolGuardPolicy = {
+  forbiddenGlobs: [],
+  allowedPrefixSets: [],
+  rejectTraversal: true,
+  forbidPatterns: [],
+  commandContractEnforce: false,
+}
+
+function buildUserContent(input: DirectTurnInput): Array<Record<string, unknown>> {
+  const blocks: Array<Record<string, unknown>> = []
+  const prefix = input.files && input.files.length > 0
+    ? `相关文件上下文：\n${input.files.map(f => `- ${f}`).join('\n')}\n\n`
+    : ''
+  blocks.push({ type: 'text', text: `${prefix}${input.prompt}` })
+  for (const att of input.attachments ?? []) {
+    try {
+      const data = readFileSync(att.path).toString('base64')
+      blocks.push({ type: 'image', source: { type: 'base64', media_type: att.mimeType, data } })
+    } catch { /* ignore unreadable attachment */ }
+  }
+  return blocks
+}
+
+export class ClaudeDirectDriver implements DirectSessionDriver {
+  readonly harness = 'claude' as const
+  readonly canSteer = false
+
+  private proc?: SandboxedCliHandle
+  private hook?: PreparedClaudePreToolHook
+  private overlaySettingsPath?: string
+  private externalSessionId?: string
+  private activeTurn?: ClaudePendingTurn
+  private disposed = false
+
+  constructor(private readonly deps: ClaudeDirectDriverDeps) {
+    this.externalSessionId = deps.thread.externalSessionId
+  }
+
+  isBusy(): boolean { return Boolean(this.activeTurn) }
+
+  private ensureProcess(callbacks: DirectTurnCallbacks): SandboxedCliHandle {
+    if (this.proc) return this.proc
+    const settings = this.deps.getSettings()
+    const override = settings.harnesses?.overrides?.claude
+    const providerId = this.deps.thread.provider || override?.providerId
+    const overrideEnv = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, 'claude') : undefined
+    const command = override?.command ?? 'claude'
+    const strictIso = this.deps.thread.strictIsolation ?? Boolean(override?.strictIsolation)
+    const args: string[] = [
+      '--print', '--input-format', 'stream-json', '--output-format', 'stream-json',
+      '--include-partial-messages', '--verbose', '--permission-mode', 'acceptEdits',
+    ]
+    if (strictIso) args.push('--strict-mcp-config', '--disable-slash-commands')
+    const model = this.deps.thread.model || override?.model
+    if (model?.trim()) args.push('--model', model.trim())
+    const effort = this.deps.thread.effort || override?.effort
+    if (effort?.trim()) args.push('--effort', effort.trim())
+    if (this.externalSessionId) args.push('--resume', this.externalSessionId)
+
+    const basePolicy = this.deps.getPreToolPolicy?.() ?? DEFAULT_POLICY
+    const policy: PreToolGuardPolicy = {
+      ...basePolicy,
+      forbidPatterns: [...basePolicy.forbidPatterns, ...EXTERNAL_CAPABILITY_SPEND_PATTERNS],
+    }
+    this.cleanupFiles()
+    try {
+      this.hook = prepareClaudePreToolHook({
+        stateDir: this.deps.stateDir, taskId: this.deps.thread.id, workDir: this.deps.thread.workDir, policy,
+      })
+    } catch { this.hook = undefined }
+
+    const settingsObj: Record<string, unknown> = {}
+    const envOverlay: Record<string, string> = {}
+    if (overrideEnv?.ANTHROPIC_BASE_URL) envOverlay.ANTHROPIC_BASE_URL = overrideEnv.ANTHROPIC_BASE_URL
+    if (overrideEnv?.ANTHROPIC_AUTH_TOKEN) envOverlay.ANTHROPIC_AUTH_TOKEN = overrideEnv.ANTHROPIC_AUTH_TOKEN
+    if (Object.keys(envOverlay).length > 0) settingsObj.env = envOverlay
+    if (this.hook) {
+      settingsObj.hooks = { PreToolUse: [{ matcher: this.hook.matcher, hooks: [{ type: 'command', command: this.hook.command }] }] }
+    }
+    if (Object.keys(settingsObj).length > 0) {
+      const dir = join(tmpdir(), `dsh-claude-direct-${this.deps.thread.id}`)
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
+      this.overlaySettingsPath = join(dir, 'settings.json')
+      writeFileSync(this.overlaySettingsPath, JSON.stringify(settingsObj), { mode: 0o600 })
+      args.push('--settings', this.overlaySettingsPath)
+    }
+
+    const capSandbox = resolveCapabilitySandboxOpts(this.deps.thread.capabilities)
+    const proc = spawnSandboxedCli({
+      harness: 'claude', command, args, workDir: this.deps.thread.workDir,
+      tempDir: join(this.deps.stateDir, 'task-tmp', this.deps.thread.id),
+      ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
+      ...(capSandbox.preserveXdgConfig ? { preserveXdgConfig: true } : {}),
+      isolatedHome: override?.isolatedHome, env: overrideEnv, stdin: 'pipe',
+      timeoutMs: 60 * 60_000, idleTimeoutMs: 20 * 60_000,
+      onStdoutLine: line => this.handleLine(line),
+      onPgid: pgid => callbacks.onPgid?.(pgid),
+    })
+    this.proc = proc
+    void proc.wait().then(res => {
+      if (this.proc === proc) this.proc = undefined
+      callbacks.onPgid?.(null)
+      if (!this.activeTurn) return
+      const t = this.activeTurn
+      this.activeTurn = undefined
+      const errText = t.aborted
+        ? undefined
+        : (res.exitCode !== 0 ? (res.stderr.trim().slice(0, 300) || `claude 进程退出 (code=${res.exitCode})`) : undefined)
+      t.resolve({ assistantText: t.assistantText, aborted: t.aborted, ...(errText ? { error: errText } : {}), tokens: t.tokens, costTotal: t.costTotal })
+    })
+    return proc
+  }
+
+  private handleLine(rawLine: string): void {
+    const out = applyClaudeStreamLine(rawLine, this.activeTurn, this.externalSessionId)
+    if (out.sessionId) this.externalSessionId = out.sessionId
+    if (out.finished && this.activeTurn) {
+      const t = this.activeTurn
+      this.activeTurn = undefined
+      t.resolve(out.finished)
+    }
+  }
+
+  async sendTurn(input: DirectTurnInput, callbacks: DirectTurnCallbacks): Promise<DirectTurnResult> {
+    if (this.disposed) throw new Error('会话已释放')
+    const proc = this.ensureProcess(callbacks)
+    return new Promise<DirectTurnResult>(resolve => {
+      this.activeTurn = {
+        callbacks, resolve, assistantText: '', aborted: false,
+        startedTools: new Map(), blockIndexToTool: new Map(),
+      }
+      const msg = { type: 'user', message: { role: 'user', content: buildUserContent(input) } }
+      proc.writeStdin(`${JSON.stringify(msg)}\n`)
+    })
+  }
+
+  async abort(): Promise<boolean> {
+    if (!this.activeTurn) return false
+    this.activeTurn.aborted = true
+    const proc = this.proc
+    this.proc = undefined
+    proc?.terminate()
+    return true
+  }
+
+  private cleanupFiles(): void {
+    if (this.hook) { cleanupClaudePreToolHook(this.hook.hookDir); this.hook = undefined }
+    if (this.overlaySettingsPath) {
+      try { rmSync(join(this.overlaySettingsPath, '..'), { recursive: true, force: true }) } catch { /* ignore */ }
+      this.overlaySettingsPath = undefined
+    }
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true
+    if (this.activeTurn) this.activeTurn.aborted = true
+    this.proc?.terminate()
+    this.proc = undefined
+    this.cleanupFiles()
+  }
+}

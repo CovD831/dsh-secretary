@@ -30,6 +30,7 @@ function parseAcpUsage(raw: unknown): ExternalTokenUsage | undefined {
 function defaultAcpArgs(harness: ExternalHarnessId, model?: string, extra?: readonly string[]): string[] {
   const base: Record<ExternalHarnessId, string[]> = {
     opencode: ['acp'],
+    omp: ['acp'],
     agy: ['acp'],
     gemini: ['--acp', '--approval-mode', 'default'],
     dsh: [],
@@ -37,7 +38,7 @@ function defaultAcpArgs(harness: ExternalHarnessId, model?: string, extra?: read
     codex: [],
   }
   const out = [...base[harness]]
-  if (model?.trim() && (harness === 'gemini' || harness === 'opencode')) out.push('-m', model.trim())
+  if (model?.trim() && (harness === 'gemini' || harness === 'opencode' || harness === 'omp')) out.push('-m', model.trim())
   if (extra?.length) out.push(...extra)
   return out
 }
@@ -71,6 +72,8 @@ async function runDshHeadlessFallback(input: ExternalWorkerRunInput): Promise<Ex
     workDir: input.workDir,
     readonly: input.mode === 'readonly',
     tempDir: input.tempDir,
+    extraWriteDirs: input.extraWriteDirs,
+    preserveXdgConfig: input.preserveXdgConfig,
     isolatedHome: input.config?.isolatedHome,
     env: input.env,
     signal: input.signal,
@@ -202,6 +205,8 @@ export async function runAcpAdapter(input: ExternalWorkerRunInput): Promise<Exte
     workDir: input.workDir,
     readonly: input.mode === 'readonly',
     tempDir: input.tempDir,
+    extraWriteDirs: input.extraWriteDirs,
+    preserveXdgConfig: input.preserveXdgConfig,
     isolatedHome: input.config?.isolatedHome,
     env: input.env,
     signal: input.signal,

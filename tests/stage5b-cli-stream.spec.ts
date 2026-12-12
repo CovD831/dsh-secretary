@@ -82,8 +82,8 @@ describe('Stage 5B P1-3: 外部 CLI 瘦身、实时流、限流/PGID、轨迹落
     })
 
     const roArgs = JSON.parse(readFileSync(argsLog, 'utf8')) as string[]
-    expect(roArgs).toContain('--strict-mcp-config')
-    expect(roArgs).toContain('--disable-slash-commands')
+    expect(roArgs).not.toContain('--strict-mcp-config')
+    expect(roArgs).not.toContain('--disable-slash-commands')
     expect(roArgs).toContain('--include-partial-messages')
     expect(roArgs).toContain('--no-session-persistence')
     expect(roArgs[roArgs.indexOf('--tools') + 1]).toBe('Read,Grep,Glob')

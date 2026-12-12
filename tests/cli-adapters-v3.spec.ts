@@ -352,9 +352,10 @@ describe('cli-adapters v3', () => {
       gemini: { enabled: false },
     })
 
-    expect(results).toHaveLength(7)
+    expect(results).toHaveLength(8)
     const byId = Object.fromEntries(results.map(r => [r.id, r]))
     expect(byId.pi?.available).toBe(true)
+    expect(byId.omp?.protocol).toBe('acp')
     expect(byId.pi?.protocol).toBe('embedded')
     expect(byId.claude?.available).toBe(true)
     expect(byId.claude?.version).toBe('1.2.3-test')

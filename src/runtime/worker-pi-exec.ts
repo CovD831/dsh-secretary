@@ -16,6 +16,7 @@ import { createInactivityWatchdog, DEFAULT_IDLE_TIMEOUT_MS, type InactivityWatch
 import type { ProviderManager } from './providers.ts'
 import type { RulingManager } from './rulings.ts'
 import { createBudgetedReadToolDefinition, createSandboxedBashOperations } from './sandbox.ts'
+import { buildCapabilityPrompt, resolveCapabilitySandboxOpts } from './capabilities.ts'
 import { buildCodingContextCapsule, filterSkillPathsForMode, maskOldToolOutputs } from './worker-context.ts'
 import { buildCodingEnvPrompt, buildUsageRecordedPayload, computeBillableTaskTokens, createWorkerGuardExtension, READONLY_SPEED_PROMPT, TRANSIENT_STREAM_ERR_RE, type DeliveryCard, type DiffReviewDelivery, type TaskMode, type TaskPhase, type TaskRecord, type TaskTokenUsage, type ToolRiskOracle, type VerifyCommandOutcome } from './worker-guard.ts'
 import { collectGitDeliveryPatches } from './worktree-delivery.ts'
@@ -120,9 +121,13 @@ function computeDeltaTokens(cur: StatsTokens, base: StatsTokens, prior: TaskToke
 
 export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskRecord> {
   const initial = ctx.task, t0 = Date.now(), settings = ctx.getSettings()
-  const resolved = ctx.providers.resolveRoleModel(initial.mode === 'readonly' ? 'fastWorker' : 'codingWorker', settings)
-  if (!resolved) return ctx.finishFailed(initial, '未配置可用模型接口，请先通过 /api/providers 添加模型')
+  const explicitModel = initial.model ? ctx.providers.resolveExplicitModel(initial.provider, initial.model) : undefined
+  const roleResolved = explicitModel ? { model: explicitModel } : ctx.providers.resolveRoleModel(initial.mode === 'readonly' ? 'fastWorker' : 'codingWorker', settings)
+  if (!roleResolved) return ctx.finishFailed(initial, initial.model ? `未找到指定模型 ${initial.provider ? `${initial.provider}/` : ''}${initial.model}，请先在设置中同步网关/模型` : '未配置可用模型接口，请先通过 /api/providers 添加模型')
+  const resolved = roleResolved
   const modelId = `${resolved.model.provider}/${resolved.model.id}`
+  const capSandbox = resolveCapabilitySandboxOpts(initial.capabilities)
+  const capPrompt = buildCapabilityPrompt(initial.capabilities, initial.workDir)
   const taskTempDir = initial.mode === 'coding' ? join(ctx.stateDir, 'task-tmp', initial.id) : undefined
   const agentDir = join(ctx.stateDir, 'agent')
   mkdirSync(agentDir, { recursive: true }); mkdirSync(ctx.sessionsDir, { recursive: true })
@@ -144,7 +149,13 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
 
   try {
     while (true) {
-      const sandbox = initial.mode === 'coding' ? createSandboxedBashOperations(initial.workDir, { ...(taskTempDir ? { tempDir: taskTempDir } : {}) }) : undefined
+      const sandbox = (initial.mode === 'coding' || initial.capabilities?.some(c => c === 'gflow' || c === 'colab'))
+        ? createSandboxedBashOperations(initial.workDir, {
+            ...(taskTempDir ? { tempDir: taskTempDir } : {}),
+            ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
+            ...(capSandbox.preserveXdgConfig ? { preserveXdgConfig: true } : {}),
+          })
+        : undefined
       let activeWatchdog: InactivityWatchdog | undefined
       const guardExt = createWorkerGuardExtension({
         task: initial, approvalMode: ctx.approvalMode, verifyCommands: ctx.verifyCommands, ...(sandbox ? { sandboxOps: sandbox.operations } : {}),
@@ -184,7 +195,9 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       const loader = new DefaultResourceLoader({
         cwd: initial.workDir, agentDir, settingsManager: piSettings, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
         ...(extraExtPaths.length ? { additionalExtensionPaths: extraExtPaths } : {}), ...(extraSkillPaths.length ? { additionalSkillPaths: extraSkillPaths } : {}),
-        appendSystemPrompt: initial.mode === 'readonly' ? [READONLY_SPEED_PROMPT] : [buildCodingEnvPrompt(initial.workDir), ...(capsuleText ? [capsuleText] : [])],
+        appendSystemPrompt: initial.mode === 'readonly'
+          ? [READONLY_SPEED_PROMPT, ...(capPrompt ? [capPrompt] : [])]
+          : [buildCodingEnvPrompt(initial.workDir), ...(capsuleText ? [capsuleText] : []), ...(capPrompt ? [capPrompt] : [])],
         extensionFactories: [...(hasSettle ? [mkSettleHook('v3-settle-pause', () => activeWatchdog?.pause())] : []), createTraceRecorderExtension({ appender: ctx.appender, streamId: `ticket:${initial.id}` }), maskExt, ...extraExts, guardExt, ...(hasSettle ? [mkSettleHook('v3-settle-resume', () => { if (!ctx.signal.aborted) activeWatchdog?.touch() })] : [])],
       })
       await loader.reload()
@@ -196,9 +209,11 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       patchTask({ ...(sessionId ? { sessionId } : {}), ...(sessionFile ? { sessionFile } : {}) })
       const extraTools = ctx.getExtraWorkerTools?.({ taskId: initial.id, prompt: ctx.prompt, getSessionId: () => sessionId }) ?? []
       const customTools = [createBudgetedReadToolDefinition(initial.workDir, initial.mode) as unknown as ToolDefinition, ...(sandbox ? [createBashToolDefinition(initial.workDir, { operations: sandbox.operations }) as unknown as ToolDefinition] : []), ...extraTools]
+      const thinkingMap: Record<string, 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'> = { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'xhigh' }
+      const thinkingLevel = (initial.effort ? thinkingMap[initial.effort] : undefined) ?? ('roleConfig' in resolved ? resolved.roleConfig?.thinkingLevel : undefined) ?? 'low'
       const { session } = await createAgentSession({
-        cwd: initial.workDir, agentDir, modelRuntime: ctx.providers.runtime, model: resolved.model, thinkingLevel: resolved.roleConfig?.thinkingLevel ?? 'low',
-        tools: [...(initial.mode === 'readonly' ? ['read', 'grep', 'find', 'ls'] : ['read', 'edit', 'write', 'grep', 'find', 'ls', 'bash']), ...extraTools.map(t => t.name)],
+        cwd: initial.workDir, agentDir, modelRuntime: ctx.providers.runtime, model: resolved.model, thinkingLevel,
+        tools: [...(initial.mode === 'readonly' ? ['read', 'grep', 'find', 'ls', ...(sandbox ? ['bash'] : [])] : ['read', 'edit', 'write', 'grep', 'find', 'ls', 'bash']), ...extraTools.map(t => t.name)],
         customTools, resourceLoader: loader, sessionManager: sm, settingsManager: piSettings,
       })
       const baseStats = session.getSessionStats(), baseTokens = baseStats?.tokens ?? ZERO_STATS, baseCost = baseStats?.cost ?? 0

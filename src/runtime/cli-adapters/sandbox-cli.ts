@@ -48,6 +48,7 @@ function harnessStateDirs(harness: ExternalHarnessId, home: string): readonly st
       return uid !== undefined ? [join(home, '.claude'), join('/tmp', `claude-${uid}`)] : [join(home, '.claude')]
     }
     case 'codex': return [join(home, '.codex')]
+    case 'omp': return [join(home, '.omp'), join(home, '.cache/omp')]
     case 'opencode': return [join(home, '.local/share/opencode'), join(home, '.cache/opencode')]
     case 'agy':
     case 'gemini': return [join(home, '.gemini')]
@@ -97,6 +98,7 @@ export interface SpawnSandboxedCliOptions {
   readonly tempDir?: string
   readonly isolatedHome?: string
   readonly extraWriteDirs?: readonly string[]
+  readonly preserveXdgConfig?: boolean
   readonly readonly?: boolean
   readonly env?: NodeJS.ProcessEnv
   readonly signal?: AbortSignal
@@ -171,7 +173,7 @@ export function spawnSandboxedCli(opts: SpawnSandboxedCliOptions): SandboxedCliH
   if (realTmp) extraDirs.push(realTmp)
 
   const mergedBaseEnv = opts.env ? { ...process.env, ...opts.env } : process.env
-  const env = buildSandboxChildEnv(mergedBaseEnv, realTmp)
+  const env = buildSandboxChildEnv(mergedBaseEnv, realTmp, { preserveXdgConfig: opts.preserveXdgConfig })
   let autoCleanupDir: string | undefined
   if (opts.harness === 'claude') {
     if (realTmp) env.CLAUDE_CODE_TMPDIR = realTmp

@@ -116,6 +116,7 @@ export function inspectLocalHarnessConfig(
     case 'claude': return inspectClaudeConfig(homeDir)
     case 'codex': return inspectCodexConfig(homeDir)
     case 'opencode': return inspectJsonModelConfig(join(homeDir, '.config', 'opencode', 'opencode.json'), '~/.config/opencode/opencode.json')
+    case 'omp': return inspectJsonModelConfig(join(homeDir, '.omp', 'settings.json'), '~/.omp/settings.json')
     case 'gemini':
     case 'agy': return inspectJsonModelConfig(join(homeDir, '.gemini', 'settings.json'), '~/.gemini/settings.json')
     case 'dsh':

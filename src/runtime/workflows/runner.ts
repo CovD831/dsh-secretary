@@ -1,0 +1,313 @@
+/** 声明式多步工作流执行器：串行接力 / 并行会诊 / 人工拍板 Gate / 同源自动折叠 / M0 落账与 SSE 实时推送。 */
+import { randomUUID } from 'node:crypto'
+import type { Settings } from '../../policy.ts'
+import type { SpineAppender } from '../../spine/types.ts'
+import type { StateStore } from '../../storage/state-store.ts'
+import { probeHarnesses } from '../cli-adapters/registry.ts'
+import type { CliHarnessConfig, HarnessProbeInfo, WorkerHarnessId } from '../cli-adapters/types.ts'
+import type { RuntimeEventBus } from '../event-bus.ts'
+import { resolveAgentProfile } from '../profiles.ts'
+import type { ProviderManager } from '../providers.ts'
+import type { RulingManager } from '../rulings.ts'
+import type { TaskRunner } from '../workers.ts'
+import { WorkflowStore } from './store.ts'
+import {
+  createInitialStepRuns, interpolateWorkflowTemplate,
+  type StartWorkflowRunInput, type WorkflowAgentBranch, type WorkflowBranchRun,
+  type WorkflowRecipe, type WorkflowRunRecord, type WorkflowStepRun,
+} from './types.ts'
+
+const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
+
+export interface WorkflowRunnerDeps {
+  readonly stateDir: string
+  readonly store: StateStore
+  readonly appender: SpineAppender
+  readonly bus: RuntimeEventBus
+  readonly tasks: TaskRunner
+  readonly rulings: RulingManager
+  readonly providers: ProviderManager
+  readonly getSettings: () => Settings
+  readonly now?: () => Date
+  readonly probeHarnessesFn?: (overrides?: Partial<Record<WorkerHarnessId, CliHarnessConfig>>) => Promise<readonly HarnessProbeInfo[]>
+}
+
+export class WorkflowRunner {
+  readonly wfStore: WorkflowStore
+  private readonly now: () => Date
+  private readonly activeControllers = new Map<string, AbortController>()
+  private readonly activeTaskIds = new Map<string, Set<string>>()
+  private readonly activePromises = new Map<string, Promise<WorkflowRunRecord>>()
+  private closed = false
+
+  constructor(private readonly deps: WorkflowRunnerDeps) {
+    this.now = deps.now ?? (() => new Date())
+    this.wfStore = new WorkflowStore(deps.stateDir, deps.store, this.now)
+    this.wfStore.reconcileOnBoot()
+  }
+
+  listRecipes() { return this.wfStore.listRecipes() }
+  getRecipe(id: string) { return this.wfStore.getRecipe(id) }
+  saveRecipe(input: Parameters<WorkflowStore['saveRecipe']>[0]) { return this.wfStore.saveRecipe(input) }
+  deleteRecipe(id: string) { return this.wfStore.deleteRecipe(id) }
+  listRuns(limit = 50) { return this.wfStore.listRuns(limit) }
+  getRun(id: string) { return this.wfStore.getRun(id) }
+  async waitFor(runId: string): Promise<WorkflowRunRecord | undefined> { return this.activePromises.get(runId) ?? this.getRun(runId) }
+
+  cancel(runId: string): boolean {
+    const ctrl = this.activeControllers.get(runId)
+    if (!ctrl) return false
+    ctrl.abort()
+    const tids = this.activeTaskIds.get(runId)
+    if (tids) for (const tid of tids) this.deps.tasks.cancel(tid)
+    return true
+  }
+
+  async shutdown(): Promise<void> {
+    this.closed = true
+    for (const id of [...this.activeControllers.keys()]) this.cancel(id)
+    const pending = [...this.activePromises.values()]
+    if (pending.length) await Promise.race([Promise.allSettled(pending), new Promise<void>(r => setTimeout(r, 2500))])
+  }
+
+  private emit(run: WorkflowRunRecord): WorkflowRunRecord {
+    const saved = this.wfStore.upsertRun({ ...run, updatedAt: this.now().toISOString() })
+    this.deps.bus.emit('workflow.updated', saved)
+    return saved
+  }
+
+  private appendSpine(runId: string, suffix: string, type: `${string}.${string}`, payload: Record<string, unknown>): void {
+    try {
+      this.deps.appender.append({
+        id: `wf:${runId}:${suffix}`,
+        at: this.now().toISOString(),
+        stream: `workflow:${runId}`,
+        type,
+        source: { kind: 'system', ref: 'workflow-runner' },
+        evidence: [],
+        taint: 'trusted',
+        payload,
+      })
+    } catch { /* spine append best-effort on duplicate/close */ }
+  }
+
+  async start(input: StartWorkflowRunInput): Promise<WorkflowRunRecord> {
+    const recipe = this.wfStore.getRecipe(input.recipeId)
+    if (!recipe) throw httpErr(404, `未找到工作流配方：/${input.recipeId}`)
+    const trimmedInput = input.input.trim()
+    if (!trimmedInput) throw httpErr(400, '工作流输入内容不能为空')
+
+    const settings = this.deps.getSettings()
+    if (input.workspaceId && !settings.workspaces.some(w => w.id === input.workspaceId)) {
+      throw httpErr(400, `找不到工作区：${input.workspaceId}`)
+    }
+
+    const id = `wf-${randomUUID().slice(0, 10)}`
+    const nowIso = this.now().toISOString()
+    const initialSteps = createInitialStepRuns(recipe)
+
+    const initial: WorkflowRunRecord = {
+      id, recipeId: recipe.id, recipeName: recipe.name, input: trimmedInput,
+      ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+      ...(input.cwd ? { cwd: input.cwd } : {}),
+      status: 'running', currentStepIndex: 0, steps: initialSteps,
+      createdAt: nowIso, updatedAt: nowIso,
+    }
+    this.emit(initial)
+    this.appendSpine(id, 'started', 'workflow.started', { runId: id, recipeId: recipe.id, workspaceId: input.workspaceId })
+
+    const ctrl = new AbortController()
+    this.activeControllers.set(id, ctrl)
+    this.activeTaskIds.set(id, new Set())
+    const promise = this.executeRun(initial, recipe, ctrl.signal).finally(() => {
+      this.activeControllers.delete(id)
+      this.activeTaskIds.delete(id)
+      this.activePromises.delete(id)
+    })
+    this.activePromises.set(id, promise)
+    return initial
+  }
+
+  private async resolveAvailableHarnesses(settings: Settings): Promise<ReadonlySet<WorkerHarnessId>> {
+    const probeFn = this.deps.probeHarnessesFn ?? probeHarnesses
+    const probed = await probeFn(settings.harnesses?.overrides as Partial<Record<WorkerHarnessId, CliHarnessConfig>> | undefined).catch(() => [])
+    const avail = new Set<WorkerHarnessId>(['pi'])
+    for (const p of probed) if (p.available) avail.add(p.id)
+    return avail
+  }
+
+  private async runAgentBranch(
+    run: WorkflowRunRecord,
+    branch: WorkflowAgentBranch,
+    prompt: string,
+    availableHarnesses: ReadonlySet<WorkerHarnessId>,
+    spendGateApproved: boolean,
+  ): Promise<{ readonly resolved: ReturnType<typeof resolveAgentProfile>; readonly taskId: string; readonly ok: boolean; readonly output: string; readonly error?: string }> {
+    const settings = this.deps.getSettings()
+    const resolved = resolveAgentProfile(branch.profile, settings, {
+      mode: branch.mode, availableHarnesses, providers: this.deps.providers, extraCapabilities: branch.capabilities,
+    })
+    const task = await this.deps.tasks.start({
+      mode: branch.mode,
+      title: `[/${run.recipeId}] ${branch.label ?? branch.id}`,
+      prompt,
+      ...(run.workspaceId ? { workspaceId: run.workspaceId } : {}),
+      ...(run.cwd ? { cwd: run.cwd } : {}),
+      ...(branch.editMode ? { editMode: branch.editMode } : {}),
+      harness: resolved.harness,
+      ...(resolved.provider ? { provider: resolved.provider } : {}),
+      ...(resolved.model ? { model: resolved.model } : {}),
+      ...(resolved.effort ? { effort: resolved.effort } : {}),
+      profileId: resolved.resolvedProfileId,
+      ...(resolved.capabilities.length ? { capabilities: resolved.capabilities } : {}),
+      strictIsolation: resolved.strictIsolation,
+      ...(spendGateApproved ? { spendGateApproved: true } : {}),
+      workflowRunId: run.id,
+      workflowStepId: branch.id,
+    })
+    this.activeTaskIds.get(run.id)?.add(task.id)
+    const done = await this.deps.tasks.waitFor(task.id)
+    this.activeTaskIds.get(run.id)?.delete(task.id)
+    const ok = done?.status === 'completed'
+    const output = done?.delivery?.brief || done?.delivery?.summary || ''
+    return { resolved, taskId: task.id, ok, output, ...(done?.error ? { error: done.error } : {}) }
+  }
+
+  private async executeRun(initial: WorkflowRunRecord, recipe: WorkflowRecipe, signal: AbortSignal): Promise<WorkflowRunRecord> {
+    let run = initial
+    const stepOutputs = new Map<string, string>()
+    const branchOutputs = new Map<string, string>()
+    const gateNotes = new Map<string, string>()
+    const stepTargets = new Map<string, string>()
+    let spendGateApproved = false
+
+    const patchStep = (idx: number, patch: Partial<WorkflowStepRun>): void => {
+      const steps = run.steps.map((s, i) => (i === idx ? { ...s, ...patch } : s))
+      run = this.emit({ ...run, currentStepIndex: idx, steps })
+    }
+
+    try {
+      const availableHarnesses = await this.resolveAvailableHarnesses(this.deps.getSettings())
+      for (let i = 0; i < recipe.steps.length; i += 1) {
+        if (signal.aborted || this.closed) {
+          run = this.emit({ ...run, status: 'cancelled', endedAt: this.now().toISOString() })
+          this.appendSpine(run.id, 'cancelled', 'workflow.cancelled', { runId: run.id, stepIndex: i })
+          return run
+        }
+        const step = recipe.steps[i]!
+        const startedAt = this.now().toISOString()
+
+        if (step.kind === 'gate') {
+          const preview = step.showStepOutput ? (stepOutputs.get(step.showStepOutput) ?? '').slice(0, 1200) : ''
+          patchStep(i, { status: 'waiting_gate', startedAt })
+          run = this.emit({ ...run, status: 'waiting_gate', currentStepIndex: i })
+          const rulingPromise = this.deps.rulings.requestApproval({
+            question: `[/${recipe.id} · ${step.label ?? step.id}] ${step.question}`,
+            taskId: run.id,
+            ...(run.workspaceId ? { workspaceId: run.workspaceId } : {}),
+            toolName: 'workflow.gate',
+            reason: preview || step.question,
+            inputSummary: preview ? preview.slice(0, 240) : undefined,
+            signal,
+          })
+          const latestPending = this.deps.rulings.list({ status: 'pending' }).find(r => r.taskId === run.id && r.toolName === 'workflow.gate')
+          if (latestPending) patchStep(i, { rulingId: latestPending.id })
+          const res = await rulingPromise
+          const endedAt = this.now().toISOString()
+          if (signal.aborted || res.decision !== 'approve') {
+            patchStep(i, { status: 'cancelled', gateNote: res.note, endedAt })
+            run = this.emit({ ...run, status: 'cancelled', endedAt, error: res.note ? `审批拒绝：${res.note}` : '老板在拍板门中止了工作流' })
+            this.appendSpine(run.id, `gate-reject-${i}`, 'workflow.cancelled', { runId: run.id, stepId: step.id, note: res.note })
+            return run
+          }
+          spendGateApproved = true
+          if (res.note?.trim()) gateNotes.set(step.id, res.note.trim())
+          patchStep(i, { status: 'completed', gateNote: res.note, endedAt })
+          run = this.emit({ ...run, status: 'running' })
+          continue
+        }
+
+        if (step.kind === 'agent') {
+          const settings = this.deps.getSettings()
+          const previewProfile = resolveAgentProfile(step.profile, settings, {
+            mode: step.mode, availableHarnesses, providers: this.deps.providers, extraCapabilities: step.capabilities,
+          })
+          const refTarget = step.skipIfSameTargetAs ? stepTargets.get(step.skipIfSameTargetAs) : undefined
+          if (step.skipIfSameTargetAs && refTarget && refTarget === previewProfile.targetKey) {
+            const upstreamOut = stepOutputs.get(step.skipIfSameTargetAs) ?? ''
+            stepOutputs.set(step.id, upstreamOut)
+            stepTargets.set(step.id, previewProfile.targetKey)
+            patchStep(i, {
+              status: 'skipped', skippedReason: 'same_target', collapsedFromStepId: step.skipIfSameTargetAs,
+              resolvedProfileId: previewProfile.resolvedProfileId, resolvedFromFallback: previewProfile.resolvedFromFallback,
+              harness: previewProfile.harness, provider: previewProfile.provider, model: previewProfile.model,
+              targetKey: previewProfile.targetKey, output: upstreamOut, startedAt, endedAt: startedAt,
+            })
+            continue
+          }
+          patchStep(i, {
+            status: 'running', startedAt,
+            resolvedProfileId: previewProfile.resolvedProfileId, resolvedFromFallback: previewProfile.resolvedFromFallback,
+            harness: previewProfile.harness, provider: previewProfile.provider, model: previewProfile.model, targetKey: previewProfile.targetKey,
+          })
+          const prompt = interpolateWorkflowTemplate(step.prompt, { input: run.input, stepOutputs, branchOutputs, gateNotes })
+          const out = await this.runAgentBranch(run, step, prompt, availableHarnesses, spendGateApproved)
+          const endedAt = this.now().toISOString()
+          stepTargets.set(step.id, out.resolved.targetKey)
+          if (!out.ok) {
+            const failMsg = out.error || `步骤 ${step.id} 执行失败`
+            patchStep(i, { status: signal.aborted ? 'cancelled' : 'failed', taskId: out.taskId, error: failMsg, endedAt })
+            run = this.emit({ ...run, status: signal.aborted ? 'cancelled' : 'failed', error: failMsg, endedAt })
+            this.appendSpine(run.id, `fail-${i}`, 'workflow.failed', { runId: run.id, stepId: step.id, error: failMsg })
+            return run
+          }
+          stepOutputs.set(step.id, out.output)
+          patchStep(i, { status: 'completed', taskId: out.taskId, output: out.output, endedAt })
+          continue
+        }
+
+        // parallel step
+        patchStep(i, { status: 'running', startedAt })
+        const results = await Promise.all(step.branches.map(async (b): Promise<WorkflowBranchRun> => {
+          const bPrompt = interpolateWorkflowTemplate(b.prompt, { input: run.input, stepOutputs, branchOutputs, gateNotes })
+          try {
+            const out = await this.runAgentBranch(run, b, bPrompt, availableHarnesses, spendGateApproved)
+            if (out.ok) branchOutputs.set(`${step.id}.${b.id}`, out.output)
+            return {
+              id: b.id, label: b.label ?? b.id, profile: b.profile, resolvedProfileId: out.resolved.resolvedProfileId,
+              harness: out.resolved.harness, provider: out.resolved.provider, model: out.resolved.model,
+              targetKey: out.resolved.targetKey, taskId: out.taskId,
+              status: out.ok ? 'completed' : 'failed', output: out.output, ...(out.error ? { error: out.error } : {}),
+            }
+          } catch (err) {
+            return { id: b.id, label: b.label ?? b.id, profile: b.profile, status: 'failed', error: err instanceof Error ? err.message : String(err) }
+          }
+        }))
+        const endedAt = this.now().toISOString()
+        const succeeded = results.filter(r => r.status === 'completed')
+        if (succeeded.length === 0) {
+          const errText = results.map(r => `${r.label}: ${r.error ?? 'failed'}`).join('; ')
+          patchStep(i, { status: 'failed', branches: results, error: errText, endedAt })
+          run = this.emit({ ...run, status: 'failed', error: errText, endedAt })
+          this.appendSpine(run.id, `fail-${i}`, 'workflow.failed', { runId: run.id, stepId: step.id, error: errText })
+          return run
+        }
+        const combined = results.map(r => `### ${r.label} (${r.harness ?? r.profile}${r.model ? ` · ${r.model}` : ''})\n${r.status === 'completed' ? (r.output || '（无输出）') : `失败：${r.error}`}`).join('\n\n')
+        stepOutputs.set(step.id, combined)
+        patchStep(i, { status: 'completed', branches: results, output: combined, endedAt })
+      }
+
+      const lastWithOut = [...run.steps].reverse().find(s => s.output)?.output ?? ''
+      const endedAt = this.now().toISOString()
+      run = this.emit({ ...run, status: 'completed', finalOutput: lastWithOut, endedAt })
+      this.appendSpine(run.id, 'completed', 'workflow.completed', { runId: run.id, recipeId: recipe.id })
+      return run
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      const endedAt = this.now().toISOString()
+      run = this.emit({ ...run, status: signal.aborted ? 'cancelled' : 'failed', error: msg, endedAt })
+      this.appendSpine(run.id, 'error', 'workflow.failed', { runId: run.id, error: msg })
+      return run
+    }
+  }
+}

@@ -146,6 +146,8 @@ export async function runCodexAdapter(input: ExternalWorkerRunInput): Promise<Ex
     workDir: input.workDir,
     readonly: input.mode === 'readonly',
     tempDir: input.tempDir,
+    extraWriteDirs: input.extraWriteDirs,
+    preserveXdgConfig: input.preserveXdgConfig,
     env: input.env,
     signal: input.signal,
     timeoutMs: input.timeoutMs,

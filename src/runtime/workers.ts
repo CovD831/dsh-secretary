@@ -5,13 +5,13 @@ import { join } from 'node:path'
 import type { InlineExtension, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { loadDepositPackage } from '../judgement/deposit.ts'
 import type { ModuleStage } from '../modules/types.ts'
-import type { ApprovalMode, Settings } from '../policy.ts'
+import type { ApprovalMode, CapabilityId, Settings } from '../policy.ts'
 import { redactValue } from '../spine/redact.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import type { StateStore } from '../storage/state-store.ts'
 import { TaskStore } from '../storage/task-store.ts'
 import { checkMandateIsolation, deriveBranchName, provisionWorktree, type WorkspaceDef } from '../workspaces/index.ts'
-import type { WorkerHarnessId } from './cli-adapters/types.ts'
+import type { HarnessEffort, WorkerHarnessId } from './cli-adapters/types.ts'
 import { classifyDiffRiskTier, collectCallerContextSlice, getStage3ReviewBudget, runDiffReviewPipeline, type PostHocDepositEntry } from './diff-review-pipeline.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import { executeExternalTask } from './external-worker-exec.ts'
@@ -32,7 +32,11 @@ const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg
 
 export interface StartTaskInput {
   readonly mode: TaskMode; readonly title: string; readonly prompt: string; readonly workspaceId?: string
-  readonly workItemId?: string; readonly harness?: WorkerHarnessId; readonly cwd?: string
+  readonly workItemId?: string; readonly harness?: WorkerHarnessId; readonly provider?: string
+  readonly model?: string; readonly effort?: HarnessEffort; readonly profileId?: string
+  readonly capabilities?: readonly CapabilityId[]; readonly strictIsolation?: boolean
+  readonly spendGateApproved?: boolean; readonly workflowRunId?: string; readonly workflowStepId?: string
+  readonly cwd?: string
   readonly editMode?: 'worktree' | 'in-place'; readonly verifyCommands?: readonly string[]
   readonly declaredPaths?: readonly string[]; readonly maxTokens?: number; readonly maxTurns?: number
   readonly idleTimeoutMs?: number; readonly parentSessionFile?: string; readonly retryOf?: string
@@ -151,7 +155,18 @@ export class TaskRunner {
     const branch = resolvedEditMode === 'worktree' ? deriveBranchName(ws!.branchPrefix, id) : undefined
     const phase: TaskPhase = resolvedEditMode === 'worktree' ? 'provisioning' : (input.mode === 'coding' && ws?.prepare?.trim() ? 'preparing' : 'running')
     const harness: WorkerHarnessId = input.harness ?? settings.harnesses?.defaults?.[input.mode] ?? 'pi'
-    const initial: TaskRecord = { id, mode: input.mode, title: input.title, prompt: input.prompt, harness, workDir, editMode: resolvedEditMode, status: 'running', phase, createdAt, ...(input.workItemId ? { workItemId: input.workItemId } : {}), ...(input.retryOf ? { retryOf: input.retryOf } : {}), ...(input.declaredPaths?.length ? { declaredPaths: input.declaredPaths } : {}), ...(ws ? { workspaceId: ws.id } : {}), ...(branch ? { branch } : {}) }
+    const initial: TaskRecord = {
+      id, mode: input.mode, title: input.title, prompt: input.prompt, harness, workDir, editMode: resolvedEditMode, status: 'running', phase, createdAt,
+      ...(input.provider ? { provider: input.provider } : {}), ...(input.model ? { model: input.model } : {}),
+      ...(input.effort ? { effort: input.effort } : {}), ...(input.profileId ? { profileId: input.profileId } : {}),
+      ...(input.capabilities?.length ? { capabilities: [...input.capabilities] } : {}),
+      ...(input.strictIsolation !== undefined ? { strictIsolation: input.strictIsolation } : {}),
+      ...(input.spendGateApproved ? { spendGateApproved: true } : {}),
+      ...(input.workflowRunId ? { workflowRunId: input.workflowRunId } : {}),
+      ...(input.workflowStepId ? { workflowStepId: input.workflowStepId } : {}),
+      ...(input.workItemId ? { workItemId: input.workItemId } : {}), ...(input.retryOf ? { retryOf: input.retryOf } : {}),
+      ...(input.declaredPaths?.length ? { declaredPaths: input.declaredPaths } : {}), ...(ws ? { workspaceId: ws.id } : {}), ...(branch ? { branch } : {}),
+    }
     this.upsert(initial); this.appendTicketEvent(`task:started:${id}`, createdAt, id, 'ticket.created', { ticketId: id, mode: input.mode, editMode: resolvedEditMode, workspace: ws?.id, ...(input.retryOf ? { retryOf: input.retryOf } : {}) })
     this.deps.bus.emit('task.started', initial, createdAt); return this.launchExecution(initial, ws, input)
   }

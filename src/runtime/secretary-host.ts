@@ -315,6 +315,13 @@ export class SecretaryHost {
     }
   }
 
+  async distillTask(id: string, force = false) {
+    const rec = this.tasks.get(id)
+    if (!rec) return undefined
+    await this.distiller.distill(rec, { force })
+    return this.tasks.get(id)
+  }
+
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true

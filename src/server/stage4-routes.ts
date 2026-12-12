@@ -87,6 +87,19 @@ export function createStage4Routes(host: SecretaryHost): ExtraRouteHandler {
       return true
     }
 
+    const distillMatch = /^\/api\/tasks\/([^/]+)\/distill$/.exec(path)
+    if (method === 'POST' && distillMatch) {
+      const id = safeDecode(distillMatch[1]!)
+      if (!id) { sendJson(400, { error: 'URL 参数编码非法' }); return true }
+      const rec = host.tasks.get(id)
+      if (!rec) { sendJson(404, { error: `未找到任务: ${id}` }); return true }
+      if (rec.status !== 'completed' || !rec.delivery) { sendJson(409, { error: '仅已完成的任务支持提炼简报' }); return true }
+      const body = await readJson<{ force?: unknown }>().catch(() => ({} as { force?: unknown }))
+      const updated = await host.distillTask(id, body.force === true)
+      sendJson(200, { ok: true, task: updated ?? rec })
+      return true
+    }
+
     const briefMatch = /^\/api\/tasks\/([^/]+)\/brief$/.exec(path)
     if (method === 'POST' && briefMatch) {
       const id = safeDecode(briefMatch[1]!)

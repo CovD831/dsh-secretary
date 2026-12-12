@@ -1,7 +1,8 @@
 /** Worker 运行时守卫扩展与任务/交付卡核心类型：tool_call 风险拦截审批上浮、diff 收集与结单前验证。 */
 import type { BashOperations, InlineExtension } from '@earendil-works/pi-coding-agent'
-import type { ApprovalMode } from '../policy.ts'
-import type { WorkerHarnessId } from './cli-adapters/types.ts'
+import type { ApprovalMode, CapabilityId } from '../policy.ts'
+import type { HarnessEffort, WorkerHarnessId } from './cli-adapters/types.ts'
+import { classifyCapabilityCommand } from './capabilities.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import { redactValue } from '../spine/redact.ts'
 import type { RulingManager } from './rulings.ts'
@@ -107,6 +108,15 @@ export interface TaskRecord {
   readonly prepareOutput?: string
   readonly workItemId?: string
   readonly harness?: WorkerHarnessId
+  readonly provider?: string
+  readonly model?: string
+  readonly effort?: HarnessEffort
+  readonly profileId?: string
+  readonly capabilities?: readonly CapabilityId[]
+  readonly strictIsolation?: boolean
+  readonly spendGateApproved?: boolean
+  readonly workflowRunId?: string
+  readonly workflowStepId?: string
   readonly externalSessionId?: string
   readonly reworkCount?: number
   readonly comments?: readonly DiffLineComment[]
@@ -195,6 +205,13 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
         if (input.task.mode === 'readonly') {
           const blocked = checkReadonlyToolGuard(ev.toolName, ev.input, input.task.workDir, false)
           if (blocked) return { block: true, reason: blocked }
+          if (ev.toolName === 'bash' || ev.toolName === 'powershell') {
+            const cmd = typeof (ev.input as { command?: unknown })?.command === 'string' ? (ev.input as { command: string }).command : ''
+            const cap = classifyCapabilityCommand(cmd)
+            if (!cap || cap.action !== 'readonly' || !input.task.capabilities?.includes(cap.capability)) {
+              return { block: true, reason: `只读模式仅允许已挂载能力包的只读查询命令，拒绝执行：${cmd.slice(0, 120)}` }
+            }
+          }
           return undefined
         }
         if (SAFE_READ_TOOLS.has(ev.toolName)) {
@@ -204,6 +221,9 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
         }
         const risk = classifyToolRisk(ev.toolName, ev.input, input.task.workDir)
         const hard = isHardRedline(ev.toolName, ev.input, input.task.workDir)
+        const capSpend = ev.toolName === 'bash' || ev.toolName === 'powershell'
+          ? classifyCapabilityCommand(typeof (ev.input as { command?: unknown })?.command === 'string' ? (ev.input as { command: string }).command : '')
+          : undefined
         const oracle = input.getRiskOracle?.()
         const scored = oracle && !SAFE_READ_TOOLS.has(ev.toolName)
           ? await oracle.scoreToolCall({
@@ -217,6 +237,7 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
           : { score: risk.rawScore, source: 'rule' }
 
         const mustAsk = Boolean(hard)
+          || capSpend?.action === 'spend'
           || (input.approvalMode === 'always-ask' && !SAFE_READ_TOOLS.has(ev.toolName))
           || (input.approvalMode === 'smart-auto' && (risk.risk !== 'safe' || scored.decision === 'ask' || scored.decision === 'deny'))
 

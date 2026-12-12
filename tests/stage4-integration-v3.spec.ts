@@ -99,7 +99,7 @@ describe('stage 4 integration v3', () => {
       const hRes = await fetch(`${baseUrl}/api/harnesses`)
       expect(hRes.status).toBe(200)
       const hBody = (await hRes.json()) as { items: Array<{ id: string; available: boolean; version?: string }> }
-      expect(hBody.items).toHaveLength(7)
+      expect(hBody.items).toHaveLength(8)
       const claudeInfo = hBody.items.find(i => i.id === 'claude')
       expect(claudeInfo?.available).toBe(true)
       expect(claudeInfo?.version).toBe('2.1.9-mock')

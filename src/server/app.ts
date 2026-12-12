@@ -4,16 +4,22 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createEvalRoutes, RuleDecisionOracle } from '../eval/index.ts'
 import { KV } from '../kv.ts'
+import { extractPreToolGuardPolicy } from '../modules/flywheel.ts'
 import { buildModuleSecretaryTools, createModuleRoutes, ModuleManager } from '../modules/index.ts'
 import type { Settings } from '../policy.ts'
+import { DirectThreadManager } from '../runtime/direct-threads/index.ts'
 import { PatrolScheduler } from '../runtime/patrol-scheduler.ts'
 import { SecretaryHost } from '../runtime/secretary-host.ts'
+import { buildWorkflowSecretaryTools, WorkflowRunner } from '../runtime/workflows/index.ts'
+import { AttachmentStore } from '../runtime/workspace-files.ts'
 import { SecretaryHttpServer } from './http-server.ts'
 import { createMemoryRoutes } from './memory-routes.ts'
 import { createStage4Routes } from './stage4-routes.ts'
 import { createStage6bRoutes } from './stage6b-routes.ts'
 import { createStage7Routes } from './stage7-routes.ts'
+import { createV4Routes } from './v4-routes.ts'
 import { createWebStaticRoute } from './web-static.ts'
+import { createWorkflowRoutes } from './workflow-routes.ts'
 import { createWorkspaceExtrasRoutes, runWorkspacesGc } from './workspace-extras.ts'
 
 export interface BackendAppOptions {
@@ -29,6 +35,8 @@ export interface BackendAppOptions {
 
 export interface BackendApp {
   readonly host: SecretaryHost
+  readonly threads: DirectThreadManager
+  readonly workflows: WorkflowRunner
   readonly modules: ModuleManager
   readonly oracle: RuleDecisionOracle
   readonly patrol: PatrolScheduler
@@ -58,6 +66,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
 
   let modules: ModuleManager | undefined
   let oracle: RuleDecisionOracle | undefined
+  let workflows: WorkflowRunner | undefined
 
   const host = await SecretaryHost.create({
     stateDir,
@@ -75,7 +84,10 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       : [],
     getExtraExtensionPaths: () => modules ? modules.buildBindings({ mode: 'coding' }).tsExtensionPaths : [],
     getExtraSkillPaths: () => modules ? modules.buildBindings({ mode: 'coding' }).skillPaths : [],
-    getExtraSecretaryTools: () => buildModuleSecretaryTools(() => modules),
+    getExtraSecretaryTools: () => [
+      ...buildModuleSecretaryTools(() => modules),
+      ...buildWorkflowSecretaryTools(() => workflows),
+    ],
     getRiskOracle: () => oracle,
   })
 
@@ -118,6 +130,43 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     ...(options.now ? { now: options.now } : {}),
   })
 
+  const attachments = new AttachmentStore(stateDir)
+  const threads = new DirectThreadManager({
+    stateDir,
+    sessionsDir: host.sessionsDir,
+    store: host.store,
+    appender: host.appender,
+    bus: host.bus,
+    providers: host.providers,
+    rulings: host.rulings,
+    attachments,
+    getSettings: () => host.getSettings(),
+    getExtraExtensions: ctx => modules
+      ? modules.buildBindings({ mode: ctx.mode, taskId: ctx.taskId, workDir: ctx.workDir }).inlineExtensions
+      : [],
+    getRiskOracle: () => oracle,
+    getPreToolPolicy: () => extractPreToolGuardPolicy([]),
+    onTurnEnded: rec => {
+      if (!host.getSettings().paused && rec.sessionFile && host.providers.resolveRoleModel('dreamer', host.getSettings())) {
+        const sid = host.traceStore.listSessions().find(s => s.filePath === rec.sessionFile)?.sessionId
+        if (sid) void host.dreamer.runNow({ sessionId: sid, force: false, runDeep: false, trigger: 'ticket_end', ...(rec.workspaceId ? { defaultWorkspace: rec.workspaceId } : {}) }).catch(() => undefined)
+      }
+    },
+    ...(options.now ? { now: options.now } : {}),
+  })
+
+  workflows = new WorkflowRunner({
+    stateDir,
+    store: host.store,
+    appender: host.appender,
+    bus: host.bus,
+    tasks: host.tasks,
+    rulings: host.rulings,
+    providers: host.providers,
+    getSettings: () => host.getSettings(),
+    ...(options.now ? { now: options.now } : {}),
+  })
+
   const server = new SecretaryHttpServer({
     host,
     extraRoutes: [
@@ -128,6 +177,8 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       createStage4Routes(host),
       createStage6bRoutes(host, { modules }),
       createStage7Routes(host, modules, patrol),
+      createV4Routes(host, threads, attachments),
+      createWorkflowRoutes(host, workflows, threads),
       createWebStaticRoute(options.webDir ? { webDir: options.webDir } : undefined),
     ],
     ...(options.onError ? { onError: options.onError } : {}),
@@ -135,6 +186,8 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
 
   return {
     host,
+    threads,
+    workflows,
     modules,
     oracle,
     patrol,
@@ -146,6 +199,8 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     },
     close: async () => {
       await patrol.stop()
+      await workflows!.shutdown()
+      await threads.close()
       await server.close()
       await host.close()
     },

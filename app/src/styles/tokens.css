@@ -1,0 +1,111 @@
+/* Calm Atelier v4.0 冻结设计令牌（暖宣纸 / 胡桃夜灯双主题，严格遵守 style-src 'self' CSP） */
+:root {
+  --bg-desk: #f3ede2;
+  --bg-panel: #ece4d5;
+  --bg-sheet: #faf6ee;
+  --bg-wash: rgba(74, 52, 40, 0.06);
+  --bg-wash-hover: rgba(74, 52, 40, 0.11);
+
+  --line-soft: rgba(74, 52, 40, 0.11);
+  --line-mid: rgba(74, 52, 40, 0.20);
+  --line-strong: rgba(74, 52, 40, 0.34);
+
+  --ink: #241d18;
+  --ink-secondary: #574a3f;
+  --ink-muted: #847566;
+
+  --brass: #a86b1a;
+  --brass-bright: #df9e36;
+  --brass-wash: rgba(184, 116, 30, 0.10);
+  --brass-line: rgba(184, 116, 30, 0.28);
+  --sage: #2e6653;
+  --sage-hover: #245343;
+  --sage-wash: rgba(46, 102, 83, 0.10);
+  --sage-ink: #faf6ee;
+  --slate-blue: #34628a;
+  --slate-wash: rgba(52, 98, 138, 0.10);
+  --rust: #a63a2e;
+  --rust-wash: rgba(166, 58, 46, 0.10);
+
+  --diff-add-bg: rgba(46, 102, 83, 0.11);
+  --diff-add-word: rgba(46, 102, 83, 0.24);
+  --diff-del-bg: rgba(166, 58, 46, 0.10);
+  --diff-del-word: rgba(166, 58, 46, 0.24);
+  --diff-hunk-bg: rgba(52, 98, 138, 0.08);
+  --hl-keyword: #8d4332;
+  --hl-string: #2e6653;
+  --hl-number: #a86b1a;
+  --hl-title: #34628a;
+  --hl-comment: #847566;
+
+  --font-ui: "PingFang SC", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Hiragino Sans GB", system-ui, sans-serif;
+  --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --text-heading: 0.9375rem;
+  --text-body: 0.9375rem;
+  --text-sm: 0.8125rem;
+  --text-xs: 0.75rem;
+
+  --sidebar-w: 264px;
+  --dock-w: clamp(420px, 42vw, 680px);
+  --composer-h: 44px;
+  --r-sm: 4px;
+  --r-md: 6px;
+  --ctrl-md: 34px;
+  --ctrl-sm: 28px;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+[data-theme="dark"] {
+  --bg-desk: #181412;
+  --bg-panel: #1f1a17;
+  --bg-sheet: #251f1b;
+  --bg-wash: rgba(240, 224, 200, 0.055);
+  --bg-wash-hover: rgba(240, 224, 200, 0.10);
+  --line-soft: rgba(240, 224, 200, 0.09);
+  --line-mid: rgba(240, 224, 200, 0.16);
+  --line-strong: rgba(240, 224, 200, 0.28);
+  --ink: #ece0ce;
+  --ink-secondary: #bcae9c;
+  --ink-muted: #8a7b6c;
+  --brass: #e4a644;
+  --brass-bright: #f2bc61;
+  --brass-wash: rgba(228, 166, 68, 0.12);
+  --brass-line: rgba(228, 166, 68, 0.28);
+  --sage: #55a388;
+  --sage-hover: #65b398;
+  --sage-wash: rgba(85, 163, 136, 0.14);
+  --sage-ink: #131916;
+  --slate-blue: #7eb3df;
+  --slate-wash: rgba(126, 179, 223, 0.13);
+  --rust: #de6e62;
+  --rust-wash: rgba(222, 110, 98, 0.14);
+  --diff-add-bg: rgba(85, 163, 136, 0.14);
+  --diff-add-word: rgba(85, 163, 136, 0.30);
+  --diff-del-bg: rgba(222, 110, 98, 0.14);
+  --diff-del-word: rgba(222, 110, 98, 0.30);
+  --diff-hunk-bg: rgba(126, 179, 223, 0.11);
+  --hl-keyword: #de8a78;
+  --hl-string: #6ec0a3;
+  --hl-number: #f2bc61;
+  --hl-title: #8ec0ea;
+  --hl-comment: #8a7b6c;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; padding: 0; }
+body {
+  background: var(--bg-desk);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--text-body);
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+button, input, select, textarea { font-family: inherit; color: inherit; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: 1px;
+}
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.muted { color: var(--ink-muted); }
+.tabular { font-variant-numeric: tabular-nums; }

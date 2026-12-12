@@ -36,6 +36,18 @@ function clipHeadTail(text: string, maxChars: number): string {
   return `${text.slice(0, head)}\n…（中间已省略）…\n${text.slice(-Math.max(200, tail))}`
 }
 
+const FILLER_PREFIX_RE = /^(?:(?:好的|明白|收到|当然)[，,\s]*)?(?:I['’]?ll\s+[^.!?\n]{2,90}[.!?]|Let\s+me\s+[^.!?\n]{2,90}[.!?]|Now\s+\w+ing\s+[^.!?\n]{2,90}[.!?]|我(?:会|先|来|将)[^。！？\n]{2,60}[。！]|先并行[^。！？\n]{2,50}[。！])\s*/i
+
+function stripLeadingNoise(raw: string): string {
+  let out = raw.replace(/\r\n/g, '\n').replace(/\s*\bSTEER_ACK\b\s*$/g, '').replace(/([。！？.!?])\s*(#{1,4}\s)/g, '$1\n\n$2').trim()
+  for (let i = 0; i < 4; i += 1) {
+    const next = out.replace(FILLER_PREFIX_RE, '').trim()
+    if (next === out || !next) break
+    out = next
+  }
+  return out
+}
+
 /** 从原始输出与交付元数据构建无表格、可读的确定性降级简报（用于提炼失败/超时或历史未提炼任务）。 */
 export function buildFallbackBrief(task: TaskRecord): string {
   const parts: string[] = []
@@ -50,7 +62,7 @@ export function buildFallbackBrief(task: TaskRecord): string {
     const passed = vr.filter(v => v.exitCode === 0).length
     parts.push(`验证命令：${passed}/${vr.length} 通过`)
   }
-  const raw = (task.delivery?.summary ?? '').trim()
+  const raw = stripLeadingNoise(task.delivery?.summary ?? '')
   if (raw) {
     const rawLines = raw.split(/\r?\n/)
     const cleanLines: string[] = []
@@ -133,18 +145,20 @@ export class TaskBriefDistiller {
     this.timeoutMs = deps.timeoutMs ?? 15_000
   }
 
-  distill(task: TaskRecord): Promise<void> {
+  distill(task: TaskRecord, opts?: { readonly force?: boolean }): Promise<void> {
     if (this.deps.isClosed?.()) return Promise.resolve()
     if (task.status !== 'completed' || !task.delivery) return Promise.resolve()
-    if (task.delivery.briefStatus === 'ready' && task.delivery.brief?.trim()) return Promise.resolve()
+    if (!opts?.force && task.delivery.briefStatus === 'ready' && task.delivery.brief?.trim()) return Promise.resolve()
     const existing = this.inflight.get(task.id)
     if (existing) return existing
 
-    const fastBrief = tryDeterministicBrief(task)
-    if (fastBrief !== undefined) {
-      this.applyDeliveryUpdate(task.id, task.endedAt, { brief: fastBrief, briefStatus: 'ready', briefError: undefined })
-      this.deps.onUsage?.({ taskId: task.id, bypassed: true })
-      return Promise.resolve()
+    if (!opts?.force) {
+      const fastBrief = tryDeterministicBrief(task)
+      if (fastBrief !== undefined) {
+        this.applyDeliveryUpdate(task.id, task.endedAt, { brief: fastBrief, briefStatus: 'ready', briefError: undefined })
+        this.deps.onUsage?.({ taskId: task.id, bypassed: true })
+        return Promise.resolve()
+      }
     }
 
     this.applyDeliveryUpdate(task.id, task.endedAt, { briefStatus: 'pending', briefError: undefined })

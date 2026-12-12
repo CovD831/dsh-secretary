@@ -36,6 +36,7 @@ function normalizeOverridesKey(overrides?: Partial<Record<WorkerHarnessId, CliHa
         effort: cfg.effort ?? null,
         providerId: cfg.providerId ?? null,
         enabled: cfg.enabled ?? null,
+        strictIsolation: cfg.strictIsolation ?? null,
         isolatedHome: cfg.isolatedHome ?? null,
         extraArgs: cfg.extraArgs ? [...cfg.extraArgs] : null,
       }]] as const
@@ -54,6 +55,7 @@ const HARNESS_CATALOG: readonly HarnessMeta[] = [
   { id: 'pi', label: 'Pi (Embedded)', protocol: 'embedded', defaultCommand: 'embedded' },
   { id: 'claude', label: 'Claude Code', protocol: 'stream-json', defaultCommand: 'claude' },
   { id: 'codex', label: 'Codex CLI', protocol: 'codex-json', defaultCommand: 'codex' },
+  { id: 'omp', label: 'Oh My Pi (omp)', protocol: 'acp', defaultCommand: 'omp' },
   { id: 'dsh', label: 'DSH CLI', protocol: 'acp', defaultCommand: 'dsh' },
   { id: 'opencode', label: 'OpenCode', protocol: 'acp', defaultCommand: 'opencode' },
   { id: 'agy', label: 'Antigravity CLI', protocol: 'acp', defaultCommand: 'agy' },
@@ -102,7 +104,7 @@ function probeExternalBinary(meta: HarnessMeta, cfg?: CliHarnessConfig): Promise
   })
 }
 
-/** 探测全部 7 个 Worker Harness 的本地可用性与版本（pi 恒可用，其余 2.5s 超时安全探针，默认 60s TTL 缓存）。 */
+/** 探测全部 8 个 Worker Harness 的本地可用性与版本（pi 恒可用，其余 2.5s 超时安全探针，默认 60s TTL 缓存）。 */
 export async function probeHarnesses(
   overrides?: Partial<Record<WorkerHarnessId, CliHarnessConfig>>,
   opts?: { readonly forceRefresh?: boolean; readonly ttlMs?: number },
@@ -138,6 +140,7 @@ export async function runExternalWorker(input: ExternalWorkerRunInput): Promise<
   const dispatch: Record<ExternalHarnessId, (inp: ExternalWorkerRunInput) => Promise<ExternalWorkerRunResult>> = {
     claude: runClaudeAdapter,
     codex: runCodexAdapter,
+    omp: runAcpAdapter,
     opencode: runAcpAdapter,
     agy: runAcpAdapter,
     gemini: runAcpAdapter,

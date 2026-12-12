@@ -1,4 +1,4 @@
-export type WorkerHarnessId = 'pi' | 'claude' | 'codex' | 'dsh' | 'opencode' | 'agy' | 'gemini'
+export type WorkerHarnessId = 'pi' | 'claude' | 'codex' | 'omp' | 'dsh' | 'opencode' | 'agy' | 'gemini'
 
 export type ExternalHarnessId = Exclude<WorkerHarnessId, 'pi'>
 
@@ -13,6 +13,7 @@ export interface CliHarnessConfig {
   readonly providerId?: string
   readonly extraArgs?: readonly string[]
   readonly enabled?: boolean
+  readonly strictIsolation?: boolean
   readonly isolatedHome?: string
 }
 
@@ -63,6 +64,8 @@ export interface ExternalWorkerRunInput {
   readonly prompt: string
   readonly resumeSessionId?: string
   readonly tempDir?: string
+  readonly extraWriteDirs?: readonly string[]
+  readonly preserveXdgConfig?: boolean
   readonly env?: NodeJS.ProcessEnv
   readonly signal?: AbortSignal
   readonly timeoutMs?: number

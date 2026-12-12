@@ -1,0 +1,92 @@
+/** 极简上下文顶栏（44px）：只保留左栏开关、实时连接点、当前上下文标题与当前视图所需操作，全局入口沉入左栏底坞。 */
+import { BookmarkPlus, GitCompare, Inbox, PanelLeft, Workflow } from 'lucide-react'
+import type { ConnState } from '../lib/sse'
+import type { ThreadRecord } from '../types'
+import type { DockTabId } from './dock/DiffDock'
+import { ExternalOpenMenu } from './dock/ExternalOpenMenu'
+
+export function Topbar(props: {
+  readonly conn: ConnState
+  readonly activeThread?: ThreadRecord
+  readonly toast: string
+  readonly dockOpen: boolean
+  readonly dockTab: DockTabId
+  readonly attentionTasksCount: number
+  readonly runningTasksCount: number
+  readonly totalTasksCount: number
+  readonly activeWorkflowsCount: number
+  readonly onToggleSidebar: () => void
+  readonly onOpenDock: (tab: DockTabId) => void
+  readonly onPrecipitateThread?: () => void
+  readonly onToast: (msg: string) => void
+}) {
+  const badgeCount = props.attentionTasksCount > 0 ? props.attentionTasksCount : props.runningTasksCount
+  const badgeTone = props.attentionTasksCount > 0 ? 'pill-rust' : 'pill-brass'
+
+  return (
+    <header className="topbar">
+      <div className="topbar-group">
+        <button type="button" className="btn btn-ghost btn-sm" onClick={props.onToggleSidebar} title="展开/收起左栏 (⌘B)">
+          <PanelLeft size={15} />
+        </button>
+        <span
+          className={`conn-dot ${props.conn === 'open' ? 'is-open' : props.conn === 'connecting' ? 'is-warn' : 'is-err'}`}
+          title={`实时流: ${props.conn}`}
+        />
+        <div className="topbar-title-wrap">
+          <span className="topbar-title">{props.activeThread ? props.activeThread.title : '总秘频道'}</span>
+          {props.activeThread && (
+            <span className="pill mono">
+              {props.activeThread.harness}{props.activeThread.model ? ` · ${props.activeThread.model}` : ''}
+            </span>
+          )}
+          {props.activeThread?.branch && <span className="pill pill-slate mono">{props.activeThread.branch}</span>}
+          {props.toast && <span className="pill pill-brass">{props.toast}</span>}
+        </div>
+      </div>
+
+      <div className="topbar-group">
+        {props.activeThread && (
+          <ExternalOpenMenu threadId={props.activeThread.id} workspaceId={props.activeThread.workspaceId} onToast={props.onToast} />
+        )}
+        {props.activeThread && props.onPrecipitateThread && (
+          <button type="button" className="btn btn-ghost btn-sm" onClick={props.onPrecipitateThread} title="把当前工位流程沉淀为可复用 /xxx 工作流配方">
+            <BookmarkPlus size={14} /> 沉淀
+          </button>
+        )}
+        {props.activeThread && (
+          <button
+            type="button"
+            className={`btn btn-ghost btn-sm${props.dockOpen && props.dockTab === 'diff' ? ' is-active' : ''}`}
+            onClick={() => props.onOpenDock('diff')}
+            title="Live Diff 审阅 (⌘⇧D)"
+          >
+            <GitCompare size={14} /> 审 Diff
+          </button>
+        )}
+        <button
+          type="button"
+          className={`btn btn-ghost btn-sm${props.dockOpen && props.dockTab === 'workflows' ? ' is-active' : ''}`}
+          onClick={() => props.onOpenDock('workflows')}
+          title="查看多 AI 协同工作流进度与 Gate 拍板"
+        >
+          <Workflow size={14} /> 流水线
+          {props.activeWorkflowsCount > 0 && <span className="pill pill-brass tabular">{props.activeWorkflowsCount}</span>}
+        </button>
+        <button
+          type="button"
+          className={`btn btn-ghost btn-sm${props.dockOpen && props.dockTab === 'tasks' ? ' is-active' : ''}`}
+          onClick={() => props.onOpenDock('tasks')}
+          title="查看后台任务简报、报告与无损轨迹"
+        >
+          <Inbox size={14} /> 后台工作
+          {badgeCount > 0 ? (
+            <span className={`pill ${badgeTone} tabular`}>{badgeCount}</span>
+          ) : props.totalTasksCount > 0 ? (
+            <span className="muted mono">{props.totalTasksCount}</span>
+          ) : null}
+        </button>
+      </div>
+    </header>
+  )
+}

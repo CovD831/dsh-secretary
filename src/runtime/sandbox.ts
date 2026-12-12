@@ -9,6 +9,7 @@ import {
   type BashOperations, type ReadOperations, type ReadToolOptions,
 } from '@earendil-works/pi-coding-agent'
 import { filterCommandOutput, isFilterableCommand } from './output-filter.ts'
+import { classifyCapabilityCommand } from './capabilities.ts'
 import {
   canonicalPath, DEFAULT_BASH_TIMEOUT_SECONDS, escapeSbpl, IS_POSIX, killProcessGroup, SEATBELT_DENY_ENV_RULES,
 } from './process-control.ts'
@@ -141,6 +142,10 @@ export function classifyToolRisk(toolName: string, input: unknown, workDir: stri
     for (const [pattern, label] of HARM_SHELL_PATTERNS) {
       if (pattern.test(cmd)) return { risk: 'ask', rawScore: 0.9, reason: `命令命中高风险规则（${label}）: ${cmd.slice(0, 120)}` }
     }
+    const capHit = classifyCapabilityCommand(cmd)
+    if (capHit?.action === 'spend') {
+      return { risk: 'ask', rawScore: 0.95, reason: `${capHit.reason}: ${cmd.slice(0, 120)}` }
+    }
     return { risk: 'safe', rawScore: 0.18 }
   }
   return { risk: 'safe', rawScore: 0.2 }
@@ -173,6 +178,8 @@ export interface SandboxedBashOptions {
   readonly defaultTimeoutSeconds?: number
   /** 任务私有临时目录：仅向该目录与 workDir 开放 Seatbelt 写权限并注入 TMPDIR，既支持 vitest/tsc 等测试工具又维持宿主 /tmp 隔离。 */
   readonly tempDir?: string
+  readonly extraWriteDirs?: readonly string[]
+  readonly preserveXdgConfig?: boolean
   readonly filterOutput?: boolean
   readonly maxOutputChars?: number
 }
@@ -204,12 +211,18 @@ export function createBudgetedReadToolDefinition(cwd: string, mode: 'readonly' |
   }
 }
 
-export function buildSandboxChildEnv(baseEnv: NodeJS.ProcessEnv, realTmp?: string): NodeJS.ProcessEnv {
+export function buildSandboxChildEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  realTmp?: string,
+  opts?: { readonly preserveXdgConfig?: boolean },
+): NodeJS.ProcessEnv {
   if (!realTmp) return { ...baseEnv, PYTHONDONTWRITEBYTECODE: '1' }
   const pmCache = join(realTmp, 'pm-cache')
   return {
     ...baseEnv, TMPDIR: realTmp, TEMP: realTmp, TMP: realTmp, PYTHONDONTWRITEBYTECODE: '1',
-    XDG_CACHE_HOME: pmCache, XDG_DATA_HOME: join(pmCache, 'data'), XDG_CONFIG_HOME: join(pmCache, 'config'),
+    ...(opts?.preserveXdgConfig ? {} : {
+      XDG_CACHE_HOME: pmCache, XDG_DATA_HOME: join(pmCache, 'data'), XDG_CONFIG_HOME: join(pmCache, 'config'),
+    }),
     npm_config_cache: join(pmCache, 'npm'), PNPM_HOME: join(pmCache, 'pnpm'), COREPACK_HOME: join(pmCache, 'corepack'),
   }
 }
@@ -228,13 +241,14 @@ export function createSandboxedBashOperations(workDir: string, options: Sandboxe
       realTmp = canonicalPath(options.tempDir)
       mkdirSync(join(realTmp, 'pm-cache'), { recursive: true, mode: 0o700 })
     }
-    const profile = buildMacOsSandboxProfile(workDir, realTmp ? [realTmp] : [])
+    const writeExtras = [...(realTmp ? [realTmp] : []), ...(options.extraWriteDirs ?? [])]
+    const profile = buildMacOsSandboxProfile(workDir, writeExtras)
     const shell = options.shellPath ?? '/bin/bash'
     const operations: BashOperations = {
       exec: (command, cwd, opts) => new Promise((resolveExec, rejectExec) => {
         if (opts.signal?.aborted) { resolveExec({ exitCode: 130 }); return }
         const child = spawn(SANDBOX_EXEC_BIN, ['-p', profile, shell, '-c', command], {
-          cwd, env: buildSandboxChildEnv(opts.env ?? process.env, realTmp), detached: IS_POSIX, stdio: ['ignore', 'pipe', 'pipe'],
+          cwd, env: buildSandboxChildEnv(opts.env ?? process.env, realTmp, { preserveXdgConfig: options.preserveXdgConfig }), detached: IS_POSIX, stdio: ['ignore', 'pipe', 'pipe'],
         })
         let settled = false, killed = false, bufferedBytes = 0
         let timer: ReturnType<typeof setTimeout> | undefined

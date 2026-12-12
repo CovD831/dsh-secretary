@@ -1,0 +1,309 @@
+/** Pi 内置长会话直连驱动：常驻 AgentSession，完整复用 Seatbelt、Deposit 扩展、审批门禁与实时 steer。 */
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import {
+  createAgentSession, createBashToolDefinition, DefaultResourceLoader, SessionManager, SettingsManager,
+  type AgentSession, type InlineExtension, type ToolDefinition,
+} from '@earendil-works/pi-coding-agent'
+import type { ApprovalMode, Settings } from '../../policy.ts'
+import type { SpineAppender } from '../../spine/types.ts'
+import { createTraceRecorderExtension } from '../../trace/recorder.ts'
+import type { RuntimeEventBus } from '../event-bus.ts'
+import type { ProviderManager } from '../providers.ts'
+import type { RulingManager } from '../rulings.ts'
+import { createBudgetedReadToolDefinition, createSandboxedBashOperations } from '../sandbox.ts'
+import { buildCapabilityPrompt, resolveCapabilitySandboxOpts } from '../capabilities.ts'
+import { maskOldToolOutputs } from '../worker-context.ts'
+import {
+  buildCodingEnvPrompt, computeBillableTaskTokens, createWorkerGuardExtension,
+  type TaskRecord, type TaskTokenUsage, type ToolRiskOracle,
+} from '../worker-guard.ts'
+import {
+  classifyToolCategory, type DirectSessionDriver, type DirectTurnCallbacks,
+  type DirectTurnInput, type DirectTurnResult, type ThreadRecord,
+} from './types.ts'
+
+export interface PiDirectDriverDeps {
+  readonly thread: ThreadRecord
+  readonly stateDir: string
+  readonly sessionsDir: string
+  readonly providers: ProviderManager
+  readonly bus: RuntimeEventBus
+  readonly appender: SpineAppender
+  readonly rulings: RulingManager
+  readonly getSettings: () => Settings
+  readonly getExtraExtensions?: (ctx: { readonly mode: 'coding'; readonly taskId: string; readonly workDir: string }) => readonly InlineExtension[]
+  readonly getExtraWorkerTools?: () => readonly ToolDefinition[]
+  readonly getRiskOracle?: () => ToolRiskOracle | undefined
+}
+
+const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v))
+
+function summarizeToolArgs(args: unknown): string | undefined {
+  if (!isRec(args)) return undefined
+  for (const k of ['command', 'cmd', 'path', 'file_path', 'pattern', 'query', 'url']) {
+    if (typeof args[k] === 'string' && args[k].trim()) return args[k].trim().slice(0, 140)
+  }
+  return undefined
+}
+
+function previewText(val: unknown, max = 600): string | undefined {
+  if (typeof val === 'string') return val.trim().slice(0, max) || undefined
+  if (isRec(val)) {
+    if (Array.isArray(val.content)) {
+      const joined = val.content.map(c => (isRec(c) && typeof c.text === 'string' ? c.text : '')).filter(Boolean).join('\n').trim()
+      if (joined) return joined.slice(0, max)
+    }
+    try { return JSON.stringify(val).slice(0, max) } catch { return undefined }
+  }
+  return undefined
+}
+
+function formatPromptWithFiles(input: DirectTurnInput): string {
+  const parts: string[] = []
+  if (input.files && input.files.length > 0) {
+    parts.push(`相关文件上下文：\n${input.files.map(f => `- ${f}`).join('\n')}`)
+  }
+  parts.push(input.prompt)
+  return parts.join('\n\n')
+}
+
+export class PiDirectDriver implements DirectSessionDriver {
+  readonly harness = 'pi' as const
+  readonly canSteer = true
+
+  private session?: AgentSession
+  private sessionManager?: SessionManager
+  private modelKey = ''
+  private busy = false
+  private activeAbort?: AbortController
+  private disposed = false
+
+  constructor(private readonly deps: PiDirectDriverDeps) {}
+
+  isBusy(): boolean { return this.busy }
+
+  private async ensureSession(callbacks: DirectTurnCallbacks, signal: AbortSignal): Promise<AgentSession> {
+    const settings = this.deps.getSettings()
+    const explicitModel = this.deps.thread.model
+      ? this.deps.providers.resolveExplicitModel(this.deps.thread.provider, this.deps.thread.model)
+      : undefined
+    const resolved = explicitModel
+      ? { model: explicitModel }
+      : (this.deps.providers.resolveRoleModel('codingWorker', settings)
+        ?? this.deps.providers.resolveRoleModel('secretary', settings))
+    if (!resolved) {
+      throw Object.assign(
+        new Error(this.deps.thread.model ? `未找到指定模型 ${this.deps.thread.provider ? `${this.deps.thread.provider}/` : ''}${this.deps.thread.model}` : '尚未配置可用模型接口，请先在「设置」添加模型'),
+        { statusCode: 400 },
+      )
+    }
+    const key = `${resolved.model.provider}/${resolved.model.id}@${this.deps.providers.getRevision()}`
+    if (this.session) {
+      if (this.modelKey !== key) { await this.session.setModel(resolved.model); this.modelKey = key }
+      return this.session
+    }
+
+    const agentDir = join(this.deps.stateDir, 'agent')
+    const taskTempDir = join(this.deps.stateDir, 'task-tmp', this.deps.thread.id)
+    mkdirSync(agentDir, { recursive: true })
+    mkdirSync(this.deps.sessionsDir, { recursive: true })
+    const capSandbox = resolveCapabilitySandboxOpts(this.deps.thread.capabilities)
+    const capPrompt = buildCapabilityPrompt(this.deps.thread.capabilities, this.deps.thread.workDir)
+    const sandbox = createSandboxedBashOperations(this.deps.thread.workDir, {
+      tempDir: taskTempDir,
+      ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
+      ...(capSandbox.preserveXdgConfig ? { preserveXdgConfig: true } : {}),
+    })
+    const ws = settings.workspaces.find(w => w.id === this.deps.thread.workspaceId)
+    const approvalMode: ApprovalMode = ws?.approvalMode ?? settings.approvalMode ?? 'smart-auto'
+    const pseudoTask: TaskRecord = {
+      id: this.deps.thread.id,
+      title: this.deps.thread.title,
+      mode: 'coding',
+      status: 'running',
+      harness: 'pi',
+      workspaceId: this.deps.thread.workspaceId,
+      workDir: this.deps.thread.workDir,
+      editMode: this.deps.thread.editMode,
+      prompt: '',
+      createdAt: this.deps.thread.createdAt,
+    }
+    const guardExt = createWorkerGuardExtension({
+      task: pseudoTask,
+      approvalMode,
+      verifyCommands: [],
+      sandboxOps: sandbox.operations,
+      signal,
+      bus: this.deps.bus,
+      rulings: this.deps.rulings,
+      patches: [],
+      verifyResults: [],
+      setStatus: status => { callbacks.onWaitingApproval?.(status === 'waiting_approval') },
+      ...(this.deps.getRiskOracle ? { getRiskOracle: this.deps.getRiskOracle } : {}),
+    })
+    const maskExt: InlineExtension = {
+      name: 'v4-direct-mask',
+      hidden: true,
+      factory: pi => {
+        pi.on('context', ev => ({
+          messages: maskOldToolOutputs(ev.messages as unknown as Array<{ readonly role: string; readonly content: unknown; readonly toolName?: string }>) as unknown as typeof ev.messages,
+        }))
+      },
+    }
+    const extraExts = this.deps.getExtraExtensions?.({ mode: 'coding', taskId: this.deps.thread.id, workDir: this.deps.thread.workDir }) ?? []
+    const piSettings = SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: true, maxRetries: 2 } })
+    const loader = new DefaultResourceLoader({
+      cwd: this.deps.thread.workDir,
+      agentDir,
+      settingsManager: piSettings,
+      noExtensions: true,
+      noSkills: true,
+      noPromptTemplates: true,
+      noThemes: true,
+      appendSystemPrompt: [buildCodingEnvPrompt(this.deps.thread.workDir), ...(capPrompt ? [capPrompt] : [])],
+      extensionFactories: [
+        createTraceRecorderExtension({ appender: this.deps.appender, streamId: `thread:${this.deps.thread.id}` }),
+        maskExt,
+        guardExt,
+        ...extraExts,
+      ],
+    })
+    await loader.reload()
+
+    const savedFile = this.deps.thread.sessionFile
+    const sm = savedFile && existsSync(savedFile)
+      ? SessionManager.open(savedFile, this.deps.sessionsDir)
+      : SessionManager.create(this.deps.thread.workDir, this.deps.sessionsDir)
+    const customTools: ToolDefinition[] = [
+      createBashToolDefinition(this.deps.thread.workDir, { operations: sandbox.operations }) as unknown as ToolDefinition,
+      createBudgetedReadToolDefinition(this.deps.thread.workDir, 'coding') as unknown as ToolDefinition,
+      ...(this.deps.getExtraWorkerTools?.() ?? []),
+    ]
+    const { session } = await createAgentSession({
+      cwd: this.deps.thread.workDir,
+      agentDir,
+      modelRuntime: this.deps.providers.runtime,
+      model: resolved.model,
+      thinkingLevel: (this.deps.thread.effort === 'max' ? 'xhigh' : this.deps.thread.effort as 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | undefined)
+        ?? ('roleConfig' in resolved ? resolved.roleConfig?.thinkingLevel : undefined) ?? 'medium',
+      customTools,
+      resourceLoader: loader,
+      sessionManager: sm,
+      settingsManager: piSettings,
+    })
+    this.session = session
+    this.sessionManager = sm
+    this.modelKey = key
+    callbacks.onSessionMeta({
+      sessionFile: sm.getSessionFile(),
+      model: `${resolved.model.provider}/${resolved.model.id}`,
+    })
+    return session
+  }
+
+  async sendTurn(input: DirectTurnInput, callbacks: DirectTurnCallbacks): Promise<DirectTurnResult> {
+    if (this.disposed) throw new Error('会话已释放')
+    this.busy = true
+    const ctrl = new AbortController()
+    this.activeAbort = ctrl
+    let assistantText = ''
+    const toolStartedAt = new Map<string, number>()
+    let unsub: (() => void) | undefined
+
+    try {
+      const session = await this.ensureSession(callbacks, ctrl.signal)
+      const baseStats = session.getSessionStats()
+      unsub = session.subscribe(ev => {
+        if (ev.type === 'message_update') {
+          const ae = ev.assistantMessageEvent
+          if (ae.type === 'text_delta' && ae.delta) {
+            assistantText += ae.delta
+            callbacks.onAssistantDelta(ae.delta)
+          } else if (ae.type === 'thinking_delta' && ae.delta) {
+            callbacks.onReasoningDelta(ae.delta)
+          }
+        } else if (ev.type === 'tool_execution_start') {
+          const cid = ev.toolCallId || `tc-${Date.now()}`
+          toolStartedAt.set(cid, Date.now())
+          callbacks.onToolStart({
+            callId: cid,
+            name: ev.toolName,
+            category: classifyToolCategory(ev.toolName),
+            summary: summarizeToolArgs(ev.args),
+            inputPreview: previewText(ev.args, 500),
+          })
+        } else if (ev.type === 'tool_execution_end') {
+          const cid = ev.toolCallId || ''
+          const started = toolStartedAt.get(cid)
+          const diffPreview = isRec(ev.result) && isRec(ev.result.details) && typeof ev.result.details.patch === 'string'
+            ? ev.result.details.patch.slice(0, 2000)
+            : undefined
+          callbacks.onToolEnd({
+            callId: cid,
+            name: ev.toolName,
+            status: ev.isError ? 'failed' : 'completed',
+            outputPreview: previewText(ev.result, 800),
+            ...(diffPreview ? { diffPreview } : {}),
+            ...(started ? { durationMs: Date.now() - started } : {}),
+          })
+        }
+      })
+
+      const images = (input.attachments ?? []).flatMap(att => {
+        try {
+          const data = readFileSync(att.path).toString('base64')
+          return [{ type: 'image' as const, data, mimeType: att.mimeType }]
+        } catch { return [] }
+      })
+      const promptText = formatPromptWithFiles(input)
+      await session.prompt(promptText, images.length > 0 ? { images } : undefined)
+
+      const endStats = session.getSessionStats()
+      const inputTok = Math.max(0, endStats.tokens.input - baseStats.tokens.input)
+      const outputTok = Math.max(0, endStats.tokens.output - baseStats.tokens.output)
+      const cacheRead = Math.max(0, endStats.tokens.cacheRead - baseStats.tokens.cacheRead)
+      const cacheWrite = Math.max(0, endStats.tokens.cacheWrite - baseStats.tokens.cacheWrite)
+      const total = Math.max(0, endStats.tokens.total - baseStats.tokens.total)
+      const tokens: TaskTokenUsage = {
+        input: inputTok,
+        output: outputTok,
+        cacheRead,
+        cacheWrite,
+        total,
+        billable: computeBillableTaskTokens({ input: inputTok, output: outputTok, cacheWrite, total }),
+      }
+      const costDelta = Math.max(0, endStats.cost - baseStats.cost)
+      if (total > 0) callbacks.onUsage(tokens, costDelta)
+      return { assistantText, aborted: ctrl.signal.aborted, tokens, costTotal: costDelta }
+    } catch (err) {
+      if (ctrl.signal.aborted) return { assistantText, aborted: true }
+      return { assistantText, error: err instanceof Error ? err.message : String(err) }
+    } finally {
+      unsub?.()
+      this.busy = false
+      if (this.activeAbort === ctrl) this.activeAbort = undefined
+    }
+  }
+
+  async steer(text: string): Promise<boolean> {
+    if (!this.session || !this.busy || !this.session.isStreaming) return false
+    await this.session.steer(text)
+    return true
+  }
+
+  async abort(): Promise<boolean> {
+    if (!this.busy) return false
+    this.activeAbort?.abort()
+    await this.session?.abort().catch(() => undefined)
+    return true
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true
+    this.activeAbort?.abort()
+    this.session?.dispose()
+    this.session = undefined
+    this.sessionManager = undefined
+  }
+}

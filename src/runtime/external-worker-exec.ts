@@ -19,6 +19,7 @@ import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
 import { isQuotaRateLimitError } from './long-run-control.ts'
 import type { ProviderManager } from './providers.ts'
 import { createSandboxedBashOperations } from './sandbox.ts'
+import { buildCapabilityPrompt, EXTERNAL_CAPABILITY_SPEND_PATTERNS, resolveCapabilitySandboxOpts } from './capabilities.ts'
 import {
   computeBillableTaskTokens, type DeliveryCard, type DiffLineComment, type TaskRecord,
   type TaskTokenUsage, type VerifyCommandOutcome,
@@ -95,8 +96,18 @@ export interface ExecuteExternalTaskContext {
 
 export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Promise<TaskRecord> {
   const t0 = Date.now(), harness = ctx.task.harness as ExternalHarnessId, settings = ctx.getSettings()
-  const override = settings.harnesses?.overrides?.[harness]
-  const overrideEnv = override?.providerId ? ctx.providers?.resolveExternalCliEnv(override.providerId, harness) : undefined
+  const baseOverride = settings.harnesses?.overrides?.[harness]
+  const providerId = ctx.task.provider ?? baseOverride?.providerId
+  const override = {
+    ...(baseOverride ?? {}),
+    ...(ctx.task.model ? { model: ctx.task.model } : {}),
+    ...(ctx.task.effort ? { effort: ctx.task.effort } : {}),
+    ...(providerId ? { providerId } : {}),
+    ...(ctx.task.strictIsolation !== undefined ? { strictIsolation: ctx.task.strictIsolation } : {}),
+  }
+  const overrideEnv = providerId ? ctx.providers?.resolveExternalCliEnv(providerId, harness) : undefined
+  const capSandbox = resolveCapabilitySandboxOpts(ctx.task.capabilities)
+  const capPrompt = buildCapabilityPrompt(ctx.task.capabilities, ctx.task.workDir)
   const taskTempDir = join(ctx.stateDir, 'task-tmp', ctx.task.id)
   const sandbox = ctx.task.mode === 'coding' ? createSandboxedBashOperations(ctx.task.workDir, { tempDir: taskTempDir }) : undefined
   const defaultTimeoutMs = ctx.task.mode === 'readonly' ? 180_000 : 600_000
@@ -148,6 +159,8 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
       return await runExternalWorker({
         harness, taskId: ctx.task.id, mode: ctx.task.mode, workDir: ctx.task.workDir, prompt,
         ...(resumeSessionId ? { resumeSessionId } : {}), tempDir: taskTempDir, timeoutMs: defaultTimeoutMs,
+        ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
+        ...(capSandbox.preserveXdgConfig ? { preserveXdgConfig: true } : {}),
         ...(preparedHook ? { preToolHook: { command: preparedHook.command, matcher: preparedHook.matcher } } : {}),
         ...(ctx.idleTimeoutMs !== undefined ? { idleTimeoutMs: ctx.idleTimeoutMs } : {}),
         ...(ctx.maxTokens !== undefined ? { maxTokens: ctx.maxTokens } : {}), ...(ctx.maxTurns !== undefined ? { maxTurns: ctx.maxTurns } : {}),
@@ -167,13 +180,17 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
   try {
     const declaredPaths = ctx.declaredPaths?.length ? ctx.declaredPaths : ctx.task.declaredPaths
     if (harness === 'claude' && ctx.task.mode === 'coding') {
+      const basePolicy = extractPreToolGuardPolicy(ctx.deposits)
+      const spendForbids = ctx.task.spendGateApproved ? [] : EXTERNAL_CAPABILITY_SPEND_PATTERNS
       preparedHook = prepareClaudePreToolHook({
         stateDir: ctx.stateDir, taskId: ctx.task.id, workDir: ctx.task.workDir,
-        policy: extractPreToolGuardPolicy(ctx.deposits), ...(declaredPaths?.length ? { declaredPaths } : {}),
+        policy: { ...basePolicy, forbidPatterns: [...basePolicy.forbidPatterns, ...spendForbids] },
+        ...(declaredPaths?.length ? { declaredPaths } : {}),
       })
     }
     traceRec.recordUserPrompt(ctx.prompt)
-    const { fullPrompt } = ctx.resumeSessionId ? { fullPrompt: ctx.prompt } : await injectCodingCapsule(ctx.task, ctx.prompt, ctx.memoryDir, declaredPaths)
+    const promptWithCap = capPrompt ? `${capPrompt}\n\n${ctx.prompt}` : ctx.prompt
+    const { fullPrompt } = ctx.resumeSessionId ? { fullPrompt: promptWithCap } : await injectCodingCapsule(ctx.task, promptWithCap, ctx.memoryDir, declaredPaths)
     let quotaRetryCount = 0, res
     while (true) {
       const hasResumeSid = quotaRetryCount > 0 && Boolean(sessionId)

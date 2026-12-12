@@ -1,0 +1,203 @@
+/** 右侧按需 Dock：直连工位 Live Diff 审查 + 后台工作 L1/L2/L3 无损分诊与详情审阅。 */
+import { GitMerge, GitPullRequest, RefreshCw, Trash2, X } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { api } from '../../lib/api'
+import type { MergePreflight, StructuredDiff, TaskRecord, ThreadRecord, WorkflowRecipe, WorkflowRunRecord } from '../../types'
+import { DiffTableView } from './DiffTableView'
+import { TaskDetailPanel } from './TaskDetailPanel'
+import { TaskListPanel } from './TaskListPanel'
+import { WorkflowRunPanel } from './WorkflowRunPanel'
+
+export type DockTabId = 'diff' | 'tasks' | 'workflows'
+
+interface DiffDockProps {
+  readonly open: boolean
+  readonly activeTab: DockTabId
+  readonly thread?: ThreadRecord
+  readonly tasks: readonly TaskRecord[]
+  readonly workflowRuns: readonly WorkflowRunRecord[]
+  readonly selectedTaskId: string | null
+  readonly onSelectTask: (id: string | null) => void
+  readonly onTabChange: (t: DockTabId) => void
+  readonly onClose: () => void
+  readonly onThreadUpdated: () => void
+  readonly onTaskUpdated: () => void
+  readonly onWorkflowRefresh: () => void
+  readonly onPrecipitateDraft: (draft: WorkflowRecipe) => void
+  readonly onToast: (msg: string) => void
+}
+
+export function DiffDock(props: DiffDockProps) {
+  const [diff, setDiff] = useState<StructuredDiff | null>(null)
+  const [preflight, setPreflight] = useState<MergePreflight | null>(null)
+  const [selectedPath, setSelectedPath] = useState('')
+  const [viewMode, setViewMode] = useState<'unified' | 'split'>('unified')
+  const [loading, setLoading] = useState(false)
+  const [banner, setBanner] = useState('')
+  const [armedDiscard, setArmedDiscard] = useState(false)
+
+  const threadRef = useRef(props.thread)
+  threadRef.current = props.thread
+
+  const loadDiff = useCallback(async (preserveBanner = false) => {
+    const th = threadRef.current
+    if (!th) { setDiff(null); setPreflight(null); return }
+    setLoading(true)
+    if (!preserveBanner) setBanner('')
+    try {
+      const d = await api.getThreadDiff(th.id)
+      setDiff(d)
+      setSelectedPath(prev => (d.files.some(f => f.path === prev) ? prev : (d.files[0]?.path ?? '')))
+      if (th.editMode === 'worktree' && th.branch && !th.worktreeMergedAt && !th.worktreeCleanedAt) {
+        const pf = await api.getThreadPreflight(th.id).catch(() => null)
+        setPreflight(pf)
+      } else setPreflight(null)
+    } catch (e) {
+      setBanner(e instanceof Error ? e.message : String(e))
+    } finally { setLoading(false) }
+  }, [])
+
+  useEffect(() => {
+    if (props.open && props.activeTab === 'diff') void loadDiff(false)
+  }, [props.open, props.activeTab, props.thread?.id, loadDiff])
+
+  const selectedTask = useMemo(
+    () => (props.selectedTaskId ? props.tasks.find(t => t.id === props.selectedTaskId) : undefined),
+    [props.tasks, props.selectedTaskId],
+  )
+
+  const runAction = async (fn: () => Promise<string>) => {
+    setBanner('')
+    try { const msg = await fn(); setBanner(msg); props.onThreadUpdated(); await loadDiff(true) }
+    catch (e) { setBanner(e instanceof Error ? e.message : String(e)) }
+  }
+
+  const isWorktreeLive = Boolean(props.thread?.editMode === 'worktree' && props.thread.branch && !props.thread.worktreeMergedAt && !props.thread.worktreeCleanedAt)
+
+  return (
+    <aside className={`right-dock${props.open ? '' : ' is-closed'}`} aria-label="Diff 审阅与后台工作">
+      <div className="dock-head">
+        <div className="dock-tabs">
+          {props.thread && (
+            <button type="button" className={`btn btn-ghost btn-xs${props.activeTab === 'diff' ? ' is-active' : ''}`} onClick={() => props.onTabChange('diff')}>
+              Diff 审查 {diff ? `(${diff.files.length})` : ''}
+            </button>
+          )}
+          <button
+            type="button"
+            className={`btn btn-ghost btn-xs${props.activeTab === 'tasks' ? ' is-active' : ''}`}
+            onClick={() => props.onTabChange('tasks')}
+          >
+            后台工作 ({props.tasks.length})
+          </button>
+          <button
+            type="button"
+            className={`btn btn-ghost btn-xs${props.activeTab === 'workflows' ? ' is-active' : ''}`}
+            onClick={() => props.onTabChange('workflows')}
+          >
+            流水线 ({props.workflowRuns.length})
+          </button>
+        </div>
+        <div className="topbar-group">
+          {props.activeTab === 'diff' && props.thread && (
+            <button type="button" className="btn btn-ghost btn-xs" onClick={() => void loadDiff()} disabled={loading} title="刷新 Diff">
+              <RefreshCw size={13} />
+            </button>
+          )}
+          {props.activeTab === 'tasks' && (
+            <button type="button" className="btn btn-ghost btn-xs" onClick={props.onTaskUpdated} title="刷新后台任务">
+              <RefreshCw size={13} />
+            </button>
+          )}
+          {props.activeTab === 'workflows' && (
+            <button type="button" className="btn btn-ghost btn-xs" onClick={props.onWorkflowRefresh} title="刷新流水线">
+              <RefreshCw size={13} />
+            </button>
+          )}
+          <button type="button" className="btn btn-ghost btn-xs" onClick={props.onClose} title="收起右侧栏">
+            <X size={14} />
+          </button>
+        </div>
+      </div>
+
+      <div className="dock-body">
+        {banner && <div className="banner-info">{banner}</div>}
+
+        {props.activeTab === 'diff' && props.thread ? (
+          <>
+            {isWorktreeLive && (
+              <div className="diff-toolbar">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-xs"
+                  disabled={preflight ? !preflight.canMerge : false}
+                  onClick={() => void runAction(async () => {
+                    const r = await api.mergeThread(props.thread!.id)
+                    return `已合入 ${r.branch} → ${r.baseBranch} (${r.mergedCommit})`
+                  })}
+                >
+                  <GitMerge size={12} /> 合并回主干
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  onClick={() => void runAction(async () => {
+                    const r = await api.createThreadPr(props.thread!.id, { push: true, title: props.thread!.title })
+                    return r.url ? `已创建 PR: ${r.url}` : '已创建 PR'
+                  })}
+                >
+                  <GitPullRequest size={12} /> 建 PR
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-xs ${armedDiscard ? 'btn-danger' : 'btn-ghost'}`}
+                  onClick={() => {
+                    if (!armedDiscard) { setArmedDiscard(true); return }
+                    setArmedDiscard(false)
+                    void runAction(async () => { await api.cleanupThread(props.thread!.id, true); return '已丢弃并清理 Worktree' })
+                  }}
+                  onBlur={() => setArmedDiscard(false)}
+                >
+                  <Trash2 size={12} /> {armedDiscard ? '确认丢弃?' : '丢弃分支'}
+                </button>
+                {preflight && preflight.blockers.length > 0 && (
+                  <span className="pill pill-rust">{preflight.blockers[0]}</span>
+                )}
+              </div>
+            )}
+
+            <DiffTableView
+              diff={diff}
+              loading={loading}
+              viewMode={viewMode}
+              onViewModeChange={setViewMode}
+              selectedPath={selectedPath}
+              onSelectPath={setSelectedPath}
+              branch={props.thread.branch}
+              canRevertFile={isWorktreeLive}
+              onRevertFile={path => void runAction(async () => { await api.revertThreadFile(props.thread!.id, path); return `已回滚 ${path}` })}
+              emptyText="当前工作目录干净，暂无未提交或分支改动。"
+            />
+          </>
+        ) : props.activeTab === 'workflows' ? (
+          <WorkflowRunPanel
+            runs={props.workflowRuns}
+            onOpenTask={tid => { props.onSelectTask(tid); props.onTabChange('tasks') }}
+            onPrecipitate={props.onPrecipitateDraft}
+            onRefresh={props.onWorkflowRefresh}
+            onToast={props.onToast}
+          />
+        ) : selectedTask ? (
+          <TaskDetailPanel
+            task={selectedTask}
+            onBack={() => props.onSelectTask(null)}
+            onTaskUpdated={props.onTaskUpdated}
+            onToast={props.onToast}
+          />
+        ) : (
+          <TaskListPanel tasks={props.tasks} onSelectTask={props.onSelectTask} />
+        )}
+      </div>
+    </aside>
+  )
+}

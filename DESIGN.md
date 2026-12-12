@@ -1,18 +1,28 @@
-# DESIGN.md — dsh-secretary 产品设计与视觉规范（v3.2）
+# DESIGN.md — dsh-secretary 产品设计与视觉规范（v4.0 · Paseo 对标版）
 
-> 定位：面向个人研发老板的单主焦私人工程秘书与代码交付工作台（单条纯净人话对话主线 + Muse 式思考期实时插队纠偏 + 多队列待拍板条 + 右侧可拖宽/可折叠沙盘的注意力分诊台 + 双档居中专注浮层：920px 治理配置页 & 1380px 按需任务审查大窗）。
-> 审美方向：**静谧胡桃木制图室（Calm Atelier v3.2）**——全部色值与图标直取自归档 38 色像素工作室调色板（暖宣纸 / 胡桃夜灯双主题），≥ 85% 面积保持暖中性底，去重框与柔焦 SaaS AI 味；正文、Diff 与语法高亮采用原生锐利排版，全屏唯一视觉重锚点留给可独立折叠的 38 色微缩像素沙盘。
-> 技术栈：零构建 Vanilla ESM（`web/` 同端口直出，严格遵守 `style-src 'self'` CSP，零 React / Vite / Monaco / xterm / PixiJS 依赖；仅允许 `web/vendor/` 存放经审计的极小零构建纯 CSS-class ESM，本期仅 `web/vendor/hljs.js`）。
+> 定位：面向个人研发老板的**双轨工程指挥台**（可折叠极简左栏「置顶总秘 + 按工作区聚合的直连工位线程」 + 居中 Paseo 级流式时间线与 Rich Composer + 按需呼出的右侧 Live Diff 审阅与治理浮层）。
+> 审美方向：**静谧胡桃木制图室（Calm Atelier v4.0）**——延续暖宣纸 / 胡桃夜灯双主题与 38 色像素调色板，≥ 85% 面积保持暖中性底，去重框与柔焦 SaaS AI 味；正文、工具卡片、Diff 与语法高亮采用原生锐利排版；微缩像素沙盘作为可选彩蛋默认折叠。
+> 技术栈（2026-12-11 老板批准解封）：独立 `app/` 目录采用**极薄 Vite + React 19 + TypeScript**，编译为纯静态 `app/dist/` 由同端口 `http-server.ts` 直出，严格遵守 `style-src 'self'` CSP（零内联 `style=`、零运行时 CSS-in-JS 注入、零 Electron / Monaco / xterm / PixiJS 重壳）；迁移期保留旧 `web/` 通过 `?legacy=1` 平滑回退。
 
 ---
 
 ## 一、以用户为核心的交互准则
 
-1. **单主焦零左侧多 Session 栏**：任何时刻只维护唯一一条与总秘的活对话；后台并发子进程绝不游走插入聊天记录流，统一停靠在右侧注意力分诊台（右侧收起时则在输入框上方固定停靠 1 行状态胶囊）。
-2. **Muse 式无阻塞思考期插队纠偏与零往返派发**：秘书思考、调用工具或流式输出期间**绝不 409 锁死输入框**——按 `Enter` 默认**实时插队补充/纠偏**（直连 `session.steer()`，老板可在 AI 思考或刚派发任务的间隙继续追加想法与纠偏，聊天流 `0ms` 乐观回显并标「插队补充」，支持连续多条追加）；按 `⌘Enter`（或点击次按钮「排到下轮」）走**下轮排队**（`session.followUp()`）；`Shift+Enter` 换行，`↑/↓` 翻阅草稿历史，文本框 `36px–180px` 自动增高并持久草稿。目标工作区、执行器（Harness）、模型与思考强度（Effort）全部在输入台底栏以轻量浮层原地切换。
-3. **单次提炼双端复用 + 按需 1380px 深度审查**：后台子进程完工后绝不往左侧主对话刷长文；无状态提炼器产出的唯一精炼简报 `delivery.brief` 同时服务右侧卡片与主秘书下轮静默上下文。右侧卡片保持克制（已完成仅留 `审 Diff / 完整报告`、`已阅` 及未合并态的合并/两步确认丢弃；失败/限流态允许 `重试 / 换执行器重试`）。点开任务按需进入 `1380px` 审查大窗，直达 `Diff 审查 / 实时流 / 完整报告 / 无损轨迹`，`Esc` 秒回主对话。
-4. **批注一次送达与交付安全闭环**：代码评审支持跨文件收集多条行级批注草稿后一次性派返工，并持久化批注线程与 `resolved` 状态；合并前提供分叉点状态与 `git merge-tree` 冲突预检，冲突可一键派原 Worker 在 Seatbelt 下变基解冲突；所有破坏性动作（丢弃未合并分支、单文件回滚、归档会话、检查点回退）强制采用**就地两步确认**，严禁 `window.alert` / `window.confirm`。
-5. **只读投影、诚实三态与安静感知**：像素沙盘与所有前端视图一律是后端 HTTP/SSE 真源的只读投影；`unmeasured`、`waiting_quota`、审批命令参数与失败原因如实呈现；后台切出标签页时通过动态 `document.title` 与可选桌面通知提醒 `needs_you`，绝不滥用弹窗打扰。
+1. **双轨心智与可折叠极简左栏**：
+   - 左侧可折叠栏（`⌘B` 切显隐）只放两类条目：**固定置顶「总秘」频道**（统筹拆单、跨仓协调、规则沉淀、巡检）+ **按工作区聚合的「直连工位线程（Direct Thread）」**（含运行呼吸点、Worktree `+N/-M` 徽标与一键导入本机 Claude/Codex 历史会话）；
+   - 直连工位直接与 Pi / Claude / Codex / ACP 活会话交互，**零总秘传话延迟**，后台依然透明受 Seatbelt / PreToolUse / Deposit / Diff 复核保护。
+2. **Paseo 级无阻塞队列与 Rich Composer**：
+   - 空闲发送直启 Turn；运行态 `Enter` 走实时插队（`steer`，不支持 mid-turn steer 的驱动诚实回退为 `queue` 并在 UI 明示），`⌘Enter` 走下轮排队（`queue`）；`Esc` / 停止仅中止当前 Turn 且**保留挂起队列**不丢用户输入；
+   - 输入台支持 `@` 工作区文件模糊补全、`⌘V`/拖拽图片附件缩略图、`/` 斜杠命令（`/diff`、`/review`、`/handoff`、`/plan`、`/clear`）、`#agent` 快速点名切换/委派与草稿历史持久化。
+3. **Paseo 级流式流畅度三件套**：
+   - **Paced Text Reveal**：`requestAnimationFrame` 平滑吐字，消除模型 Token 阵发顿挫（目标可见帧 p50 ≤ 33ms）；
+   - **Incremental Streaming Markdown Splitter**：已闭合块按 ≤ 2,000 字符分片封存并 `React.memo` 冻结，仅尾片重解析，确保长回复帧耗时 $O(1)$；
+   - **Disclosure Hold**：展开/折叠工具卡片、思考块或内联 Diff 时锁定触发元素屏幕 Y 坐标（0px 滚动跳变），向上滚动自动脱离粘底并显示回底胶囊。
+4. **按需右栏 Diff 交付 + 借力系统原生工具**：
+   - 线程顶栏一键「在 Cursor / VS Code / Zed 打开」「在终端 / Ghostty 打开」，绝不在网页里造劣质编辑器或终端；
+   - 点击「审 Diff (`⌘⇧D`)」按需展开右侧 Diff Dock（Split/Unified + 语法高亮 + 词级 Diff + 批量行级批注返工 + `git merge-tree` 冲突预检 / 一键变基 / 合并 / `gh pr create`），所有破坏性操作采用就地两步确认。
+5. **只读投影、诚实三态与安静感知**：
+   - 所有前端视图与 SQLite `threads` / `thread_items` 均是真源的只读投影；`unmeasured`、`waiting_quota`、驱动能力降级（如 `steer -> queue`）与审批命令参数如实呈现；后台切出标签页时通过动态 `document.title` 与可选桌面通知提醒 `needs_you`。
 
 ---
 
@@ -20,13 +30,12 @@
 
 | 区域 / 视图 | 唯一职责 | 严禁放进去的内容 |
 | :--- | :--- | :--- |
-| **顶栏（44px）** | 品牌章、连接态与真实计数徽标、`工作流 / 记忆 / 设置` 浮层入口（含真实 M6/RSI 待办微点）、`⌘K`、主题切换、工作室收起开关 | 宣传口号、装饰类别胶囊、重型表单 |
-| **左侧主制图台** | 老板与总秘 100% 纯净同步对话（含 `<6s` 合规快速只读回执与 Muse 式思考期插队补充回显）、收起态 1 行子进程 Dock、多队列待拍板条（`< 1/N >` + 完整脱敏命令/路径）、无阻塞插队/排队输入台与底栏内联选择器 | 左侧多 Session 树、Agent Kanban、游走在消息间的活子进程条、未请求的后台长汇报墙、异步事件强抢滚动 |
-| **右侧工作室上槽** | 38 色 Canvas2D 微缩像素沙盘（默认展开，`1x / 2x / 全园` + 一键「**收起沙盘**」为 30px 顶栏状态条并持久化），只读映射秘书/Worker/客户端/待裁/记忆状态 | 业务写逻辑、重型游戏 HUD、独立表单、空闲 60fps 空转动画 |
-| **右侧工作室下槽·注意力分诊台** | 可拖宽（`340px–640px`），按紧迫度单一分区：**`需你处理`**（全部待拍板 + 失败/限流恢复）→ **`待审与待合并`**（未读简报 + 未合并 worktree `+N/-M`）→ **`推进中`**（按 WorkItem 分组、1s 实时计时 + 阶段胶囊）→ **`历史归档`**（工作区/状态筛选）；WorkItem 展开显示关联任务/裁决与可点击 409 直达按钮 | 原始大表格/长 Diff 墙、4 套重复的任务列表、模型密钥表单、记忆编辑、工作流配置 |
-| **治理配置弹窗（`min(920px, 94vw)`）** | `工作流`（Deposit 规则、M0 账本、RSI 提案与回放）、`记忆`（M1–M6 与 Dreamer）、`设置`（子页签：模型接口 / 角色路由含 Effort / 异构 CLI 探测与覆写 / 工作区管理含 `cowPaths`·`verifyCommands`·`prepare`·`approvalMode`） | 聊天消息流、长代码 Diff 审阅、实时任务控制台 |
-| **任务审查大窗（`min(1380px, 96vw) × 92vh`）** | 按需呼出的 4 页签工程审阅台：**`Diff 审查`**（240px 文件树 + Unified/Split + `hljs` 高亮 + 词级 Diff + `F7` 跳 Hunk + 批量行级批注与 `resolved` + 单文件回滚 + 冲突预检/变基/显式 `gh pr create`/检查点回退）、**`实时流`**（阶段胶囊 + 流式输出 + Token/费用表 + `steer` 纠偏框 + 重试/换 Harness/复制 CLI 续聊命令）、**`完整报告`**（Markdown 原文 + 校验输出 + 历史批注）、**`无损轨迹`**（全 Harness 轨迹事件） | 全局模型配置表单、聊天主时间线、无确认删除动作 |
-| **命令面板（`⌘K`）** | 模糊检索全部活跃任务、WorkItem、工作区、待裁决与常用动作；全键盘 `↑/↓/Enter/Esc`，打开期间冻结注意力排序；配合 `⌘1..6` 注意力瞬切、`⌘\` 收放侧栏、`⌘⇧D` 直达最新 Diff | 仅支持鼠标点击的静态按钮墙 |
+| **顶栏（44px）** | 左栏折叠开关（`⌘B`）、当前频道/线程标题与工作区/分支/Harness 徽章、一键外部打开菜单、审 Diff（`⌘⇧D`）、治理入口（`工作流 / 记忆 / 设置`）、`⌘K`、双主题 | 宣传口号、装饰胶囊、重型表单 |
+| **可折叠左栏（260px）** | 新建直连线程、导入本机历史（Claude/Codex）、置顶「总秘」频道、按工作区聚合的活跃线程与状态灯/归档过滤 | 完整文件树编辑器、Agent 看板、长预览文本墙 |
+| **居中主时间线** | 统一 `ThreadTimelineItem` 流（用户消息+`@file`芯片+图片、流式 Markdown、折叠思考块、结构化工具卡、原地审批卡、交接分隔条）+ 底部吸底待拍板条 + Rich Composer | 原始 `<pre>` 长日志墙、未折叠的大块工具 stdout、异步事件强抢滚动 |
+| **右侧按需 Dock（默认收起，可拖宽）** | `Diff 审查`（文件树 + Unified/Split + `hljs` + 词级 Diff + 批量批注 + 冲突预检/变基/合并/PR）、`任务分诊`（总秘后台任务与 WorkItem）、可选折叠迷你像素沙盘 | 内置 Monaco 编辑器、内置 xterm 终端、内置浏览器、模型密钥表单 |
+| **治理配置弹窗（`min(960px, 94vw)`）** | `工作流`（Deposit 规则、M0 账本、RSI 提案、飞轮）、`记忆`（M1–M6、Dreamer、`git revert`）、`设置`（模型接口 / 角色路由 / 异构 CLI / 工作区 / 联网检索 / 巡检） | 主对话时间线、长代码 Diff 审阅 |
+| **命令面板（`⌘K`）** | 模糊检索全部线程、总秘、工作区、导入历史、活跃任务、待裁决与快捷动作；全键盘 `↑/↓/Enter/Esc` | 仅支持鼠标点击的静态按钮墙 |
 
 ---
 
@@ -161,16 +170,16 @@
    - 聊天记录按 `entry.id` 记忆化追加，仅在 `requestAnimationFrame` 中原地更新当前流式气泡；
    - 侧栏与大窗采用 Keyed DOM 增量补丁（`[data-task-id]` / `[data-file-path]`），1 秒计时器仅原地更新 `[data-live-elapsed]` 文本节点，绝不折起用户已展开的 Diff、不跳滚动条、不打断输入或批注草稿。
 5. **键盘一等公民与无死区交互**：所有浮层、Popover 与二次确认支持 `Escape` 关闭并带清晰 `:focus-visible` 环；全局快捷键覆盖 `⌘K`（模糊跳转）、`⌘1..6`（注意力瞬切）、`⌘\`（收放侧栏）、`⌘⇧D`（直达最新待审 Diff）、`F7 / Shift+F7`（Hunk 跳转）、`Enter`（发送 / 回复中实时插队纠偏）、`⌘Enter`（回复中排到下轮 / 表单中提交批注）与 `Shift+Enter`（换行）；所有 CSS 过渡必须具名属性（禁 `transition: all`），尊重 `prefers-reduced-motion`。
-6. **前端模块体量纪律（≤ 300 非空行）**：所有新建与重构的 `web/*.js` 模块须遵守单文件非空物理行 **≤ 300 行**（将 `drawer-tasks.js` 与 `app.js` 拆分为 `store.js`、`dom.js`、`composer.js`、`rail-triage.js`、`task-inspector.js`、`diff-parser.js`、`diff-viewer.js`、`cmdk.js` 等职责单一 ESM）。
+6. **前端模块体量纪律（≤ 300 非空行）**：所有新建与重构的 `app/src/**/*.{ts,tsx}` 模块须遵守单文件非空物理行 **≤ 300 行**（按领域拆分为 `lib/`、`hooks/`、`components/sidebar/`、`components/timeline/`、`components/composer/`、`components/dock/`、`components/governance/`）。
 
 ---
 
 ## 五、本项目反模式清单（Don'ts）
 
-1. 禁止重新引入左侧多 Session / 多 Worktree / 多 Bot 树，或引入 Agent 看板（Kanban），破坏单主焦心智。
+1. 禁止引入 Agent 看板（Kanban）、无限画布、内置代码编辑器（Monaco）、内置 WebGL 终端（xterm）或 Electron 桌面重壳。
 2. 禁止满屏高对比硬边框、卡片套边框卡片、正文点阵底纹、装饰性 `ALL CAPS` 标签与多色按钮墙。
-3. 禁止把完整 Token 指标、沙箱字段或长 Diff 墙平铺在主聊天时间线中，或把同一任务在右侧栏重复渲染 3–4 遍。
-4. 禁止在 HTML 或 JS 中写入内联 `style="..."` 属性或 `element.style.cssText`（CSP `style-src 'self'` 拦截；纯几何动态值仅允许 CSSOM `setProperty('--...', ...)`）。
+3. 禁止把原始 `<pre>` 长日志墙、完整 Token 指标或大块未折叠工具输出平铺污染主聊天流。
+4. 禁止在 HTML、JSX 或 JS/TS 中写入内联 `style="..."` / `style={{...}}` 属性或 `element.style.cssText`（CSP `style-src 'self'` 拦截；纯几何动态值仅允许 CSSOM `setProperty('--...', ...)`）。
 5. 禁止使用 `window.alert` / `window.confirm`、`transition: all`、`< 12px` 表单/正文文字及 `< 15px` 文字加 `text-shadow`。
-6. 禁止在高频 SSE 事件中整块清空重写聊天列表、任务列表或 Diff 视图容器。
-7. 禁止像素沙盘反向写状态，禁止在界面文案中暴露内部工程自白，禁止重新引入 React / Vite / Monaco / xterm / PixiJS 重型构建链。
+6. 禁止在高频 SSE 事件中整块清空重写消息列表、折叠状态或 Diff 容器，禁止展开/折叠工具卡引起视口滚动跳变。
+7. 禁止像素沙盘反向写状态，禁止在界面文案中暴露内部工程自白。

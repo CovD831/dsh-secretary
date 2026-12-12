@@ -77,8 +77,9 @@ export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<E
   const command = input.config?.command ?? 'claude'
   const args: string[] = [
     '-p', '--output-format', 'stream-json', '--verbose',
-    '--strict-mcp-config', '--disable-slash-commands', '--include-partial-messages',
+    '--include-partial-messages',
   ]
+  if (input.config?.strictIsolation === true) args.push('--strict-mcp-config', '--disable-slash-commands')
   args.push('--permission-mode', input.mode === 'readonly' ? 'plan' : 'acceptEdits')
   if (input.mode === 'readonly') args.push('--tools', 'Read,Grep,Glob', '--no-session-persistence')
   if (input.config?.model?.trim()) args.push('--model', input.config.model.trim())
@@ -284,6 +285,8 @@ export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<E
       workDir: input.workDir,
       readonly: input.mode === 'readonly',
       tempDir: input.tempDir,
+      extraWriteDirs: input.extraWriteDirs,
+      preserveXdgConfig: input.preserveXdgConfig,
       env: input.env,
       signal: input.signal,
       timeoutMs: input.timeoutMs,

@@ -220,6 +220,27 @@ export class ProviderManager {
     return res ? { model: res.model, ...(res.roleConfig ? { roleConfig: res.roleConfig } : {}) } : undefined
   }
 
+  /** 按显式 (provider?, model) 精准解析 Pi Model（支持 "provider/model" 复合串与跨源查找）。 */
+  resolveExplicitModel(providerId: string | undefined, modelId: string | undefined): Model<Api> | undefined {
+    const rawModel = modelId?.trim()
+    if (!rawModel) return undefined
+    const pid = providerId?.trim()
+    if (pid) return this.runtime.getModel(pid, rawModel)
+    const slash = rawModel.indexOf('/')
+    if (slash > 0) {
+      const prefix = rawModel.slice(0, slash)
+      if (this.providers.has(prefix)) {
+        const hit = this.runtime.getModel(prefix, rawModel.slice(slash + 1))
+        if (hit) return hit
+      }
+    }
+    for (const p of this.providers.values()) {
+      const hit = this.runtime.getModel(p.id, rawModel)
+      if (hit) return hit
+    }
+    return undefined
+  }
+
   /** 提供给 MemoryDreamer 的纯单轮无工具文本补全函数。 */
   createTextCompletionFn(getSettings: () => Settings, role: keyof Settings['models'] = 'dreamer'): TextCompletionFn {
     return async ({ system, user, maxTokens, temperature, signal }) => {
@@ -273,7 +294,18 @@ export class ProviderManager {
     if (harness === 'codex') {
       return { OPENAI_BASE_URL: base, ...(key ? { OPENAI_API_KEY: key } : {}) }
     }
-    if (harness === 'gemini' && key) return { GEMINI_API_KEY: key }
+    if (harness === 'omp' || harness === 'opencode') {
+      const anthropicBase = base.replace(/\/v1(?:\/messages)?$/i, '')
+      return p.api === 'anthropic-messages'
+        ? { ANTHROPIC_BASE_URL: anthropicBase, ...(key ? { ANTHROPIC_API_KEY: key } : {}) }
+        : { OPENAI_BASE_URL: base, ...(key ? { OPENAI_API_KEY: key } : {}) }
+    }
+    if (harness === 'gemini') {
+      const out: Record<string, string> = {}
+      if (key) out.GEMINI_API_KEY = key
+      if (base && !/generativelanguage\.googleapis\.com/i.test(base)) out.GOOGLE_GEMINI_BASE_URL = base
+      return Object.keys(out).length > 0 ? out : undefined
+    }
     return undefined
   }
 
