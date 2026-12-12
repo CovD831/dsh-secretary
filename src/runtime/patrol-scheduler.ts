@@ -46,6 +46,7 @@ export interface PatrolSchedulerDeps {
   readonly runWorktreeGc: () => Promise<{ readonly removed: number; readonly checked?: number }>
   readonly dispatchReadonlyTask?: (input: { readonly title: string; readonly prompt: string; readonly workspaceId: string }) => Promise<unknown> | unknown
   readonly runPrecheckCommand?: (input: { readonly command: string; readonly cwd: string; readonly signal: AbortSignal; readonly timeoutMs: number }) => Promise<PrecheckCommandResult>
+  readonly onTickExtra?: (signal: AbortSignal) => Promise<void>
   readonly depositDir?: string; readonly tickIntervalMs?: number; readonly maxIdleMinutes?: number; readonly now?: () => Date
 }
 
@@ -75,7 +76,7 @@ export function buildPrecheckSandboxProfile(workDir: string, stateDir: string): 
   const denyLines = denyDirs.flatMap(d => [`(deny file-read* (subpath "${escapeSbpl(d)}"))`, `(deny file-write* (subpath "${escapeSbpl(d)}"))`])
   return ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(allow file-write* (literal "/dev/null") (literal "/dev/tty"))', `(deny file-write* (subpath "${escapeSbpl(canonicalPath(workDir))}"))`, ...denyLines, SEATBELT_DENY_ENV_RULES].join('\n')
 }
-async function runSandboxedPrecheck(input: { readonly command: string; readonly cwd: string; readonly stateDir: string; readonly signal: AbortSignal; readonly timeoutMs: number; readonly checkSandbox: () => boolean }): Promise<PrecheckCommandResult> {
+export async function runSandboxedPrecheck(input: { readonly command: string; readonly cwd: string; readonly stateDir: string; readonly signal: AbortSignal; readonly timeoutMs: number; readonly checkSandbox: () => boolean }): Promise<PrecheckCommandResult> {
   if (input.signal.aborted) return { exitCode: 130, stdout: '', stderr: 'aborted', aborted: true }
   if (!input.checkSandbox()) return { exitCode: -1, stdout: '', stderr: 'no-os-sandbox', noSandbox: true }
   const profile = buildPrecheckSandboxProfile(input.cwd, input.stateDir)
@@ -219,6 +220,9 @@ export class PatrolScheduler {
       ran.push({ jobId: job.id, outcome: res.outcome, ...(res.detail ? { detail: res.detail } : {}) })
     }
     this.mergeAndSaveStates(updates)
+    if (!signal.aborted && !opts?.jobId && !this.deps.getSettings().paused && this.deps.onTickExtra) {
+      await this.deps.onTickExtra(signal).catch(() => undefined)
+    }
     return { paused: false, ran }
   }
   private async runBuiltinJob(id: BuiltinPatrolId, state: PatrolJobState, nowMs: number, nowIso: string): Promise<{ outcome: PatrolPrecheckOutcome; detail?: string; itemCooldowns?: Record<string, string> }> {

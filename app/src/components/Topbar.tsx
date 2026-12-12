@@ -1,5 +1,5 @@
 /** 极简上下文顶栏（44px）：只保留左栏开关、实时连接点、当前上下文标题与当前视图所需操作，全局入口沉入左栏底坞。 */
-import { BookmarkPlus, GitCompare, Inbox, PanelLeft, Workflow } from 'lucide-react'
+import { Bell, BookmarkPlus, GitCompare, Inbox, PanelLeft, Workflow } from 'lucide-react'
 import type { ConnState } from '../lib/sse'
 import type { ThreadRecord } from '../types'
 import type { DockTabId } from './dock/DiffDock'
@@ -14,6 +14,7 @@ export function Topbar(props: {
   readonly attentionTasksCount: number
   readonly runningTasksCount: number
   readonly totalTasksCount: number
+  readonly focusBadgeCount: number
   readonly activeWorkflowsCount: number
   readonly onToggleSidebar: () => void
   readonly onOpenDock: (tab: DockTabId) => void
@@ -64,6 +65,15 @@ export function Topbar(props: {
             <GitCompare size={14} /> 审 Diff
           </button>
         )}
+        <button
+          type="button"
+          className={`btn btn-ghost btn-sm${props.dockOpen && props.dockTab === 'focus' ? ' is-active' : ''}`}
+          onClick={() => props.onOpenDock('focus')}
+          title="查看待拍板审批、追踪事项与待处理子会话"
+        >
+          <Bell size={14} /> 需我关注
+          {props.focusBadgeCount > 0 && <span className="pill pill-rust tabular">{props.focusBadgeCount}</span>}
+        </button>
         <button
           type="button"
           className={`btn btn-ghost btn-sm${props.dockOpen && props.dockTab === 'workflows' ? ' is-active' : ''}`}

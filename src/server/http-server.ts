@@ -234,10 +234,11 @@ export class SecretaryHttpServer {
     }
     const rulingMatch = /^\/api\/rulings\/([^/]+)$/.exec(p)
     if (method === 'POST' && rulingMatch) {
-      const body = await read<{ decision?: 'approve' | 'reject'; selectedOptionId?: string; note?: string; falseBlock?: boolean }>()
+      const body = await read<{ decision?: 'approve' | 'reject'; selectedOptionId?: string; note?: string; falseBlock?: boolean; grantScope?: 'once' | 'thread' | 'persistent' }>()
       if (body.decision !== 'approve' && body.decision !== 'reject') { send(400, { error: 'decision 必须为 approve 或 reject' }); return }
+      const grantScope = body.grantScope === 'thread' || body.grantScope === 'persistent' ? body.grantScope : (body.grantScope === 'once' ? 'once' : undefined)
       const resolved = host.rulings.resolve(decodeURIComponent(rulingMatch[1]!), {
-        decision: body.decision, ...(body.selectedOptionId ? { selectedOptionId: body.selectedOptionId } : {}), ...(body.note ? { note: body.note } : {}), ...(body.falseBlock === true ? { falseBlock: true } : {}),
+        decision: body.decision, ...(body.selectedOptionId ? { selectedOptionId: body.selectedOptionId } : {}), ...(body.note ? { note: body.note } : {}), ...(body.falseBlock === true ? { falseBlock: true } : {}), ...(grantScope ? { grantScope } : {}),
       })
       send(200, resolved)
       return

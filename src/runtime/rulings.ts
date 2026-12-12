@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { redactValue } from '../spine/redact.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import type { StateStore } from '../storage/state-store.ts'
+import { ApprovalGrantStore, type ApprovalGrantScope } from './approval-grants.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 
 export type RulingKind = 'tool_approval' | 'secretary_ask'
@@ -27,6 +28,10 @@ export interface RulingRecord {
   readonly rawScore?: number
   readonly reason?: string
   readonly inputSummary?: string
+  readonly grantKey?: string
+  readonly grantLabel?: string
+  readonly maxGrantScope?: ApprovalGrantScope
+  readonly appliedGrantScope?: ApprovalGrantScope
   readonly options?: readonly RulingOption[]
   readonly createdAt: string
   readonly decidedAt?: string
@@ -52,6 +57,9 @@ export interface RequestApprovalInput {
   readonly rawScore?: number
   readonly reason?: string
   readonly inputSummary?: string
+  readonly grantKey?: string
+  readonly grantLabel?: string
+  readonly maxGrantScope?: ApprovalGrantScope
   readonly signal?: AbortSignal
 }
 
@@ -66,6 +74,7 @@ function sanitizeInputSummary(raw?: string): string | undefined {
 }
 
 export class RulingManager {
+  readonly grants: ApprovalGrantStore
   private readonly waiters = new Map<string, (res: RulingResolution) => void>()
 
   constructor(
@@ -73,7 +82,9 @@ export class RulingManager {
     private readonly appender: SpineAppender,
     private readonly bus: RuntimeEventBus,
     private readonly now: () => Date = () => new Date(),
-  ) {}
+  ) {
+    this.grants = new ApprovalGrantStore(store, appender, bus, now)
+  }
 
   private load(): RulingRecord[] {
     return this.store.getRaw<RulingRecord[]>(KV_RULINGS) ?? []
@@ -127,6 +138,9 @@ export class RulingManager {
       ...(input.rawScore !== undefined ? { rawScore: input.rawScore } : {}),
       ...(input.reason ? { reason: input.reason } : {}),
       ...(inputSummary ? { inputSummary } : {}),
+      ...(input.grantKey ? { grantKey: input.grantKey } : {}),
+      ...(input.grantLabel ? { grantLabel: input.grantLabel } : {}),
+      ...(input.maxGrantScope ? { maxGrantScope: input.maxGrantScope } : {}),
       options: [
         { id: 'approve', label: '允许本次', consequence: `放行 ${input.toolName} 执行`, recommended: false },
         { id: 'reject', label: '拒绝拦截', consequence: '阻止该动作并通知执行器改道', recommended: true },
@@ -209,6 +223,7 @@ export class RulingManager {
     readonly selectedOptionId?: string
     readonly note?: string
     readonly falseBlock?: boolean
+    readonly grantScope?: ApprovalGrantScope
   }): RulingRecord {
     const items = this.load()
     const idx = items.findIndex(i => i.id === id)
@@ -216,6 +231,20 @@ export class RulingManager {
     const cur = items[idx]!
     if (cur.status !== 'pending') return cur
     const decidedAt = this.now().toISOString()
+    let appliedGrantScope: ApprovalGrantScope | undefined
+    if (input.decision === 'approve' && cur.kind === 'tool_approval' && input.grantScope && input.grantScope !== 'once') {
+      const created = this.grants.grant({
+        requestedScope: input.grantScope,
+        maxScope: cur.maxGrantScope ?? 'once',
+        ...(cur.grantKey ? { grantKey: cur.grantKey } : {}),
+        label: cur.grantLabel ?? cur.toolName ?? cur.question.slice(0, 40),
+        toolName: cur.toolName ?? 'tool',
+        ...(cur.taskId ? { taskId: cur.taskId } : {}),
+        ...(cur.workspaceId ? { workspaceId: cur.workspaceId } : {}),
+        rulingId: id,
+      })
+      appliedGrantScope = created?.scope ?? 'once'
+    }
     const updated: RulingRecord = {
       ...cur,
       status: 'resolved',
@@ -224,6 +253,7 @@ export class RulingManager {
       ...(input.selectedOptionId ? { selectedOptionId: input.selectedOptionId } : {}),
       ...(input.note ? { note: input.note } : {}),
       ...(input.falseBlock === true ? { falseBlock: true } : {}),
+      ...(appliedGrantScope ? { appliedGrantScope } : {}),
     }
     items[idx] = updated
     this.save(items)

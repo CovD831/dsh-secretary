@@ -1,4 +1,6 @@
 /** 前端共享 DTO 契约（与后端 HTTP + SSE 真源保持只读投影一致）。 */
+import type { ApprovalGrantScope } from './types-focus.ts'
+export * from './types-focus.ts'
 
 export type WorkerHarnessId = 'pi' | 'claude' | 'codex' | 'omp' | 'dsh' | 'opencode' | 'agy' | 'gemini'
 export type CapabilityId = 'gflow' | 'colab' | 'web'
@@ -146,66 +148,6 @@ export interface GatewayDiscovery {
   readonly error?: string
 }
 
-export interface WorkflowRecipe {
-  readonly id: string
-  readonly name: string
-  readonly description: string
-  readonly builtin?: boolean
-  readonly overridden?: boolean
-  readonly steps: readonly Record<string, unknown>[]
-}
-
-export interface WorkflowBranchRun {
-  readonly id: string
-  readonly label: string
-  readonly profile: string
-  readonly resolvedProfileId?: string
-  readonly harness?: WorkerHarnessId
-  readonly provider?: string
-  readonly model?: string
-  readonly taskId?: string
-  readonly status: string
-  readonly output?: string
-  readonly error?: string
-}
-
-export interface WorkflowStepRun {
-  readonly id: string
-  readonly kind: 'agent' | 'parallel' | 'gate'
-  readonly label: string
-  readonly status: string
-  readonly profile?: string
-  readonly resolvedProfileId?: string
-  readonly resolvedFromFallback?: boolean
-  readonly harness?: WorkerHarnessId
-  readonly provider?: string
-  readonly model?: string
-  readonly taskId?: string
-  readonly rulingId?: string
-  readonly gateNote?: string
-  readonly skippedReason?: string
-  readonly collapsedFromStepId?: string
-  readonly output?: string
-  readonly error?: string
-  readonly branches?: readonly WorkflowBranchRun[]
-}
-
-export interface WorkflowRunRecord {
-  readonly id: string
-  readonly recipeId: string
-  readonly recipeName: string
-  readonly input: string
-  readonly workspaceId?: string
-  readonly status: 'running' | 'waiting_gate' | 'completed' | 'failed' | 'cancelled'
-  readonly currentStepIndex: number
-  readonly steps: readonly WorkflowStepRun[]
-  readonly finalOutput?: string
-  readonly error?: string
-  readonly createdAt: string
-  readonly updatedAt: string
-  readonly endedAt?: string
-}
-
 export interface AppSettings {
   readonly approvalMode?: 'always-ask' | 'smart-auto' | 'auto-in-worktree'
   readonly briefingMode?: 'auto' | 'receipt'
@@ -236,6 +178,10 @@ export interface RulingItem {
   readonly workspaceId?: string
   readonly reason?: string
   readonly inputSummary?: string
+  readonly grantKey?: string
+  readonly grantLabel?: string
+  readonly maxGrantScope?: ApprovalGrantScope
+  readonly appliedGrantScope?: ApprovalGrantScope
   readonly decision?: 'approve' | 'reject'
   readonly createdAt: string
 }

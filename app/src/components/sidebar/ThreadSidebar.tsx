@@ -1,5 +1,5 @@
 /** 成熟桌面工作台风格左栏（Linear / Codex / Paseo 一脉相承）：无框降噪行、置顶主频道与后台工作入口、按工作区聚合直连工位、固定底部治理坞。 */
-import { Archive, BookOpen, Bot, Command, FolderGit2, GitBranch, History, Inbox, Moon, Plus, Settings as SettingsIcon, Shield, Sun, Trash2 } from 'lucide-react'
+import { Archive, Bell, BookOpen, Bot, Command, FolderGit2, GitBranch, History, Inbox, Moon, Plus, Settings as SettingsIcon, Shield, Sun, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import type { ThreadRecord, WorkspaceDef } from '../../types'
 
@@ -15,11 +15,13 @@ interface ThreadSidebarProps {
   readonly threads: readonly ThreadRecord[]
   readonly workspaces: readonly WorkspaceDef[]
   readonly pendingRulingsCount: number
+  readonly focusBadgeCount: number
   readonly attentionTasksCount: number
   readonly runningTasksCount: number
   readonly totalTasksCount: number
   readonly secretaryBusy: boolean
   readonly onSelect: (id: string) => void
+  readonly onOpenFocus: () => void
   readonly onOpenTasks: () => void
   readonly onOpenNew: (workspaceId?: string) => void
   readonly onOpenImport: () => void
@@ -73,6 +75,21 @@ export function ThreadSidebar(props: ThreadSidebarProps) {
                 <Bot size={14} /> 总秘频道
               </span>
               {props.pendingRulingsCount > 0 && <span className="pill pill-rust tabular">待裁 {props.pendingRulingsCount}</span>}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            className={`nav-row${props.dockOpen && props.dockTab === 'focus' ? ' is-active' : ''}`}
+            onClick={props.onOpenFocus}
+          >
+            <div className="nav-row-top">
+              <span className="nav-row-title">
+                <Bell size={14} /> 需我关注
+              </span>
+              {props.focusBadgeCount > 0
+                ? <span className="pill pill-rust tabular">{props.focusBadgeCount}</span>
+                : <span className="muted mono">0</span>}
             </div>
           </button>
 

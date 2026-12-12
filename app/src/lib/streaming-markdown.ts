@@ -1,0 +1,114 @@
+/** Paseo 式 2KB 分块增量 Markdown 切分器与零内联样式安全 HTML 渲染器（防 O(N^2) 长流卡顿与 XSS）。 */
+import { Marked } from 'marked'
+
+export const HEAD_SEAL_CHARS = 2000
+
+export interface StreamingMarkdownParts {
+  readonly sealedHeads: readonly string[]
+  readonly tail: string
+}
+
+const FENCE_RE = /^[ \t]{0,3}(`{3,}|~{3,})/
+
+/**
+ * 增量按块切分 Markdown：仅在“非开放代码围栏的空行”处闭合块，
+ * 并将闭合块按 ≤ 2,000 字符封存为不可变 Head 分片，确保流式渲染仅重 parse 尾部。
+ */
+export function splitStreamingMarkdown(source: string, sealLimit = HEAD_SEAL_CHARS): StreamingMarkdownParts {
+  if (!source) return { sealedHeads: [], tail: '' }
+  const lines = source.split('\n')
+  const blocks: string[] = []
+  let cur: string[] = []
+  let openFenceChar = ''
+  let openFenceLen = 0
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    const fm = FENCE_RE.exec(line)
+    if (fm) {
+      const marker = fm[1]!
+      if (!openFenceChar) {
+        openFenceChar = marker[0]!
+        openFenceLen = marker.length
+      } else if (marker[0] === openFenceChar && marker.length >= openFenceLen) {
+        openFenceChar = ''
+        openFenceLen = 0
+      }
+    }
+    cur.push(line)
+    const isBlank = line.trim() === ''
+    if (isBlank && !openFenceChar && i < lines.length - 1) {
+      blocks.push(cur.join('\n'))
+      cur = []
+    }
+  }
+
+  // 最后一个完整块与未完成尾行统一留给 tail，保证列表续接/表格/标题稳定渲染
+  const tailParts: string[] = []
+  if (cur.length > 0) tailParts.unshift(cur.join('\n'))
+  if (blocks.length > 0 && tailParts.join('\n').length < 240) {
+    tailParts.unshift(blocks.pop()!)
+  }
+
+  const sealedHeads: string[] = []
+  let bucket = ''
+  for (const blk of blocks) {
+    if (bucket && bucket.length + blk.length + 1 > sealLimit) {
+      sealedHeads.push(bucket)
+      bucket = blk
+    } else {
+      bucket = bucket ? `${bucket}\n${blk}` : blk
+    }
+  }
+  if (bucket) sealedHeads.push(bucket)
+
+  return { sealedHeads, tail: tailParts.join('\n') }
+}
+
+const escapeHtml = (raw: string): string =>
+  raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+
+const KW_RE = /\b(import|export|from|const|let|var|function|async|await|return|if|else|for|while|switch|case|break|continue|try|catch|finally|throw|new|class|interface|type|extends|implements|readonly|public|private|protected|def|class|elif|pass|with|as|in|not|and|or|fn|pub|struct|enum|impl|match|use|mod|go|defer|chan|select|func|package)\b/g
+const STR_RE = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)/g
+const NUM_RE = /\b(\d+(?:\.\d+)?)\b/g
+const COMMENT_RE = /(\/\/[^\n]*$|#[^\n]*$)/gm
+
+export function highlightCodeHtml(code: string): string {
+  const escaped = escapeHtml(code)
+  const slots: string[] = []
+  const stash = (cls: string, text: string) => {
+    const idx = slots.length
+    slots.push(`<span class="${cls}">${text}</span>`)
+    return `\u0000H${idx}\u0000`
+  }
+  let s = escaped.replace(STR_RE, m => stash('hl-str', m))
+  s = s.replace(COMMENT_RE, m => stash('hl-com', m))
+  s = s.replace(KW_RE, m => `<span class="hl-kw">${m}</span>`)
+  s = s.replace(NUM_RE, m => `<span class="hl-num">${m}</span>`)
+  return s.replace(/\u0000H(\d+)\u0000/g, (_, idx) => slots[Number(idx)] ?? '')
+}
+
+const safeMarked = new Marked({
+  gfm: true,
+  breaks: true,
+  renderer: {
+    html(token) {
+      return escapeHtml(token.raw ?? token.text ?? '')
+    },
+    code(token) {
+      const lang = (token.lang ?? '').replace(/[^A-Za-z0-9_+-]/g, '').slice(0, 24)
+      const badge = lang ? `<span class="code-lang">${escapeHtml(lang)}</span>` : ''
+      return `<div class="code-block-wrap">${badge}<pre class="code-pre"><code>${highlightCodeHtml(token.text)}</code></pre></div>`
+    },
+    link(token) {
+      const href = token.href ?? ''
+      const safeHref = /^https?:\/\/|^mailto:|^\//i.test(href) ? href : '#'
+      return `<a href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer">${this.parser.parseInline(token.tokens)}</a>`
+    },
+  },
+})
+
+export function renderSafeMarkdown(md: string): string {
+  if (!md) return ''
+  return safeMarked.parse(md) as string
+}

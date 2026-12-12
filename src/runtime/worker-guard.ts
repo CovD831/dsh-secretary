@@ -2,6 +2,7 @@
 import type { BashOperations, InlineExtension } from '@earendil-works/pi-coding-agent'
 import type { ApprovalMode, CapabilityId } from '../policy.ts'
 import type { HarnessEffort, WorkerHarnessId } from './cli-adapters/types.ts'
+import { deriveGrantEligibility } from './approval-grants.ts'
 import { classifyCapabilityCommand } from './capabilities.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import { redactValue } from '../spine/redact.ts'
@@ -243,14 +244,34 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
 
         if (!mustAsk) return undefined
 
+        const elig = deriveGrantEligibility({
+          toolName: ev.toolName,
+          args: ev.input,
+          hardRedline: Boolean(hard),
+          isSpend: capSpend?.action === 'spend',
+          ...(input.task.workspaceId ? { workspaceId: input.task.workspaceId } : {}),
+        })
+        if (input.rulings.grants.findMatch({
+          grantKey: elig.grantKey,
+          maxScope: elig.maxScope,
+          taskId: input.task.id,
+          ...(input.task.workspaceId ? { workspaceId: input.task.workspaceId } : {}),
+        })) {
+          return undefined
+        }
+
         input.setStatus('waiting_approval')
         input.bus.emit('task.updated', { id: input.task.id, status: 'waiting_approval', toolName: ev.toolName })
         const inputSummary = extractInputSummary(ev.input)
         const res = await input.rulings.requestApproval({
-          question: `任务「${input.task.title}」请求执行 ${ev.toolName}：${hard ?? risk.reason ?? '需人工确认'}`,
+          question: `任务「${input.task.title}」请求执行 ${ev.toolName}：${hard ?? capSpend?.reason ?? risk.reason ?? '需人工确认'}`,
           taskId: input.task.id, ...(input.task.workspaceId ? { workspaceId: input.task.workspaceId } : {}),
-          toolName: ev.toolName, callId: ev.toolCallId, rawScore: scored.score, reason: hard ?? risk.reason,
-          ...(inputSummary ? { inputSummary } : {}), signal: input.signal,
+          toolName: ev.toolName, callId: ev.toolCallId, rawScore: scored.score, reason: hard ?? capSpend?.reason ?? risk.reason,
+          ...(inputSummary ? { inputSummary } : {}),
+          ...(elig.grantKey ? { grantKey: elig.grantKey } : {}),
+          grantLabel: elig.label,
+          maxGrantScope: elig.maxScope,
+          signal: input.signal,
         })
         if (!input.signal.aborted) {
           input.setStatus('running')

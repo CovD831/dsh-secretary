@@ -2,7 +2,7 @@
 import { FileCode2, Image as ImageIcon, Paperclip, Send, Square, Zap } from 'lucide-react'
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
 import { api } from '../../lib/api'
-import type { AttachmentRef, QueuedMessage, RulingItem, WorkflowRecipe } from '../../types'
+import type { ApprovalGrantScope, AttachmentRef, QueuedMessage, RulingItem, WorkflowRecipe } from '../../types'
 import { HASH_HARNESSES, matchSlashCommands, type PopoverOption } from './composer-commands'
 
 export interface RichComposerProps {
@@ -24,7 +24,7 @@ export interface RichComposerProps {
   readonly onRemoveQueue?: (qid: string) => Promise<void>
   readonly onSlashAction: (cmd: string, arg: string) => Promise<boolean>
   readonly onHashSwitch: (target: string) => Promise<void>
-  readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean) => Promise<void>
+  readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
 }
 
 export function RichComposer(props: RichComposerProps) {
@@ -177,20 +177,22 @@ export function RichComposer(props: RichComposerProps) {
 
   return (
     <footer className="composer-area" onDragOver={e => e.preventDefault()} onDrop={handleDrop}>
-      {topRuling && (
-        <div className="ruling-dock">
-          <div className="ruling-dock-top">
-            <span>待拍板 ({props.pendingRulings.length}) · {topRuling.question}</span>
-            {topRuling.toolName && <span className="pill mono">{topRuling.toolName}</span>}
-          </div>
-          {topRuling.inputSummary && <pre className="tool-pre">{topRuling.inputSummary}</pre>}
-          <div className="ruling-dock-actions">
-            <button type="button" className="btn btn-primary btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve')}>允许放行</button>
-            <button type="button" className="btn btn-danger btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'reject')}>拒绝拦截</button>
-            <button type="button" className="btn btn-ghost btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', true)}>记误拦并放行</button>
-          </div>
-        </div>
-      )}
+            {topRuling && (
+              <div className="ruling-dock">
+                <div className="ruling-dock-top">
+                  <span>待拍板 ({props.pendingRulings.length}) · {topRuling.question}</span>
+                  {topRuling.toolName && <span className="pill mono">{topRuling.toolName}</span>}
+                </div>
+                {topRuling.inputSummary && <pre className="tool-pre">{topRuling.inputSummary}</pre>}
+                <div className="ruling-dock-actions">
+                  <button type="button" className="btn btn-primary btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', false, 'once')}>允许本次</button>
+                  {(topRuling.maxGrantScope === 'thread' || topRuling.maxGrantScope === 'persistent') && <button type="button" className="btn btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', false, 'thread')}>本会话允许</button>}
+                  {topRuling.maxGrantScope === 'persistent' && <button type="button" className="btn btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', false, 'persistent')}>本工作区永久</button>}
+                  <button type="button" className="btn btn-danger btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'reject')}>拒绝</button>
+                  <button type="button" className="btn btn-ghost btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', true, 'once')}>记误拦</button>
+                </div>
+              </div>
+            )}
 
       {props.queuedMessages.length > 0 && (
         <div className="queue-strip">
@@ -264,19 +266,8 @@ export function RichComposer(props: RichComposerProps) {
               : '对总秘说话（拆单 / 沉淀规则 / 记忆检索 / 巡检）…'}
           />
           <div className="topbar-group">
-            {props.busy && (
-              <button type="button" className="btn btn-danger btn-sm" onClick={() => void props.onAbort()}>
-                <Square size={13} /> 停止
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              data-testid="composer-submit"
-              disabled={!props.draftValue.trim() || uploading}
-              onMouseDown={e => e.preventDefault()}
-              onClick={() => void submit(props.busy ? 'steer' : 'auto')}
-            >
+            {props.busy && <button type="button" className="btn btn-danger btn-sm" onClick={() => void props.onAbort()}><Square size={13} /> 停止</button>}
+            <button type="button" className="btn btn-primary btn-sm" data-testid="composer-submit" disabled={!props.draftValue.trim() || uploading} onMouseDown={e => e.preventDefault()} onClick={() => void submit(props.busy ? 'steer' : 'auto')}>
               {props.busy ? <Zap size={13} /> : <Send size={13} />}
               {props.busy ? (props.canSteer ? '插队' : '排队') : '发送'}
             </button>

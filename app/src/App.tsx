@@ -63,6 +63,11 @@ export function App() {
   const attentionTasks = taskGroups.attention.length
   const runningTasks = taskGroups.running.length
   const activeWorkflowsCount = useMemo(() => wb.workflowRuns.filter(r => r.status === 'running' || r.status === 'waiting_gate').length, [wb.workflowRuns])
+  const focusBadgeCount = useMemo(() => {
+    const triggeredWatches = wb.watches.filter(w => w.status === 'triggered').length
+    const attentionThreads = wb.threads.filter(t => t.status === 'waiting_approval' || t.status === 'error' || Boolean(t.lastReport?.needsBoss)).length
+    return wb.rulings.length + triggeredWatches + attentionThreads + attentionTasks
+  }, [wb.rulings.length, wb.watches, wb.threads, attentionTasks])
 
   const toggleDockTab = useCallback((tab: DockTabId) => {
     setDockOpen(open => (open && dockTab === tab ? false : true))
@@ -152,6 +157,7 @@ export function App() {
         attentionTasksCount={attentionTasks}
         runningTasksCount={runningTasks}
         totalTasksCount={wb.tasks.length}
+        focusBadgeCount={focusBadgeCount}
         activeWorkflowsCount={activeWorkflowsCount}
         onToggleSidebar={() => setSidebarCollapsed(v => !v)}
         onOpenDock={toggleDockTab}
@@ -169,11 +175,13 @@ export function App() {
           threads={wb.threads}
           workspaces={wb.settings.workspaces}
           pendingRulingsCount={wb.rulings.length}
+          focusBadgeCount={focusBadgeCount}
           attentionTasksCount={attentionTasks}
           runningTasksCount={runningTasks}
           totalTasksCount={wb.tasks.length}
           secretaryBusy={wb.secBusy}
           onSelect={setActiveId}
+          onOpenFocus={() => toggleDockTab('focus')}
           onOpenTasks={() => toggleDockTab('tasks')}
           onOpenNew={wsId => { setNewWsId(wsId); setShowNew(true) }}
           onOpenImport={() => setShowImport(true)}
@@ -197,6 +205,7 @@ export function App() {
             onStarterPick={text => setDrafts(prev => ({ ...prev, [activeId]: text }))}
             onOpenTask={openTaskInspector}
             onOpenThread={setActiveId}
+            onOpenFocus={() => { setDockTab('focus'); setDockOpen(true) }}
           />
 
           <RichComposer
@@ -218,7 +227,7 @@ export function App() {
             onRemoveQueue={async qid => { if (activeThread) await api.removeQueued(activeThread.id, qid) }}
             onSlashAction={handleSlash}
             onHashSwitch={handleHashSwitch}
-            onResolveRuling={async (id, decision, falseBlock) => { await api.resolveRuling(id, decision, undefined, falseBlock); void api.listRulings().then(wb.setRulings) }}
+            onResolveRuling={wb.resolveRuling}
           />
         </main>
 
@@ -226,14 +235,24 @@ export function App() {
           open={dockOpen}
           activeTab={dockTab}
           thread={activeThread}
+          threads={wb.threads}
           tasks={wb.tasks}
+          rulings={wb.rulings}
+          grants={wb.grants}
+          watches={wb.watches}
+          workspaces={wb.settings.workspaces}
+          focusBadgeCount={focusBadgeCount}
           workflowRuns={wb.workflowRuns}
           selectedTaskId={selectedTaskId}
           onSelectTask={setSelectedTaskId}
+          onOpenThread={setActiveId}
+          onResolveRuling={wb.resolveRuling}
+          onRevokeGrant={wb.revokeGrant}
           onTabChange={setDockTab}
           onClose={() => setDockOpen(false)}
           onThreadUpdated={() => void api.listThreads().then(wb.setThreads)}
           onTaskUpdated={() => void api.listTasks().then(wb.setTasks)}
+          onFocusRefresh={wb.refreshFocus}
           onWorkflowRefresh={() => void api.listWorkflowRuns().then(wb.setWorkflowRuns)}
           onPrecipitateDraft={openPrecipitatedDraft}
           onToast={flashToast}

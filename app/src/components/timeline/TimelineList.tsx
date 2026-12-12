@@ -20,6 +20,7 @@ interface TimelineListProps {
   readonly onStarterPick?: (prompt: string) => void
   readonly onOpenTask?: (taskId?: string) => void
   readonly onOpenThread?: (threadId: string) => void
+  readonly onOpenFocus?: () => void
 }
 
 const STARTERS = [
@@ -155,6 +156,33 @@ export function TimelineList(props: TimelineListProps) {
             }
             const linkedTask = entry.taskId ? taskMap.get(entry.taskId) : undefined
             const linkedThreadId = typeof entry.meta?.threadId === 'string' ? entry.meta.threadId : undefined
+            const linkedWatchId = typeof entry.meta?.watchId === 'string' ? entry.meta.watchId : undefined
+            if (entry.kind === 'delivery' && linkedWatchId) {
+              const title = typeof entry.meta?.watchTitle === 'string' && entry.meta.watchTitle ? entry.meta.watchTitle : linkedWatchId
+              const brief = typeof entry.meta?.brief === 'string' && entry.meta.brief ? entry.meta.brief : entry.text
+              return (
+                <article key={entry.id} className="delivery-receipt">
+                  <div className="delivery-receipt-head">
+                    <span className="topbar-group">
+                      <span className="pill pill-rust">追踪触发</span>
+                      <strong>{title}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-xs"
+                      onClick={() => (linkedThreadId ? props.onOpenThread?.(linkedThreadId) : props.onOpenFocus?.())}
+                    >
+                      {linkedThreadId ? '进入子会话' : '查看关注'} <ChevronRight size={13} />
+                    </button>
+                  </div>
+                  <div className="delivery-receipt-lead">{brief}</div>
+                  <div className="nav-row-meta mono">
+                    {typeof entry.meta?.watchKind === 'string' ? <span>{entry.meta.watchKind}</span> : null}
+                    {typeof entry.meta?.workspaceId === 'string' && entry.meta.workspaceId ? <span>{entry.meta.workspaceId}</span> : null}
+                  </div>
+                </article>
+              )
+            }
             if (entry.kind === 'delivery' && linkedThreadId) {
               const repStatus = String(entry.meta?.status ?? 'completed')
               const needsBoss = Boolean(entry.meta?.needsBoss)

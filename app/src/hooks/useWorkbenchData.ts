@@ -3,8 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import { connectSse, type ConnState, type StreamEvent } from '../lib/sse'
 import type {
-  AppSettings, FeedEntry, HarnessProbe, ProviderSummary, RulingItem,
-  TaskRecord, ThreadRecord, ThreadTimelineItem, WorkflowRecipe, WorkflowRunRecord,
+  AppSettings, ApprovalGrant, ApprovalGrantScope, FeedEntry, HarnessProbe, ProviderSummary, RulingItem,
+  TaskRecord, ThreadRecord, ThreadTimelineItem, WatchItem, WorkflowRecipe, WorkflowRunRecord,
 } from '../types'
 
 export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: string) => string) => void, flashToast: (msg: string) => void) {
@@ -25,6 +25,8 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
   const [sseStartSeq, setSseStartSeq] = useState<number | null>(null)
   const [tasks, setTasks] = useState<TaskRecord[]>([])
   const [rulings, setRulings] = useState<RulingItem[]>([])
+  const [grants, setGrants] = useState<ApprovalGrant[]>([])
+  const [watches, setWatches] = useState<WatchItem[]>([])
   const [workflows, setWorkflows] = useState<WorkflowRecipe[]>([])
   const [workflowRuns, setWorkflowRuns] = useState<WorkflowRunRecord[]>([])
 
@@ -32,19 +34,21 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
   activeIdRef.current = activeId
 
   const bootstrap = useCallback(async () => {
-    const [st, prov, ths, fd, tks, rls, hl, wfs, wfr] = await Promise.all([
+    const [st, prov, ths, fd, tks, rls, grs, wts, hl, wfs, wfr] = await Promise.all([
       api.getSettings().catch(() => ({ workspaces: [] } as AppSettings)),
       api.listProviders().catch(() => []),
       api.listThreads().catch(() => []),
       api.getFeed().catch(() => ({ items: [] as FeedEntry[], latestSeq: 0 })),
       api.listTasks().catch(() => []),
       api.listRulings().catch(() => []),
+      api.listGrants().catch(() => []),
+      api.listWatches().catch(() => []),
       api.health().catch(() => ({ ok: true, latestSeq: 0, chatInFlight: false })),
       api.listWorkflows().catch(() => []),
       api.listWorkflowRuns().catch(() => []),
     ])
     setSettings(st); setProviders(prov); setThreads(ths); setFeed(fd.items); setTasks(tks); setRulings(rls)
-    setWorkflows(wfs); setWorkflowRuns(wfr)
+    setGrants(grs); setWatches(wts); setWorkflows(wfs); setWorkflowRuns(wfr)
     secBusyRef.current = Boolean(hl.chatInFlight)
     setSecBusy(Boolean(hl.chatInFlight))
     setSseStartSeq(prev => (prev === null ? Math.max(fd.latestSeq, hl.latestSeq) : prev))
@@ -101,6 +105,14 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
         else if (ev.type === 'chat.tool') { setSecTools(prev => [...prev.slice(-5), { toolName: String(d.toolName ?? ''), phase: String(d.phase ?? '') }]) }
         else if (ev.type === 'chat.done' || ev.type === 'chat.error' || ev.type === 'chat.aborted') { secBusyRef.current = false; setSecBusy(false); setSecStream(''); setSecTools([]) }
         else if (ev.type === 'ruling.queued' || ev.type === 'ruling.decided' || ev.type === 'ruling.cancelled') { void api.listRulings().then(setRulings).catch(() => undefined) }
+        else if (ev.type === 'grants.updated') { void api.listGrants().then(setGrants).catch(() => undefined) }
+        else if (ev.type === 'watch.updated') {
+          const w = ev.data as WatchItem
+          setWatches(prev => {
+            const rest = prev.filter(x => x.id !== w.id)
+            return (w.status === 'done' || w.status === 'cancelled') ? rest : [w, ...rest]
+          })
+        }
         else if (ev.type.startsWith('task.')) { void api.listTasks().then(setTasks).catch(() => undefined) }
         else if (ev.type === 'workflow.updated') {
           const run = ev.data as WorkflowRunRecord
@@ -118,10 +130,29 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
     setHasMore(page.hasMore); setNextBeforeSeq(page.nextBeforeSeq)
   }, [nextBeforeSeq])
 
+  const resolveRuling = useCallback(async (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => {
+    await api.resolveRuling(id, decision, undefined, falseBlock, grantScope)
+    void Promise.all([api.listRulings().then(setRulings), api.listGrants().then(setGrants)]).catch(() => undefined)
+  }, [])
+
+  const revokeGrant = useCallback(async (id: string) => {
+    const res = await api.revokeGrant(id)
+    setGrants(res.items)
+    flashToast('已撤销快捷授权')
+  }, [flashToast])
+
+  const refreshFocus = useCallback(() => {
+    void Promise.all([
+      api.listRulings().then(setRulings), api.listGrants().then(setGrants),
+      api.listWatches().then(setWatches), api.listThreads().then(setThreads), api.listTasks().then(setTasks),
+    ]).catch(() => undefined)
+  }, [])
+
   return {
     conn, settings, providers, harnesses, threads, setThreads, timeline, hasMore,
     feed, secBusy, setSecBusy, secBusyRef, secStream, setSecStream, secTools, setSecTools,
-    tasks, setTasks, rulings, setRulings, workflows, setWorkflows, workflowRuns, setWorkflowRuns,
-    bootstrap, loadMoreTimeline,
+    tasks, setTasks, rulings, setRulings, grants, setGrants, watches, setWatches,
+    workflows, setWorkflows, workflowRuns, setWorkflowRuns,
+    resolveRuling, revokeGrant, refreshFocus, bootstrap, loadMoreTimeline,
   }
 }

@@ -2,26 +2,37 @@
 import { GitMerge, GitPullRequest, RefreshCw, Trash2, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../lib/api'
-import type { MergePreflight, StructuredDiff, TaskRecord, ThreadRecord, WorkflowRecipe, WorkflowRunRecord } from '../../types'
+import type { ApprovalGrant, ApprovalGrantScope, MergePreflight, RulingItem, StructuredDiff, TaskRecord, ThreadRecord, WatchItem, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef } from '../../types'
 import { DiffTableView } from './DiffTableView'
+import { FocusInboxPanel } from './FocusInboxPanel'
 import { TaskDetailPanel } from './TaskDetailPanel'
 import { TaskListPanel } from './TaskListPanel'
 import { WorkflowRunPanel } from './WorkflowRunPanel'
 
-export type DockTabId = 'diff' | 'tasks' | 'workflows'
+export type DockTabId = 'focus' | 'diff' | 'tasks' | 'workflows'
 
 interface DiffDockProps {
   readonly open: boolean
   readonly activeTab: DockTabId
   readonly thread?: ThreadRecord
+  readonly threads: readonly ThreadRecord[]
   readonly tasks: readonly TaskRecord[]
+  readonly rulings: readonly RulingItem[]
+  readonly grants: readonly ApprovalGrant[]
+  readonly watches: readonly WatchItem[]
+  readonly workspaces: readonly WorkspaceDef[]
+  readonly focusBadgeCount: number
   readonly workflowRuns: readonly WorkflowRunRecord[]
   readonly selectedTaskId: string | null
   readonly onSelectTask: (id: string | null) => void
+  readonly onOpenThread: (id: string) => void
+  readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
+  readonly onRevokeGrant: (id: string) => Promise<void>
   readonly onTabChange: (t: DockTabId) => void
   readonly onClose: () => void
   readonly onThreadUpdated: () => void
   readonly onTaskUpdated: () => void
+  readonly onFocusRefresh: () => void
   readonly onWorkflowRefresh: () => void
   readonly onPrecipitateDraft: (draft: WorkflowRecipe) => void
   readonly onToast: (msg: string) => void
@@ -78,6 +89,13 @@ export function DiffDock(props: DiffDockProps) {
     <aside className={`right-dock${props.open ? '' : ' is-closed'}`} aria-label="Diff 审阅与后台工作">
       <div className="dock-head">
         <div className="dock-tabs">
+          <button
+            type="button"
+            className={`btn btn-ghost btn-xs${props.activeTab === 'focus' ? ' is-active' : ''}`}
+            onClick={() => props.onTabChange('focus')}
+          >
+            需我关注 {props.focusBadgeCount > 0 ? `(${props.focusBadgeCount})` : ''}
+          </button>
           {props.thread && (
             <button type="button" className={`btn btn-ghost btn-xs${props.activeTab === 'diff' ? ' is-active' : ''}`} onClick={() => props.onTabChange('diff')}>
               Diff 审查 {diff ? `(${diff.files.length})` : ''}
@@ -99,6 +117,11 @@ export function DiffDock(props: DiffDockProps) {
           </button>
         </div>
         <div className="topbar-group">
+          {props.activeTab === 'focus' && (
+            <button type="button" className="btn btn-ghost btn-xs" onClick={props.onFocusRefresh} title="刷新焦点收件箱">
+              <RefreshCw size={13} />
+            </button>
+          )}
           {props.activeTab === 'diff' && props.thread && (
             <button type="button" className="btn btn-ghost btn-xs" onClick={() => void loadDiff()} disabled={loading} title="刷新 Diff">
               <RefreshCw size={13} />
@@ -123,7 +146,22 @@ export function DiffDock(props: DiffDockProps) {
       <div className="dock-body">
         {banner && <div className="banner-info">{banner}</div>}
 
-        {props.activeTab === 'diff' && props.thread ? (
+        {props.activeTab === 'focus' ? (
+          <FocusInboxPanel
+            rulings={props.rulings}
+            grants={props.grants}
+            watches={props.watches}
+            threads={props.threads}
+            tasks={props.tasks}
+            workspaces={props.workspaces}
+            onResolveRuling={props.onResolveRuling}
+            onRevokeGrant={props.onRevokeGrant}
+            onOpenThread={props.onOpenThread}
+            onOpenTask={tid => { props.onSelectTask(tid); props.onTabChange('tasks') }}
+            onRefreshFocus={props.onFocusRefresh}
+            onToast={props.onToast}
+          />
+        ) : props.activeTab === 'diff' && props.thread ? (
           <>
             {isWorktreeLive && (
               <div className="diff-toolbar">

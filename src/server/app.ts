@@ -8,10 +8,14 @@ import { extractPreToolGuardPolicy } from '../modules/flywheel.ts'
 import { buildModuleSecretaryTools, createModuleRoutes, ModuleManager } from '../modules/index.ts'
 import type { Settings } from '../policy.ts'
 import { buildThreadSecretaryTools, DirectThreadManager, ThreadSupervisorBridge } from '../runtime/direct-threads/index.ts'
-import { PatrolScheduler } from '../runtime/patrol-scheduler.ts'
+import { PatrolScheduler, runSandboxedPrecheck } from '../runtime/patrol-scheduler.ts'
+import { isOsSandboxAvailable } from '../runtime/sandbox.ts'
 import { SecretaryHost } from '../runtime/secretary-host.ts'
+import { WatchManager } from '../runtime/watches.ts'
+import { buildWatchSecretaryTools } from '../runtime/watch-tools.ts'
 import { buildWorkflowSecretaryTools, WorkflowRunner } from '../runtime/workflows/index.ts'
 import { AttachmentStore } from '../runtime/workspace-files.ts'
+import { createFocusRoutes } from './focus-routes.ts'
 import { SecretaryHttpServer } from './http-server.ts'
 import { createMemoryRoutes } from './memory-routes.ts'
 import { createStage4Routes } from './stage4-routes.ts'
@@ -37,6 +41,7 @@ export interface BackendApp {
   readonly host: SecretaryHost
   readonly threads: DirectThreadManager
   readonly threadBridge: ThreadSupervisorBridge
+  readonly watches: WatchManager
   readonly workflows: WorkflowRunner
   readonly modules: ModuleManager
   readonly oracle: RuleDecisionOracle
@@ -70,6 +75,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   let workflows: WorkflowRunner | undefined
   let threads: DirectThreadManager | undefined
   let threadBridge: ThreadSupervisorBridge | undefined
+  let watches: WatchManager | undefined
   let closed = false
 
   const host = await SecretaryHost.create({
@@ -92,9 +98,16 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       ...buildModuleSecretaryTools(() => modules),
       ...buildWorkflowSecretaryTools(() => workflows),
       ...buildThreadSecretaryTools(() => threads),
+      ...buildWatchSecretaryTools(() => watches),
     ],
-    consumeExtraTurnContext: maxWaitMs => threadBridge ? threadBridge.consumePendingPrompt(maxWaitMs) : Promise.resolve(''),
-    onSecretarySessionReset: () => { threadBridge?.clearPending() },
+    consumeExtraTurnContext: async maxWaitMs => {
+      const [thCtx, watchCtx] = await Promise.all([
+        threadBridge ? threadBridge.consumePendingPrompt(maxWaitMs) : Promise.resolve(''),
+        Promise.resolve(watches ? watches.consumePendingPrompt() : ''),
+      ])
+      return [thCtx, watchCtx].filter(Boolean).join('\n\n')
+    },
+    onSecretarySessionReset: () => { threadBridge?.clearPending(); watches?.clearPending() },
     getRiskOracle: () => oracle,
   })
 
@@ -134,6 +147,20 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     dispatchReadonlyTask: input => host.tasks.start({
       mode: 'readonly', title: input.title, prompt: input.prompt, workspaceId: input.workspaceId,
     }),
+    onTickExtra: async sig => { if (watches) await watches.tickAll(sig) },
+    ...(options.now ? { now: options.now } : {}),
+  })
+
+  watches = new WatchManager({
+    store: host.store,
+    appender: host.appender,
+    bus: host.bus,
+    getSettings: () => host.getSettings(),
+    getThread: id => threads?.get(id),
+    runCheckCommand: input => runSandboxedPrecheck({ ...input, stateDir, checkSandbox: isOsSandboxAvailable }),
+    complete: host.providers.createTextCompletionFn(() => host.getSettings(), 'fastWorker'),
+    appendFeed: e => host.appendFeed(e),
+    ...(host.webFetchImpl ? { fetchImpl: host.webFetchImpl } : {}),
     ...(options.now ? { now: options.now } : {}),
   })
 
@@ -196,6 +223,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       createStage6bRoutes(host, { modules }),
       createStage7Routes(host, modules, patrol),
       createV4Routes(host, threads, attachments),
+      createFocusRoutes(host, watches),
       createWorkflowRoutes(host, workflows, threads),
       createWebStaticRoute(options.webDir ? { webDir: options.webDir } : undefined),
     ],
@@ -206,6 +234,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     host,
     threads,
     threadBridge,
+    watches,
     workflows,
     modules,
     oracle,
