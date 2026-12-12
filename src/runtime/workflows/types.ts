@@ -13,6 +13,7 @@ export const WorkflowAgentBranchSchema = z.object({
   prompt: z.string().trim().min(1).max(8000),
   editMode: z.enum(['worktree', 'in-place']).optional(),
   capabilities: z.array(CapabilityIdSchema).optional(),
+  cwdFromStep: z.string().regex(/^[a-z][a-z0-9_-]{0,40}$/i).optional(),
   skipIfSameTargetAs: z.string().trim().min(1).max(40).optional(),
 })
 export type WorkflowAgentBranch = z.infer<typeof WorkflowAgentBranchSchema>
@@ -31,6 +32,7 @@ export const WorkflowStepSchema = z.discriminatedUnion('kind', [
     label: z.string().trim().min(1).max(80).optional(),
     question: z.string().trim().min(1).max(400),
     showStepOutput: z.string().trim().min(1).max(40).optional(),
+    authorizesSpend: z.boolean().optional(),
   }),
 ])
 export type WorkflowStep = z.infer<typeof WorkflowStepSchema>
@@ -115,6 +117,18 @@ export interface StartWorkflowRunInput {
   readonly cwd?: string
 }
 
+export function formatTaskDiffForWorkflow(
+  delivery?: { readonly changedFiles?: readonly string[]; readonly patches?: readonly { readonly path: string; readonly patch: string }[] },
+  maxDiffChars = 12_000,
+): { readonly filesText: string; readonly diffText: string } {
+  const files = delivery?.changedFiles ?? []
+  const filesText = files.length ? files.join('\n') : '（无代码文件改动）'
+  const rawDiff = (delivery?.patches ?? []).map(p => p.patch.trim()).filter(Boolean).join('\n\n')
+  if (!rawDiff) return { filesText, diffText: '（无可用 git diff，请直接在当前 worktree 中读取改动文件）' }
+  const diffText = rawDiff.length <= maxDiffChars ? rawDiff : `${rawDiff.slice(0, maxDiffChars)}\n…(diff 已截断，请在当前 worktree 读取完整文件)`
+  return { filesText, diffText }
+}
+
 export function interpolateWorkflowTemplate(
   template: string,
   ctx: {
@@ -122,13 +136,19 @@ export function interpolateWorkflowTemplate(
     readonly stepOutputs: ReadonlyMap<string, string>
     readonly branchOutputs: ReadonlyMap<string, string>
     readonly gateNotes: ReadonlyMap<string, string>
+    readonly stepFiles?: ReadonlyMap<string, string>
+    readonly stepDiffs?: ReadonlyMap<string, string>
   },
 ): string {
   return template.replace(/\{\{\s*([a-z0-9_.-]+)\s*\}\}/gi, (_m, expr: string) => {
     const key = expr.trim()
     if (key === 'input') return ctx.input
     const parts = key.split('.')
-    if (parts[0] === 'steps' && parts.length === 3 && parts[2] === 'output') return ctx.stepOutputs.get(parts[1]!) ?? ''
+    if (parts[0] === 'steps' && parts.length === 3) {
+      if (parts[2] === 'output') return ctx.stepOutputs.get(parts[1]!) ?? ''
+      if (parts[2] === 'files') return ctx.stepFiles?.get(parts[1]!) ?? '（无代码文件改动）'
+      if (parts[2] === 'diff') return ctx.stepDiffs?.get(parts[1]!) ?? '（无可用 git diff）'
+    }
     if (parts[0] === 'steps' && parts.length === 4 && parts[3] === 'output') return ctx.branchOutputs.get(`${parts[1]!}.${parts[2]!}`) ?? ''
     if (parts[0] === 'gate' && parts.length === 3 && parts[2] === 'note') return ctx.gateNotes.get(parts[1]!) ?? '（无补充意见）'
     return ''

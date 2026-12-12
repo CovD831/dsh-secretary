@@ -163,4 +163,87 @@ describe('Wave 3: 声明式可沉淀多步工作流引擎与控制面路由', ()
       await app.close()
     }
   }, 25_000)
+
+  it('S0 回归：/ideate-ship 复核落在实现 worktree 且收到真实 diff，且普通 Spec 拍板不放行扣费门', async () => {
+    const dir = makeTmp('wf-s0-fix-')
+    const repoDir = join(dir, 'repo')
+    initGitRepo(repoDir)
+    const mockCli = join(dir, 'mock-claude-s0.mjs')
+    writeFileSync(mockCli, `#!/usr/bin/env node
+import { existsSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+const args = process.argv.slice(2)
+const sep = args.indexOf('--')
+const prompt = sep >= 0 ? args[sep + 1] : ''
+if (prompt.includes('严格按以下已拍板 Spec 实现')) {
+  writeFileSync(join(process.cwd(), 'refresh-fix.ts'), 'export const refreshed = true\\n')
+  console.log(JSON.stringify({ type: 'result', result: '已口头完成实现（故意不提文件名）' }))
+} else if (prompt.includes('独立复核')) {
+  const hasFile = existsSync(join(process.cwd(), 'refresh-fix.ts'))
+  const hasDiff = prompt.includes('refresh-fix.ts') && prompt.includes('export const refreshed = true')
+  console.log(JSON.stringify({ type: 'result', result: JSON.stringify({ cwd: process.cwd(), hasFile, hasDiff }) }))
+} else {
+  console.log(JSON.stringify({ type: 'result', result: 'ok' }))
+}
+`, { mode: 0o755 })
+    chmodSync(mockCli, 0o755)
+
+    const app = await createBackendApp({
+      stateDir: join(dir, 'state'),
+      includeBuiltinDeposits: false,
+      initialSettings: {
+        workspaces: [{ id: 'demo', repository: repoDir, baseBranch: 'main', branchPrefix: 'sec/', isolation: 'I2', editMode: 'worktree' }],
+        harnesses: { overrides: { claude: { command: mockCli } } },
+        profiles: {
+          ideator: { label: '发散位', harness: 'claude', model: 'm-ideate' },
+          lead: { label: '主帅', harness: 'claude', model: 'm-ideate' },
+          executor: { label: '执行位', harness: 'claude', model: 'm-exec' },
+          reviewer: { label: '验收位', harness: 'claude', model: 'm-rev' },
+        },
+      },
+    })
+    const port = await app.start(0)
+    const base = `http://127.0.0.1:${port}`
+
+    const waitGateAndApprove = async (runId: string) => {
+      const deadline = Date.now() + 12_000
+      let cur = app.workflows.getRun(runId)
+      while (cur && cur.status === 'running' && Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 60))
+        cur = app.workflows.getRun(runId)
+      }
+      expect(cur?.status).toBe('waiting_gate')
+      const gateStep = cur!.steps.find(s => s.status === 'waiting_gate')!
+      const res = await fetch(`${base}/api/rulings/${encodeURIComponent(gateStep.rulingId!)}`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ decision: 'approve' }),
+      })
+      expect(res.status).toBe(200)
+      return app.workflows.waitFor(runId)
+    }
+
+    try {
+      // 1. /ideate-ship：Spec 拍板后，implement 不得获得 spendGateApproved；review 必须落在同一 worktree 且收到真实 git diff
+      const run1 = await app.workflows.start({ recipeId: 'ideate-ship', input: '补刷新逻辑', workspaceId: 'demo' })
+      const done1 = await waitGateAndApprove(run1.id)
+      expect(done1?.status).toBe('completed')
+      const implTask = app.host.tasks.get(done1!.steps[3]!.taskId!)!
+      const revTask = app.host.tasks.get(done1!.steps[4]!.taskId!)!
+      expect(implTask.spendGateApproved).not.toBe(true)
+      expect(revTask.workDir).toBe(implTask.workDir)
+      expect(revTask.workDir).not.toBe(repoDir)
+      const revOut = JSON.parse(done1!.steps[4]!.output || '{}') as { cwd?: string; hasFile?: boolean; hasDiff?: boolean }
+      expect(revOut.hasFile).toBe(true)
+      expect(revOut.hasDiff).toBe(true)
+
+      // 2. /google-ops：显式 authorizationsSpend Gate 批准后，execute_ops 应获得 spendGateApproved=true
+      const run2 = await app.workflows.start({ recipeId: 'google-ops', input: '检查额度并生图', workspaceId: 'demo' })
+      const done2 = await waitGateAndApprove(run2.id)
+      expect(done2?.status).toBe('completed')
+      const opsTask = app.host.tasks.get(done2!.steps[2]!.taskId!)!
+      expect(opsTask.spendGateApproved).toBe(true)
+    } finally {
+      await app.close()
+    }
+  }, 25_000)
 })

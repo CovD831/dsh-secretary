@@ -12,7 +12,7 @@ import type { RulingManager } from '../rulings.ts'
 import type { TaskRunner } from '../workers.ts'
 import { WorkflowStore } from './store.ts'
 import {
-  createInitialStepRuns, interpolateWorkflowTemplate,
+  createInitialStepRuns, formatTaskDiffForWorkflow, interpolateWorkflowTemplate,
   type StartWorkflowRunInput, type WorkflowAgentBranch, type WorkflowBranchRun,
   type WorkflowRecipe, type WorkflowRunRecord, type WorkflowStepRun,
 } from './types.ts'
@@ -142,17 +142,19 @@ export class WorkflowRunner {
     prompt: string,
     availableHarnesses: ReadonlySet<WorkerHarnessId>,
     spendGateApproved: boolean,
-  ): Promise<{ readonly resolved: ReturnType<typeof resolveAgentProfile>; readonly taskId: string; readonly ok: boolean; readonly output: string; readonly error?: string }> {
+    overrideCwd?: string,
+  ): Promise<{ readonly resolved: ReturnType<typeof resolveAgentProfile>; readonly taskId: string; readonly ok: boolean; readonly output: string; readonly workDir: string; readonly filesText: string; readonly diffText: string; readonly error?: string }> {
     const settings = this.deps.getSettings()
     const resolved = resolveAgentProfile(branch.profile, settings, {
       mode: branch.mode, availableHarnesses, providers: this.deps.providers, extraCapabilities: branch.capabilities,
     })
+    const effectiveCwd = overrideCwd ?? run.cwd
     const task = await this.deps.tasks.start({
       mode: branch.mode,
       title: `[/${run.recipeId}] ${branch.label ?? branch.id}`,
       prompt,
       ...(run.workspaceId ? { workspaceId: run.workspaceId } : {}),
-      ...(run.cwd ? { cwd: run.cwd } : {}),
+      ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
       ...(branch.editMode ? { editMode: branch.editMode } : {}),
       harness: resolved.harness,
       ...(resolved.provider ? { provider: resolved.provider } : {}),
@@ -170,15 +172,15 @@ export class WorkflowRunner {
     this.activeTaskIds.get(run.id)?.delete(task.id)
     const ok = done?.status === 'completed'
     const output = done?.delivery?.brief || done?.delivery?.summary || ''
-    return { resolved, taskId: task.id, ok, output, ...(done?.error ? { error: done.error } : {}) }
+    const { filesText, diffText } = formatTaskDiffForWorkflow(done?.delivery)
+    return { resolved, taskId: task.id, ok, output, workDir: done?.workDir ?? task.workDir, filesText, diffText, ...(done?.error ? { error: done.error } : {}) }
   }
 
   private async executeRun(initial: WorkflowRunRecord, recipe: WorkflowRecipe, signal: AbortSignal): Promise<WorkflowRunRecord> {
     let run = initial
-    const stepOutputs = new Map<string, string>()
-    const branchOutputs = new Map<string, string>()
-    const gateNotes = new Map<string, string>()
-    const stepTargets = new Map<string, string>()
+    const stepOutputs = new Map<string, string>(), branchOutputs = new Map<string, string>()
+    const gateNotes = new Map<string, string>(), stepTargets = new Map<string, string>()
+    const stepWorkDirs = new Map<string, string>(), stepFiles = new Map<string, string>(), stepDiffs = new Map<string, string>()
     let spendGateApproved = false
 
     const patchStep = (idx: number, patch: Partial<WorkflowStepRun>): void => {
@@ -220,7 +222,7 @@ export class WorkflowRunner {
             this.appendSpine(run.id, `gate-reject-${i}`, 'workflow.cancelled', { runId: run.id, stepId: step.id, note: res.note })
             return run
           }
-          spendGateApproved = true
+          if (step.authorizesSpend) spendGateApproved = true
           if (res.note?.trim()) gateNotes.set(step.id, res.note.trim())
           patchStep(i, { status: 'completed', gateNote: res.note, endedAt })
           run = this.emit({ ...run, status: 'running' })
@@ -237,6 +239,9 @@ export class WorkflowRunner {
             const upstreamOut = stepOutputs.get(step.skipIfSameTargetAs) ?? ''
             stepOutputs.set(step.id, upstreamOut)
             stepTargets.set(step.id, previewProfile.targetKey)
+            const upDir = stepWorkDirs.get(step.skipIfSameTargetAs); if (upDir) stepWorkDirs.set(step.id, upDir)
+            const upFiles = stepFiles.get(step.skipIfSameTargetAs); if (upFiles) stepFiles.set(step.id, upFiles)
+            const upDiff = stepDiffs.get(step.skipIfSameTargetAs); if (upDiff) stepDiffs.set(step.id, upDiff)
             patchStep(i, {
               status: 'skipped', skippedReason: 'same_target', collapsedFromStepId: step.skipIfSameTargetAs,
               resolvedProfileId: previewProfile.resolvedProfileId, resolvedFromFallback: previewProfile.resolvedFromFallback,
@@ -250,10 +255,12 @@ export class WorkflowRunner {
             resolvedProfileId: previewProfile.resolvedProfileId, resolvedFromFallback: previewProfile.resolvedFromFallback,
             harness: previewProfile.harness, provider: previewProfile.provider, model: previewProfile.model, targetKey: previewProfile.targetKey,
           })
-          const prompt = interpolateWorkflowTemplate(step.prompt, { input: run.input, stepOutputs, branchOutputs, gateNotes })
-          const out = await this.runAgentBranch(run, step, prompt, availableHarnesses, spendGateApproved)
+          const prompt = interpolateWorkflowTemplate(step.prompt, { input: run.input, stepOutputs, branchOutputs, gateNotes, stepFiles, stepDiffs })
+          const overrideCwd = step.cwdFromStep ? stepWorkDirs.get(step.cwdFromStep) : undefined
+          const out = await this.runAgentBranch(run, step, prompt, availableHarnesses, spendGateApproved, overrideCwd)
           const endedAt = this.now().toISOString()
           stepTargets.set(step.id, out.resolved.targetKey)
+          stepWorkDirs.set(step.id, out.workDir); stepFiles.set(step.id, out.filesText); stepDiffs.set(step.id, out.diffText)
           if (!out.ok) {
             const failMsg = out.error || `步骤 ${step.id} 执行失败`
             patchStep(i, { status: signal.aborted ? 'cancelled' : 'failed', taskId: out.taskId, error: failMsg, endedAt })
@@ -269,9 +276,10 @@ export class WorkflowRunner {
         // parallel step
         patchStep(i, { status: 'running', startedAt })
         const results = await Promise.all(step.branches.map(async (b): Promise<WorkflowBranchRun> => {
-          const bPrompt = interpolateWorkflowTemplate(b.prompt, { input: run.input, stepOutputs, branchOutputs, gateNotes })
+          const bPrompt = interpolateWorkflowTemplate(b.prompt, { input: run.input, stepOutputs, branchOutputs, gateNotes, stepFiles, stepDiffs })
+          const bCwd = b.cwdFromStep ? stepWorkDirs.get(b.cwdFromStep) : undefined
           try {
-            const out = await this.runAgentBranch(run, b, bPrompt, availableHarnesses, spendGateApproved)
+            const out = await this.runAgentBranch(run, b, bPrompt, availableHarnesses, spendGateApproved, bCwd)
             if (out.ok) branchOutputs.set(`${step.id}.${b.id}`, out.output)
             return {
               id: b.id, label: b.label ?? b.id, profile: b.profile, resolvedProfileId: out.resolved.resolvedProfileId,

@@ -1,6 +1,6 @@
 # STATUS — dsh-secretary v4 (`v3-pi-core` · Muse 双向协同 + 零明文连接器版)
 
-> 更新日期：2026-12-12 ｜ 当前分支：`v3-pi-core`（v4/v4.1 基线 `f22cd36`；Phase 1 `d47b72b`；Phase 2 `44ef8c2`；v2 回滚基线 `v2-superagent` @ `47d0a0b`）
+> 更新日期：2026-12-12 ｜ 当前分支：`v3-pi-core`（v4/v4.1 基线 `f22cd36`；Phase 1–3 `011a9f6`；S0 止血拆壳已收口；v2 回滚基线 `v2-superagent` @ `47d0a0b`）
 
 ## 当前基线
 
@@ -16,22 +16,27 @@
   - 新增 [src/runtime/connectors/](file:///Users/abab/Desktop/dsh-secretary/src/runtime/connectors/index.ts)（`vault.ts` AES-256-GCM `0600` 加密凭据库与明文/URL/Base64 三重擦除、`presets.ts` GitHub/Cloudflare/Vercel/自定义预设、`gateway.ts` 域名锁/禁 3xx 重定向/SSRF 防护/三档授权接轨/`DELETE` 与敏感路径强制 `once`/M0 审计、`tools.ts` 总秘只读 `connector_read` 与 Worker `connector_call`）及 [connector-routes.ts](file:///Users/abab/Desktop/dsh-secretary/src/server/connector-routes.ts)。
   - 扩展 [capabilities.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/capabilities.ts) 纳入 `github`（`gh`）与 `cloudflare`（`wrangler`）读写分级审批与最小化 Seatbelt 放行；[sandbox.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/sandbox.ts) 与 [patrol-scheduler.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/patrol-scheduler.ts) 内核禁读 `connectors/vault.(key|enc)` 并剥离 `SECRETARY_VAULT_KEY`。
   - 新增 [ConnectorsTab.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/governance/ConnectorsTab.tsx) 接入治理弹窗「连接器」页签与 `⌘K` 快捷入口，支持预设速填、脱敏展示、一键测连通、全局只读锁与启停。
+- **v4.3 S0（止血修 Bug + 超行核心文件纯拆壳，已验收）**：
+  - 修复 `/ideate-ship` 盲审 Bug：[types.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/workflows/types.ts) / [runner.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/workflows/runner.ts) / [store.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/workflows/store.ts) 支持 `cwdFromStep` 与 `{{steps.<id>.files}}` / `{{steps.<id>.diff}}`，复核步骤落在实现 Worktree 并直接接收宿主采集的真实 `git diff`。
+  - 修复 `spendGateApproved` 语义耦合 Bug：`gate` 新增显式 `authorizesSpend?: boolean`（默认 `false`，仅 `/google-ops` 扣费门置 `true`），批准 Spec 不再顺带撤掉下游扣费拦截。
+  - 4 个超行核心文件按职责纯拆分（零行为变更、全量兼容重导出）：`worker-guard.ts`（219）+ `worker-types.ts`（144）、`worker-pi-exec.ts`（250）+ `worker-exec-shared.ts`（101）、`external-worker-exec.ts`（267）+ `external-worker-helpers.ts`（82）、`workers.ts`（254）+ `worker-runner-helpers.ts`（88）。
 
 ## 验证真值与未提交状态
 
-- **构建、类型与体量守卫**：`pnpm typecheck`、`pnpm build:app`（gzip `127.99 kB` JS + `5.43 kB` CSS）、`pnpm build` 全部 exit `0`；Phase 3 新增产品文件均 ≤ 260 非空行、零内联样式。
-- **自动化单测**：全仓 60 套单测 **463/463 PASS**（含新增 `tests/v4-phase3-connectors.spec.ts` 5/5，覆盖 AES-256-GCM、SSRF/路径穿越/3xx 拒重定向、三档审批、`gh`/`wrangler` 分级、真 macOS Seatbelt `vault.key` 禁读与实机 HTTP 连通测试；需原生 `/opt/homebrew/bin` 在 PATH 前）。
-- **隔离实机浏览器验收**：Phase 3（`4343` + 本地 Token API 桩 `4352` + 流式 LLM 审计桩 `4351`）跑通连接器加密入库与脱敏、在线测连通、总秘 0 点击 `connector_read`、工位 `POST /deployments` 永久授权与二次 2ms 静默命中（SSE 实时更新 `命中 1 次`）、`DELETE /tokens/1` 强制 `once`；0 Console / 0 CSP / 0 HTTP ≥ 400、14 次 LLM 线缆请求 0 明文/Base64 泄露、905px 0 溢出。
-- **未提交状态**：Phase 3 已锁定提交，工作树干净；旧常驻服务需重启后加载 Phase 1–3 全量新能力。
+- **构建、类型与体量守卫**：`pnpm typecheck`、`pnpm build:app`（gzip `127.99 kB` JS + `5.43 kB` CSS）、`pnpm build` 全部 exit `0`；S0 涉及的 11 个前后端核心文件全部 ≤ 298 非空行、注释率 ≤ 2.0%。
+- **自动化单测**：全仓 60 套单测 **464/464 PASS**（含新增 S0 先红后绿工作流回归测试 `tests/v4-workflows.spec.ts` 3/3；需原生 `/opt/homebrew/bin` 在 PATH 前）。
+- **常驻服务实机冒烟**：本地常驻 `127.0.0.1:4330` 已加载最新构建并验证健康检查与 Phase 1–3 / S0 核心接口。
+- **未提交状态**：S0 已锁定提交，工作树干净。
 
 ## 已证伪 / 明确不做项
 
-- **不在 `dsh-secretary` 内重复造 Magpie**：不自建 OAuth 订阅聚合或协议转译网关，统一消费 Magpie / 中转站。
-- **不迁基座至 `nanoMuse` / `OpenBot` / `diggerhq/openmuse`**：保留嵌入式 Pi 核，路线 A 三阶段能力已全部落地收口。
-- **不做重型 IDE 壳与明文凭据注入**：无 Electron / Monaco / xterm / 内置浏览器；所有连接器 Token 严禁进入模型上下文、子进程环境或前端 DOM。
+- **不在 `dsh-secretary` 内重复造 Magpie**；**不迁基座至 `nanoMuse` / `OpenBot` / `diggerhq/openmuse`**；**不做重型 IDE 壳与明文凭据注入**。
+- **不做第 4 套平行返工轨道（`verify_loop` / 独立 `acceptance/` / `demand-queue.ts`）**：Opus 5.5 终审确认统一收敛至 `WorkItem.doneMeans` + 现有结单管线 + `launchWorktreeRework` 单一主干。
+- **暂缓外部站点写操作（`ego-browser web_ops`）、跨 CLI 本地连接器代理与 Codex `app-server` 长连接**；`ego-browser` 在工位内禁直接暴露，待 Seatbelt 红测后再按需提供宿主侧 `localhost` 空白 Profile `browser_check`。
 
 ## 下一步（≤ 5 条）
 
-1. **重启本地常驻服务（`127.0.0.1:4330`）并配置常用连接器**：在治理弹窗「连接器」填入 GitHub / Cloudflare / 自建服务器 Token 实测真实环境下的 0 点击查询与三档审批手感。
-2. **（按需）接入 L3 浏览器登录态连接器**：仅当高频遇到纯无 API/无 Token 的网页后台时，再以独立只读/审批门方式接入本机受控浏览器会话。
-3. **补齐 Codex `app-server` 长连接与 Diff 行内批量批注返工，稳定后退役旧 `web/`**。
+1. **S1（下一个 Sprint 最紧实切口）**：复活 `WorkItem.doneMeans` 为结构化冻结验收单（基线红测 + 受保护路径快照防作弊），接通现有结单管线与 `launchWorktreeRework`（Pi + 外部 CLI 统一、2-strike 熔断）；前端交付卡分开计数确定性/模型判定、`FocusInbox` 补 `workflowRuns`、移植 Diff 批注返工。
+2. **S2**：`TaskRunner` 引入按工作区编码并发信号量（激活 `queued`）+ 全局串行合并锁（合并前变基最新主干并重跑验收单）+ `ThreadSidebar` 展示 `lastReport.brief`、`origin` 与排队数。
+3. **S3**：治理页对齐旧 `web/`（按开放 `hooks` 动态分组展示可插拔模块 + 账本/回放/RSI 提案 + 记忆 history/revert + 配方 Zod 报错与只读步骤预览），随后退役 65 个旧 `web/` 文件。
+4. **S4（按需）**：先跑 `ego-browser` Seatbelt 逃逸红测，再按需上线宿主侧 `localhost` 只读 `browser_check` 前端验收 Oracle。

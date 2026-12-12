@@ -1,58 +1,26 @@
 /** 快慢双轨任务调度器：SQLite TaskStore、异步 worktree/prepare、4 段 Diff 复核、steer 与限流恢复。 */
 import { randomUUID } from 'node:crypto'
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import type { InlineExtension, ToolDefinition } from '@earendil-works/pi-coding-agent'
-import { loadDepositPackage } from '../judgement/deposit.ts'
 import type { ModuleStage } from '../modules/types.ts'
-import type { ApprovalMode, CapabilityId, Settings } from '../policy.ts'
+import type { ApprovalMode } from '../policy.ts'
 import { redactValue } from '../spine/redact.ts'
-import type { SpineAppender } from '../spine/types.ts'
-import type { StateStore } from '../storage/state-store.ts'
 import { TaskStore } from '../storage/task-store.ts'
 import { checkMandateIsolation, deriveBranchName, provisionWorktree, type WorkspaceDef } from '../workspaces/index.ts'
-import type { HarnessEffort, WorkerHarnessId } from './cli-adapters/types.ts'
-import { classifyDiffRiskTier, collectCallerContextSlice, getStage3ReviewBudget, runDiffReviewPipeline, type PostHocDepositEntry } from './diff-review-pipeline.ts'
-import type { RuntimeEventBus } from './event-bus.ts'
+import type { WorkerHarnessId } from './cli-adapters/types.ts'
 import { executeExternalTask } from './external-worker-exec.ts'
 import { abortWorktreeRebase, buildBatchDiffCommentReworkPrompt, buildRebaseConflictPrompt, createReworkCheckpoint, finalizeWorktreeRebase, normalizeBatchComments, prepareWorktreeRebase } from './git-delivery-ops.ts'
-import { runIsolatedDiffReview, type IsolatedDiffReviewer } from './isolated-verifier.ts'
 import { reapOrphanProcessGroups, runWorkspacePrepare } from './long-run-control.ts'
-import type { ProviderManager } from './providers.ts'
-import type { RulingManager } from './rulings.ts'
-import { DEFAULT_TASK_TOKEN_BUDGET, type DeliveryCard, type DiffLineComment, type ReworkCheckpoint, type TaskMode, type TaskPhase, type TaskRecord, type TaskTokenUsage, type ToolRiskOracle } from './worker-guard.ts'
+import { DEFAULT_TASK_TOKEN_BUDGET, type DiffLineComment, type ReworkCheckpoint, type TaskPhase, type TaskRecord, type TaskTokenUsage } from './worker-guard.ts'
 import { executePiTask, type ActivePiSessionHandle } from './worker-pi-exec.ts'
+import { createTaskDiffReviewer, KV_MODULE_STAGES, loadPostHocDepositsFromState, type StartTaskInput, type TaskRunnerDeps } from './worker-runner-helpers.ts'
 
 export { filterTransientChangedFiles, gitChangedFiles } from './external-worker-exec.ts'
 export { computeBillableTaskTokens, DEFAULT_TASK_TOKEN_BUDGET, type DeliveryCard, type DiffLineComment, type TaskMode, type TaskPhase, type TaskRecord, type TaskStatus, type TaskTokenUsage, type ToolRiskOracle, type VerifyCommandOutcome } from './worker-guard.ts'
+export type { StartTaskInput, TaskRunnerDeps } from './worker-runner-helpers.ts'
 
-const KV_MODULE_STAGES = 'v3-module-stages'
 const DEFAULT_MAX_TURNS = { readonly: 10, coding: 35 } as const
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
-
-export interface StartTaskInput {
-  readonly mode: TaskMode; readonly title: string; readonly prompt: string; readonly workspaceId?: string
-  readonly workItemId?: string; readonly harness?: WorkerHarnessId; readonly provider?: string
-  readonly model?: string; readonly effort?: HarnessEffort; readonly profileId?: string
-  readonly capabilities?: readonly CapabilityId[]; readonly strictIsolation?: boolean
-  readonly spendGateApproved?: boolean; readonly workflowRunId?: string; readonly workflowStepId?: string
-  readonly cwd?: string
-  readonly editMode?: 'worktree' | 'in-place'; readonly verifyCommands?: readonly string[]
-  readonly declaredPaths?: readonly string[]; readonly maxTokens?: number; readonly maxTurns?: number
-  readonly idleTimeoutMs?: number; readonly parentSessionFile?: string; readonly retryOf?: string
-}
-
-export interface TaskRunnerDeps {
-  readonly stateDir: string; readonly sessionsDir: string; readonly memoryDir?: string; readonly store: StateStore
-  readonly appender: SpineAppender; readonly bus: RuntimeEventBus
-  readonly providers: ProviderManager; readonly rulings: RulingManager; readonly getSettings: () => Settings
-  readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer }) => readonly InlineExtension[]
-  readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: () => readonly string[]
-  readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string; readonly prompt: string; readonly getSessionId: () => string | undefined }) => readonly ToolDefinition[]
-  readonly getRiskOracle?: () => ToolRiskOracle | undefined; readonly idleTimeoutMs?: number; readonly now?: () => Date
-  readonly getDiffReviewStage?: () => ModuleStage; readonly getPostHocDeposits?: () => readonly PostHocDepositEntry[]
-  readonly quotaBackoffBaseMs?: number; readonly quotaBackoffMaxMs?: number
-}
 
 interface LaunchExtra {
   readonly verifyCommands?: readonly string[]; readonly maxTokens?: number; readonly maxTurns?: number
@@ -60,23 +28,6 @@ interface LaunchExtra {
   readonly resumePrompt?: string; readonly resumeExternalSessionId?: string; readonly isRework?: boolean; readonly isRebase?: boolean
 }
 interface ExecuteOpts extends LaunchExtra { readonly approvalMode: ApprovalMode; readonly verifyCommands: readonly string[]; readonly signal: AbortSignal; readonly maxTurns: number; readonly maxTokens: number }
-
-async function loadPostHocDepositsFromState(stateDir: string, store: StateStore): Promise<readonly PostHocDepositEntry[]> {
-  const modDir = join(stateDir, 'modules')
-  if (!existsSync(modDir)) return []
-  const overrides = store.getRaw<Record<string, ModuleStage>>(KV_MODULE_STAGES) ?? {}, out: PostHocDepositEntry[] = []
-  for (const ent of readdirSync(modDir, { withFileTypes: true })) {
-    const dir = join(modDir, ent.name)
-    if (!ent.isDirectory() || !existsSync(join(dir, 'DEPOSIT.md'))) continue
-    try {
-      const pkg = await loadDepositPackage(dir)
-      if (!pkg.admission.admitted) continue
-      const m = pkg.admission.manifest, kind = m.rule?.kind
-      if (kind === 'path_rules' || kind === 'command_check') out.push({ id: m.id, stage: overrides[m.id] ?? (m.stage === 'retired' ? 'disabled' : (m.stage ?? 'shadow')), manifest: m })
-    } catch { /* ignore invalid deposit */ }
-  }
-  return out
-}
 
 export class TaskRunner {
   private readonly taskStore: TaskStore
@@ -280,25 +231,10 @@ export class TaskRunner {
     const deposits = active.mode === 'coding' ? (this.deps.getPostHocDeposits ? this.deps.getPostHocDeposits() : await loadPostHocDepositsFromState(this.deps.stateDir, this.deps.store)) : []
     const trackBg = (p: Promise<void>) => { this.pendingObserveReviews.add(p); p.finally(() => this.pendingObserveReviews.delete(p)) }
     const reviewSignal = AbortSignal.any([opts.signal, this.shutdownCtrl.signal])
-    const runDiffReview: IsolatedDiffReviewer = async req => {
-      const reviewHarness = this.deps.getSettings().harnesses?.defaults?.diffReview ?? 'pi'
-      if (diffReviewStage === 'active' || diffReviewStage === 'enforce') this.deps.bus.emit('task.phase', { id: active.id, phase: 'diff_review' })
-      if (reviewHarness !== 'pi') {
-        const res = await runDiffReviewPipeline({
-          taskId: active.id, taskPrompt: req.taskPrompt, workDir: req.workDir, stateDir: this.deps.stateDir, stage: 'active',
-          getSettings: this.deps.getSettings, providers: this.deps.providers, verifySummary: req.verifySummary, signal: reviewSignal,
-          ...(req.baseBranch ? { baseBranch: req.baseBranch } : {}),
-        })
-        if (res.review) return res.review
-        if (res.verdict.kind === 'allow') return { status: 'ok', verdict: 'approve', summary: 'fast tier skipped', findings: [] }
-        if (res.verdict.kind === 'deny') return { status: 'ok', verdict: 'request_changes', summary: res.verdict.blockers.join('; '), findings: [] }
-        return { status: 'unavailable', detail: res.verdict.detail ?? '复核不可用' }
-      }
-      const tier = classifyDiffRiskTier({ codeChangedPaths: req.codeChangedPaths, changedCodeLines: req.changedCodeLines, forceElevated: true })
-      const budget = getStage3ReviewBudget(tier === 'fast' ? 'elevated' : tier)
-      const callerContext = req.callerContext ?? await collectCallerContextSlice(req.workDir, req.codeChangedPaths)
-      return runIsolatedDiffReview({ ...req, ...(callerContext ? { callerContext } : {}), maxTurns: budget.maxTurns, maxTokens: budget.maxTokens, timeoutMs: budget.timeoutMs, zeroTools: budget.zeroTools, stateDir: this.deps.stateDir, providers: this.deps.providers, getSettings: this.deps.getSettings, signal: reviewSignal })
-    }
+    const runDiffReview = createTaskDiffReviewer({
+      taskId: active.id, stateDir: this.deps.stateDir, diffReviewStage,
+      bus: this.deps.bus, getSettings: this.deps.getSettings, providers: this.deps.providers, reviewSignal,
+    })
     const declaredPaths = opts.declaredPaths?.length ? opts.declaredPaths : initial.declaredPaths
     const common = {
       stateDir: this.deps.stateDir, sessionsDir: this.deps.sessionsDir, memoryDir: this.deps.memoryDir ?? join(this.deps.stateDir, 'memory'),

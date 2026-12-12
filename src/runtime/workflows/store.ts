@@ -34,8 +34,8 @@ export const BUILTIN_WORKFLOW_RECIPES: readonly WorkflowRecipe[] = [
       },
       {
         kind: 'agent', id: 'review', label: '异构代码复核', profile: 'reviewer', mode: 'readonly',
-        skipIfSameTargetAs: 'implement',
-        prompt: '对刚才的编码交付做独立复核，指出边界 Bug、回归风险与遗漏测试：\n\nSpec：\n{{steps.spec.output}}\n\n实现交付摘要：\n{{steps.implement.output}}',
+        cwdFromStep: 'implement', skipIfSameTargetAs: 'implement',
+        prompt: '对刚才在隔离工作区完成的编码改动做独立复核，结合当前工作区真实代码与下方 git diff 指出边界 Bug、回归风险与遗漏测试：\n\nSpec：\n{{steps.spec.output}}\n\n实际改动文件：\n{{steps.implement.files}}\n\n真实 git diff：\n{{steps.implement.diff}}\n\n实现交付摘要：\n{{steps.implement.output}}',
       },
     ],
   },
@@ -72,6 +72,7 @@ export const BUILTIN_WORKFLOW_RECIPES: readonly WorkflowRecipe[] = [
       },
       {
         kind: 'gate', id: 'approve_spend', label: '扣费 / 租卡前确认', showStepOutput: 'plan_ops',
+        authorizesSpend: true,
         question: '请确认上述 Flow 积分或 Colab 算力开销，批准后将执行对应命令',
       },
       {
