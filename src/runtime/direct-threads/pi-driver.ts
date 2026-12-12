@@ -33,7 +33,7 @@ export interface PiDirectDriverDeps {
   readonly rulings: RulingManager
   readonly getSettings: () => Settings
   readonly getExtraExtensions?: (ctx: { readonly mode: 'coding'; readonly taskId: string; readonly workDir: string }) => readonly InlineExtension[]
-  readonly getExtraWorkerTools?: () => readonly ToolDefinition[]
+  readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string }) => readonly ToolDefinition[]
   readonly getRiskOracle?: () => ToolRiskOracle | undefined
 }
 
@@ -113,6 +113,7 @@ export class PiDirectDriver implements DirectSessionDriver {
     const sandbox = createSandboxedBashOperations(this.deps.thread.workDir, {
       tempDir: taskTempDir,
       ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
+      extraDenyReadDirs: [join(this.deps.stateDir, 'connectors'), join(this.deps.stateDir, 'models')],
       ...(capSandbox.preserveXdgConfig ? { preserveXdgConfig: true } : {}),
     })
     const ws = settings.workspaces.find(w => w.id === this.deps.thread.workspaceId)
@@ -178,7 +179,7 @@ export class PiDirectDriver implements DirectSessionDriver {
     const customTools: ToolDefinition[] = [
       createBashToolDefinition(this.deps.thread.workDir, { operations: sandbox.operations }) as unknown as ToolDefinition,
       createBudgetedReadToolDefinition(this.deps.thread.workDir, 'coding') as unknown as ToolDefinition,
-      ...(this.deps.getExtraWorkerTools?.() ?? []),
+      ...(this.deps.getExtraWorkerTools?.({ taskId: this.deps.thread.id, ...(this.deps.thread.workspaceId ? { workspaceId: this.deps.thread.workspaceId } : {}) }) ?? []),
     ]
     const { session } = await createAgentSession({
       cwd: this.deps.thread.workDir,

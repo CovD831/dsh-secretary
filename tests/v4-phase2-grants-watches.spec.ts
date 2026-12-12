@@ -77,9 +77,18 @@ describe('Phase 2: Scoped Approval Grants, Watches Engine & Focus HTTP Routes', 
     rulings.resolve(pending2.id, { decision: 'approve', grantScope: 'persistent' })
     await p2
 
+    const grantEvents: number[] = []
+    const unsubGrant = c.bus.subscribe(ev => {
+      if (ev.type === 'grants.updated') {
+        const items = (ev.data as { items?: Array<{ hitCount: number }> })?.items ?? []
+        grantEvents.push(items[0]?.hitCount ?? -1)
+      }
+    })
     const matched = rulings.grants.findMatch({ grantKey: normalElig.grantKey, maxScope: 'persistent', taskId: 'tk-other', workspaceId: 'demo' })
+    unsubGrant()
     expect(matched?.scope).toBe('persistent')
     expect(matched?.hitCount).toBe(1)
+    expect(grantEvents).toContain(1)
     // 不同工作区不误命中
     expect(rulings.grants.findMatch({ grantKey: normalElig.grantKey, maxScope: 'persistent', taskId: 'tk-other', workspaceId: 'other-ws' })).toBeUndefined()
     // 撤销后立即失效

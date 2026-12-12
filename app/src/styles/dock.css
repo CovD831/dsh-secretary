@@ -121,6 +121,8 @@
 .cmdk-item:hover, .cmdk-item.is-selected { background: var(--bg-wash-hover); }
 
 .wf-chip-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.check-label { display: inline-flex; align-items: center; gap: 5px; font-size: var(--text-xs); color: var(--ink-secondary); cursor: pointer; user-select: none; }
+.check-label input { margin: 0; accent-color: var(--sage); }
 .wf-json-editor {
   width: 100%; padding: 8px 10px; border-radius: var(--r-md);
   border: 1px solid var(--line-mid); background: var(--bg-sheet);

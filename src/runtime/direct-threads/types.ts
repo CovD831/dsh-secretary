@@ -234,11 +234,11 @@ export interface SendMessageOutcome {
 
 export function classifyToolCategory(toolName: string): ToolCallCategory {
   const n = toolName.toLowerCase()
+  if (n.startsWith('connector_') || n.includes('web_') || n.includes('fetch') || n.includes('browser')) return 'web'
   if (/^(read|view|cat|get_file|read_file|list_dir|ls)$/.test(n) || n.includes('read')) return 'read'
   if (/^(edit|write|multiedit|notebookedit|patch|apply_patch|replace|create_file|write_file)$/.test(n) || n.includes('edit') || n.includes('write')) return 'edit'
   if (/^(bash|shell|exec|run_command|terminal)$/.test(n) || n.includes('bash') || n.includes('shell') || n.includes('cmd')) return 'bash'
   if (/^(grep|glob|find|search|ripgrep|list_files)$/.test(n) || n.includes('grep') || n.includes('glob') || n.includes('search')) return 'search'
-  if (n.includes('web_') || n.includes('fetch') || n.includes('browser')) return 'web'
   if (n.startsWith('mcp__') || n.includes('mcp')) return 'mcp'
   return 'other'
 }

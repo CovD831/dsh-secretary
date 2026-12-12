@@ -1,10 +1,10 @@
-/** 本机特种能力包（gflow / colab / web）：扣费/租卡前硬审批判定、最小化 Seatbelt 放行目录与操作提示注入。 */
+/** 本机特种能力包（gflow / colab / web / github / cloudflare）：变更与扣费前硬审批、最小化 Seatbelt 放行与提示注入。 */
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { CapabilityId } from '../policy.ts'
 
 export interface CapabilityCommandClassification {
-  readonly capability: 'gflow' | 'colab'
+  readonly capability: 'gflow' | 'colab' | 'github' | 'cloudflare'
   readonly action: 'readonly' | 'spend'
   readonly reason: string
 }
@@ -12,6 +12,8 @@ export interface CapabilityCommandClassification {
 const GFLOW_CMD_RE = /(?:^|[;&|(\n]\s*|&&\s*|\|\|\s*)(?:[^\s"']*\/)?gflow(?:\s+|$)/i
 const COLAB_KIT_CMD_RE = /(?:^|[;&|(\n]\s*|&&\s*|\|\|\s*)(?:[^\s"']*\/)?colab-kit(?:\s+|$)/i
 const COLAB_CMD_RE = /(?:^|[;&|(\n]\s*|&&\s*|\|\|\s*)(?:[^\s"']*\/)?colab(?:\s+|$)/i
+const GH_CMD_RE = /(?:^|[;&|(\n]\s*|&&\s*|\|\|\s*)(?:[^\s"']*\/)?gh(?:\s+|$)/i
+const WRANGLER_CMD_RE = /(?:^|[;&|(\n]\s*|&&\s*|\|\|\s*)(?:(?:npx|pnpm\s+exec|pnpm\s+dlx)\s+)?(?:[^\s"']*\/)?wrangler(?:\s+|$)/i
 
 const GFLOW_SPEND_RE = /\bgflow\b[^\n;&|]*\b(?:image|video|movie|run|audio|scene|upscale|media\s+trash|update)\b/i
 const GFLOW_SAFE_RE = /\bgflow\b[^\n;&|]*\b(?:credits|models|auth\s+status|doctor|capabilities|data|generations|project\s+list|character\s+list|docs|telemetry|tools|cancel|--help|-h|--version|-V)\b/i
@@ -21,6 +23,12 @@ const COLAB_KIT_SAFE_RE = /\bcolab-kit\b[^\n;&|]*\b(?:status|doctor|ls|pull|stop
 
 const COLAB_SPEND_RE = /\bcolab\b[^\n;&|]*\b(?:new|exec|install|drivemount|edit|pay|restart-kernel)\b/i
 const COLAB_SAFE_RE = /\bcolab\b[^\n;&|]*\b(?:ls|log|help|readme|download|--help|-h)\b/i
+
+const GH_MUTATE_RE = /\bgh\b[^\n;&|]*(?:\b(?:pr|issue)\s+(?:create|merge|close|reopen|edit|comment|review|ready|checkout)|(?:\brepo|\brelease|\bgist|\bsecret|\bvariable|\bssh-key|\bgpg-key)\s+(?:create|delete|edit|set|remove|rename|archive|fork)|(?:\bworkflow\s+(?:run|enable|disable))|(?:\brun\s+(?:rerun|cancel|delete))|(?:\bauth\s+(?:login|logout|token|refresh))|\bapi\b[^\n;&|]*(?:-X\s*(?:POST|PUT|PATCH|DELETE)|--method(?:=|\s+)(?:POST|PUT|PATCH|DELETE)|(?:^|\s)(?:-f|-F|--field|--raw-field|--input)\b))/i
+const GH_SAFE_RE = /\bgh\b[^\n;&|]*(?:\b(?:pr|issue)\s+(?:list|view|status|checks|diff)|\brepo\s+(?:view|list)|\brun\s+(?:list|view)|\brelease\s+(?:list|view)|\bworkflow\s+(?:list|view)|\bauth\s+status|\bstatus\b|\bsearch\s+(?:repos|issues|prs|code|commits)|\bapi\b|--help|-h|--version)/i
+
+const WRANGLER_MUTATE_RE = /\bwrangler\b[^\n;&|]*\b(?:deploy|publish|delete|destroy|rollback|secret\s+(?:put|delete|bulk)|pages\s+(?:deploy|project\s+create|project\s+delete)|d1\s+(?:execute|create|delete|migrations\s+apply)|kv(?::|\s+)(?:key\s+(?:put|delete)|namespace\s+(?:create|delete)|bulk\s+(?:put|delete))|r2\s+(?:bucket\s+(?:create|delete)|object\s+(?:put|delete))|queues\s+(?:create|delete)|login|logout)\b/i
+const WRANGLER_SAFE_RE = /\bwrangler\b[^\n;&|]*(?:\bwhoami\b|\bdeployments\s+list\b|\bversions\s+list\b|\bpages\s+(?:project\s+list|deployment\s+list)\b|\bd1\s+(?:list|info)\b|\bkv(?::|\s+)(?:namespace\s+list|key\s+(?:list|get))\b|\br2\s+bucket\s+list\b|\bsecret\s+list\b|--help|-h|--version|-v)/i
 
 /** 识别命令是否触发 gflow / colab / colab-kit 扣费或算力启停；未知子命令按三态诚实保守视为 spend（必须审批）。 */
 export function classifyCapabilityCommand(command: string): CapabilityCommandClassification | undefined {
@@ -56,6 +64,25 @@ export function classifyCapabilityCommand(command: string): CapabilityCommandCla
     }
   }
 
+  if (GH_CMD_RE.test(cmd)) {
+    if (GH_MUTATE_RE.test(cmd)) {
+      hits.push({ capability: 'github', action: 'spend', reason: 'GitHub CLI 外部写/发布/变更操作（需老板事前确认）' })
+    } else if (GH_SAFE_RE.test(cmd)) {
+      hits.push({ capability: 'github', action: 'readonly', reason: 'GitHub CLI 只读查询' })
+    } else {
+      hits.push({ capability: 'github', action: 'spend', reason: '未在只读白名单内的 gh 命令（保守要求审批）' })
+    }
+  }
+  if (WRANGLER_CMD_RE.test(cmd)) {
+    if (WRANGLER_MUTATE_RE.test(cmd)) {
+      hits.push({ capability: 'cloudflare', action: 'spend', reason: 'Cloudflare Wrangler 部署/写入或变更操作（需老板事前确认）' })
+    } else if (WRANGLER_SAFE_RE.test(cmd)) {
+      hits.push({ capability: 'cloudflare', action: 'readonly', reason: 'Cloudflare Wrangler 只读查询' })
+    } else {
+      hits.push({ capability: 'cloudflare', action: 'spend', reason: '未在只读白名单内的 wrangler 命令（保守要求审批）' })
+    }
+  }
+
   if (hits.length === 0) return undefined
   return hits.find(h => h.action === 'spend') ?? hits[0]
 }
@@ -81,6 +108,16 @@ export function resolveCapabilitySandboxOpts(
     dirs.add(join(homeDir, '.config', 'colab-infra'))
     dirs.add(join(homeDir, '.cache', 'colab-cli'))
   }
+  if (capabilities.includes('github')) {
+    preserveXdgConfig = true
+    dirs.add(join(homeDir, '.config', 'gh'))
+  }
+  if (capabilities.includes('cloudflare')) {
+    preserveXdgConfig = true
+    dirs.add(join(homeDir, '.wrangler'))
+    dirs.add(join(homeDir, '.config', '.wrangler'))
+    dirs.add(join(homeDir, 'Library', 'Preferences', '.wrangler'))
+  }
   return { extraWriteDirs: [...dirs], preserveXdgConfig }
 }
 
@@ -103,12 +140,28 @@ export function buildCapabilityPrompt(capabilities: readonly CapabilityId[] | un
       `- 禁止直接读取工作区外的凭据文件；工作目录：${workDir}`,
     ].join('\n'))
   }
+  if (capabilities.includes('github')) {
+    parts.push([
+      '已挂载本机 GitHub CLI 能力包（`gh`）：',
+      '- 只读查询（`gh pr list/view`、`gh issue list/view`、`gh run list`、`gh auth status`）可直接执行；',
+      '- 任何对外写入/合入/发布操作（`gh pr create/merge`、`gh issue create`、`gh release create` 等）会触发事前审批门，严禁尝试读取 `gh auth token` 或本机凭据文件。',
+    ].join('\n'))
+  }
+  if (capabilities.includes('cloudflare')) {
+    parts.push([
+      '已挂载本机 Cloudflare CLI 能力包（`wrangler`）：',
+      '- 只读查询（`wrangler whoami`、`wrangler deployments list`、`wrangler d1 list`、`wrangler kv namespace list`）可直接执行；',
+      '- 部署、改写 KV/D1/R2 或修改 Secret（`wrangler deploy` / `wrangler secret put` / `wrangler pages deploy`）必须经老板审批门确认。',
+    ].join('\n'))
+  }
   return parts.join('\n\n')
 }
 
-/** 供非交互外部 CLI（Claude PreToolUse 钩子）拦截未走工作流审批门的直接扣费命令。 */
+/** 供非交互外部 CLI（Claude PreToolUse 钩子）拦截未走工作流审批门的直接扣费/外发变更命令。 */
 export const EXTERNAL_CAPABILITY_SPEND_PATTERNS: readonly string[] = [
   '\\bgflow\\b[^\\n;&|]*\\b(?:image|video|movie|run|audio|scene|upscale|media\\s+trash)\\b',
   '\\bcolab-kit\\b[^\\n;&|]*\\b(?:launch|stage-data|build-env)\\b',
   '\\bcolab\\b[^\\n;&|]*\\b(?:new|exec|install|pay)\\b',
+  '\\bgh\\b[^\\n;&|]*\\b(?:pr\\s+(?:create|merge|close)|issue\\s+(?:create|close)|release\\s+(?:create|delete)|auth\\s+token)\\b',
+  '\\bwrangler\\b[^\\n;&|]*\\b(?:deploy|publish|delete|destroy|secret\\s+(?:put|delete)|pages\\s+deploy|d1\\s+execute)\\b',
 ]

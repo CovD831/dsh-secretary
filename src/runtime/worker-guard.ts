@@ -206,6 +206,12 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
         if (input.task.mode === 'readonly') {
           const blocked = checkReadonlyToolGuard(ev.toolName, ev.input, input.task.workDir, false)
           if (blocked) return { block: true, reason: blocked }
+          if (ev.toolName === 'connector_call') {
+            const method = String((ev.input as { method?: unknown })?.method ?? 'GET').toUpperCase()
+            if (method !== 'GET' && method !== 'HEAD') {
+              return { block: true, reason: `只读模式禁止通过 connector_call 执行写操作（${method}）` }
+            }
+          }
           if (ev.toolName === 'bash' || ev.toolName === 'powershell') {
             const cmd = typeof (ev.input as { command?: unknown })?.command === 'string' ? (ev.input as { command: string }).command : ''
             const cap = classifyCapabilityCommand(cmd)
@@ -220,6 +226,8 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
           if (blocked) return { block: true, reason: blocked }
           return undefined
         }
+        // connector_call 内置只读放行/三档作用域审批/敏感破坏强单次门禁，此处不重复弹二次审批
+        if (ev.toolName === 'connector_call') return undefined
         const risk = classifyToolRisk(ev.toolName, ev.input, input.task.workDir)
         const hard = isHardRedline(ev.toolName, ev.input, input.task.workDir)
         const capSpend = ev.toolName === 'bash' || ev.toolName === 'powershell'

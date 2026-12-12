@@ -7,6 +7,7 @@ import { KV } from '../kv.ts'
 import { extractPreToolGuardPolicy } from '../modules/flywheel.ts'
 import { buildModuleSecretaryTools, createModuleRoutes, ModuleManager } from '../modules/index.ts'
 import type { Settings } from '../policy.ts'
+import { buildConnectorSecretaryTools, buildConnectorWorkerTools, ConnectorGateway } from '../runtime/connectors/index.ts'
 import { buildThreadSecretaryTools, DirectThreadManager, ThreadSupervisorBridge } from '../runtime/direct-threads/index.ts'
 import { PatrolScheduler, runSandboxedPrecheck } from '../runtime/patrol-scheduler.ts'
 import { isOsSandboxAvailable } from '../runtime/sandbox.ts'
@@ -15,6 +16,7 @@ import { WatchManager } from '../runtime/watches.ts'
 import { buildWatchSecretaryTools } from '../runtime/watch-tools.ts'
 import { buildWorkflowSecretaryTools, WorkflowRunner } from '../runtime/workflows/index.ts'
 import { AttachmentStore } from '../runtime/workspace-files.ts'
+import { createConnectorRoutes } from './connector-routes.ts'
 import { createFocusRoutes } from './focus-routes.ts'
 import { SecretaryHttpServer } from './http-server.ts'
 import { createMemoryRoutes } from './memory-routes.ts'
@@ -42,6 +44,7 @@ export interface BackendApp {
   readonly threads: DirectThreadManager
   readonly threadBridge: ThreadSupervisorBridge
   readonly watches: WatchManager
+  readonly connectors: ConnectorGateway
   readonly workflows: WorkflowRunner
   readonly modules: ModuleManager
   readonly oracle: RuleDecisionOracle
@@ -76,6 +79,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   let threads: DirectThreadManager | undefined
   let threadBridge: ThreadSupervisorBridge | undefined
   let watches: WatchManager | undefined
+  let connectors: ConnectorGateway | undefined
   let closed = false
 
   const host = await SecretaryHost.create({
@@ -99,7 +103,9 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       ...buildWorkflowSecretaryTools(() => workflows),
       ...buildThreadSecretaryTools(() => threads),
       ...buildWatchSecretaryTools(() => watches),
+      ...buildConnectorSecretaryTools(() => connectors),
     ],
+    getExtraWorkerTools: ctx => buildConnectorWorkerTools(() => connectors, ctx),
     consumeExtraTurnContext: async maxWaitMs => {
       const [thCtx, watchCtx] = await Promise.all([
         threadBridge ? threadBridge.consumePendingPrompt(maxWaitMs) : Promise.resolve(''),
@@ -164,6 +170,16 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     ...(options.now ? { now: options.now } : {}),
   })
 
+  connectors = new ConnectorGateway({
+    stateDir,
+    store: host.store,
+    appender: host.appender,
+    bus: host.bus,
+    rulings: host.rulings,
+    ...(host.webFetchImpl ? { fetchImpl: host.webFetchImpl } : {}),
+    ...(options.now ? { now: options.now } : {}),
+  })
+
   const attachments = new AttachmentStore(stateDir)
   threadBridge = new ThreadSupervisorBridge({
     store: host.store,
@@ -188,6 +204,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     getExtraExtensions: ctx => modules
       ? modules.buildBindings({ mode: ctx.mode, taskId: ctx.taskId, workDir: ctx.workDir }).inlineExtensions
       : [],
+    getExtraWorkerTools: ctx => buildConnectorWorkerTools(() => connectors, ctx),
     getRiskOracle: () => oracle,
     getPreToolPolicy: () => extractPreToolGuardPolicy([]),
     onTurnEnded: (rec, outcome) => {
@@ -224,6 +241,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       createStage7Routes(host, modules, patrol),
       createV4Routes(host, threads, attachments),
       createFocusRoutes(host, watches),
+      createConnectorRoutes(connectors),
       createWorkflowRoutes(host, workflows, threads),
       createWebStaticRoute(options.webDir ? { webDir: options.webDir } : undefined),
     ],
@@ -235,6 +253,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     threads,
     threadBridge,
     watches,
+    connectors,
     workflows,
     modules,
     oracle,

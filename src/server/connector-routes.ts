@@ -1,0 +1,112 @@
+/** 连接器管理 HTTP 路由：预设清单、零明文列表、保存/删除配置与一键连通性测试。 */
+import type {
+  ConnectorAuthKind, ConnectorGateway, ConnectorPresetId, UpsertConnectorInput,
+} from '../runtime/connectors/index.ts'
+import { CONNECTOR_PRESETS } from '../runtime/connectors/index.ts'
+import type { ExtraRouteHandler } from './http-server.ts'
+
+const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
+const optStr = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
+const VALID_PRESETS = new Set<ConnectorPresetId>(['github', 'cloudflare', 'vercel', 'custom'])
+const VALID_AUTH = new Set<ConnectorAuthKind>(['bearer', 'header', 'query', 'none'])
+
+function safeDecode(raw: string): string {
+  try { return decodeURIComponent(raw) } catch { throw httpErr(400, 'URL 参数编码非法') }
+}
+
+function parseHeaders(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (k.trim() && typeof v === 'string') out[k.trim()] = v
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+function parseUpsertBody(id: string, b: Record<string, unknown>): UpsertConnectorInput {
+  const preset = optStr(b.preset) as ConnectorPresetId | undefined
+  if (preset && !VALID_PRESETS.has(preset)) throw httpErr(400, 'preset 仅支持 github / cloudflare / vercel / custom')
+  const authKind = optStr(b.authKind) as ConnectorAuthKind | undefined
+  if (authKind && !VALID_AUTH.has(authKind)) throw httpErr(400, 'authKind 仅支持 bearer / header / query / none')
+  const defaultHeaders = parseHeaders(b.defaultHeaders)
+  return {
+    id,
+    ...(optStr(b.name) ? { name: optStr(b.name) } : {}),
+    ...(preset ? { preset } : {}),
+    ...(optStr(b.baseUrl) ? { baseUrl: optStr(b.baseUrl) } : {}),
+    ...(authKind ? { authKind } : {}),
+    ...(optStr(b.authHeaderName) ? { authHeaderName: optStr(b.authHeaderName) } : {}),
+    ...(optStr(b.authQueryParam) ? { authQueryParam: optStr(b.authQueryParam) } : {}),
+    ...(defaultHeaders ? { defaultHeaders } : {}),
+    ...(optStr(b.probePath) ? { probePath: optStr(b.probePath) } : {}),
+    ...(typeof b.allowPrivateHost === 'boolean' ? { allowPrivateHost: b.allowPrivateHost } : {}),
+    ...(typeof b.readOnly === 'boolean' ? { readOnly: b.readOnly } : {}),
+    ...(typeof b.enabled === 'boolean' ? { enabled: b.enabled } : {}),
+    ...(typeof b.secret === 'string' && b.secret.trim() ? { secret: b.secret.trim() } : {}),
+    ...(b.clearSecret === true ? { clearSecret: true } : {}),
+  }
+}
+
+function sendCaught(sendJson: (status: number, body: unknown) => void, err: unknown): void {
+  if (err instanceof SyntaxError) { sendJson(400, { error: `JSON 请求体格式非法：${err.message}` }); return }
+  const rec = err && typeof err === 'object' ? (err as { statusCode?: unknown }) : undefined
+  const status = typeof rec?.statusCode === 'number' && rec.statusCode >= 400 && rec.statusCode < 600 ? rec.statusCode : 500
+  sendJson(status, { error: err instanceof Error ? err.message : String(err) })
+}
+
+export function createConnectorRoutes(connectors: ConnectorGateway): ExtraRouteHandler {
+  return async (req, _res, url, readJson, sendJson) => {
+    const method = (req.method ?? 'GET').toUpperCase()
+    const path = url.pathname
+
+    try {
+      if (method === 'GET' && path === '/api/connectors/presets') {
+        sendJson(200, { presets: CONNECTOR_PRESETS })
+        return true
+      }
+
+      if (method === 'GET' && path === '/api/connectors') {
+        sendJson(200, { items: connectors.listPublic() })
+        return true
+      }
+
+      if (method === 'POST' && path === '/api/connectors') {
+        const b = await readJson<Record<string, unknown>>()
+        const id = optStr(b.id)
+        if (!id) throw httpErr(400, '缺少连接器 id')
+        const connector = connectors.upsert(parseUpsertBody(id, b))
+        sendJson(201, { connector, items: connectors.listPublic() })
+        return true
+      }
+
+      const testMatch = /^\/api\/connectors\/([^/]+)\/test$/.exec(path)
+      if (method === 'POST' && testMatch) {
+        const id = safeDecode(testMatch[1]!)
+        const result = await connectors.testConnection(id)
+        sendJson(200, result)
+        return true
+      }
+
+      const itemMatch = /^\/api\/connectors\/([^/]+)$/.exec(path)
+      if (itemMatch) {
+        const id = safeDecode(itemMatch[1]!)
+        if (method === 'PUT') {
+          const b = await readJson<Record<string, unknown>>()
+          const connector = connectors.upsert(parseUpsertBody(id, b))
+          sendJson(200, { connector, items: connectors.listPublic() })
+          return true
+        }
+        if (method === 'DELETE') {
+          if (!connectors.remove(id)) throw httpErr(404, `未找到连接器: ${id}`)
+          sendJson(200, { ok: true, items: connectors.listPublic() })
+          return true
+        }
+      }
+
+      return false
+    } catch (err) {
+      sendCaught(sendJson, err)
+      return true
+    }
+  }
+}

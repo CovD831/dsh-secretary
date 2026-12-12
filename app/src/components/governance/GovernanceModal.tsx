@@ -1,12 +1,13 @@
-/** 治理与配置弹窗：工作流配方（Recipes）、护栏规则（Deposit）、长期记忆（M1–M6）与模型/工位设置。 */
-import { BookOpen, Settings as SettingsIcon, Shield, Sparkles, Workflow, X } from 'lucide-react'
+/** 治理与配置弹窗：工作流配方（Recipes）、护栏规则（Deposit）、外部连接器、长期记忆（M1–M6）与模型/工位设置。 */
+import { BookOpen, KeyRound, Settings as SettingsIcon, Shield, Sparkles, Workflow, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api, type MemoryEntryView } from '../../lib/api'
 import type { AppSettings, HarnessProbe, ProviderSummary, WorkflowRecipe } from '../../types'
+import { ConnectorsTab } from './ConnectorsTab'
 import { SettingsTab } from './SettingsTab'
 import { WorkflowRecipesTab } from './WorkflowRecipesTab'
 
-export type GovTabId = 'recipes' | 'modules' | 'memory' | 'settings'
+export type GovTabId = 'recipes' | 'modules' | 'connectors' | 'memory' | 'settings'
 
 export function GovernanceModal(props: {
   readonly initialTab: GovTabId
@@ -43,6 +44,9 @@ export function GovernanceModal(props: {
             </button>
             <button type="button" className={`btn btn-ghost btn-sm${tab === 'modules' ? ' is-active' : ''}`} onClick={() => setTab('modules')}>
               <Shield size={14} /> 护栏规则
+            </button>
+            <button type="button" className={`btn btn-ghost btn-sm${tab === 'connectors' ? ' is-active' : ''}`} onClick={() => setTab('connectors')}>
+              <KeyRound size={14} /> 连接器
             </button>
             <button type="button" className={`btn btn-ghost btn-sm${tab === 'memory' ? ' is-active' : ''}`} onClick={() => setTab('memory')}>
               <BookOpen size={14} /> 长期记忆
@@ -95,6 +99,8 @@ export function GovernanceModal(props: {
               ))}
             </div>
           )}
+
+          {tab === 'connectors' && <ConnectorsTab onMessage={setMsg} />}
 
           {tab === 'memory' && (
             <>

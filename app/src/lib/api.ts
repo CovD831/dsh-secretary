@@ -1,8 +1,8 @@
 /** 强类型 REST API 客户端：与后端所有路由路径和 JSON 字段（items / entries）100% 对齐。 */
 import type {
-  AgentProfile, AppSettings, ApprovalGrant, ApprovalGrantScope, AttachmentRef, CapabilityId, ExternalAppTarget, FeedEntry, GatewayDiscovery,
-  HarnessProbe, ImportableSession, MergePreflight, ProviderSummary, RulingItem, StructuredDiff,
-  TaskRecord, TaskTraceEvent, ThreadRecord, ThreadTimelineItem, WatchItem, WorkerHarnessId, WorkflowRecipe, WorkflowRunRecord,
+  AgentProfile, AppSettings, ApprovalGrant, ApprovalGrantScope, AttachmentRef, CapabilityId, ConnectorPreset, ConnectorTestResult, ExternalAppTarget, FeedEntry, GatewayDiscovery,
+  HarnessProbe, ImportableSession, MergePreflight, ProviderSummary, PublicConnectorView, RulingItem, StructuredDiff,
+  TaskRecord, TaskTraceEvent, ThreadRecord, ThreadTimelineItem, UpsertConnectorPayload, WatchItem, WorkerHarnessId, WorkflowRecipe, WorkflowRunRecord,
 } from '../types'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -113,6 +113,16 @@ export const api = {
   resolveWatch: (id: string, action: 'done' | 'cancel' | 'reactivate' | 'snooze', opts?: { snoozeMinutes?: number; feedback?: 'useful' | 'not_useful' }) =>
     request<{ watch: WatchItem }>(`/api/watches/${encodeURIComponent(id)}/resolve`, { method: 'POST', body: JSON.stringify({ action, ...(opts ?? {}) }) }).then(r => r.watch),
   checkWatch: (id: string) => request<{ result: { outcome: string; detail?: string }; watch?: WatchItem }>(`/api/watches/${encodeURIComponent(id)}/check`, { method: 'POST', body: '{}' }),
+
+  // Zero-Plaintext Connectors
+  listConnectorPresets: () => request<{ presets: ConnectorPreset[] }>('/api/connectors/presets').then(r => r.presets ?? []),
+  listConnectors: () => request<{ items: PublicConnectorView[] }>('/api/connectors').then(r => r.items ?? []),
+  saveConnector: (id: string, body: UpsertConnectorPayload) =>
+    request<{ connector: PublicConnectorView; items: PublicConnectorView[] }>(`/api/connectors/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteConnector: (id: string) =>
+    request<{ ok: boolean; items: PublicConnectorView[] }>(`/api/connectors/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  testConnector: (id: string) =>
+    request<ConnectorTestResult>(`/api/connectors/${encodeURIComponent(id)}/test`, { method: 'POST', body: '{}' }),
 
   // Governance (严格对齐 modules/routes.ts & memory-routes.ts)
   listModules: () => request<{ items?: Array<{ id: string; name: string; kind: string; stage: string; description?: string }> }>('/api/modules').then(r => r.items ?? []),

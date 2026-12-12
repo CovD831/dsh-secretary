@@ -72,8 +72,8 @@ function buildPrecheckChildEnv(): NodeJS.ProcessEnv {
 }
 export function buildPrecheckSandboxProfile(workDir: string, stateDir: string): string {
   const home = canonicalPath(homedir())
-  const denyDirs = ['.ssh', '.aws', '.dsh', '.pi'].map(d => canonicalPath(join(home, d))).concat(canonicalPath(join(stateDir, 'models')))
-  const denyLines = denyDirs.flatMap(d => [`(deny file-read* (subpath "${escapeSbpl(d)}"))`, `(deny file-write* (subpath "${escapeSbpl(d)}"))`])
+  const denyDirs = ['.ssh', '.aws', '.dsh', '.pi'].map(d => canonicalPath(join(home, d))).concat(canonicalPath(join(stateDir, 'models')), canonicalPath(join(stateDir, 'connectors')))
+  const denyLines = denyDirs.flatMap(d => [`(deny file-read* (subpath "${escapeSbpl(d)}"))`, `(deny file-write* (subpath "${escapeSbpl(d)}"))`]).concat('(deny file-read* (regex #"/connectors/vault\\.(key|enc)$"))')
   return ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(allow file-write* (literal "/dev/null") (literal "/dev/tty"))', `(deny file-write* (subpath "${escapeSbpl(canonicalPath(workDir))}"))`, ...denyLines, SEATBELT_DENY_ENV_RULES].join('\n')
 }
 export async function runSandboxedPrecheck(input: { readonly command: string; readonly cwd: string; readonly stateDir: string; readonly signal: AbortSignal; readonly timeoutMs: number; readonly checkSandbox: () => boolean }): Promise<PrecheckCommandResult> {

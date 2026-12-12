@@ -19,11 +19,12 @@ export const READ_LIMITS = {
   coding: { maxLines: 300, maxBytes: 16384 },
 } as const
 
-export const SAFE_READ_TOOLS = new Set(['read', 'grep', 'find', 'ls', 'read_image', 'web_search', 'web_fetch'])
+export const SAFE_READ_TOOLS = new Set(['read', 'grep', 'find', 'ls', 'read_image', 'web_search', 'web_fetch', 'connector_list', 'connector_read'])
+export const CONNECTOR_TOOLS = new Set(['connector_list', 'connector_read', 'connector_call'])
 export const FILE_WRITE_TOOLS = new Set(['write', 'edit'])
 export const SHELL_TOOLS = new Set(['bash', 'powershell'])
 
-const HARD_REDLINE_PATH_RE = /(?:^|\/)(?:\.dsh|\.pi|\.ssh|\.aws|\.env(?:\.[^/]+|rc)?|id_(?:rsa|ed25519|ecdsa)|[^/]+_ed25519)(?=$|\/)/i
+const HARD_REDLINE_PATH_RE = /(?:^|\/)(?:\.dsh|\.pi|\.ssh|\.aws|\.env(?:\.[^/]+|rc)?|id_(?:rsa|ed25519|ecdsa)|[^/]+_ed25519|connectors\/vault\.(?:key|enc))(?=$|\/)/i
 const PROTECTED_PATH_RE = /(?:^|\/)(?:\.git|\.github|\.dsh|\.pi|\.ssh|\.env(?:\.[^/]+|rc)?|.*(?:secret|credential|private[_-]?key|id_rsa|id_ed25519|_ed25519).*|.*\.(?:pem|key))(?=$|\/)/i
 
 const HARM_SHELL_PATTERNS: readonly [RegExp, string][] = [
@@ -77,6 +78,7 @@ function checkSensitivePath(raw: string, workDir: string): string | undefined {
 
 /** 校验不可豁免硬红线（即使 full-trust 也拒绝无审批直通）。 */
 export function isHardRedline(toolName: string, input: unknown, workDir: string): string | undefined {
+  if (CONNECTOR_TOOLS.has(toolName)) return undefined
   if (FILE_WRITE_TOOLS.has(toolName)) {
     const raw = extractPathArg(input)
     if (!raw) return `工具 ${toolName} 缺少可校验路径参数`
@@ -94,6 +96,9 @@ export function isHardRedline(toolName: string, input: unknown, workDir: string)
     if (/(?:^|[\s"'=/>(<;|&])(?:~\/|\$HOME\/|\/[^\s"']*\/)?\.(?:dsh|pi|ssh|aws)(?=$|[\s/"';|&>)])/i.test(cmd)) {
       return `命令触碰敏感宿主配置目录: ${cmd.slice(0, 120)}`
     }
+    if (/connectors\/vault\.(?:key|enc)\b/i.test(cmd)) {
+      return `命令触碰加密连接器凭据库: ${cmd.slice(0, 120)}`
+    }
     if (/\bosascript\b.*\bdo\s+shell\s+script\b|\bsandbox-exec\b/i.test(cmd)) {
       return `禁止尝试通过 osascript / sandbox-exec 绕过沙箱: ${cmd.slice(0, 120)}`
     }
@@ -103,6 +108,7 @@ export function isHardRedline(toolName: string, input: unknown, workDir: string)
 
 /** 编码/只读 Worker 路径边界守卫：限制 read/ls/find/grep 在工作区内（编码态允许随依赖软链读取 node_modules）。 */
 export function checkReadonlyToolGuard(toolName: string, input: unknown, workDir: string, allowLinkedNodeModules = false): string | undefined {
+  if (CONNECTOR_TOOLS.has(toolName)) return undefined
   const redline = isHardRedline(toolName, input, workDir)
   if (redline) return redline
   const raw = extractPathArg(input)
@@ -164,10 +170,18 @@ export function isOsSandboxAvailable(): boolean {
   return cachedSandboxAvailable
 }
 
-/** 构造 macOS Seatbelt 策略：写权限严格限制在工作区与显式白名单路径，核级禁读 ~/.dsh / ~/.ssh / ~/.aws 及全局 .env*。 */
-export function buildMacOsSandboxProfile(workDir: string, extraWriteDirs: readonly string[] = []): string {
+/** 构造 macOS Seatbelt 策略：写权限严格限制在工作区与显式白名单路径，核级禁读 ~/.dsh / ~/.ssh / ~/.aws、连接器加密库与全局 .env*。 */
+export function buildMacOsSandboxProfile(
+  workDir: string,
+  extraWriteDirs: readonly string[] = [],
+  extraDenyReadDirs: readonly string[] = [],
+): string {
   const realWork = canonicalPath(workDir), home = canonicalPath(homedir())
-  const denyLines = ['.dsh', '.ssh', '.aws'].map(d => `(deny file-read* (subpath "${escapeSbpl(join(home, d))}"))`).join('\n')
+  const denyDirs = [...['.dsh', '.ssh', '.aws'].map(d => join(home, d)), ...extraDenyReadDirs.map(canonicalPath)]
+  const denyLines = [
+    ...denyDirs.map(d => `(deny file-read* (subpath "${escapeSbpl(d)}"))`),
+    '(deny file-read* (regex #"/connectors/vault\\.(key|enc)$"))',
+  ].join('\n')
   const writeRules = [realWork, ...extraWriteDirs.map(canonicalPath)].map(p => `(subpath "${escapeSbpl(p)}")`).join(' ')
   return ['(version 1)', '(allow default)', '(deny file-write*)', `(allow file-write* ${writeRules} (literal "/dev/null") (literal "/dev/tty"))`, denyLines, SEATBELT_DENY_ENV_RULES].join('\n')
 }
@@ -179,6 +193,7 @@ export interface SandboxedBashOptions {
   /** 任务私有临时目录：仅向该目录与 workDir 开放 Seatbelt 写权限并注入 TMPDIR，既支持 vitest/tsc 等测试工具又维持宿主 /tmp 隔离。 */
   readonly tempDir?: string
   readonly extraWriteDirs?: readonly string[]
+  readonly extraDenyReadDirs?: readonly string[]
   readonly preserveXdgConfig?: boolean
   readonly filterOutput?: boolean
   readonly maxOutputChars?: number
@@ -216,10 +231,12 @@ export function buildSandboxChildEnv(
   realTmp?: string,
   opts?: { readonly preserveXdgConfig?: boolean },
 ): NodeJS.ProcessEnv {
-  if (!realTmp) return { ...baseEnv, PYTHONDONTWRITEBYTECODE: '1' }
+  const safeBase: NodeJS.ProcessEnv = { ...baseEnv }
+  delete safeBase['SECRETARY_VAULT_KEY']
+  if (!realTmp) return { ...safeBase, PYTHONDONTWRITEBYTECODE: '1' }
   const pmCache = join(realTmp, 'pm-cache')
   return {
-    ...baseEnv, TMPDIR: realTmp, TEMP: realTmp, TMP: realTmp, PYTHONDONTWRITEBYTECODE: '1',
+    ...safeBase, TMPDIR: realTmp, TEMP: realTmp, TMP: realTmp, PYTHONDONTWRITEBYTECODE: '1',
     ...(opts?.preserveXdgConfig ? {} : {
       XDG_CACHE_HOME: pmCache, XDG_DATA_HOME: join(pmCache, 'data'), XDG_CONFIG_HOME: join(pmCache, 'config'),
     }),
@@ -242,7 +259,7 @@ export function createSandboxedBashOperations(workDir: string, options: Sandboxe
       mkdirSync(join(realTmp, 'pm-cache'), { recursive: true, mode: 0o700 })
     }
     const writeExtras = [...(realTmp ? [realTmp] : []), ...(options.extraWriteDirs ?? [])]
-    const profile = buildMacOsSandboxProfile(workDir, writeExtras)
+    const profile = buildMacOsSandboxProfile(workDir, writeExtras, options.extraDenyReadDirs ?? [])
     const shell = options.shellPath ?? '/bin/bash'
     const operations: BashOperations = {
       exec: (command, cwd, opts) => new Promise((resolveExec, rejectExec) => {

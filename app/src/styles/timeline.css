@@ -55,8 +55,9 @@
   display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--text-sm);
 }
 .disclosure-trigger:hover { background: var(--bg-wash); }
-.disclosure-left { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 auto; }
-.disclosure-left > svg, .disclosure-left > strong, .disclosure-left > span:not(.disclosure-summary) { flex: 0 0 auto; white-space: nowrap; }
+.disclosure-left { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 auto; overflow: hidden; }
+.disclosure-left > svg, .disclosure-left > span:not(.disclosure-summary) { flex: 0 0 auto; white-space: nowrap; }
+.disclosure-left > strong { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .disclosure-trigger > .muted, .disclosure-trigger > .topbar-group { flex: 0 0 auto; white-space: nowrap; }
 .disclosure-summary { color: var(--ink-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--text-xs); min-width: 0; flex: 1 1 auto; }
 .disclosure-body { border-top: 1px solid var(--line-soft); padding: 9px 11px; background: var(--bg-sheet); display: flex; flex-direction: column; gap: 8px; }

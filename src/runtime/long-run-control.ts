@@ -200,7 +200,7 @@ export async function runWorkspacePrepare(opts: RunWorkspacePrepareOptions): Pro
   const tempDir = join(opts.stateDir, 'prepare-tmp', randomUUID())
   mkdirSync(tempDir, { recursive: true, mode: 0o700 })
   const realTmp = canonicalPath(tempDir)
-  const profile = buildMacOsSandboxProfile(opts.workDir, [realTmp])
+  const profile = buildMacOsSandboxProfile(opts.workDir, [realTmp], [join(opts.stateDir, 'connectors'), join(opts.stateDir, 'models')])
   const mergedBaseEnv = opts.env ? { ...process.env, ...opts.env } : process.env
   const childEnv = buildSandboxChildEnv(mergedBaseEnv, realTmp)
   const timeoutMs = opts.timeoutMs ?? 120_000

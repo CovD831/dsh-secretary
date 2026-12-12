@@ -99,3 +99,57 @@ export interface WatchItem {
   readonly createdAt: string
   readonly updatedAt: string
 }
+
+export type ConnectorPresetId = 'github' | 'cloudflare' | 'vercel' | 'custom'
+export type ConnectorAuthKind = 'bearer' | 'header' | 'query' | 'none'
+
+export interface ConnectorPreset {
+  readonly id: ConnectorPresetId
+  readonly name: string
+  readonly baseUrl: string
+  readonly authKind: ConnectorAuthKind
+  readonly probePath: string
+  readonly defaultHeaders?: Readonly<Record<string, string>>
+  readonly docsHint: string
+}
+
+export interface PublicConnectorView {
+  readonly id: string
+  readonly name: string
+  readonly preset: ConnectorPresetId
+  readonly baseUrl: string
+  readonly authKind: ConnectorAuthKind
+  readonly authHeaderName?: string
+  readonly authQueryParam?: string
+  readonly probePath: string
+  readonly allowPrivateHost: boolean
+  readonly readOnly: boolean
+  readonly enabled: boolean
+  readonly secretConfigured: boolean
+  readonly secretMasked?: string
+  readonly createdAt: string
+  readonly updatedAt: string
+}
+
+export interface UpsertConnectorPayload {
+  readonly name?: string
+  readonly preset?: ConnectorPresetId
+  readonly baseUrl?: string
+  readonly authKind?: ConnectorAuthKind
+  readonly authHeaderName?: string
+  readonly authQueryParam?: string
+  readonly probePath?: string
+  readonly allowPrivateHost?: boolean
+  readonly readOnly?: boolean
+  readonly enabled?: boolean
+  readonly secret?: string
+  readonly clearSecret?: boolean
+}
+
+export interface ConnectorTestResult {
+  readonly ok: boolean
+  readonly status?: number
+  readonly latencyMs: number
+  readonly preview?: string
+  readonly error?: string
+}

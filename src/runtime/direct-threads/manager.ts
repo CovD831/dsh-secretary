@@ -34,7 +34,7 @@ export interface DirectThreadManagerDeps {
   readonly appender: SpineAppender; readonly bus: RuntimeEventBus; readonly providers: ProviderManager
   readonly rulings: RulingManager; readonly attachments: AttachmentStore; readonly getSettings: () => Settings
   readonly getExtraExtensions?: (ctx: { readonly mode: 'coding'; readonly taskId: string; readonly workDir: string }) => readonly InlineExtension[]
-  readonly getExtraWorkerTools?: () => readonly ToolDefinition[]; readonly getRiskOracle?: () => ToolRiskOracle | undefined
+  readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string }) => readonly ToolDefinition[]; readonly getRiskOracle?: () => ToolRiskOracle | undefined
   readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined; readonly onTurnEnded?: (rec: ThreadRecord, outcome: DirectTurnOutcome) => void
   readonly createDriverOverride?: (rec: ThreadRecord) => DirectSessionDriver; readonly now?: () => Date; readonly homeDir?: string
 }

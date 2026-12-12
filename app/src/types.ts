@@ -3,7 +3,7 @@ import type { ApprovalGrantScope } from './types-focus.ts'
 export * from './types-focus.ts'
 
 export type WorkerHarnessId = 'pi' | 'claude' | 'codex' | 'omp' | 'dsh' | 'opencode' | 'agy' | 'gemini'
-export type CapabilityId = 'gflow' | 'colab' | 'web'
+export type CapabilityId = 'gflow' | 'colab' | 'web' | 'github' | 'cloudflare'
 export type ThreadStatus = 'idle' | 'running' | 'waiting_approval' | 'error'
 export type ToolCallCategory = 'read' | 'edit' | 'bash' | 'search' | 'web' | 'mcp' | 'other'
 export type ToolCallStatus = 'running' | 'completed' | 'failed' | 'canceled'

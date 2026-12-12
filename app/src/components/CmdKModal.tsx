@@ -33,6 +33,7 @@ export function CmdKModal(props: {
       { id: 'act-theme', label: '切换日间暖宣纸 / 胡桃夜灯主题', hint: 'Theme', run: props.onToggleTheme },
       { id: 'act-wf', label: '打开工作流配方 (/ideate-ship, /council, /google-ops)', hint: 'Gov', run: () => props.onOpenGov('recipes') },
       { id: 'act-mod', label: '打开护栏规则 (Deposit)', hint: 'Gov', run: () => props.onOpenGov('modules') },
+      { id: 'act-conn', label: '打开外部连接器与加密 Token 库 (GitHub / Cloudflare / 服务器)', hint: 'Gov', run: () => props.onOpenGov('connectors') },
       { id: 'act-mem', label: '打开长期记忆 (M1–M6)', hint: 'Gov', run: () => props.onOpenGov('memory') },
       { id: 'act-set', label: '打开模型、Magpie 同步与工位设置', hint: 'Gov', run: () => props.onOpenGov('settings') },
       ...props.threads.map(th => ({

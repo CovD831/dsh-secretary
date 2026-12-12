@@ -108,7 +108,7 @@ export interface ExecutePiTaskContext {
   readonly onBackgroundReview?: (p: Promise<void>) => void; readonly runDiffReview: IsolatedDiffReviewer
   readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer }) => readonly InlineExtension[]
   readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: () => readonly string[]; readonly getRiskOracle?: () => ToolRiskOracle | undefined
-  readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly prompt: string; readonly getSessionId: () => string | undefined }) => readonly ToolDefinition[]
+  readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string; readonly prompt: string; readonly getSessionId: () => string | undefined }) => readonly ToolDefinition[]
   readonly registerPiSession: (taskId: string, session: ActivePiSessionHandle) => void; readonly unregisterPiSession: (taskId: string) => void
 }
 type StatsTokens = { readonly input: number; readonly output: number; readonly cacheRead: number; readonly cacheWrite: number; readonly total: number }
@@ -149,10 +149,11 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
 
   try {
     while (true) {
-      const sandbox = (initial.mode === 'coding' || initial.capabilities?.some(c => c === 'gflow' || c === 'colab'))
+      const sandbox = (initial.mode === 'coding' || initial.capabilities?.some(c => c === 'gflow' || c === 'colab' || c === 'github' || c === 'cloudflare'))
         ? createSandboxedBashOperations(initial.workDir, {
             ...(taskTempDir ? { tempDir: taskTempDir } : {}),
             ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
+            extraDenyReadDirs: [join(ctx.stateDir, 'connectors'), join(ctx.stateDir, 'models')],
             ...(capSandbox.preserveXdgConfig ? { preserveXdgConfig: true } : {}),
           })
         : undefined
@@ -207,7 +208,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       if (!canResume) sm.newSession({ ...(ctx.parentSessionFile ? { parentSession: ctx.parentSessionFile } : {}) })
       const sessionId = sm.getSessionId(), sessionFile = sm.getSessionFile()
       patchTask({ ...(sessionId ? { sessionId } : {}), ...(sessionFile ? { sessionFile } : {}) })
-      const extraTools = ctx.getExtraWorkerTools?.({ taskId: initial.id, prompt: ctx.prompt, getSessionId: () => sessionId }) ?? []
+      const extraTools = ctx.getExtraWorkerTools?.({ taskId: initial.id, ...(initial.workspaceId ? { workspaceId: initial.workspaceId } : {}), prompt: ctx.prompt, getSessionId: () => sessionId }) ?? []
       const customTools = [createBudgetedReadToolDefinition(initial.workDir, initial.mode) as unknown as ToolDefinition, ...(sandbox ? [createBashToolDefinition(initial.workDir, { operations: sandbox.operations }) as unknown as ToolDefinition] : []), ...extraTools]
       const thinkingMap: Record<string, 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'> = { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'xhigh' }
       const thinkingLevel = (initial.effort ? thinkingMap[initial.effort] : undefined) ?? ('roleConfig' in resolved ? resolved.roleConfig?.thinkingLevel : undefined) ?? 'low'

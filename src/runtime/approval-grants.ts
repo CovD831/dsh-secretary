@@ -229,5 +229,6 @@ export class ApprovalGrantStore {
       type: 'ruling.grant_hit', source: { kind: 'system', ref: 'approval-grants' }, evidence: [], taint: 'trusted',
       payload: { grantId: grant.id, scope: grant.scope, grantKey: grant.grantKey, hitCount: grant.hitCount },
     })
+    this.bus.emit('grants.updated', { items: this.list() }, at)
   }
 }

@@ -17,7 +17,7 @@ export const WorkerHarnessIdSchema = z.enum(['pi', 'claude', 'codex', 'omp', 'ds
 
 export const HarnessEffortSchema = z.enum(['low', 'medium', 'high', 'xhigh', 'max'])
 
-export const CapabilityIdSchema = z.enum(['gflow', 'colab', 'web'])
+export const CapabilityIdSchema = z.enum(['gflow', 'colab', 'web', 'github', 'cloudflare'])
 export type CapabilityId = z.infer<typeof CapabilityIdSchema>
 
 export const CliHarnessOverrideSchema = z.object({

@@ -5,7 +5,7 @@ import { api } from '../../lib/api'
 import type { AgentProfile, AppSettings, CapabilityId, HarnessProbe, ProviderSummary, WorkerHarnessId, WorkspaceDef } from '../../types'
 
 const HARNESS_OPTIONS: readonly WorkerHarnessId[] = ['pi', 'claude', 'codex', 'omp', 'opencode', 'gemini', 'agy', 'dsh']
-const CAP_OPTIONS: readonly CapabilityId[] = ['gflow', 'colab', 'web']
+const CAP_OPTIONS: readonly CapabilityId[] = ['gflow', 'colab', 'web', 'github', 'cloudflare']
 const ROLE_PRESETS = ['lead', 'ideator', 'executor', 'reviewer'] as const
 
 export function SettingsTab(props: {

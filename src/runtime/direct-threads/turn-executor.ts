@@ -27,7 +27,7 @@ export interface CreateDriverDeps {
   readonly rulings: RulingManager
   readonly getSettings: () => Settings
   readonly getExtraExtensions?: (ctx: { readonly mode: 'coding'; readonly taskId: string; readonly workDir: string }) => readonly InlineExtension[]
-  readonly getExtraWorkerTools?: () => readonly ToolDefinition[]
+  readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string }) => readonly ToolDefinition[]
   readonly getRiskOracle?: () => ToolRiskOracle | undefined
   readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined
   readonly createDriverOverride?: (rec: ThreadRecord) => DirectSessionDriver
