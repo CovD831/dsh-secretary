@@ -346,7 +346,8 @@ describe('Stage 7 Wave 2A: Backend Host & HTTP Routes', () => {
           return
         }
         res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
-        res.write(`data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta: { role: 'assistant', content: '已完成编码任务' }, finish_reason: null }] })}\n\n`)
+        const replyText = `已完成编码任务\n${'实现细节与测试验证记录。'.repeat(360)}`
+        res.write(`data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta: { role: 'assistant', content: replyText }, finish_reason: null }] })}\n\n`)
         res.write(`data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`)
         res.write('data: [DONE]\n\n')
         res.end()
