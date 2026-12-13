@@ -10,7 +10,7 @@ import { createTraceRecorderExtension } from '../trace/recorder.ts'
 import { buildCapabilityPrompt, resolveCapabilitySandboxOpts } from './capabilities.ts'
 import { classifyDiffRiskTier, runSettleDiffPipeline, toDiffReviewDelivery, type DiffReviewPipelineResult, type PostHocDepositEntry } from './diff-review-pipeline.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
-import { collectForkPointChangedFiles } from './git-diff.ts'
+import { collectForkPointChangedFiles, collectForkPointDiffSummary } from './git-diff.ts'
 import type { AcceptanceGate } from './acceptance-settle.ts'
 import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
 import { isQuotaRateLimitError } from './long-run-control.ts'
@@ -77,7 +77,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
   mkdirSync(agentDir, { recursive: true }); mkdirSync(ctx.sessionsDir, { recursive: true })
   const stream = createTaskStreamEmitter(ctx.bus, initial.id)
   const isReworkResume = Boolean(ctx.resumePrompt && initial.sessionFile && existsSync(initial.sessionFile))
-  const { capsuleText } = isReworkResume ? { capsuleText: '' } : await injectCodingCapsule(initial, ctx.prompt, ctx.memoryDir, ctx.declaredPaths)
+  const { fullPrompt } = isReworkResume ? { fullPrompt: ctx.prompt } : await injectCodingCapsule(initial, ctx.prompt, ctx.memoryDir, ctx.declaredPaths)
   const priorReworkBillable = isReworkResume ? (initial.tokens?.billable ?? computeBillableTaskTokens({ input: initial.tokens?.input ?? 0, output: initial.tokens?.output ?? 0, cacheWrite: initial.tokens?.cacheWrite ?? 0, total: initial.tokens?.total ?? 0 })) : 0
   const patches: Array<{ path: string; patch: string }> = [], verifyResults: VerifyCommandOutcome[] = []
   let quotaRetryCount = 0, assistantText = '', totCost = 0, priorCost = 0
@@ -117,6 +117,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       let hasDepositReview = false, settled = false, failedOrCancelled = false, depositReviewInFlight = 0
       const reviewHarness = settings.harnesses?.defaults?.diffReview ?? 'pi'
       const trackedRunDiffReview: IsolatedDiffReviewer = async req => {
+        if (ctx.acceptanceGate) return { status: 'ok', verdict: 'approve', summary: 'delegated to acceptanceGate', findings: [] }
         const p = ctx.runDiffReview(req)
         if (!hasDepositReview) return p
         depositReviewInFlight += 1
@@ -148,7 +149,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
         ...(extraExtPaths.length ? { additionalExtensionPaths: extraExtPaths } : {}), ...(extraSkillPaths.length ? { additionalSkillPaths: extraSkillPaths } : {}),
         appendSystemPrompt: initial.mode === 'readonly'
           ? [READONLY_SPEED_PROMPT, ...(capPrompt ? [capPrompt] : [])]
-          : [buildCodingEnvPrompt(initial.workDir), ...(capsuleText ? [capsuleText] : []), ...(capPrompt ? [capPrompt] : [])],
+          : [buildCodingEnvPrompt(initial.workDir), ...(capPrompt ? [capPrompt] : [])],
         extensionFactories: [...(hasSettle ? [mkSettleHook('v3-settle-pause', () => activeWatchdog?.pause())] : []), createTraceRecorderExtension({ appender: ctx.appender, streamId: `ticket:${initial.id}` }), maskExt, ...extraExts, guardExt, ...(hasSettle ? [mkSettleHook('v3-settle-resume', () => { if (!ctx.signal.aborted) activeWatchdog?.touch() })] : [])],
       })
       await loader.reload()
@@ -196,7 +197,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       let thrownErr: unknown
       promptActive = true
       try {
-        await session.prompt(quotaRetryCount > 0 && canResume ? '[系统恢复] 限流退避窗口已过，请基于当前工作区现状继续完成任务。' : (ctx.resumePrompt ?? ctx.prompt))
+        await session.prompt(quotaRetryCount > 0 && canResume ? '[系统恢复] 限流退避窗口已过，请基于当前工作区现状继续完成任务。' : (ctx.resumePrompt ?? fullPrompt))
         if (lastModelError && !breakerReason && !ctx.signal.aborted && TRANSIENT_STREAM_ERR_RE.test(lastModelError) && turns < ctx.maxTurns - 2) {
           lastModelError = undefined; watchdog.touch(); await session.prompt('[系统恢复] 上一轮上游模型连接意外中断，请基于当前工作区现状继续完成剩余修改、补单测并跑通验证后结单。')
         }
@@ -245,7 +246,12 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       if (initial.mode === 'coding' && hasDepositReview) {
         if (diffTracker.latest()) diffTracker.flushPendingSync()
         else if (depositReviewInFlight > 0) diffTracker.setFallback({ kind: 'unmeasured', cause: 'observe-async', detail: 'observe 模式后台异步执行 Stage 3 复核中', tier: 'elevated', harness: reviewHarness, mode: ctx.diffReviewStage, at: endedAt })
-        else diffTracker.setFallback({ kind: 'allow', tier: 'fast', harness: reviewHarness, mode: ctx.diffReviewStage, at: endedAt })
+        else {
+          const sum = await collectForkPointDiffSummary(initial.workDir).catch(() => undefined)
+          const fbTier = classifyDiffRiskTier({ codeChangedPaths: sum?.codePaths ?? changedFiles, changedCodeLines: sum?.changedCodeLines ?? 0 })
+          if (fbTier === 'fast') diffTracker.setFallback({ kind: 'allow', tier: 'fast', harness: reviewHarness, mode: ctx.diffReviewStage, at: endedAt })
+          else diffTracker.setFallback({ kind: 'unmeasured', cause: 'no-evidence', detail: 'observe 模式仅记录 Stage 0/1 确定性指标，跳过 Stage 3 LLM 复核', tier: fbTier, harness: reviewHarness, mode: ctx.diffReviewStage, at: endedAt })
+        }
       }
       const latestDiffReview = diffTracker.latest()
       let delivery: DeliveryCard = { summary: assistantText.trim() || '任务已完成', changedFiles, patches: finalPatches, verifyResults, durationMs: Date.now() - t0, tokens: { input: totUsage.input, output: totUsage.output, total: totUsage.total }, costTotal: totCost, ...(sandbox ? { sandboxMode: sandbox.mode } : {}), ...(latestDiffReview ? { diffReview: latestDiffReview } : {}), sessionId }
