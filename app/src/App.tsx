@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CmdKModal } from './components/CmdKModal'
 import { RichComposer } from './components/composer/RichComposer'
 import { DiffDock, type DockTabId } from './components/dock/DiffDock'
+import { ConnectorConnectModal } from './components/governance/ConnectorConnectModal'
 import { GovernanceModal, type GovTabId } from './components/governance/GovernanceModal'
 import { ImportSessionModal, NewThreadModal } from './components/sidebar/NewThreadModal'
 import { ThreadSidebar } from './components/sidebar/ThreadSidebar'
@@ -13,7 +14,7 @@ import { useWorkbenchHotkeys } from './hooks/useWorkbenchHotkeys'
 import { api } from './lib/api'
 import { computeFocusBadge } from './lib/focus-count'
 import { classifyTaskGroups } from './lib/summary-cleaner'
-import type { WorkerHarnessId, WorkflowRecipe } from './types'
+import type { ConnectorPromptMeta, WorkerHarnessId, WorkflowRecipe } from './types'
 
 export function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => (localStorage.getItem('dsh_theme') === 'dark' ? 'dark' : 'light'))
@@ -30,6 +31,7 @@ export function App() {
   const [showCmdK, setShowCmdK] = useState(false)
   const [govTab, setGovTab] = useState<GovTabId | null>(null)
   const [draftRecipe, setDraftRecipe] = useState<WorkflowRecipe | null>(null)
+  const [connectPrompt, setConnectPrompt] = useState<ConnectorPromptMeta | null>(null)
 
   const activeIdRef = useRef(activeId)
   activeIdRef.current = activeId
@@ -204,6 +206,7 @@ export function App() {
             onOpenThread={setActiveId}
             onOpenFocus={() => { setDockTab('focus'); setDockOpen(true) }}
             onSendPlanFeedback={text => handleSend({ text, delivery: 'auto', files: [], attachmentIds: [] })}
+            connectors={wb.connectors} onConnectPrompt={setConnectPrompt}
           />
 
           <RichComposer
@@ -303,6 +306,13 @@ export function App() {
           onToggleDiff={() => toggleDockTab(activeThread ? 'diff' : 'tasks')}
           onToggleTheme={() => setTheme(t => (t === 'dark' ? 'light' : 'dark'))}
           onOpenGov={setGovTab}
+        />
+      )}
+      {connectPrompt && (
+        <ConnectorConnectModal
+          initial={{ mode: 'prompt', prompt: connectPrompt, existing: wb.connectors.find(c => c.id === connectPrompt.id || (connectPrompt.preset !== 'custom' && c.preset === connectPrompt.preset)) }}
+          presets={wb.connectorPresets} onClose={() => setConnectPrompt(null)}
+          onConnected={(_c, items, msg) => { wb.setConnectors(items); setConnectPrompt(null); flashToast(msg) }}
         />
       )}
     </div>

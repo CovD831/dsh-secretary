@@ -101,7 +101,7 @@ export interface WatchItem {
 }
 
 export type ConnectorPresetId = 'github' | 'cloudflare' | 'vercel' | 'custom'
-export type ConnectorAuthKind = 'bearer' | 'header' | 'query' | 'none'
+export type ConnectorAuthKind = 'bearer' | 'header' | 'query' | 'basic' | 'key_secret_headers' | 'none'
 
 export interface ConnectorPreset {
   readonly id: ConnectorPresetId
@@ -110,7 +110,11 @@ export interface ConnectorPreset {
   readonly authKind: ConnectorAuthKind
   readonly probePath: string
   readonly defaultHeaders?: Readonly<Record<string, string>>
-  readonly docsHint: string
+  readonly docsHint?: string
+  readonly tokenHint?: string
+  readonly permissionsHint?: string
+  readonly authKeyHeaderName?: string
+  readonly authSecretHeaderName?: string
 }
 
 export interface PublicConnectorView {
@@ -121,12 +125,16 @@ export interface PublicConnectorView {
   readonly authKind: ConnectorAuthKind
   readonly authHeaderName?: string
   readonly authQueryParam?: string
+  readonly authKeyHeaderName?: string
+  readonly authSecretHeaderName?: string
   readonly probePath: string
   readonly allowPrivateHost: boolean
   readonly readOnly: boolean
   readonly enabled: boolean
   readonly secretConfigured: boolean
   readonly secretMasked?: string
+  readonly secondaryConfigured?: boolean
+  readonly secondaryMasked?: string
   readonly createdAt: string
   readonly updatedAt: string
 }
@@ -138,12 +146,29 @@ export interface UpsertConnectorPayload {
   readonly authKind?: ConnectorAuthKind
   readonly authHeaderName?: string
   readonly authQueryParam?: string
+  readonly authKeyHeaderName?: string
+  readonly authSecretHeaderName?: string
   readonly probePath?: string
   readonly allowPrivateHost?: boolean
   readonly readOnly?: boolean
   readonly enabled?: boolean
   readonly secret?: string
   readonly clearSecret?: boolean
+  readonly secondarySecret?: string
+  readonly clearSecondarySecret?: boolean
+}
+
+export interface ConnectorPromptMeta {
+  readonly id: string
+  readonly name: string
+  readonly preset: ConnectorPresetId
+  readonly baseUrl: string
+  readonly authKind: ConnectorAuthKind
+  readonly readOnly?: boolean
+  readonly allowPrivateHost?: boolean
+  readonly reason?: string
+  readonly tokenHint?: string
+  readonly permissionsHint?: string
 }
 
 export interface ConnectorTestResult {

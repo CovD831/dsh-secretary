@@ -8,7 +8,7 @@ import type { ExtraRouteHandler } from './http-server.ts'
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
 const optStr = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
 const VALID_PRESETS = new Set<ConnectorPresetId>(['github', 'cloudflare', 'vercel', 'custom'])
-const VALID_AUTH = new Set<ConnectorAuthKind>(['bearer', 'header', 'query', 'none'])
+const VALID_AUTH = new Set<ConnectorAuthKind>(['bearer', 'header', 'query', 'basic', 'key_secret_headers', 'none'])
 
 function safeDecode(raw: string): string {
   try { return decodeURIComponent(raw) } catch { throw httpErr(400, 'URL 参数编码非法') }
@@ -27,7 +27,7 @@ function parseUpsertBody(id: string, b: Record<string, unknown>): UpsertConnecto
   const preset = optStr(b.preset) as ConnectorPresetId | undefined
   if (preset && !VALID_PRESETS.has(preset)) throw httpErr(400, 'preset 仅支持 github / cloudflare / vercel / custom')
   const authKind = optStr(b.authKind) as ConnectorAuthKind | undefined
-  if (authKind && !VALID_AUTH.has(authKind)) throw httpErr(400, 'authKind 仅支持 bearer / header / query / none')
+  if (authKind && !VALID_AUTH.has(authKind)) throw httpErr(400, 'authKind 仅支持 bearer / header / query / basic / key_secret_headers / none')
   const defaultHeaders = parseHeaders(b.defaultHeaders)
   return {
     id,
@@ -36,6 +36,8 @@ function parseUpsertBody(id: string, b: Record<string, unknown>): UpsertConnecto
     ...(optStr(b.baseUrl) ? { baseUrl: optStr(b.baseUrl) } : {}),
     ...(authKind ? { authKind } : {}),
     ...(optStr(b.authHeaderName) ? { authHeaderName: optStr(b.authHeaderName) } : {}),
+    ...(optStr(b.authKeyHeaderName) ? { authKeyHeaderName: optStr(b.authKeyHeaderName) } : {}),
+    ...(optStr(b.authSecretHeaderName) ? { authSecretHeaderName: optStr(b.authSecretHeaderName) } : {}),
     ...(optStr(b.authQueryParam) ? { authQueryParam: optStr(b.authQueryParam) } : {}),
     ...(defaultHeaders ? { defaultHeaders } : {}),
     ...(optStr(b.probePath) ? { probePath: optStr(b.probePath) } : {}),
@@ -44,6 +46,8 @@ function parseUpsertBody(id: string, b: Record<string, unknown>): UpsertConnecto
     ...(typeof b.enabled === 'boolean' ? { enabled: b.enabled } : {}),
     ...(typeof b.secret === 'string' && b.secret.trim() ? { secret: b.secret.trim() } : {}),
     ...(b.clearSecret === true ? { clearSecret: true } : {}),
+    ...(typeof b.secondarySecret === 'string' && b.secondarySecret.trim() ? { secondarySecret: b.secondarySecret.trim() } : {}),
+    ...(b.clearSecondarySecret === true ? { clearSecondarySecret: true } : {}),
   }
 }
 

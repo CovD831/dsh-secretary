@@ -70,20 +70,22 @@ function resolveLockedUrl(baseUrl: string, rawPath: string, query?: Readonly<Rec
   return { url: target, normalizedPath: `/${rel.split('?')[0] ?? ''}` }
 }
 
+const FAKE_IP_HINT = '（检测到 Clash/Surge Fake-IP 代理段，可在连接器高级选项勾选“允许内网/代理 IP”）'
+const isFakeIp = (ip: string) => /^198\.1[89]\./.test(ip.trim())
+
 async function assertHostAllowed(url: URL, allowPrivateHost: boolean, lookupFn: LookupFn): Promise<void> {
   if (allowPrivateHost) return
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
   if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
     throw httpErr(403, `已拦截私网/本机主机 ${host}（如为自建内网服务器请在连接器设置显式开启“允许内网”）`)
   }
-  const ipKind = isIP(host)
-  if (ipKind !== 0) {
-    if (isBlockedIp(host)) throw httpErr(403, `已拦截私网 IP ${host}`)
+  if (isIP(host) !== 0) {
+    if (isBlockedIp(host)) throw httpErr(403, `已拦截私网 IP ${host}${isFakeIp(host) ? FAKE_IP_HINT : ''}`)
     return
   }
   const addrs = await lookupFn(host)
   for (const a of addrs) {
-    if (isBlockedIp(a.address)) throw httpErr(403, `域名 ${host} 解析到受限私网 IP ${a.address}`)
+    if (isBlockedIp(a.address)) throw httpErr(403, `域名 ${host} 解析到受限私网 IP ${a.address}${isFakeIp(a.address) ? FAKE_IP_HINT : ''}`)
   }
 }
 
@@ -115,9 +117,16 @@ export class ConnectorGateway {
   private save(list: readonly StoredConnectorConfig[]): void { this.deps.store.setRaw(KV_CONNECTORS, [...list]) }
 
   private toPublic(c: StoredConnectorConfig): PublicConnectorView {
-    const sec = this.vault.get(c.id)
-    const masked = maskSecret(sec)
-    return { ...c, secretConfigured: Boolean(sec), ...(masked ? { secretMasked: masked } : {}) }
+    const sec = this.vault.get(c.id), masked = maskSecret(sec)
+    const keySec = this.vault.get(`${c.id}:key`)
+    const hasDual = c.authKind === 'basic' || c.authKind === 'key_secret_headers' || Boolean(keySec)
+    const keyMasked = hasDual ? maskSecret(keySec) : undefined
+    return {
+      ...c,
+      secretConfigured: Boolean(sec),
+      ...(masked ? { secretMasked: masked } : {}),
+      ...(hasDual ? { secondaryConfigured: Boolean(keySec), ...(keyMasked ? { secondaryMasked: keyMasked } : {}) } : {}),
+    }
   }
 
   listPublic(): PublicConnectorView[] { return this.load().map(c => this.toPublic(c)) }
@@ -146,6 +155,10 @@ export class ConnectorGateway {
       baseUrl,
       authKind,
       ...(authKind === 'header' ? { authHeaderName: input.authHeaderName?.trim() || existing?.authHeaderName || 'X-API-Key' } : {}),
+      ...(authKind === 'key_secret_headers' ? {
+        authKeyHeaderName: input.authKeyHeaderName?.trim() || existing?.authKeyHeaderName || 'X-API-Key',
+        authSecretHeaderName: input.authSecretHeaderName?.trim() || existing?.authSecretHeaderName || 'X-API-Secret',
+      } : {}),
       ...(authKind === 'query' ? { authQueryParam: input.authQueryParam?.trim() || existing?.authQueryParam || 'token' } : {}),
       ...(input.defaultHeaders ?? existing?.defaultHeaders ?? preset?.defaultHeaders ? { defaultHeaders: input.defaultHeaders ?? existing?.defaultHeaders ?? preset?.defaultHeaders } : {}),
       probePath: input.probePath?.trim() || existing?.probePath || preset?.probePath || '/',
@@ -158,6 +171,8 @@ export class ConnectorGateway {
 
     if (input.clearSecret) this.vault.delete(id)
     else if (typeof input.secret === 'string' && input.secret.trim()) this.vault.set(id, input.secret.trim())
+    if (input.clearSecondarySecret) this.vault.delete(`${id}:key`)
+    else if (typeof input.secondarySecret === 'string' && input.secondarySecret.trim()) this.vault.set(`${id}:key`, input.secondarySecret.trim())
 
     this.save([...list.filter(c => c.id !== id), next])
     const pub = this.toPublic(next)
@@ -171,6 +186,7 @@ export class ConnectorGateway {
     if (next.length === list.length) return false
     this.save(next)
     this.vault.delete(id)
+    this.vault.delete(`${id}:key`)
     this.deps.bus.emit('connectors.updated', { items: this.listPublic() }, this.now().toISOString())
     return true
   }
@@ -202,8 +218,11 @@ export class ConnectorGateway {
     const { url, normalizedPath } = resolveLockedUrl(cfg.baseUrl, input.path, input.query)
     await assertHostAllowed(url, cfg.allowPrivateHost, this.lookupFn)
 
+    const needsDual = cfg.authKind === 'basic' || cfg.authKind === 'key_secret_headers'
     const secret = cfg.authKind === 'none' ? undefined : this.vault.get(cfg.id)
+    const key = needsDual ? this.vault.get(`${cfg.id}:key`) : undefined
     if (cfg.authKind !== 'none' && !secret) throw httpErr(400, `连接器「${cfg.name}」尚未配置 Token`)
+    if (needsDual && !key) throw httpErr(400, `连接器「${cfg.name}」尚未配置 Key / 用户名`)
 
     // 写/删操作接轨 Phase 2 三档授权门禁（DELETE 或敏感凭据/计费路径强制 once）
     if (!isRead) {
@@ -240,6 +259,11 @@ export class ConnectorGateway {
       if (cfg.authKind === 'bearer') headers['Authorization'] = `Bearer ${secret}`
       else if (cfg.authKind === 'header') headers[cfg.authHeaderName || 'X-API-Key'] = secret
       else if (cfg.authKind === 'query') url.searchParams.set(cfg.authQueryParam || 'token', secret)
+      else if (cfg.authKind === 'basic' && key) headers['Authorization'] = `Basic ${Buffer.from(`${key}:${secret}`).toString('base64')}`
+      else if (cfg.authKind === 'key_secret_headers' && key) {
+        headers[cfg.authKeyHeaderName || 'X-API-Key'] = key
+        headers[cfg.authSecretHeaderName || 'X-API-Secret'] = secret
+      }
     }
     let bodyStr: string | undefined
     if (!isRead && input.body !== undefined) {
@@ -248,6 +272,9 @@ export class ConnectorGateway {
     }
 
     const allSecrets = this.vault.allValues()
+    if (cfg.authKind === 'basic' && key && secret) {
+      allSecrets.push(`${key}:${secret}`, Buffer.from(`${key}:${secret}`).toString('base64'))
+    }
     try {
       const resp = await this.fetchImpl(url.toString(), {
         method, headers, ...(bodyStr !== undefined ? { body: bodyStr } : {}),

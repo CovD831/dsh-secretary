@@ -4,7 +4,8 @@ import { useMemo, useState } from 'react'
 import { DisclosureProvider, useTimelineScrollController } from '../../hooks/useDisclosureHold'
 import { isAnnotatablePlan } from '../../lib/plan-sections'
 import { extractL1Conclusion, formatDuration, formatTaskStatus } from '../../lib/summary-cleaner'
-import type { FeedEntry, TaskRecord, ThreadTimelineItem } from '../../types'
+import type { ConnectorPromptMeta, FeedEntry, PublicConnectorView, TaskRecord, ThreadTimelineItem } from '../../types'
+import { ConnectorPromptCard } from './ConnectorPromptCard'
 import { PlanAnnotator } from './PlanAnnotator'
 import { StreamingMarkdown } from './StreamingMarkdown'
 import { ReasoningBlock, ToolCallCard } from './ToolCallCard'
@@ -24,6 +25,8 @@ interface TimelineListProps {
   readonly onOpenThread?: (threadId: string) => void
   readonly onOpenFocus?: () => void
   readonly onSendPlanFeedback?: (text: string) => Promise<void> | void
+  readonly connectors?: readonly PublicConnectorView[]
+  readonly onConnectPrompt?: (prompt: ConnectorPromptMeta) => void
 }
 
 const STARTERS = [
@@ -247,6 +250,7 @@ export function TimelineList(props: TimelineListProps) {
             }
             const canAnnotate = Boolean(props.onSendPlanFeedback && isAnnotatablePlan(entry.text))
             const isAnnotating = canAnnotate && annotatingId === entry.id
+            const promptMeta = entry.meta?.connectorPrompt as ConnectorPromptMeta | undefined
             return (
               <article key={entry.id} className="msg-assistant">
                 <div className="msg-meta">
@@ -265,6 +269,9 @@ export function TimelineList(props: TimelineListProps) {
                 {isAnnotating
                   ? <PlanAnnotator text={entry.text} onSubmitFeedback={props.onSendPlanFeedback!} onClose={() => setAnnotatingId(null)} />
                   : <StreamingMarkdown text={entry.text} />}
+                {promptMeta && props.onConnectPrompt && (
+                  <ConnectorPromptCard prompt={promptMeta} connectors={props.connectors ?? []} onConnect={props.onConnectPrompt} />
+                )}
               </article>
             )
           })}

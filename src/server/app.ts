@@ -108,7 +108,10 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       ...buildWorkflowSecretaryTools(() => workflows),
       ...buildThreadSecretaryTools(() => threads),
       ...buildWatchSecretaryTools(() => watches),
-      ...buildConnectorSecretaryTools(() => connectors),
+      ...buildConnectorSecretaryTools(() => connectors, {
+        appendFeed: e => host.appendFeed(e),
+        ...(options.now ? { now: options.now } : {}),
+      }),
     ],
     getExtraWorkerTools: ctx => buildConnectorWorkerTools(() => connectors, ctx),
     consumeExtraTurnContext: async maxWaitMs => {

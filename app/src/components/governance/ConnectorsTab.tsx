@@ -1,202 +1,89 @@
-/** 外部网站/服务器连接器管理页签：AES-256-GCM 零明文入库、一键预设、内网/只读锁与在线连通性测试。 */
-import { Lock, LockOpen, PlugZap, Plus, ShieldCheck, Trash2 } from 'lucide-react'
+/** 外部连接器管理页签：Muse 风格快捷卡片网格 + 已配置列表（脱敏、双凭据标识、两步删除、共用极简弹窗）。 */
+import { Globe, KeyRound, Lock, LockOpen, PlugZap, ShieldCheck, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
-import type { ConnectorAuthKind, ConnectorPreset, ConnectorPresetId, PublicConnectorView } from '../../types'
+import type { ConnectorPreset, PublicConnectorView } from '../../types'
+import { ConnectorConnectModal, type ConnectorConnectInitial } from './ConnectorConnectModal'
 
 export function ConnectorsTab(props: { readonly onMessage: (msg: string) => void }) {
   const [presets, setPresets] = useState<ConnectorPreset[]>([])
   const [items, setItems] = useState<PublicConnectorView[]>([])
-  const [id, setId] = useState('github')
-  const [name, setName] = useState('GitHub API')
-  const [preset, setPreset] = useState<ConnectorPresetId>('github')
-  const [baseUrl, setBaseUrl] = useState('https://api.github.com')
-  const [authKind, setAuthKind] = useState<ConnectorAuthKind>('bearer')
-  const [authHeaderName, setAuthHeaderName] = useState('X-API-Key')
-  const [authQueryParam, setAuthQueryParam] = useState('token')
-  const [probePath, setProbePath] = useState('/user')
-  const [secret, setSecret] = useState('')
-  const [allowPrivateHost, setAllowPrivateHost] = useState(false)
-  const [readOnly, setReadOnly] = useState(false)
+  const [modal, setModal] = useState<ConnectorConnectInitial | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
-  const [saving, setSaving] = useState(false)
-
-  const reload = async () => {
-    const [p, list] = await Promise.all([api.listConnectorPresets(), api.listConnectors()])
-    setPresets(p)
-    setItems(list)
-  }
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
 
   useEffect(() => {
-    void reload().catch(e => props.onMessage(e instanceof Error ? e.message : String(e)))
+    void Promise.all([api.listConnectorPresets(), api.listConnectors()])
+      .then(([p, list]) => { setPresets(p); setItems(list) })
+      .catch(e => props.onMessage(e instanceof Error ? e.message : String(e)))
   }, [])
 
-  const applyPreset = (p: ConnectorPreset) => {
-    setPreset(p.id)
-    setId(p.id === 'custom' ? 'my-server' : p.id)
-    setName(p.name)
-    setBaseUrl(p.baseUrl)
-    setAuthKind(p.authKind)
-    setProbePath(p.probePath || '/')
-    setAllowPrivateHost(p.id === 'custom')
-    setReadOnly(false)
-    setSecret('')
-  }
-
-  const loadForEdit = (c: PublicConnectorView) => {
-    setId(c.id)
-    setName(c.name)
-    setPreset(c.preset)
-    setBaseUrl(c.baseUrl)
-    setAuthKind(c.authKind)
-    setAuthHeaderName(c.authHeaderName ?? 'X-API-Key')
-    setAuthQueryParam(c.authQueryParam ?? 'token')
-    setProbePath(c.probePath)
-    setAllowPrivateHost(c.allowPrivateHost)
-    setReadOnly(c.readOnly)
-    setSecret('')
-  }
-
-  const handleSave = async () => {
-    const cleanId = id.trim().toLowerCase()
-    if (!cleanId) { props.onMessage('请填写连接器 ID'); return }
-    setSaving(true)
-    props.onMessage('')
-    try {
-      const res = await api.saveConnector(cleanId, {
-        name: name.trim() || cleanId,
-        preset,
-        baseUrl: baseUrl.trim(),
-        authKind,
-        ...(authKind === 'header' ? { authHeaderName: authHeaderName.trim() || 'X-API-Key' } : {}),
-        ...(authKind === 'query' ? { authQueryParam: authQueryParam.trim() || 'token' } : {}),
-        probePath: probePath.trim() || '/',
-        allowPrivateHost,
-        readOnly,
-        ...(secret.trim() ? { secret: secret.trim() } : {}),
-      })
-      setItems(res.items)
-      setSecret('')
-      props.onMessage(`已加密保存连接器「${res.connector.name}」（${res.connector.secretMasked ?? '未设 Token'}）`)
-    } catch (e) {
-      props.onMessage(e instanceof Error ? e.message : String(e))
-    } finally {
-      setSaving(false)
-    }
-  }
-
   const handleTest = async (targetId: string) => {
-    setBusyId(targetId)
-    props.onMessage('')
+    setBusyId(targetId); props.onMessage('')
     try {
       const r = await api.testConnector(targetId)
-      props.onMessage(
-        r.ok
-          ? `连接器「${targetId}」连通成功：HTTP ${r.status ?? 200}（${r.latencyMs}ms）`
-          : `连接器「${targetId}」测试失败：${r.error ?? `HTTP ${r.status ?? '?'}`}（${r.latencyMs}ms）`,
-      )
-    } catch (e) {
-      props.onMessage(e instanceof Error ? e.message : String(e))
-    } finally {
-      setBusyId(null)
-    }
+      props.onMessage(r.ok ? `连接器「${targetId}」连通成功：HTTP ${r.status ?? 200}（${r.latencyMs}ms）` : `连接器「${targetId}」测试失败：${r.error ?? `HTTP ${r.status ?? '?'}`}（${r.latencyMs}ms）`)
+    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
+    finally { setBusyId(null) }
   }
 
   const toggleFlag = async (c: PublicConnectorView, field: 'readOnly' | 'enabled') => {
     try {
       const res = await api.saveConnector(c.id, { [field]: !c[field] })
-      setItems(res.items)
-      props.onMessage(`已更新连接器「${c.name}」`)
-    } catch (e) {
-      props.onMessage(e instanceof Error ? e.message : String(e))
-    }
+      setItems(res.items); props.onMessage(`已更新连接器「${c.name}」`)
+    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
   }
 
   const handleDelete = async (targetId: string) => {
     try {
       const res = await api.deleteConnector(targetId)
-      setItems(res.items)
+      setItems(res.items); setConfirmDeleteId(null)
       props.onMessage(`已删除连接器「${targetId}」及其本地加密凭据`)
-    } catch (e) {
-      props.onMessage(e instanceof Error ? e.message : String(e))
-    }
+    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
   }
 
-  const existing = items.find(c => c.id === id.trim().toLowerCase())
+  const quickPresets = presets.filter(p => p.id !== 'custom')
 
   return (
     <>
       <div className="field">
         <span className="field-label">
-          零明文连接器（AES-256-GCM 本地加密落盘 · 模型上下文与子进程永不接触明文 Token · GET/HEAD 免审批，写操作走三档授权）
+          快捷连接（AES-256-GCM 本地加密落盘 · 模型上下文零明文 · 写操作受三档审批保护）
         </span>
-        <div className="wf-chip-bar">
-          {presets.map(p => (
-            <button
-              key={p.id}
-              type="button"
-              className={`btn btn-xs${preset === p.id ? ' btn-primary' : ' btn-ghost'}`}
-              onClick={() => applyPreset(p)}
-              title={p.docsHint}
-            >
-              {p.name}
-            </button>
-          ))}
-        </div>
-        <div className="field-row">
-          <input className="input mono" aria-label="连接器 ID" value={id} onChange={e => setId(e.target.value)} placeholder="连接器 ID（如 github / cf / prod-api）" />
-          <input className="input" aria-label="连接器名称" value={name} onChange={e => setName(e.target.value)} placeholder="显示名称（如 GitHub API）" />
-        </div>
-        <div className="field-row">
-          <input className="input mono" aria-label="Base URL" value={baseUrl} onChange={e => setBaseUrl(e.target.value)} placeholder="Base URL（如 https://api.github.com）" />
-          <input className="input mono" aria-label="连通探测路径" value={probePath} onChange={e => setProbePath(e.target.value)} placeholder="探测路径（如 /user 或 /status）" />
-        </div>
-        <div className="field-row">
-          <select className="select" aria-label="鉴权方式" value={authKind} onChange={e => setAuthKind(e.target.value as ConnectorAuthKind)}>
-            <option value="bearer">Authorization: Bearer Token</option>
-            <option value="header">自定义 Header Token</option>
-            <option value="query">URL Query Token</option>
-            <option value="none">无鉴权（公开/内网只读 API）</option>
-          </select>
-          {authKind === 'header' ? (
-            <input className="input mono" aria-label="自定义 Header 名" value={authHeaderName} onChange={e => setAuthHeaderName(e.target.value)} placeholder="Header 名称（如 X-API-Key）" />
-          ) : authKind === 'query' ? (
-            <input className="input mono" aria-label="Query 参数名" value={authQueryParam} onChange={e => setAuthQueryParam(e.target.value)} placeholder="Query 参数名（如 token）" />
-          ) : (
-            <input
-              className="input mono"
-              type="password"
-              aria-label="连接器 Token"
-              value={secret}
-              onChange={e => setSecret(e.target.value)}
-              disabled={authKind === 'none'}
-              placeholder={existing?.secretConfigured ? `留空保持已加密凭据（${existing.secretMasked}）` : '粘贴 API Token / PAT（仅写入本地加密库）'}
-            />
-          )}
-        </div>
-        {(authKind === 'header' || authKind === 'query') && (
-          <input
-            className="input mono"
-            type="password"
-            aria-label="连接器 Token"
-            value={secret}
-            onChange={e => setSecret(e.target.value)}
-            placeholder={existing?.secretConfigured ? `留空保持已加密凭据（${existing.secretMasked}）` : '粘贴 API Token / Key'}
-          />
-        )}
-        <div className="topbar-group">
-          <label className="check-label">
-            <input type="checkbox" checked={allowPrivateHost} onChange={e => setAllowPrivateHost(e.target.checked)} />
-            允许内网/本机地址
-          </label>
-          <label className="check-label">
-            <input type="checkbox" checked={readOnly} onChange={e => setReadOnly(e.target.checked)} />
-            全局只读锁（禁 POST/PUT/DELETE）
-          </label>
-          <span className="btn-grow" />
-          <button type="button" className="btn btn-primary btn-sm" disabled={saving} onClick={() => void handleSave()}>
-            <Plus size={13} /> {saving ? '保存中…' : '加密保存连接器'}
-          </button>
+        <div className="conn-quick-grid">
+          {quickPresets.map(p => {
+            const existing = items.find(c => c.id === p.id || c.preset === p.id)
+            const isDual = existing?.authKind === 'basic' || existing?.authKind === 'key_secret_headers'
+            const connected = Boolean(existing && (existing.authKind === 'none' || (existing.secretConfigured && (!isDual || existing.secondaryConfigured))))
+            return (
+              <div key={p.id} className="conn-quick-card">
+                <div className="gov-card-head">
+                  <strong>{p.name}</strong>
+                  <span className={`pill ${connected ? 'pill-sage' : 'pill-brass'}`}>
+                    {connected ? '已连接' : '未连接'}
+                  </span>
+                </div>
+                <div className="muted">{p.permissionsHint ?? p.docsHint ?? p.baseUrl}</div>
+                <div className="conn-card-foot">
+                  <button type="button" className={`btn btn-xs${connected ? ' btn-ghost' : ' btn-primary'}`} onClick={() => setModal({ mode: 'preset', preset: p, existing })}>
+                    <KeyRound size={12} /> {connected ? '更换' : '连接'}
+                  </button>
+                </div>
+              </div>
+            )
+          })}
+          <div className="conn-quick-card">
+            <div className="gov-card-head">
+              <strong>通过 URL 快速连接</strong>
+              <span className="pill">自定义</span>
+            </div>
+            <div className="muted">粘贴任意 API Base URL，自动识别域名与私网规则。</div>
+            <div className="conn-card-foot">
+              <button type="button" className="btn btn-xs" onClick={() => setModal({ mode: 'url' })}>
+                <Globe size={12} /> 输入 URL
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -204,14 +91,16 @@ export function ConnectorsTab(props: { readonly onMessage: (msg: string) => void
         <span className="field-label">已配置连接器 ({items.length})</span>
         <div className="gov-list">
           {items.length === 0 ? (
-            <div className="muted">尚未配置外部连接器。添加 GitHub / Cloudflare / 自建服务器 Token 后，总秘可 0 点击直查状态，工位写操作受三档审批保护。</div>
+            <div className="muted">尚未配置外部连接器。点击上方卡片即可 1 步连接，总秘可直查状态，写操作受审批保护。</div>
           ) : items.map(c => (
             <div key={c.id} className="gov-row">
               <div className="gov-row-main">
                 <span className="gov-row-title">
                   <span className="pill mono">{c.id}</span> {c.name}{' '}
                   <span className={`pill ${c.secretConfigured ? 'pill-sage' : 'pill-brass'}`}>
-                    <ShieldCheck size={11} /> {c.secretMasked ?? (c.authKind === 'none' ? '免鉴权' : '未设 Token')}
+                    <ShieldCheck size={11} />{' '}
+                    {c.secretMasked ?? (c.authKind === 'none' ? '免鉴权' : '未设 Token')}
+                    {(c.secondaryConfigured || c.authKind === 'key_secret_headers' || c.authKind === 'basic') ? ' · Key+Secret' : ''}
                   </span>
                   {c.readOnly && <span className="pill pill-slate">只读锁</span>}
                   {c.allowPrivateHost && <span className="pill">允许内网</span>}
@@ -229,15 +118,29 @@ export function ConnectorsTab(props: { readonly onMessage: (msg: string) => void
                 <button type="button" className="btn btn-ghost btn-xs" onClick={() => void toggleFlag(c, 'enabled')}>
                   {c.enabled ? '停用' : '启用'}
                 </button>
-                <button type="button" className="btn btn-ghost btn-xs" onClick={() => loadForEdit(c)}>编辑</button>
-                <button type="button" className="btn btn-ghost btn-xs" aria-label={`删除 ${c.id}`} onClick={() => void handleDelete(c.id)}>
-                  <Trash2 size={12} />
-                </button>
+                <button type="button" className="btn btn-ghost btn-xs" onClick={() => setModal({ mode: 'edit', existing: c })}>编辑</button>
+                {confirmDeleteId === c.id ? (
+                  <>
+                    <button type="button" className="btn btn-danger btn-xs" onClick={() => void handleDelete(c.id)}>确认删除</button>
+                    <button type="button" className="btn btn-ghost btn-xs" onClick={() => setConfirmDeleteId(null)}>取消</button>
+                  </>
+                ) : (
+                  <button type="button" className="btn btn-ghost btn-xs" aria-label={`删除 ${c.id}`} onClick={() => setConfirmDeleteId(c.id)}>
+                    <Trash2 size={12} />
+                  </button>
+                )}
               </div>
             </div>
           ))}
         </div>
       </div>
+
+      {modal && (
+        <ConnectorConnectModal
+          initial={modal} presets={presets} onClose={() => setModal(null)}
+          onConnected={(_c, nextItems, testMsg) => { setItems(nextItems); setModal(null); props.onMessage(testMsg) }}
+        />
+      )}
     </>
   )
 }

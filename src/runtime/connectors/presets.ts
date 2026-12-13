@@ -1,6 +1,9 @@
 /** 连接器预设目录与公开/内部 DTO 契约（覆盖 GitHub、Cloudflare、Vercel 与自定义 Token 服务器）。 */
 
-export type ConnectorAuthKind = 'bearer' | 'header' | 'query' | 'none'
+import { isIP } from 'node:net'
+import { isBlockedIp } from '../web-ssrf.ts'
+
+export type ConnectorAuthKind = 'bearer' | 'header' | 'query' | 'basic' | 'key_secret_headers' | 'none'
 export type ConnectorPresetId = 'github' | 'cloudflare' | 'vercel' | 'custom'
 export type ConnectorHttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
@@ -11,10 +14,13 @@ export interface ConnectorPreset {
   readonly baseUrl: string
   readonly authKind: ConnectorAuthKind
   readonly authHeaderName?: string
+  readonly authKeyHeaderName?: string
+  readonly authSecretHeaderName?: string
   readonly authQueryParam?: string
   readonly defaultHeaders?: Readonly<Record<string, string>>
   readonly probePath: string
   readonly tokenHint: string
+  readonly permissionsHint?: string
 }
 
 export interface StoredConnectorConfig {
@@ -24,6 +30,8 @@ export interface StoredConnectorConfig {
   readonly baseUrl: string
   readonly authKind: ConnectorAuthKind
   readonly authHeaderName?: string
+  readonly authKeyHeaderName?: string
+  readonly authSecretHeaderName?: string
   readonly authQueryParam?: string
   readonly defaultHeaders?: Readonly<Record<string, string>>
   readonly probePath?: string
@@ -37,6 +45,8 @@ export interface StoredConnectorConfig {
 export interface PublicConnectorView extends StoredConnectorConfig {
   readonly secretConfigured: boolean
   readonly secretMasked?: string
+  readonly secondaryConfigured?: boolean
+  readonly secondaryMasked?: string
 }
 
 export interface UpsertConnectorInput {
@@ -46,6 +56,8 @@ export interface UpsertConnectorInput {
   readonly baseUrl?: string
   readonly authKind?: ConnectorAuthKind
   readonly authHeaderName?: string
+  readonly authKeyHeaderName?: string
+  readonly authSecretHeaderName?: string
   readonly authQueryParam?: string
   readonly defaultHeaders?: Readonly<Record<string, string>>
   readonly probePath?: string
@@ -54,6 +66,8 @@ export interface UpsertConnectorInput {
   readonly enabled?: boolean
   readonly secret?: string
   readonly clearSecret?: boolean
+  readonly secondarySecret?: string
+  readonly clearSecondarySecret?: boolean
 }
 
 export interface ConnectorCallInput {
@@ -89,6 +103,7 @@ export const CONNECTOR_PRESETS: readonly ConnectorPreset[] = [
     defaultHeaders: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'dsh-secretary' },
     probePath: '/user',
     tokenHint: '填入 GitHub Fine-grained PAT 或 ghp_ Token',
+    permissionsHint: 'Fine-grained PAT 只读勾选：Issues / Pull requests / Actions / Commit statuses',
   },
   {
     id: 'cloudflare',
@@ -98,6 +113,7 @@ export const CONNECTOR_PRESETS: readonly ConnectorPreset[] = [
     authKind: 'bearer',
     probePath: '/user/tokens/verify',
     tokenHint: '填入 Cloudflare API Token（Bearer）',
+    permissionsHint: '只读排查建议：Zone / DNS / Workers Scripts Read',
   },
   {
     id: 'vercel',
@@ -107,6 +123,7 @@ export const CONNECTOR_PRESETS: readonly ConnectorPreset[] = [
     authKind: 'bearer',
     probePath: '/v2/user',
     tokenHint: '填入 Vercel Account / Team Token',
+    permissionsHint: '建议选择对应 Team 作用域（只读/部署状态查看）',
   },
   {
     id: 'custom',
@@ -118,3 +135,48 @@ export const CONNECTOR_PRESETS: readonly ConnectorPreset[] = [
     tokenHint: '填入该服务的 API Token / Key',
   },
 ]
+
+const KNOWN_PRESET_HOSTS: Readonly<Record<string, Exclude<ConnectorPresetId, 'custom'>>> = {
+  'api.github.com': 'github', 'github.com': 'github',
+  'api.cloudflare.com': 'cloudflare', 'cloudflare.com': 'cloudflare',
+  'api.vercel.com': 'vercel', 'vercel.com': 'vercel',
+}
+
+export interface DerivedConnectorInfo {
+  readonly preset: ConnectorPresetId
+  readonly id: string
+  readonly name: string
+  readonly baseUrl: string
+  readonly allowPrivateHost: boolean
+  readonly authKind: ConnectorAuthKind
+  readonly probePath: string
+}
+
+export function deriveConnectorFromUrl(rawUrl: string): DerivedConnectorInfo | undefined {
+  let u: URL
+  try { u = new URL(rawUrl.trim()) } catch { return undefined }
+  if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password) return undefined
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
+  if (!host) return undefined
+
+  const knownId = KNOWN_PRESET_HOSTS[host]
+  if (knownId) {
+    const p = CONNECTOR_PRESETS.find(item => item.id === knownId)!
+    return { preset: p.id, id: p.id, name: p.name, baseUrl: p.baseUrl, allowPrivateHost: false, authKind: p.authKind, probePath: p.probePath }
+  }
+
+  let slug = host.replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
+  if (!/^[a-z]/.test(slug)) slug = `svc-${slug || 'api'}`
+  if (slug.length < 2) slug = `${slug}-svc`
+  const id = slug.slice(0, 32)
+  const allowPrivateHost = host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || (isIP(host) !== 0 && isBlockedIp(host))
+  return {
+    preset: 'custom',
+    id,
+    name: host,
+    baseUrl: `${u.origin}${u.pathname.replace(/\/+$/, '')}`,
+    allowPrivateHost,
+    authKind: 'bearer',
+    probePath: '/',
+  }
+}
