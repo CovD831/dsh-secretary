@@ -82,6 +82,10 @@ export function DiffDock(props: DiffDockProps) {
   }, [])
 
   useEffect(() => {
+    setBanner('')
+  }, [props.thread?.id, props.activeTab])
+
+  useEffect(() => {
     if (props.open && props.activeTab === 'diff') void loadDiff(false)
   }, [props.open, props.activeTab, props.thread?.id, loadDiff])
 
