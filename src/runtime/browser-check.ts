@@ -1,7 +1,7 @@
 /** 宿主侧只读 localhost 空白 Profile 无头 Chrome CDP 验收预言机（零新增依赖，严格三态诚实）。 */
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -24,6 +24,19 @@ const CHROME_CANDIDATES = [
   '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
 ] as const
 const MAX_ITEMS = 20
+const MAX_SCREENSHOTS = 100
+
+function pruneScreenshots(dir: string, keep = MAX_SCREENSHOTS): void {
+  try {
+    const pngs = readdirSync(dir)
+      .filter(f => f.endsWith('.png'))
+      .map(f => {
+        try { return { f, mtimeMs: statSync(join(dir, f)).mtimeMs } } catch { return { f, mtimeMs: 0 } }
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    for (const old of pngs.slice(keep)) rmSync(join(dir, old.f), { force: true })
+  } catch { /* ignore */ }
+}
 
 export function findChromiumBinary(overridePath?: string): string | undefined {
   if (overridePath !== undefined) return overridePath && existsSync(overridePath) ? overridePath : undefined
@@ -250,6 +263,7 @@ export async function runBrowserCheck(
         mkdirSync(dir, { recursive: true })
         screenshotFile = `bc-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}.png`
         writeFileSync(join(dir, screenshotFile), Buffer.from(shot['data'], 'base64'))
+        pruneScreenshots(dir)
       }
     }
 
@@ -269,6 +283,13 @@ export async function runBrowserCheck(
     opts?.signal?.removeEventListener('abort', onExtAbort)
     try { cdp?.close() } catch { /* ignore */ }
     killProcessGroup(child?.pid, 500)
+    const proc = child
+    if (proc && proc.exitCode === null && proc.signalCode === null) {
+      await new Promise<void>(resolve => {
+        const t = setTimeout(resolve, 800)
+        proc.once('exit', () => { clearTimeout(t); resolve() })
+      })
+    }
     try { rmSync(profileDir, { recursive: true, force: true }) } catch { /* ignore */ }
   }
 }

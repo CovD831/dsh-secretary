@@ -100,3 +100,11 @@ export function mergeAcceptanceCommands(base: readonly string[], workItems: Work
   const c = task.workItemId && task.editMode === 'worktree' ? workItems?.get(task.workItemId)?.acceptance : undefined
   return c ? [...new Set([...base, ...allAcceptanceCommands(c)])] : base
 }
+
+/** 存在工作树验收单时从 worker-guard 剥离契约命令，避免与 acceptanceGate 重复执行。 */
+export function filterNonAcceptanceCommands(base: readonly string[], workItems: WorkItemManager | undefined, task: Pick<TaskRecord, 'workItemId' | 'editMode'>): readonly string[] {
+  const c = task.workItemId && task.editMode === 'worktree' ? workItems?.get(task.workItemId)?.acceptance : undefined
+  if (!c) return base
+  const acc = new Set(allAcceptanceCommands(c))
+  return base.filter(cmd => !acc.has(cmd))
+}

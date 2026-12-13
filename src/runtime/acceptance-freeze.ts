@@ -1,6 +1,7 @@
 /** 验收冻结与防作弊：受保护路径 SHA-256 快照、基线红测探针、结单前哈希重验与原文还原、宿主直跑验收命令。 */
 import { createHash } from 'node:crypto'
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { BashOperations } from '@earendil-works/pi-coding-agent'
 import { createSandboxedBashOperations } from './sandbox.ts'
@@ -18,15 +19,21 @@ export function isUnmeasuredExit(exitCode: number | null, outputTail: string): b
 }
 
 export async function runAcceptanceCommands(workDir: string, commands: readonly string[], ops?: BashOperations, signal?: AbortSignal, timeoutSec = 120): Promise<VerifyCommandOutcome[]> {
-  const exec = ops ?? createSandboxedBashOperations(workDir).operations, out: VerifyCommandOutcome[] = []
-  for (const command of commands) {
-    let buf = ''
-    try {
-      const res = await exec.exec(command, workDir, { onData: d => { buf += d.toString('utf8') }, ...(signal ? { signal } : {}), timeout: timeoutSec })
-      out.push({ command, exitCode: res.exitCode, outputTail: buf.slice(-800) })
-    } catch (err) { out.push({ command, exitCode: null, outputTail: `${buf}\n${err instanceof Error ? err.message : String(err)}`.slice(-800) }) }
+  if (commands.length === 0) return []
+  const tempDir = ops ? undefined : mkdtempSync(join(tmpdir(), 'dsh-acc-'))
+  const exec = ops ?? createSandboxedBashOperations(workDir, { tempDir }).operations, out: VerifyCommandOutcome[] = []
+  try {
+    for (const command of commands) {
+      let buf = ''
+      try {
+        const res = await exec.exec(command, workDir, { onData: d => { buf += d.toString('utf8') }, ...(signal ? { signal } : {}), timeout: timeoutSec })
+        out.push({ command, exitCode: res.exitCode, outputTail: buf.slice(-800) })
+      } catch (err) { out.push({ command, exitCode: null, outputTail: `${buf}\n${err instanceof Error ? err.message : String(err)}`.slice(-800) }) }
+    }
+    return out
+  } finally {
+    if (tempDir) rmSync(tempDir, { recursive: true, force: true })
   }
-  return out
 }
 
 function walkFiles(root: string, rel: string, acc: string[]): void {

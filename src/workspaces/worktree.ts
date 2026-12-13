@@ -141,7 +141,7 @@ export async function provisionWorktree(input: ProvisionWorktreeInput): Promise<
 
 const FORBIDDEN_COW_NAME_RE = /^\.env(?:\..+|rc)?$/i
 
-async function scrubCowTree(rootDst: string, repoReal: string, targetReal: string): Promise<void> {
+async function scrubCowTreeJs(rootDst: string, repoReal: string, targetReal: string): Promise<void> {
   const entries = await readdir(rootDst, { withFileTypes: true }).catch(() => [])
   for (const ent of entries) {
     const full = join(rootDst, ent.name)
@@ -159,7 +159,33 @@ async function scrubCowTree(rootDst: string, repoReal: string, targetReal: strin
       if (escaped) await rm(full, { force: true })
       continue
     }
-    if (ent.isDirectory()) await scrubCowTree(full, repoReal, targetReal)
+    if (ent.isDirectory()) await scrubCowTreeJs(full, repoReal, targetReal)
+  }
+}
+
+async function scrubCowTree(rootDst: string, repoReal: string, targetReal: string, options: GitRunOptions = {}): Promise<void> {
+  try {
+    const { stdout } = await execFileAsync(
+      'find',
+      [rootDst, '(', '-iname', '.env*', '-o', '-type', 'l', ')', '-print0'],
+      { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: options.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS, signal: options.signal },
+    )
+    for (const hit of stdout.split('\0')) {
+      if (!hit) continue
+      if (FORBIDDEN_COW_NAME_RE.test(basename(hit))) {
+        await rm(hit, { recursive: true, force: true })
+        continue
+      }
+      try {
+        if (!lstatSync(hit).isSymbolicLink()) continue
+        const real = realpathSync(hit)
+        if (!sameOrWithin(real, targetReal) && !sameOrWithin(real, repoReal)) await rm(hit, { force: true })
+      } catch {
+        await rm(hit, { force: true }).catch(() => undefined)
+      }
+    }
+  } catch {
+    await scrubCowTreeJs(rootDst, repoReal, targetReal)
   }
 }
 
@@ -201,7 +227,7 @@ export async function copyCowDependencies(
         filter: candidate => !FORBIDDEN_COW_NAME_RE.test(basename(candidate)),
       })
     }
-    await scrubCowTree(dst, repoReal, targetReal)
+    await scrubCowTree(dst, repoReal, targetReal, options)
     copied.push(clean)
   }
   return copied

@@ -169,6 +169,29 @@ async function scanWithNode(rootReal: string, needles: readonly string[], entryS
   return { hits, tests: [...tests].sort() }
 }
 
+async function searchWithGit(rootReal: string, needles: readonly string[], entryStems: readonly string[], timeout: number, maxBuffer: number) {
+  const filesRes = await execFileAsync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { cwd: rootReal, timeout, maxBuffer })
+  const allFiles = filesRes.stdout.split(/\r?\n/).filter(Boolean).map(toPosix).filter(f => !f.split('/').some(seg => IGNORED_DIRS.has(seg)))
+  const tests = new Set<string>(allFiles.filter(f => TEST_FILE_RE.test(f) && entryStems.some(s => basename(f).toLowerCase().includes(s.toLowerCase()))))
+  const hits: CallSite[] = []
+  if (needles.length > 0) {
+    const excludes = [...IGNORED_DIRS].map(d => `:(exclude)${d}`)
+    const searchArgs = ['grep', '-n', '-F', '--untracked', '--no-color', '-I', ...needles.flatMap(n => ['-e', n]), '--', '.', ...excludes]
+    const res = await execFileAsync('git', searchArgs, { cwd: rootReal, timeout, maxBuffer }).catch((err: unknown) => {
+      if ((err as { code?: unknown } | null)?.code === 1) return { stdout: '' }
+      throw err
+    })
+    for (const rawLine of res.stdout.split(/\r?\n/)) {
+      const m = /^(?:\.\/)?(.+?):(\d+):(.*)$/.exec(rawLine)
+      if (!m) continue
+      const file = toPosix(m[1]!)
+      if (TEST_FILE_RE.test(file)) tests.add(file)
+      else hits.push({ file, line: Number(m[2]), text: m[3]!.trimEnd() })
+    }
+  }
+  return { hits, tests: [...tests].sort(), usedFallback: false as const }
+}
+
 async function searchWorkspace(rootReal: string, needles: readonly string[], entryStems: readonly string[], req: SliceRequest) {
   const rgBin = req.rgBin ?? 'rg'
   const timeout = req.timeoutMs ?? 5000
@@ -198,6 +221,7 @@ async function searchWorkspace(rootReal: string, needles: readonly string[], ent
     }
     return { hits, tests: [...tests].sort(), usedFallback: false as const }
   } catch (err) {
+    try { return await searchWithGit(rootReal, needles, entryStems, timeout, maxBuffer) } catch { /* 非 Git 仓继续回退 Node 扫描 */ }
     const code = (err as NodeJS.ErrnoException).code
     const reason = code === 'ENOENT' ? 'rg binary not found (ENOENT), used Node workspace scan' : `rg failed (${String(code ?? err)}), used Node workspace scan`
     const scanned = await scanWithNode(rootReal, needles, entryStems)

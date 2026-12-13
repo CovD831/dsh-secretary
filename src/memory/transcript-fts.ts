@@ -62,6 +62,10 @@ export class TranscriptFtsIndex {
     `)
   }
 
+  private configureDb(db: DatabaseSync): void {
+    if (!this.isInMemory) db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;')
+  }
+
   private async openFresh(): Promise<{ rebuilt: true }> {
     this.close()
     if (!this.isInMemory) {
@@ -69,6 +73,7 @@ export class TranscriptFtsIndex {
       for (const suffix of ['', '-wal', '-shm']) rmSync(`${this.dbPath}${suffix}`, { force: true })
     }
     const db = new DatabaseSync(this.dbPath)
+    this.configureDb(db)
     this.createSchema(db)
     db.prepare('INSERT INTO index_meta (id, recipe_fingerprint, built_at) VALUES (1, ?, ?)')
       .run(this.recipeFingerprint, this.now().toISOString())
@@ -90,6 +95,7 @@ export class TranscriptFtsIndex {
     try {
       if (!this.isInMemory) await mkdir(dirname(this.dbPath), { recursive: true })
       db = new DatabaseSync(this.dbPath)
+      this.configureDb(db)
       const meta = db.prepare('SELECT recipe_fingerprint FROM index_meta WHERE id = 1').get() as { recipe_fingerprint?: string } | undefined
       if (meta?.recipe_fingerprint !== this.recipeFingerprint) {
         db.close()

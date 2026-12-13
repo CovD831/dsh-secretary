@@ -1,6 +1,7 @@
 /** 线程工作区轻量 Git Diff 统计聚合（numstat + 未跟踪纯文本行数，带 4s TTL 缓存）。 */
 import { execFile } from 'node:child_process'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync } from 'node:fs'
+import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { ThreadRecord } from './types.ts'
@@ -11,6 +12,7 @@ const MAX_CACHE = 128
 const MAX_UNTRACKED_FILES = 40
 const MAX_UNTRACKED_BYTES = 256 * 1024
 const GIT_TIMEOUT_MS = 3000
+const DIFF_STAT_CONCURRENCY = 4
 
 export interface ThreadDiffStat { readonly additions: number; readonly deletions: number; readonly files: number }
 interface CacheEntry { readonly value: ThreadDiffStat | undefined; readonly expiresAt: number }
@@ -26,11 +28,11 @@ async function gitOut(cwd: string, args: readonly string[]): Promise<string> {
   return stdout
 }
 
-function countTextLines(absPath: string): number | undefined {
+async function countTextLines(absPath: string): Promise<number | undefined> {
   try {
-    const st = statSync(absPath)
+    const st = await stat(absPath)
     if (!st.isFile() || st.size > MAX_UNTRACKED_BYTES) return undefined
-    const buf = readFileSync(absPath)
+    const buf = await readFile(absPath)
     if (buf.includes(0)) return undefined
     if (buf.length === 0) return 0
     const s = buf.toString('utf8')
@@ -74,7 +76,7 @@ export async function collectThreadDiffStat(workDir: string, baseBranch?: string
     const untracked = await gitOut(workDir, ['ls-files', '--others', '--exclude-standard'])
     const paths = untracked.split(/\r?\n/).filter(Boolean).slice(0, MAX_UNTRACKED_FILES)
     for (const rel of paths) {
-      const n = countTextLines(join(workDir, rel))
+      const n = await countTextLines(join(workDir, rel))
       if (n !== undefined) { additions += n; files += 1 }
     }
     return setCache(key, { additions, deletions, files })
@@ -89,7 +91,16 @@ export async function attachThreadDiffStats(list: readonly ThreadRecord[]): Prom
     const th = list[i]!
     if (!th.worktreeMergedAt && !th.worktreeCleanedAt && th.workDir) targets.push(i)
   }
-  const stats = await Promise.all(targets.map(i => collectThreadDiffStat(list[i]!.workDir, list[i]!.baseBranch)))
+  const stats: Array<ThreadDiffStat | undefined> = new Array(targets.length)
+  let next = 0
+  const workers = Array.from({ length: Math.min(DIFF_STAT_CONCURRENCY, targets.length) }, async () => {
+    while (next < targets.length) {
+      const pos = next++
+      const th = list[targets[pos]!]!
+      stats[pos] = await collectThreadDiffStat(th.workDir, th.baseBranch)
+    }
+  })
+  await Promise.all(workers)
   const out: Array<ThreadRecord & { readonly diffStat?: ThreadDiffStat }> = [...list]
   targets.forEach((idx, pos) => {
     const diffStat = stats[pos]

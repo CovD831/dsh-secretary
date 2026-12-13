@@ -7,7 +7,7 @@ import { redactValue } from '../spine/redact.ts'
 import { TaskStore } from '../storage/task-store.ts'
 import { checkMandateIsolation, deriveBranchName, provisionWorktree, type WorkspaceDef } from '../workspaces/index.ts'
 import type { WorkerHarnessId } from './cli-adapters/types.ts'
-import { ensureAcceptanceFrozen, mergeAcceptanceCommands } from './acceptance-settle.ts'
+import { ensureAcceptanceFrozen, filterNonAcceptanceCommands } from './acceptance-settle.ts'
 import { abortWorktreeRebase, buildBatchDiffCommentReworkPrompt, buildRebaseConflictPrompt, createReworkCheckpoint, finalizeWorktreeRebase, normalizeBatchComments, prepareWorktreeRebase } from './git-delivery-ops.ts'
 import { reapOrphanProcessGroups, runWorkspacePrepare } from './long-run-control.ts'
 import { DEFAULT_TASK_TOKEN_BUDGET, type DiffLineComment, type ReworkCheckpoint, type TaskPhase, type TaskRecord, type TaskTokenUsage } from './worker-guard.ts'
@@ -240,7 +240,7 @@ export class TaskRunner {
       : rec
     const settings = this.deps.getSettings(), ctrl = new AbortController()
     this.activeControllers.set(cleanRec.id, ctrl)
-    const verifyCommands = cleanRec.mode === 'coding' ? mergeAcceptanceCommands(extra.verifyCommands?.length ? extra.verifyCommands : (ws?.verifyCommands ?? []), this.deps.workItems, cleanRec) : []
+    const verifyCommands = cleanRec.mode === 'coding' ? filterNonAcceptanceCommands(extra.verifyCommands?.length ? extra.verifyCommands : (ws?.verifyCommands ?? []), this.deps.workItems, cleanRec) : []
     const maxTokens = extra.maxTokens ?? settings.maxTaskTokens ?? DEFAULT_TASK_TOKEN_BUDGET[cleanRec.mode]
     const promise = this.execute(cleanRec, ws, { ...extra, approvalMode: ws?.approvalMode ?? settings.approvalMode, verifyCommands, signal: ctrl.signal, maxTurns: extra.maxTurns ?? DEFAULT_MAX_TURNS[cleanRec.mode], maxTokens }).then(async res => {
       const pendingPrompt = this.pendingAcceptance.get(res.id)

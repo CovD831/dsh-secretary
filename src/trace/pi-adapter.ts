@@ -1,5 +1,5 @@
 /** Pi 1.8.0 树形 JSONL 会话日志到统一无损 TraceEvent 的转换器与目录读取器。 */
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { FileEntry, SessionEntry } from '@earendil-works/pi-coding-agent'
 import type { TraceEvent, TracePersistenceLike, TraceReadHandle, TraceSessionMetadata, TraceTokenUsage } from './types.ts'
@@ -181,12 +181,16 @@ export function piEntriesToTraceEvents(entries: readonly FileEntry[]): TraceEven
   return out
 }
 
+const MAX_TRACE_CACHE = 16
+const MAX_HEADER_CACHE = 512
+
 /** 基于本地目录的 Pi JSONL 轨迹只读存储（支持按 sessionId 或文件路径解析，自动缓存 mtime）。 */
 export class PiSessionTraceStore implements TracePersistenceLike {
   private readonly dir: string
   private readonly cache = new Map<string, { mtimeMs: number; size: number; events: TraceEvent[]; meta: TraceSessionMetadata }>()
+  private readonly headerCache = new Map<string, { mtimeMs: number; size: number; meta: TraceSessionMetadata }>()
 
-  constructor(sessionsDir: string) {
+  constructor(sessionsDir: string, private readonly maxCache = MAX_TRACE_CACHE) {
     this.dir = resolve(sessionsDir)
   }
 
@@ -211,18 +215,58 @@ export class PiSessionTraceStore implements TracePersistenceLike {
     if (!existsSync(this.dir)) return []
     const out: TraceSessionMetadata[] = []
     for (const name of readdirSync(this.dir).filter(n => n.endsWith('.jsonl')).sort()) {
-      const full = join(this.dir, name)
-      const loaded = this.loadFile(full)
-      if (loaded) out.push(loaded.meta)
+      const meta = this.readHeaderMeta(join(this.dir, name))
+      if (meta) out.push(meta)
     }
     return out
+  }
+
+  private readHeaderMeta(filePath: string): TraceSessionMetadata | undefined {
+    try {
+      const st = statSync(filePath)
+      const cached = this.cache.get(filePath)
+      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.meta
+      const hCached = this.headerCache.get(filePath)
+      if (hCached && hCached.mtimeMs === st.mtimeMs && hCached.size === st.size) return hCached.meta
+      const buf = Buffer.allocUnsafe(Math.min(4096, Math.max(0, st.size)))
+      let bytesRead = 0
+      const fd = openSync(filePath, 'r')
+      try { bytesRead = readSync(fd, buf, 0, buf.length, 0) } finally { closeSync(fd) }
+      const firstLine = buf.toString('utf8', 0, bytesRead).split(/\r?\n/, 1)[0]?.trim()
+      let header: (FileEntry & { type: 'session'; id?: string; cwd?: string; parentSession?: string; timestamp?: string }) | undefined
+      if (firstLine?.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(firstLine) as FileEntry
+          if (parsed.type === 'session') header = parsed as typeof header
+        } catch { /* 首行损坏时退化为文件路径标识 */ }
+      }
+      const meta: TraceSessionMetadata = {
+        sessionId: header?.id ?? filePath,
+        filePath,
+        ...(header?.cwd ? { cwd: header.cwd } : {}),
+        ...(header?.parentSession ? { parentSession: header.parentSession } : {}),
+        ...(header?.timestamp ? { createdAt: header.timestamp } : {}),
+      }
+      if (!this.headerCache.has(filePath) && this.headerCache.size >= MAX_HEADER_CACHE) {
+        const oldest = this.headerCache.keys().next().value
+        if (oldest !== undefined) this.headerCache.delete(oldest)
+      }
+      this.headerCache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, meta })
+      return meta
+    } catch {
+      return undefined
+    }
   }
 
   private loadFile(filePath: string) {
     try {
       const st = statSync(filePath)
       const cached = this.cache.get(filePath)
-      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached
+      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+        this.cache.delete(filePath)
+        this.cache.set(filePath, cached)
+        return cached
+      }
       const entries = parsePiJsonl(readFileSync(filePath, 'utf8'))
       const header = entries.find(e => e.type === 'session') as (FileEntry & { type: 'session'; id?: string; cwd?: string; parentSession?: string; timestamp?: string }) | undefined
       const meta: TraceSessionMetadata = {
@@ -233,6 +277,11 @@ export class PiSessionTraceStore implements TracePersistenceLike {
         ...(header?.timestamp ? { createdAt: header.timestamp } : {}),
       }
       const value = { mtimeMs: st.mtimeMs, size: st.size, events: piEntriesToTraceEvents(entries), meta }
+      if (this.cache.has(filePath)) this.cache.delete(filePath)
+      else if (this.cache.size >= this.maxCache) {
+        const oldest = this.cache.keys().next().value
+        if (oldest !== undefined) this.cache.delete(oldest)
+      }
       this.cache.set(filePath, value)
       return value
     } catch {

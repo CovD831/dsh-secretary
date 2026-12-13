@@ -138,6 +138,7 @@ export class MemoryFtsIndex {
   readonly recipeFingerprint: string
   private readonly now: () => Date
   private db: DatabaseSync | undefined
+  private lockChain: Promise<void> = Promise.resolve()
 
   constructor(options: MemoryFtsIndexOptions) {
     this.memoryDir = resolve(options.memoryDir)
@@ -147,6 +148,16 @@ export class MemoryFtsIndex {
   }
 
   private get isInMemory(): boolean { return this.dbPath === ':memory:' }
+
+  private withLock<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.lockChain.then(fn, fn)
+    this.lockChain = run.then(() => undefined, () => undefined)
+    return run
+  }
+
+  private configureDb(db: DatabaseSync): void {
+    if (!this.isInMemory) db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;')
+  }
 
   close(): void {
     try { this.db?.close() } catch { /* 忽略已关闭连接 */ }
@@ -177,13 +188,18 @@ export class MemoryFtsIndex {
       for (const suffix of ['', '-wal', '-shm']) rmSync(`${this.dbPath}${suffix}`, { force: true })
     }
     const db = new DatabaseSync(this.dbPath)
+    this.configureDb(db)
     this.createSchema(db)
     this.db = db
-    const res = await this.rebuild()
+    const res = await this.rebuildUnlocked()
     return { rebuilt: true, indexedEntries: res.indexedEntries }
   }
 
-  async open(): Promise<{ rebuilt: boolean; indexedEntries: number }> {
+  open(): Promise<{ rebuilt: boolean; indexedEntries: number }> {
+    return this.withLock(() => this.openUnlocked())
+  }
+
+  private async openUnlocked(): Promise<{ rebuilt: boolean; indexedEntries: number }> {
     if (!this.isInMemory && this.db && !existsSync(this.dbPath)) this.close()
     const sourceFp = await computeSourceFingerprint(this.memoryDir)
     if (this.db) {
@@ -201,6 +217,7 @@ export class MemoryFtsIndex {
     try {
       if (!this.isInMemory) await mkdir(dirname(this.dbPath), { recursive: true })
       db = new DatabaseSync(this.dbPath)
+      this.configureDb(db)
       const meta = db.prepare('SELECT recipe_fingerprint, built_at, source_fingerprint FROM index_meta WHERE id = 1').get() as
         | { recipe_fingerprint?: string; built_at?: string; source_fingerprint?: string } | undefined
       const countRow = db.prepare('SELECT count(*) AS c FROM memory_fts').get() as { c: number }
@@ -216,10 +233,15 @@ export class MemoryFtsIndex {
     }
   }
 
-  async rebuild(): Promise<{ indexedEntries: number; builtAt: string; recipeFingerprint: string }> {
+  rebuild(): Promise<{ indexedEntries: number; builtAt: string; recipeFingerprint: string }> {
+    return this.withLock(() => this.rebuildUnlocked())
+  }
+
+  private async rebuildUnlocked(): Promise<{ indexedEntries: number; builtAt: string; recipeFingerprint: string }> {
     if (!this.db) {
       if (!this.isInMemory) await mkdir(dirname(this.dbPath), { recursive: true })
       this.db = new DatabaseSync(this.dbPath)
+      this.configureDb(this.db)
       this.createSchema(this.db)
     }
     const sourceFp = await computeSourceFingerprint(this.memoryDir)
@@ -277,9 +299,11 @@ export class MemoryFtsIndex {
       }
     }
     try {
-      rebuilt = (await this.open()).rebuilt
-      if (queries.primary) collectRows(queries.primary, false)
-      if (hits.length < limit && queries.fallback) collectRows(queries.fallback, true)
+      await this.withLock(async () => {
+        rebuilt = (await this.openUnlocked()).rebuilt
+        if (queries.primary) collectRows(queries.primary, false)
+        if (hits.length < limit && queries.fallback) collectRows(queries.fallback, true)
+      })
     } catch {
       indexFailed = true
       hits = []

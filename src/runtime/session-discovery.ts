@@ -1,5 +1,5 @@
 /** 只读本机历史会话发现器（对标 Paseo import-sessions & Codeg）：安全扫描 ~/.claude/projects 与 ~/.codex/sessions，严禁写入原目录。 */
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { redactValue } from '../spine/redact.ts'
@@ -21,8 +21,38 @@ export interface ImportableSessionEntry {
 
 const MAX_SCAN_FILES = 500
 const MAX_LINE_BYTES = 1_500_000
+const PREFIX_READ_BYTES = 16 * 1024
+const TAIL_READ_BYTES = 8 * 1024
+const MAX_SUMMARY_CACHE = 1000
+type CachedSummary = Omit<ImportableSessionEntry, 'workspaceId'>
+const summaryCache = new Map<string, { mtimeMs: number; size: number; entry: CachedSummary | null }>()
 const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v))
 const asStr = (v: unknown): string | undefined => (typeof v === 'string' && v.trim().length > 0 ? v.trim() : undefined)
+
+function readBoundedJsonlLines(filePath: string, size: number): string[] {
+  if (size <= PREFIX_READ_BYTES + TAIL_READ_BYTES) return readFileSync(filePath, 'utf8').split(/\r?\n/)
+  const fd = openSync(filePath, 'r')
+  try {
+    const pBuf = Buffer.allocUnsafe(PREFIX_READ_BYTES)
+    const tBuf = Buffer.allocUnsafe(TAIL_READ_BYTES)
+    const pRead = readSync(fd, pBuf, 0, PREFIX_READ_BYTES, 0)
+    const tRead = readSync(fd, tBuf, 0, TAIL_READ_BYTES, Math.max(0, size - TAIL_READ_BYTES))
+    const pLines = pBuf.toString('utf8', 0, pRead).split(/\r?\n/)
+    pLines.pop()
+    const tLines = tBuf.toString('utf8', 0, tRead).split(/\r?\n/)
+    tLines.shift()
+    return [...pLines, ...tLines]
+  } finally { closeSync(fd) }
+}
+
+function setSummaryCache(filePath: string, mtimeMs: number, size: number, entry: CachedSummary | null): void {
+  if (summaryCache.has(filePath)) summaryCache.delete(filePath)
+  else if (summaryCache.size >= MAX_SUMMARY_CACHE) {
+    const oldest = summaryCache.keys().next().value
+    if (oldest !== undefined) summaryCache.delete(oldest)
+  }
+  summaryCache.set(filePath, { mtimeMs, size, entry })
+}
 
 function extractTextContent(content: unknown): string {
   if (typeof content === 'string') return content.trim()
@@ -43,9 +73,9 @@ function cleanTitle(raw: string): string {
   return line.slice(0, 96) || '未命名历史会话'
 }
 
-function collectJsonlFiles(rootDir: string, maxFiles = MAX_SCAN_FILES): Array<{ path: string; mtimeMs: number }> {
+function collectJsonlFiles(rootDir: string, maxFiles = MAX_SCAN_FILES): Array<{ path: string; mtimeMs: number; size: number }> {
   if (!existsSync(rootDir)) return []
-  const out: Array<{ path: string; mtimeMs: number }> = []
+  const out: Array<{ path: string; mtimeMs: number; size: number }> = []
   const stack: string[] = [rootDir]
   while (stack.length > 0 && out.length < maxFiles * 2) {
     const dir = stack.pop()!
@@ -57,7 +87,7 @@ function collectJsonlFiles(rootDir: string, maxFiles = MAX_SCAN_FILES): Array<{ 
       if (ent.isDirectory()) {
         if (ent.name !== 'subagents') stack.push(full)
       } else if (ent.isFile() && ent.name.endsWith('.jsonl')) {
-        try { out.push({ path: full, mtimeMs: statSync(full).mtimeMs }) } catch { /* ignore */ }
+        try { const st = statSync(full); out.push({ path: full, mtimeMs: st.mtimeMs, size: st.size }) } catch { /* ignore */ }
       }
     }
   }
@@ -75,10 +105,13 @@ function matchWorkspaceId(cwd: string | undefined, workspaces: readonly Workspac
   return undefined
 }
 
-function parseClaudeSummary(filePath: string, mtimeMs: number, workspaces: readonly WorkspaceDef[]): ImportableSessionEntry | undefined {
-  let raw: string
-  try { raw = readFileSync(filePath, 'utf8') } catch { return undefined }
-  const lines = raw.split(/\r?\n/)
+function parseClaudeSummary(filePath: string, mtimeMs: number, size: number, workspaces: readonly WorkspaceDef[]): ImportableSessionEntry | undefined {
+  const hit = summaryCache.get(filePath)
+  if (hit && hit.mtimeMs === mtimeMs && hit.size === size) {
+    return hit.entry ? { ...hit.entry, workspaceId: matchWorkspaceId(hit.entry.cwd, workspaces) } : undefined
+  }
+  let lines: string[]
+  try { lines = readBoundedJsonlLines(filePath, size) } catch { return undefined }
   let sessionId = basename(filePath, '.jsonl')
   let cwd: string | undefined
   let gitBranch: string | undefined
@@ -106,25 +139,29 @@ function parseClaudeSummary(filePath: string, mtimeMs: number, workspaces: reado
       if (extractTextContent(j.message.content)) messageCount += 1
     }
   }
-  if (!firstTitle && messageCount === 0) return undefined
-  return {
+  if (!firstTitle && messageCount === 0) { setSummaryCache(filePath, mtimeMs, size, null); return undefined }
+  const cached: CachedSummary = {
     provider: 'claude',
     sessionId,
     filePath,
     ...(cwd ? { cwd } : {}),
-    workspaceId: matchWorkspaceId(cwd, workspaces),
     title: firstTitle ?? `Claude · ${sessionId.slice(0, 8)}`,
     ...(model ? { model } : {}),
     ...(gitBranch ? { gitBranch } : {}),
     updatedAt: new Date(mtimeMs).toISOString(),
     messageCount,
   }
+  setSummaryCache(filePath, mtimeMs, size, cached)
+  return { ...cached, workspaceId: matchWorkspaceId(cwd, workspaces) }
 }
 
-function parseCodexSummary(filePath: string, mtimeMs: number, workspaces: readonly WorkspaceDef[]): ImportableSessionEntry | undefined {
-  let raw: string
-  try { raw = readFileSync(filePath, 'utf8') } catch { return undefined }
-  const lines = raw.split(/\r?\n/)
+function parseCodexSummary(filePath: string, mtimeMs: number, size: number, workspaces: readonly WorkspaceDef[]): ImportableSessionEntry | undefined {
+  const hit = summaryCache.get(filePath)
+  if (hit && hit.mtimeMs === mtimeMs && hit.size === size) {
+    return hit.entry ? { ...hit.entry, workspaceId: matchWorkspaceId(hit.entry.cwd, workspaces) } : undefined
+  }
+  let lines: string[]
+  try { lines = readBoundedJsonlLines(filePath, size) } catch { return undefined }
   let sessionId = basename(filePath, '.jsonl')
   let cwd: string | undefined
   let model: string | undefined
@@ -152,18 +189,19 @@ function parseCodexSummary(filePath: string, mtimeMs: number, workspaces: readon
       }
     }
   }
-  if (!firstTitle && messageCount === 0) return undefined
-  return {
+  if (!firstTitle && messageCount === 0) { setSummaryCache(filePath, mtimeMs, size, null); return undefined }
+  const cached: CachedSummary = {
     provider: 'codex',
     sessionId,
     filePath,
     ...(cwd ? { cwd } : {}),
-    workspaceId: matchWorkspaceId(cwd, workspaces),
     title: firstTitle ?? `Codex · ${sessionId.slice(0, 8)}`,
     ...(model ? { model } : {}),
     updatedAt: new Date(mtimeMs).toISOString(),
     messageCount,
   }
+  setSummaryCache(filePath, mtimeMs, size, cached)
+  return { ...cached, workspaceId: matchWorkspaceId(cwd, workspaces) }
 }
 
 export function listImportableSessions(opts?: {
@@ -180,13 +218,13 @@ export function listImportableSessions(opts?: {
 
   if (!opts?.provider || opts.provider === 'claude') {
     for (const f of collectJsonlFiles(join(home, '.claude', 'projects'), MAX_SCAN_FILES)) {
-      const parsed = parseClaudeSummary(f.path, f.mtimeMs, workspaces)
+      const parsed = parseClaudeSummary(f.path, f.mtimeMs, f.size, workspaces)
       if (parsed) items.push(parsed)
     }
   }
   if (!opts?.provider || opts.provider === 'codex') {
     for (const f of collectJsonlFiles(join(home, '.codex', 'sessions'), MAX_SCAN_FILES)) {
-      const parsed = parseCodexSummary(f.path, f.mtimeMs, workspaces)
+      const parsed = parseCodexSummary(f.path, f.mtimeMs, f.size, workspaces)
       if (parsed) items.push(parsed)
     }
   }
