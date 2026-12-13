@@ -360,14 +360,15 @@ describe('Stage 5B Wave 2A: Worker 调度与执行内核总接线', () => {
       expect(stDone?.status).toBe('completed')
       expect(stDone?.delivery?.summary).toContain('STEER_DONE')
       const steerReq = seenPayloads.find(p => JSON.stringify(p.messages).includes('TRIGGER_STEER'))
-      expect(steerReq?.system).toContain('PITFALL_TOKEN')
+      expect(steerReq?.system + JSON.stringify(steerReq?.messages)).toContain('PITFALL_TOKEN')
 
-      // 70K 观测遮罩验证 (>70K tool outputs -> later turn sees [masked tool output:)
+      // 吞吐裁剪验证：单条 >6KB bash 输出在入模前即被截断，避免撑爆 70K 高水位遮罩破坏 KV-Cache
       const maskTask = await fix.runner.start({ mode: 'coding', title: 'mask-test', prompt: 'MASK_TEST', workspaceId: 'ws1' })
       const maskDone = await fix.runner.waitFor(maskTask.id)
       expect(maskDone?.status).toBe('completed')
       const lastMaskPayload = JSON.stringify(seenPayloads.at(-1)?.messages)
-      expect(lastMaskPayload).toContain('[masked tool output:')
+      expect(lastMaskPayload).toContain('full output (25001 chars) saved:')
+      expect(lastMaskPayload).not.toContain('[masked tool output:')
       expect(DEFAULT_TASK_TOKEN_BUDGET.coding).toBe(400_000)
 
       // Pi M0 usage.recorded 记账
@@ -711,24 +712,15 @@ describe('Stage 5B Wave 2A: Worker 调度与执行内核总接线', () => {
       const enfRow = fix.store.db.prepare("SELECT value FROM event_spine WHERE id = ?").get(`diff_review:${tEnf.id}:sync`) as { value: string } | undefined
       expect(JSON.parse(enfRow!.value).payload).toMatchObject({ kind: 'unmeasured', cause: 'parse-failed' })
 
-      // B5 observe: 同步返回 unmeasured(observe-async)，后台完成后异步更新 delivery.diffReview 与 M0
+      // B5 observe: 不调用 Stage-3 LLM，诚实落盘 unmeasured(no-evidence) 与 :sync M0
       stage = 'observe'
       fix.updateSettings({ harnesses: { defaults: { coding: 'pi', diffReview: 'claude' }, overrides: { claude: { command: slowObsRevCli } } } })
       const tObs = await fix.runner.start({ mode: 'coding', title: 'b5-observe', prompt: 'WRITE_CODE_FOR_DIFF', workspaceId: 'ws1' })
       const dObs = await fix.runner.waitFor(tObs.id)
       expect(dObs?.status).toBe('completed')
-      expect(dObs?.delivery?.diffReview).toMatchObject({ kind: 'unmeasured', cause: 'observe-async', mode: 'observe' })
+      expect(dObs?.delivery?.diffReview).toMatchObject({ kind: 'unmeasured', cause: 'no-evidence', mode: 'observe' })
       const obsSyncRow = fix.store.db.prepare("SELECT value FROM event_spine WHERE id = ?").get(`diff_review:${tObs.id}:sync`) as { value: string } | undefined
-      expect(JSON.parse(obsSyncRow!.value).payload).toMatchObject({ kind: 'unmeasured', cause: 'observe-async' })
-
-      for (let i = 0; i < 60; i++) {
-        if (fix.runner.get(tObs.id)?.delivery?.diffReview?.kind === 'deny') break
-        await new Promise(r => setTimeout(r, 25))
-      }
-      expect(fix.runner.get(tObs.id)?.delivery?.diffReview).toMatchObject({ kind: 'deny', mode: 'observe', harness: 'claude' })
-      const obsFinalRow = fix.store.db.prepare("SELECT value FROM event_spine WHERE id = ?").get(`diff_review:${tObs.id}:observe`) as { value: string } | undefined
-      expect(obsFinalRow).toBeDefined()
-      expect(JSON.parse(obsFinalRow!.value).payload).toMatchObject({ kind: 'deny', mode: 'observe' })
+      expect(JSON.parse(obsSyncRow!.value).payload).toMatchObject({ kind: 'unmeasured', cause: 'no-evidence', mode: 'observe' })
     } finally {
       await fix.runner.shutdown()
       fix.store.close()

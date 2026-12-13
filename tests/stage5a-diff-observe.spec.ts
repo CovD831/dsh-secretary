@@ -275,15 +275,12 @@ describe('Stage 5A P0-5a: observe 阶段 verify.diff-review 异步脱钩与 acti
     return { metrics, settle: () => handlers.get('agent_before_settle')!({}) }
   }
 
-  it('observe 阶段在 250ms 审阅期间立即返回结单，waitForPendingObserveReviews 后诚实落盘 M0 遥测（含异常捕获）', async () => {
+  it('observe 阶段仅记录确定性指标，不调用 Stage-3 LLM 并诚实落盘 unmeasured', async () => {
     const { wtDir } = await createCommittedWorktreeFixture()
 
     let reviewStartedAt = 0
-    let reviewFinished = false
     const slowReject = async () => {
       reviewStartedAt = Date.now()
-      await new Promise(r => setTimeout(r, 250))
-      reviewFinished = true
       return {
         status: 'ok' as const,
         verdict: 'request_changes' as const,
@@ -299,49 +296,17 @@ describe('Stage 5A P0-5a: observe 阶段 verify.diff-review 异步脱钩与 acti
 
     const obs = await mountDiffReview('observe', wtDir, 'tk-obs-async', slowReject)
     const settleRes = await obs.settle()
-    const waitAfterStart = Date.now() - reviewStartedAt
 
     expect(settleRes).toBeUndefined()
-    expect(reviewStartedAt).toBeGreaterThan(0)
-    expect(reviewFinished).toBe(false)
-    expect(waitAfterStart).toBeLessThan(120)
-    expect(obs.metrics).toHaveLength(0)
-
-    await waitForPendingObserveReviews()
-    expect(reviewFinished).toBe(true)
+    expect(reviewStartedAt).toBe(0)
     expect(obs.metrics).toHaveLength(1)
     expect(obs.metrics[0]).toMatchObject({
       moduleId: 'verify.diff-review',
       hook: 'agent_before_settle',
       stage: 'observe',
-      outcome: 'deny',
-      wouldBlock: true,
-    })
-    expect(obs.metrics[0]!.durationMs).toBeGreaterThanOrEqual(200)
-
-    // observe 异步审阅抛错时不产生未捕获拒绝，并诚实记录 unmeasured
-    let errStartedAt = 0
-    let errThrown = false
-    const failingReviewer = async () => {
-      errStartedAt = Date.now()
-      await new Promise(r => setTimeout(r, 200))
-      errThrown = true
-      throw new Error('upstream connection reset')
-    }
-    const obsErr = await mountDiffReview('observe', wtDir, 'tk-obs-err', failingReviewer)
-    expect(await obsErr.settle()).toBeUndefined()
-    expect(errStartedAt).toBeGreaterThan(0)
-    expect(errThrown).toBe(false)
-    expect(Date.now() - errStartedAt).toBeLessThan(120)
-    await waitForPendingObserveReviews()
-    expect(errThrown).toBe(true)
-    expect(obsErr.metrics).toHaveLength(1)
-    expect(obsErr.metrics[0]).toMatchObject({
-      moduleId: 'verify.diff-review',
-      stage: 'observe',
       outcome: 'unmeasured',
     })
-    expect(obsErr.metrics[0]?.reason).toContain('upstream connection reset')
+    expect(obs.metrics[0]?.reason).toContain('observe')
   })
 
   it('active 与 enforce 阶段仍同步 await 并在阻断 finding 时返回 continue:true', async () => {

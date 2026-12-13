@@ -208,7 +208,7 @@ describe('Stage 5B E2E 4-bug regressions', () => {
       }
       if (toolResults === 0) {
         const content = text.includes('ELEVATED_CHANGE')
-          ? Array.from({ length: 40 }, (_, i) => `export const line${i} = ${i}`).join('\n')
+          ? Array.from({ length: 60 }, (_, i) => `export const line${i} = ${i}`).join('\n')
           : 'export const app = 2\n'
         return {
           chunks: [{
@@ -262,19 +262,14 @@ describe('Stage 5B E2E 4-bug regressions', () => {
       expect(fastRow).toBeDefined()
       expect(JSON.parse(fastRow!.value).payload).toMatchObject({ kind: 'allow', tier: 'fast', mode: 'observe' })
 
-      // 3b. observe + elevated tier（异步后台）：同步先写 observe-async，后台完成后补齐 allow 与 :observe M0
+      // 3b. observe + elevated tier：不调 Stage-3 LLM，诚实落盘 unmeasured/no-evidence
       const tObs = await runner.start({ mode: 'coding', title: 'dep-obs-async', prompt: 'ELEVATED_CHANGE src/app.ts', workspaceId: 'ws1' })
       const dObs = await runner.waitFor(tObs.id)
       expect(dObs?.status).toBe('completed')
-      expect(dObs?.delivery?.diffReview).toMatchObject({ kind: 'unmeasured', cause: 'observe-async', mode: 'observe' })
-      for (let i = 0; i < 60; i++) {
-        if (runner.get(tObs.id)?.delivery?.diffReview?.kind === 'allow') break
-        await new Promise(r => setTimeout(r, 25))
-      }
-      expect(runner.get(tObs.id)?.delivery?.diffReview).toMatchObject({ kind: 'allow', mode: 'observe', harness: 'pi', detail: 'deposit review ok' })
-      const obsFinalRow = store.db.prepare('SELECT value FROM event_spine WHERE id = ?').get(`diff_review:${tObs.id}:observe`) as { value: string } | undefined
-      expect(obsFinalRow).toBeDefined()
-      expect(JSON.parse(obsFinalRow!.value).payload).toMatchObject({ kind: 'allow', mode: 'observe' })
+      expect(dObs?.delivery?.diffReview).toMatchObject({ kind: 'unmeasured', cause: 'no-evidence', mode: 'observe' })
+      const obsSyncRow = store.db.prepare('SELECT value FROM event_spine WHERE id = ?').get(`diff_review:${tObs.id}:sync`) as { value: string } | undefined
+      expect(obsSyncRow).toBeDefined()
+      expect(JSON.parse(obsSyncRow!.value).payload).toMatchObject({ kind: 'unmeasured', cause: 'no-evidence', mode: 'observe' })
 
       // 3c. active + elevated tier（同步）：结单即带真实 allow 与 :sync M0
       stage = 'active'

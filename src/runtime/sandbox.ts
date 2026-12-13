@@ -1,7 +1,7 @@
 /** 工具调用风险分类、不可豁免硬红线与 macOS Seatbelt (`sandbox-exec`) BashOperations 隔离壳。 */
 import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { access as fsAccess, readFile as fsReadFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -9,7 +9,7 @@ import {
   createLocalBashOperations, createReadToolDefinition, truncateHead,
   type BashOperations, type ReadOperations, type ReadToolOptions,
 } from '@earendil-works/pi-coding-agent'
-import { filterCommandOutput } from './output-filter.ts'
+import { filterCommandOutput, isFilterableCommand } from './output-filter.ts'
 import { classifyCapabilityCommand } from './capabilities.ts'
 import {
   buildMacOsSandboxProfile, buildSandboxChildEnv, canonicalPath, DEFAULT_BASH_TIMEOUT_SECONDS, IS_POSIX, killProcessGroup,
@@ -151,7 +151,7 @@ export function classifyToolRisk(toolName: string, input: unknown, workDir: stri
     }
     return { risk: 'safe', rawScore: 0.18 }
   }
-  return { risk: 'safe', rawScore: 0.15 }
+  return { risk: 'safe', rawScore: 0.2 }
 }
 
 const SANDBOX_EXEC_BIN = '/usr/bin/sandbox-exec'
@@ -207,11 +207,48 @@ export function createBudgetedReadToolDefinition(cwd: string, mode: 'readonly' |
   }
 }
 
-function filterAndSpillOutput(command: string, raw: string, maxChars: number, spillDir: string): string {
-  const filtered = filterCommandOutput(command, raw, maxChars)
-  if (raw.length <= maxChars) return filtered
-  const spillPath = join(spillDir, `cmd-${randomUUID().slice(0, 8)}.log`)
-  try { mkdirSync(spillDir, { recursive: true, mode: 0o700 }); writeFileSync(spillPath, raw, 'utf8'); return `${filtered}\n[full output (${raw.length} chars) saved: ${spillPath}]` } catch { return filtered }
+function createOutputAccumulator(command: string, maxOut: number, spillDir: string, onData: (d: Buffer) => void) {
+  const filterable = isFilterableCommand(command)
+  const headCap = filterable ? 500_000 : Math.floor(maxOut * 0.4)
+  const tailCap = filterable ? 1_500_000 : Math.max(200, maxOut - headCap)
+  let head = '', tail = '', totalChars = 0, spillBytes = 0, spillPath: string | undefined, flushed = false
+  const spill = (s: string) => {
+    if (!spillPath) {
+      spillPath = join(spillDir, `cmd-${randomUUID().slice(0, 8)}.log`)
+      try { mkdirSync(spillDir, { recursive: true, mode: 0o700 }); if (head) { writeFileSync(spillPath, head, 'utf8'); spillBytes = Buffer.byteLength(head) } } catch { spillPath = undefined; return }
+    }
+    if (spillBytes >= 4 * 1024 * 1024 || !s) return
+    try { appendFileSync(spillPath, s, 'utf8'); spillBytes += Buffer.byteLength(s) } catch { /* ignore */ }
+  }
+  const push = (d: Buffer) => {
+    const s = d.toString('utf8'); totalChars += s.length
+    let rest = s
+    if (head.length < headCap) {
+      const take = Math.min(s.length, headCap - head.length), part = s.slice(0, take)
+      head += part; rest = s.slice(take)
+      if (!filterable && part) onData(Buffer.from(part))
+    }
+    if (!rest) return
+    spill(rest)
+    tail = tail.length + rest.length <= tailCap ? tail + rest : (tail + rest).slice(-tailCap)
+  }
+  const flush = () => {
+    if (flushed) return; flushed = true
+    if (!filterable) {
+      if (totalChars <= headCap) return
+      if (totalChars <= maxOut) { if (tail) onData(Buffer.from(tail)); return }
+      const tailOut = tail.slice(-Math.max(200, maxOut - headCap - 140))
+      const omitted = Math.max(0, totalChars - head.length - tailOut.length)
+      const note = spillPath ? `\n[full output (${totalChars} chars) saved: ${spillPath}]` : ''
+      onData(Buffer.from(`\n... [omitted ${omitted} chars] ...\n${tailOut}${note}`)); return
+    }
+    const raw = totalChars <= headCap + tailCap ? head + tail : `${head}\n... [omitted ${totalChars - head.length - tail.length} chars] ...\n${tail}`
+    if (!raw) return
+    const filtered = filterCommandOutput(command, raw, maxOut)
+    if (totalChars > maxOut && !spillPath) spill('')
+    onData(Buffer.from(`${filtered}${totalChars > maxOut && spillPath ? `\n[full output (${totalChars} chars) saved: ${spillPath}]` : ''}`))
+  }
+  return { push, flush }
 }
 
 /** 创建可插拔沙箱 BashOperations；在 macOS 上通过 sandbox-exec 强制写边界，缺沙箱且要求强隔离时诚实拒绝执行。 */
@@ -238,49 +275,21 @@ export function createSandboxedBashOperations(workDir: string, options: Sandboxe
         const child = spawn(SANDBOX_EXEC_BIN, ['-p', profile, shell, '-c', command], {
           cwd, env: buildSandboxChildEnv(opts.env ?? process.env, realTmp, { preserveXdgConfig: options.preserveXdgConfig }), detached: IS_POSIX, stdio: ['ignore', 'pipe', 'pipe'],
         })
-        let settled = false, killed = false, bufferedBytes = 0
-        let timer: ReturnType<typeof setTimeout> | undefined
-        const chunks: Buffer[] = []
-        const flushBuffered = () => {
-          if (!bufferOutput || chunks.length === 0) return
-          const out = filterAndSpillOutput(command, Buffer.concat(chunks).toString('utf8'), maxOut, spillDir)
-          chunks.length = 0
-          if (out) opts.onData(Buffer.from(out))
-        }
+        let settled = false, killed = false, timer: ReturnType<typeof setTimeout> | undefined
+        const acc = bufferOutput ? createOutputAccumulator(command, maxOut, spillDir, opts.onData) : undefined
         const terminate = () => { if (!killed) { killed = true; killProcessGroup(child.pid) } }
-        const finish = (res: { exitCode: number | null }) => {
-          if (settled) return
-          settled = true
-          if (timer) clearTimeout(timer)
-          opts.signal?.removeEventListener('abort', onAbort)
-          flushBuffered()
-          resolveExec(res)
-        }
+        const cleanup = () => { if (timer) clearTimeout(timer); opts.signal?.removeEventListener('abort', onAbort) }
+        const finish = (res: { exitCode: number | null }) => { if (!settled) { settled = true; cleanup(); acc?.flush(); resolveExec(res) } }
         const onAbort = () => { terminate(); finish({ exitCode: 130 }) }
         opts.signal?.addEventListener('abort', onAbort, { once: true })
         const timeoutSec = opts.timeout && opts.timeout > 0 ? opts.timeout : defaultTimeoutSec
         if (timeoutSec > 0) {
-          timer = setTimeout(() => {
-            terminate(); flushBuffered()
-            opts.onData(Buffer.from(`\n[sandbox] command timed out after ${timeoutSec}s\n`))
-            finish({ exitCode: 124 })
-          }, timeoutSec * 1000)
+          timer = setTimeout(() => { terminate(); acc?.flush(); opts.onData(Buffer.from(`\n[sandbox] command timed out after ${timeoutSec}s\n`)); finish({ exitCode: 124 }) }, timeoutSec * 1000)
           timer.unref?.()
         }
-        const pushData = (d: Buffer) => {
-          if (!bufferOutput) { opts.onData(d); return }
-          if (bufferedBytes < 2 * 1024 * 1024) { chunks.push(d); bufferedBytes += d.length }
-        }
-        child.stdout?.on('data', pushData)
-        child.stderr?.on('data', pushData)
-        child.once('error', err => {
-          terminate()
-          if (settled) return
-          settled = true
-          if (timer) clearTimeout(timer)
-          opts.signal?.removeEventListener('abort', onAbort)
-          rejectExec(err)
-        })
+        const pushData = (d: Buffer) => { if (acc) acc.push(d); else opts.onData(d) }
+        child.stdout?.on('data', pushData); child.stderr?.on('data', pushData)
+        child.once('error', err => { terminate(); if (!settled) { settled = true; cleanup(); rejectExec(err) } })
         child.once('close', (code, sig) => { terminate(); finish({ exitCode: sig ? 128 + 15 : code }) })
       }),
     }
@@ -292,17 +301,11 @@ export function createSandboxedBashOperations(workDir: string, options: Sandboxe
   }
 
   const fallback = createLocalBashOperations(options.shellPath ? { shellPath: options.shellPath } : undefined), fallbackSpillDir = options.tempDir ?? tmpdir()
-  return {
-    mode: 'local-fallback',
-    operations: {
-      exec: async (cmd, cwd, opts) => {
-        const timeout = opts.timeout && opts.timeout > 0 ? opts.timeout : defaultTimeoutSec
-        if (!bufferOutput) return fallback.exec(cmd, cwd, { ...opts, timeout })
-        const chunks: Buffer[] = []
-        const res = await fallback.exec(cmd, cwd, { ...opts, timeout, onData: d => chunks.push(d) })
-        const out = filterAndSpillOutput(cmd, Buffer.concat(chunks).toString('utf8'), maxOut, fallbackSpillDir)
-        if (out) opts.onData(Buffer.from(out)); return res
-      },
-    },
-  }
+  return { mode: 'local-fallback', operations: { exec: async (cmd, cwd, opts) => {
+    const timeout = opts.timeout && opts.timeout > 0 ? opts.timeout : defaultTimeoutSec
+    if (!bufferOutput) return fallback.exec(cmd, cwd, { ...opts, timeout })
+    const acc = createOutputAccumulator(cmd, maxOut, fallbackSpillDir, opts.onData)
+    const res = await fallback.exec(cmd, cwd, { ...opts, timeout, onData: acc.push })
+    acc.flush(); return res
+  } } }
 }

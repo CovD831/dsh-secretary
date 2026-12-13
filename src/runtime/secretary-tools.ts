@@ -128,7 +128,7 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
     defineTool({
       name: 'run_readonly',
       label: 'Run Read-Only Worker',
-      description: '在后台异步派发只读子代理查文件/搜代码/分析项目（免 Worktree 秒启；单个简单快查可传 waitInline: true 在 6s 内同轮带回结果，并行/耗时侦察省略）。宽泛调研优先收束为 1 个任务，避免拆成多个并发任务。',
+      description: '在后台异步派发只读子代理查文件/搜代码/分析项目（免 Worktree 秒启；单个简单快查可传 waitInline: true 在 6s 内同轮带回结果，并行/耗时侦察省略）。宽泛调研优先收束为 1 个任务，harness 默认必须留空，严禁擅自填写。',
       parameters: Type.Object({
         title: Type.String(), prompt: Type.String(), workspace: Type.Optional(Type.String()),
         harness: HarnessParam, workItemId: Type.Optional(Type.String()), waitInline: Type.Optional(Type.Boolean()),
@@ -163,7 +163,7 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
     defineTool({
       name: 'run_task',
       label: 'Run Coding Task',
-      description: '在后台异步派发编码子代理修改代码或执行命令（严格继承工作区隔离策略如 Worktree 与沙箱，立即返回 taskId）。若刚用 run_readonly 侦察过，必须把已定位的精确文件路径、行号、关键符号与测试命令直接贴入 prompt，避免编码子代理从零重扫。',
+      description: '在后台异步派发编码子代理修改代码或执行命令（严格继承工作区隔离策略如 Worktree 与沙箱，立即返回 taskId）。若刚用 run_readonly 侦察过，必须把已定位的精确文件路径、行号、关键符号与测试命令直接贴入 prompt；harness 默认必须留空，严禁擅自填写。',
       parameters: Type.Object({
         title: Type.String(),
         prompt: Type.String(),

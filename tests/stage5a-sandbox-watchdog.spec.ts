@@ -313,6 +313,7 @@ describe('Stage 5A P0-2: Seatbelt .env deny, PGID kill & inactivity watchdog', (
         id: 'mock-stall', name: 'MockStall', api: 'openai-completions',
         baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'sk-test', models: [{ id: 'm1', name: 'm1' }],
       })
+      host.store.setRaw('v3-module-stages', { 'verify.diff-review': 'active' })
       host.updateSettings({ models: { fastWorker: { provider: 'mock-stall', model: 'm1' } } })
 
       const t0 = Date.now()
@@ -389,6 +390,7 @@ describe('Stage 5A P0-2: Seatbelt .env deny, PGID kill & inactivity watchdog', (
         id: 'mock-approve', name: 'MockApprove', api: 'openai-completions',
         baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'sk-test', models: [{ id: 'm1', name: 'm1' }],
       })
+      host.store.setRaw('v3-module-stages', { 'verify.diff-review': 'active' })
       host.updateSettings({
         approvalMode: 'always-ask',
         models: { codingWorker: { provider: 'mock-approve', model: 'm1' } },
@@ -473,6 +475,7 @@ describe('Stage 5A P0-2: Seatbelt .env deny, PGID kill & inactivity watchdog', (
     // Also verify TaskRunner forwards idleTimeoutMs to external worker harness.
     const host = await SecretaryHost.create({ stateDir: join(dir, 'state') })
     try {
+      host.store.setRaw('v3-module-stages', { 'verify.diff-review': 'active' })
       host.updateSettings({ harnesses: { overrides: { claude: { command: script } } } })
       const started = await host.tasks.start({
         mode: 'readonly',
@@ -491,7 +494,7 @@ describe('Stage 5A P0-2: Seatbelt .env deny, PGID kill & inactivity watchdog', (
     }
   })
 
-  it('TaskRunner.shutdown aborts in-flight async observe diff-review promptly', async () => {
+  it('TaskRunner.shutdown aborts in-flight active diff-review promptly', async () => {
     const dir = mkTmp('stage5a-observe-shutdown-')
     const workDir = join(dir, 'repo')
     mkdirSync(workDir, { recursive: true })
@@ -538,7 +541,7 @@ describe('Stage 5A P0-2: Seatbelt .env deny, PGID kill & inactivity watchdog', (
               workDir,
               codeChangedPaths: ['a.ts'],
               changedPaths: ['a.ts'],
-              changedCodeLines: 35,
+              changedCodeLines: 60,
             })
             return undefined
           })
@@ -551,6 +554,7 @@ describe('Stage 5A P0-2: Seatbelt .env deny, PGID kill & inactivity watchdog', (
         baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'sk-test',
         models: [{ id: 'm-code', name: 'm-code' }, { id: 'm-rev', name: 'm-rev' }],
       })
+      host.store.setRaw('v3-module-stages', { 'verify.diff-review': 'active' })
       host.updateSettings({
         models: {
           codingWorker: { provider: 'mock-rev', model: 'm-code' },

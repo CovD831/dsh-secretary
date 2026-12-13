@@ -1,19 +1,26 @@
 /** Wave 2 Token 瘦身与 KV-Cache 保护红绿回归测试。 */
+import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { loadDepositPackage } from '../src/judgement/deposit.ts'
 import { writeMemoryPage } from '../src/memory/codec.ts'
+import { buildDepositExtension } from '../src/modules/deposit-runtime.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import { classifyThresholdBand } from '../src/rsi/calibration.ts'
 import { fitAndPersistCalibration } from '../src/eval/governance-roi.ts'
 import { runDiffReviewPipeline, type Stage0DiffResult } from '../src/runtime/diff-review-pipeline.ts'
 import { filterCommandOutput } from '../src/runtime/output-filter.ts'
+import { ProviderManager } from '../src/runtime/providers.ts'
 import { RulingManager } from '../src/runtime/rulings.ts'
 import { classifyToolRisk, createSandboxedBashOperations } from '../src/runtime/sandbox.ts'
 import { buildSecretaryTools } from '../src/runtime/secretary-tools.ts'
 import { tryDeterministicBrief } from '../src/runtime/task-distiller.ts'
+import { WorkItemManager } from '../src/runtime/work-items.ts'
 import { buildCodingContextCapsule } from '../src/runtime/worker-context.ts'
+import { TaskRunner } from '../src/runtime/workers.ts'
 import { RuntimeEventBus } from '../src/runtime/event-bus.ts'
 import { createSpineAppender, ensureSpineSchema } from '../src/spine/index.ts'
 import { StateStore } from '../src/storage/state-store.ts'
@@ -55,11 +62,106 @@ describe('Wave 2 Token Slimming & KV-Cache Preservation', () => {
     expect(filterCommandOutput('vite build', vite)).toContain('✓ built in 1.23s')
   })
 
-  it('(b) classifyToolRisk 未知工具回退分值严格低于 0.2（保持 allow 带）', () => {
-    const assessed = classifyToolRisk('custom_readonly_helper', {}, '/tmp/ws')
-    expect(assessed.risk).toBe('safe')
-    expect(assessed.rawScore).toBeLessThan(0.2)
-    expect(classifyThresholdBand(assessed.rawScore)).toBe('allow')
+  it('(b) classifyToolRisk 未知工具回退 0.2（fail-safe ask），安全工具保持 <0.2（allow 带）', () => {
+    const unknown = classifyToolRisk('custom_readonly_helper', {}, '/tmp/ws')
+    expect(unknown.risk).toBe('safe')
+    expect(unknown.rawScore).toBe(0.2)
+    expect(classifyThresholdBand(unknown.rawScore)).toBe('deterministic_gate')
+    const safeWrite = classifyToolRisk('edit', { path: 'src/a.ts' }, '/tmp/ws')
+    expect(safeWrite.rawScore).toBeLessThan(0.2)
+    expect(classifyThresholdBand(safeWrite.rawScore)).toBe('allow')
+    const safeBash = classifyToolRisk('bash', { command: 'echo ok' }, '/tmp/ws')
+    expect(safeBash.rawScore).toBeLessThan(0.2)
+    expect(classifyThresholdBand(safeBash.rawScore)).toBe('allow')
+  })
+
+  it('(B5) 非白名单流式命令退出前实时推送首段 onData，且 >6KB 时保留尾部错误', async () => {
+    const dir = mkTmp('w2-b5-')
+    const sb = createSandboxedBashOperations(dir, { tempDir: join(dir, 'tmp') })
+    let firstChunkAt = 0, out = ''
+    const res = await sb.operations.exec(
+      'node -e "console.log(\'LIVE_HEAD\'); setTimeout(() => { for(let i=0;i<220;i++) console.log(\'mid-\'+i+\'-\'+\'x\'.repeat(35)); console.log(\'TAIL_ERROR_MARKER\') }, 150)"',
+      dir,
+      { onData: b => { const s = b.toString('utf8'); if (!firstChunkAt && s.includes('LIVE_HEAD')) firstChunkAt = Date.now(); out += s } },
+    )
+    const exitAt = Date.now()
+    expect(res.exitCode).toBe(0)
+    expect(firstChunkAt).toBeGreaterThan(0)
+    expect(exitAt - firstChunkAt).toBeGreaterThanOrEqual(100)
+    expect(out).toContain('TAIL_ERROR_MARKER')
+    expect(out).toContain('omitted')
+  })
+
+  it('(B2) 仅含 command 验收项的合同不短路 enforce 阶段 Stage-3 Diff 复核', async () => {
+    const root = mkTmp('w2-b2-')
+    const repo = join(root, 'repo')
+    mkdirSync(join(repo, 'src'), { recursive: true })
+    writeFileSync(join(repo, 'src', 'app.ts'), 'export const app = 1\n')
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo })
+    execFileSync('git', ['config', 'user.email', 't@e.com'], { cwd: repo })
+    execFileSync('git', ['config', 'user.name', 'T'], { cwd: repo })
+    execFileSync('git', ['add', '.'], { cwd: repo })
+    execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repo })
+
+    let reviewCalls = 0
+    const srv = createServer((req, res) => {
+      let raw = ''
+      req.on('data', c => { raw += c })
+      req.on('end', () => {
+        const body = JSON.parse(raw || '{}') as { tools?: unknown[]; messages?: Array<{ role?: string }> }
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        const send = (delta: Record<string, unknown>, reason: string | null) => {
+          res.write(`data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'm1', choices: [{ index: 0, delta, finish_reason: reason }] })}\n\n`)
+        }
+        if (!Array.isArray(body.tools) || body.tools.length === 0) {
+          reviewCalls += 1
+          send({ role: 'assistant', content: JSON.stringify({ verdict: 'approve', summary: 'b2 review ok', findings: [] }) }, 'stop')
+        } else if ((body.messages ?? []).some(m => m.role === 'tool')) {
+          send({ role: 'assistant', content: 'CODED_OK' }, 'stop')
+        } else {
+          const content = Array.from({ length: 60 }, (_, i) => `export const v${i} = ${i}`).join('\n')
+          send({ role: 'assistant', tool_calls: [{ index: 0, id: 'cw', type: 'function', function: { name: 'write', arguments: JSON.stringify({ path: 'src/app.ts', content }) } }] }, 'tool_calls')
+        }
+        res.write('data: [DONE]\n\n'); res.end()
+      })
+    })
+    await new Promise<void>(r => srv.listen(0, '127.0.0.1', () => r()))
+    const port = (srv.address() as { port: number }).port
+    const stateDir = join(root, 'state')
+    mkdirSync(stateDir, { recursive: true })
+    const store = new StateStore(join(stateDir, 'state.sqlite'))
+    ensureSpineSchema(store.db)
+    const bus = new RuntimeEventBus(), appender = createSpineAppender(store, { kick: () => {} })
+    const providers = await ProviderManager.create(stateDir), rulings = new RulingManager(store, appender, bus)
+    const workItems = new WorkItemManager(store, bus)
+    const depositPkg = await loadDepositPackage(resolve(process.cwd(), 'deposits', 'verify-diff-review'))
+    providers.upsertProvider({ id: 'mock', name: 'M', api: 'openai-completions', baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'sk-test', models: [{ id: 'm1', name: 'm1' }] })
+    const settings = SettingsSchema.parse({
+      approvalMode: 'full-trust',
+      models: { codingWorker: { provider: 'mock', model: 'm1' }, fastWorker: { provider: 'mock', model: 'm1' } },
+      workspaces: [{ id: 'ws1', repository: repo, baseBranch: 'main', branchPrefix: 'sec/', isolation: 'I2', editMode: 'worktree' }],
+    })
+    const runner = new TaskRunner({
+      stateDir, sessionsDir: join(stateDir, 'sessions'), memoryDir: join(stateDir, 'memory'),
+      store, appender, bus, providers, rulings, workItems, getSettings: () => settings, getDiffReviewStage: () => 'enforce',
+      getExtraExtensions: ctx => {
+        if (ctx.mode !== 'coding') return []
+        const ext = buildDepositExtension(
+          { id: 'verify.diff-review', name: 'verify.diff-review', kind: 'deposit', stage: 'enforce', path: '', hooks: ['agent_before_settle'], hasCases: true },
+          depositPkg, () => {},
+          { taskId: ctx.taskId, workDir: ctx.workDir, ...(ctx.taskPrompt !== undefined ? { taskPrompt: ctx.taskPrompt } : {}), ...(ctx.runDiffReview ? { runDiffReview: ctx.runDiffReview } : {}) },
+        )
+        return ext ? [ext] : []
+      },
+    })
+    try {
+      const wi = workItems.create({ title: 'cmd-only', acceptance: { items: [{ id: 'c1', criterion: 'pass', command: 'node -e "process.exit(require(\'fs\').readFileSync(\'src/app.ts\',\'utf8\').includes(\'v59\')?0:1)"' }], protectedPaths: [] } })
+      const t = await runner.start({ mode: 'coding', title: 'b2-cmd-only', prompt: 'edit src/app.ts', workspaceId: 'ws1', workItemId: wi.id })
+      const done = await runner.waitFor(t.id)
+      expect(done?.status).toBe('completed')
+      expect(reviewCalls).toBe(1)
+      expect(done?.delivery?.diffReview).toMatchObject({ kind: 'allow', mode: 'enforce', detail: 'b2 review ok' })
+    } finally { await runner.shutdown(); srv.close(); store.close() }
   })
 
   it('(c) buildCodingContextCapsule 省略目标文件全文但保留 M3 踩坑与 1-Hop 导出签名', async () => {

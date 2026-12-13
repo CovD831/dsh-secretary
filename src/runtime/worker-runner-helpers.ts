@@ -55,7 +55,7 @@ export interface TaskRunnerDeps {
   readonly stateDir: string; readonly sessionsDir: string; readonly memoryDir?: string; readonly store: StateStore
   readonly appender: SpineAppender; readonly bus: RuntimeEventBus
   readonly providers: ProviderManager; readonly rulings: RulingManager; readonly getSettings: () => Settings
-  readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer; readonly hasAcceptanceGate?: boolean }) => readonly InlineExtension[]
+  readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer; readonly hasAcceptanceRubric?: boolean }) => readonly InlineExtension[]
   readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: () => readonly string[]
   readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string; readonly prompt: string; readonly getSessionId: () => string | undefined }) => readonly ToolDefinition[]
   readonly getRiskOracle?: () => ToolRiskOracle | undefined; readonly idleTimeoutMs?: number; readonly now?: () => Date
@@ -141,6 +141,7 @@ export async function dispatchTaskWorker(inp: {
     bus: deps.bus, getSettings: deps.getSettings, providers: deps.providers, reviewSignal,
   })
   const declaredPaths = inp.declaredPaths?.length ? inp.declaredPaths : inp.initial.declaredPaths
+  const hasAcceptanceRubric = Boolean(inp.acceptance?.items.some(i => !i.command && !i.browserCheck))
   const acceptanceGate = inp.acceptance && deps.workItems ? createAcceptanceGate({
     stateDir: deps.stateDir, workItems: deps.workItems, workItemId: active.workItemId!, contract: inp.acceptance,
     task: active, getTask: inp.getTask, patchTask: inp.patchRecord, runDiffReview, runBrowserCheck,
@@ -152,7 +153,7 @@ export async function dispatchTaskWorker(inp: {
     bus: deps.bus, appender: deps.appender, providers: deps.providers, getSettings: deps.getSettings,
     getTask: inp.getTask, upsert: inp.upsert, finishFailed: inp.finishFailed,
     isClosed: inp.isClosed, now: inp.now, signal: inp.signal, shutdownSignal: inp.shutdownSignal,
-    ...(acceptanceGate ? { acceptanceGate, protectedPaths: inp.acceptance!.protectedPaths } : {}),
+    ...(acceptanceGate ? { acceptanceGate, hasAcceptanceRubric, protectedPaths: inp.acceptance!.protectedPaths } : {}),
     verifyCommands: inp.verifyCommands, maxTokens: inp.maxTokens, maxTurns: inp.maxTurns, diffReviewStage, deposits, onBackgroundReview: inp.trackBg,
     ...(declaredPaths?.length ? { declaredPaths } : {}),
     ...((inp.idleTimeoutMs ?? deps.idleTimeoutMs) !== undefined ? { idleTimeoutMs: inp.idleTimeoutMs ?? deps.idleTimeoutMs } : {}),

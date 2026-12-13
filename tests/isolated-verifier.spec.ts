@@ -415,8 +415,8 @@ describe('runIsolatedDiffReview 端到端与 evaluateDiffReview 联动', () => {
     }
     const obsRun = mount('observe', rejectReviewer)
     expect(await obsRun.settle()).toBeUndefined()
-    expect(calls).toBe(1)
-    expect(obsRun.metrics[0]).toMatchObject({ outcome: 'deny', wouldBlock: true })
+    expect(calls).toBe(0)
+    expect(obsRun.metrics[0]).toMatchObject({ outcome: 'unmeasured' })
 
     // 3) active 模式：第 1、2 轮返回 continue:true 退回返工；第 3 轮触发 rejectedRounds>=2 升级不再调 reviewer
     calls = 0

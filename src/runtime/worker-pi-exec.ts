@@ -49,8 +49,8 @@ export interface ExecutePiTaskContext {
   readonly upsert: (rec: TaskRecord) => TaskRecord; readonly finishFailed: (initial: TaskRecord, error: string, sessionId?: string, sessionFile?: string, tokens?: TaskTokenUsage) => TaskRecord
   readonly isClosed: () => boolean; readonly now: () => Date; readonly diffReviewStage: ModuleStage; readonly deposits?: readonly PostHocDepositEntry[]
   readonly onBackgroundReview?: (p: Promise<void>) => void; readonly runDiffReview: IsolatedDiffReviewer
-  readonly acceptanceGate?: AcceptanceGate; readonly protectedPaths?: readonly string[]
-  readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer; readonly hasAcceptanceGate?: boolean }) => readonly InlineExtension[]
+  readonly acceptanceGate?: AcceptanceGate; readonly hasAcceptanceRubric?: boolean; readonly protectedPaths?: readonly string[]
+  readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer; readonly hasAcceptanceRubric?: boolean }) => readonly InlineExtension[]
   readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: () => readonly string[]; readonly getRiskOracle?: () => ToolRiskOracle | undefined
   readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string; readonly prompt: string; readonly getSessionId: () => string | undefined }) => readonly ToolDefinition[]
   readonly registerPiSession: (taskId: string, session: ActivePiSessionHandle) => void; readonly unregisterPiSession: (taskId: string) => void
@@ -78,7 +78,6 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
   const stream = createTaskStreamEmitter(ctx.bus, initial.id)
   const isReworkResume = Boolean(ctx.resumePrompt && initial.sessionFile && existsSync(initial.sessionFile))
   const { fullPrompt } = isReworkResume ? { fullPrompt: ctx.prompt } : await injectCodingCapsule(initial, ctx.prompt, ctx.memoryDir, ctx.declaredPaths)
-  const priorReworkBillable = isReworkResume ? (initial.tokens?.billable ?? computeBillableTaskTokens({ input: initial.tokens?.input ?? 0, output: initial.tokens?.output ?? 0, cacheWrite: initial.tokens?.cacheWrite ?? 0, total: initial.tokens?.total ?? 0 })) : 0
   const patches: Array<{ path: string; patch: string }> = [], verifyResults: VerifyCommandOutcome[] = []
   let quotaRetryCount = 0, assistantText = '', totCost = 0, priorCost = 0
   let totUsage: TaskTokenUsage = { input: 0, output: 0, total: 0 }, priorUsage: TaskTokenUsage = { ...ZERO_STATS }
@@ -117,7 +116,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       let hasDepositReview = false, settled = false, failedOrCancelled = false, depositReviewInFlight = 0
       const reviewHarness = settings.harnesses?.defaults?.diffReview ?? 'pi'
       const trackedRunDiffReview: IsolatedDiffReviewer = async req => {
-        if (ctx.acceptanceGate) return { status: 'ok', verdict: 'approve', summary: 'delegated to acceptanceGate', findings: [] }
+        if (ctx.hasAcceptanceRubric) return { status: 'ok', verdict: 'approve', summary: 'delegated to acceptanceGate', findings: [] }
         const p = ctx.runDiffReview(req)
         if (!hasDepositReview) return p
         depositReviewInFlight += 1
@@ -137,7 +136,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       }
       const extraExts = ctx.getExtraExtensions?.({
         mode: initial.mode, taskId: initial.id, workDir: initial.workDir, ...(ctx.declaredPaths ? { declaredPaths: ctx.declaredPaths } : {}),
-        ...(initial.mode === 'coding' ? { taskPrompt: initial.prompt, runDiffReview: trackedRunDiffReview, hasAcceptanceGate: Boolean(ctx.acceptanceGate) } : {}),
+        ...(initial.mode === 'coding' ? { taskPrompt: initial.prompt, runDiffReview: trackedRunDiffReview, hasAcceptanceRubric: Boolean(ctx.hasAcceptanceRubric) } : {}),
       }) ?? []
       hasDepositReview = extraExts.some(e => e.name === 'deposit:verify.diff-review')
       const hasSettle = extraExts.length > 0 || (initial.mode === 'coding' && ctx.verifyCommands.length > 0)
@@ -188,7 +187,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
           if (!breakerReason && consecutiveErrors >= MAX_CONSECUTIVE_TOOL_ERRORS) { breakerReason = `连续 ${consecutiveErrors} 次工具调用报错或被拦截，已自动熔断防止死循环`; void session.abort() }
         } else if (ev.type === 'turn_end' && !breakerReason) {
           turns += 1; syncUsage(); stream.emitUsage(totUsage, totCost)
-          if ((totUsage.billable! + priorReworkBillable) > ctx.maxTokens) breakerReason = `任务非缓存 Token 消耗 (${totUsage.billable! + priorReworkBillable}，含缓存总计 ${totUsage.total}) 超过预算上限 (${ctx.maxTokens})，已自动熔断止损`
+          if (totUsage.billable! > ctx.maxTokens) breakerReason = `任务非缓存 Token 消耗 (${totUsage.billable!}，含缓存总计 ${totUsage.total}) 超过预算上限 (${ctx.maxTokens})，已自动熔断止损`
           else if (turns >= ctx.maxTurns) breakerReason = `任务执行已达轮次上限 (${ctx.maxTurns} 轮)，已自动熔断止损`
           if (breakerReason) void session.abort()
         }
@@ -250,7 +249,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
           const sum = await collectForkPointDiffSummary(initial.workDir).catch(() => undefined)
           const fbTier = classifyDiffRiskTier({ codeChangedPaths: sum?.codePaths ?? changedFiles, changedCodeLines: sum?.changedCodeLines ?? 0 })
           if (fbTier === 'fast') diffTracker.setFallback({ kind: 'allow', tier: 'fast', harness: reviewHarness, mode: ctx.diffReviewStage, at: endedAt })
-          else diffTracker.setFallback({ kind: 'unmeasured', cause: 'no-evidence', detail: 'observe 模式仅记录 Stage 0/1 确定性指标，跳过 Stage 3 LLM 复核', tier: fbTier, harness: reviewHarness, mode: ctx.diffReviewStage, at: endedAt })
+          else diffTracker.setFallback({ kind: 'unmeasured', cause: 'no-evidence', detail: ctx.diffReviewStage === 'observe' ? 'observe 模式仅记录 Stage 0/1 确定性指标，跳过 Stage 3 LLM 复核' : `${ctx.diffReviewStage} 模式未生成 Stage 3 Diff 复核证据`, tier: fbTier, harness: reviewHarness, mode: ctx.diffReviewStage, at: endedAt })
         }
       }
       const latestDiffReview = diffTracker.latest()

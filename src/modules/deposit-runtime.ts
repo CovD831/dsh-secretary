@@ -87,7 +87,7 @@ export function buildDepositExtension(
   info: LoadedModuleInfo,
   pkg: LoadedDepositPackage,
   recordMetric: (m: ModuleInvocationMetric) => void,
-  ctx: { readonly taskId?: string; readonly workDir?: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer; readonly hasAcceptanceGate?: boolean },
+  ctx: { readonly taskId?: string; readonly workDir?: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer; readonly hasAcceptanceRubric?: boolean },
 ): InlineExtension | undefined {
   if (!pkg.admission.admitted) return undefined
   const manifest = pkg.admission.manifest
@@ -237,7 +237,7 @@ export function buildDepositExtension(
             v = evaluateDiffReview({ workflowRiskTier: 'fast', codeChangedPaths: codeChanged, changedPaths: allChanged })
           } else if (!isBlocking) {
             v = { kind: 'unmeasured', cause: 'no-evidence', detail: 'observe 模式仅记录 Stage 0/1 确定性指标，跳过 Stage 3 LLM 复核' }
-          } else if (ctx.hasAcceptanceGate) {
+          } else if (ctx.hasAcceptanceRubric) {
             v = { kind: 'allow', produced: { delegatedTo: 'acceptanceGate' } }
           } else if (diffReviewRejects >= 2) {
             v = evaluateDiffReview({ workflowRiskTier: 'elevated', codeChangedPaths: codeChanged, changedPaths: allChanged, rejectedRounds: diffReviewRejects })
