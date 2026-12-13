@@ -11,7 +11,12 @@ export function usePacedText(targetText: string, streaming: boolean): string {
   targetRef.current = targetText
 
   const clampedLen = Math.min(visibleLen, targetText.length)
+  const overflowed = visibleLen > targetText.length
   const needsAnim = streaming && clampedLen < targetText.length
+
+  useEffect(() => {
+    if (overflowed) setVisibleLen(targetRef.current.length)
+  }, [overflowed])
 
   useEffect(() => {
     if (!streaming) {

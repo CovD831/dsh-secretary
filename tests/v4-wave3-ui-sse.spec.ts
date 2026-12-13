@@ -77,10 +77,12 @@ describe('v4 wave3 UI, SSE & server amplification fixes', () => {
     }
   })
 
-  it('(d) text-reveal.ts keeps useEffect deps free of targetText so rapid tokens do not cancel rAF', () => {
+  it('(d) text-reveal.ts keeps useEffect deps free of targetText and resets on shrink', () => {
     const src = readFileSync('app/src/lib/text-reveal.ts', 'utf8')
     expect(src).toContain('targetRef.current = targetText')
     expect(src).toContain('}, [streaming, needsAnim])')
+    expect(src).toContain('const overflowed = visibleLen > targetText.length')
+    expect(src).toContain('}, [overflowed])')
   })
 
   it('(e) app/src/styles/timeline.css has no 0.7rem (< 12px) font-size violation', () => {
