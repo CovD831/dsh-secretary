@@ -184,7 +184,7 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
 
   async dispose(): Promise<void> {
     this.disposed = true
-    if (this.activeTurn) this.activeTurn.aborted = true
+    await this.abort()
     this.proc?.terminate()
     this.proc = undefined
     this.cleanupFiles()
