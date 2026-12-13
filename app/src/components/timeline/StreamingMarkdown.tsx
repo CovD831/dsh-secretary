@@ -8,7 +8,7 @@ const SealedHeadChunk = memo(function SealedHeadChunk({ source }: { readonly sou
   return <div className="md-body" dangerouslySetInnerHTML={{ __html: html }} />
 })
 
-export function StreamingMarkdown({ text, streaming = false }: { readonly text: string; readonly streaming?: boolean }) {
+export const StreamingMarkdown = memo(function StreamingMarkdown({ text, streaming = false }: { readonly text: string; readonly streaming?: boolean }) {
   const paced = usePacedText(text, streaming)
   const parts = useMemo(() => splitStreamingMarkdown(paced), [paced])
   const tailHtml = useMemo(() => renderSafeMarkdown(parts.tail), [parts.tail])
@@ -21,4 +21,4 @@ export function StreamingMarkdown({ text, streaming = false }: { readonly text: 
       {parts.tail && <div className="md-body" dangerouslySetInnerHTML={{ __html: tailHtml }} />}
     </>
   )
-}
+})

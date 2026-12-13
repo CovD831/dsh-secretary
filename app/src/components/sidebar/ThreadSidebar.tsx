@@ -1,6 +1,6 @@
 /** 成熟桌面工作台风格左栏（Linear / Codex / Paseo 一脉相承）：无框降噪行、置顶主频道与后台工作入口、按工作区聚合直连工位、固定底部治理坞。 */
 import { Archive, Bell, BookOpen, Bot, Command, FolderGit2, GitBranch, History, Inbox, Moon, Plus, Settings as SettingsIcon, Shield, Sun, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import type { ThreadRecord, WorkspaceDef } from '../../types'
 
 import type { DockTabId } from '../dock/DiffDock'
@@ -50,7 +50,7 @@ function dotClass(status: ThreadRecord['status']): string {
   return 'pulse-dot is-idle'
 }
 
-export function ThreadSidebar(props: ThreadSidebarProps) {
+export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarProps) {
   const [armedDelete, setArmedDelete] = useState<string | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draftTitle, setDraftTitle] = useState('')
@@ -266,4 +266,4 @@ export function ThreadSidebar(props: ThreadSidebarProps) {
       </footer>
     </aside>
   )
-}
+})

@@ -39,6 +39,16 @@ export function RichComposer(props: RichComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const lastEnterClearAtRef = useRef(0)
+  const searchSeqRef = useRef(0)
+  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  useEffect(() => {
+    setFiles([]); setAttachments([]); setPopKind(null); setPopItems([]); setTriggerRange(null)
+    if (searchTimerRef.current) { clearTimeout(searchTimerRef.current); searchTimerRef.current = undefined }
+    searchSeqRef.current += 1
+  }, [props.threadId])
+
+  useEffect(() => () => { if (searchTimerRef.current) clearTimeout(searchTimerRef.current) }, [])
 
   useEffect(() => {
     const ta = textareaRef.current
@@ -49,6 +59,7 @@ export function RichComposer(props: RichComposerProps) {
   }, [props.draftValue])
 
   const detectTrigger = (val: string, caret: number) => {
+    if (searchTimerRef.current) { clearTimeout(searchTimerRef.current); searchTimerRef.current = undefined }
     const before = val.slice(0, caret)
     const slashM = /^\/([a-z0-9-]*)$/i.exec(before)
     if (slashM) {
@@ -68,10 +79,15 @@ export function RichComposer(props: RichComposerProps) {
     if (atM && props.workspaceId) {
       const q = atM[1]!
       const start = caret - q.length - 1
+      const seq = ++searchSeqRef.current
+      const wsId = props.workspaceId
+      const tid = props.threadId
       setPopKind('at'); setTriggerRange([start, caret]); setPopIdx(0)
-      void api.searchFiles(props.workspaceId, q, props.threadId)
-        .then(list => setPopItems(list.map(p => ({ key: p, label: p, hint: '文件', value: p }))))
-        .catch(() => setPopItems([]))
+      searchTimerRef.current = setTimeout(() => {
+        void api.searchFiles(wsId, q, tid)
+          .then(list => { if (searchSeqRef.current === seq) setPopItems(list.map(p => ({ key: p, label: p, hint: '文件', value: p }))) })
+          .catch(() => { if (searchSeqRef.current === seq) setPopItems([]) })
+      }, 120)
       return
     }
     setPopKind(null); setPopItems([]); setTriggerRange(null)
@@ -215,12 +231,7 @@ export function RichComposer(props: RichComposerProps) {
         {popKind && popItems.length > 0 && (
           <div className="mention-popover" role="listbox">
             {popItems.map((opt, idx) => (
-              <button
-                key={opt.key}
-                type="button"
-                className={`mention-item${idx === popIdx ? ' is-selected' : ''}`}
-                onMouseDown={e => { e.preventDefault(); applyOption(opt) }}
-              >
+              <button key={opt.key} type="button" className={`mention-item${idx === popIdx ? ' is-selected' : ''}`} onMouseDown={e => { e.preventDefault(); applyOption(opt) }}>
                 <span className="mono">{opt.label}</span>
                 <span className="muted">{opt.hint}</span>
               </button>
@@ -283,13 +294,7 @@ export function RichComposer(props: RichComposerProps) {
                 <button type="button" className="btn btn-ghost btn-xs" onClick={() => fileInputRef.current?.click()} disabled={uploading}>
                   {uploading ? <ImageIcon size={12} /> : <Paperclip size={12} />} {uploading ? '上传中…' : '附图'}
                 </button>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp,image/gif"
-                  hidden
-                  onChange={e => { const f = e.target.files?.[0]; if (f) void uploadImageFile(f); e.target.value = '' }}
-                />
+                <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={e => { const f = e.target.files?.[0]; if (f) void uploadImageFile(f); e.target.value = '' }} />
               </>
             )}
             {note && <span className="pill pill-rust">{note}</span>}

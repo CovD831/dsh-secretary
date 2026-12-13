@@ -36,6 +36,8 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
 
   const activeIdRef = useRef(activeId)
   activeIdRef.current = activeId
+  const loadEpochRef = useRef(0)
+  const loadingMoreRef = useRef(false)
 
   const bootstrap = useCallback(async () => {
     const [st, prov, ths, fd, tks, rls, grs, wts, hl, wfs, wfr, wis, conns, cPresets] = await Promise.all([
@@ -66,14 +68,27 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
   useEffect(() => { void bootstrap() }, [bootstrap])
 
   useEffect(() => {
-    if (activeId === 'secretary') { setTimeline([]); setHasMore(false); setNextBeforeSeq(undefined); return }
+    const epoch = ++loadEpochRef.current
+    loadingMoreRef.current = false
+    setTimeline([]); setHasMore(false); setNextBeforeSeq(undefined)
+    if (activeId === 'secretary') return
     let live = true
     void api.getThread(activeId).then(res => {
-      if (!live) return
-      setTimeline(res.rows.map(r => r.item))
+      if (!live || loadEpochRef.current !== epoch) return
+      const loaded = res.rows.map(r => r.item)
+      setTimeline(prev => {
+        if (prev.length === 0) return loaded
+        const byId = new Map(loaded.map(it => [it.id, it]))
+        const extra: ThreadTimelineItem[] = []
+        for (const it of prev) {
+          if (byId.has(it.id)) byId.set(it.id, it)
+          else extra.push(it)
+        }
+        return [...loaded.map(it => byId.get(it.id)!), ...extra]
+      })
       setHasMore(res.hasMore)
       setNextBeforeSeq(res.nextBeforeSeq)
-    }).catch(err => { if (live) flashToast(err instanceof Error ? err.message : String(err)) })
+    }).catch(err => { if (live && loadEpochRef.current === epoch) flashToast(err instanceof Error ? err.message : String(err)) })
     return () => { live = false }
   }, [activeId, flashToast])
 
@@ -115,7 +130,11 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
         else if (ev.type === 'chat.tool') { setSecTools(prev => [...prev.slice(-5), { toolName: String(d.toolName ?? ''), phase: String(d.phase ?? '') }]) }
         else if (ev.type === 'chat.done' || ev.type === 'chat.error' || ev.type === 'chat.aborted') { secBusyRef.current = false; setSecBusy(false); setSecStream(''); setSecTools([]) }
         else if (ev.type === 'ruling.queued' || ev.type === 'ruling.decided' || ev.type === 'ruling.cancelled') { void api.listRulings().then(setRulings).catch(() => undefined) }
-        else if (ev.type === 'grants.updated') { void api.listGrants().then(setGrants).catch(() => undefined) }
+        else if (ev.type === 'grants.updated') {
+          const items = d.items as ApprovalGrant[] | undefined
+          if (Array.isArray(items)) setGrants(items)
+          else void api.listGrants().then(setGrants).catch(() => undefined)
+        }
         else if (ev.type === 'watch.updated') {
           const w = ev.data as WatchItem
           setWatches(prev => {
@@ -123,7 +142,19 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
             return (w.status === 'done' || w.status === 'cancelled') ? rest : [w, ...rest]
           })
         }
-        else if (ev.type.startsWith('task.')) { void api.listTasks().then(setTasks).catch(() => undefined) }
+        else if (ev.type === 'task.started' || ev.type === 'task.updated' || ev.type === 'task.completed' || ev.type === 'task.failed' || ev.type === 'task.cancelled') {
+          if (d.id && (typeof d.prompt === 'string' || typeof d.mode === 'string')) {
+            const rec = ev.data as TaskRecord
+            setTasks(prev => {
+              const idx = prev.findIndex(t => t.id === rec.id)
+              if (idx >= 0) { const copy = [...prev]; copy[idx] = rec; return copy }
+              return [rec, ...prev]
+            })
+          } else {
+            void api.listTasks().then(setTasks).catch(() => undefined)
+          }
+        }
+        else if (ev.type === 'task.text' || ev.type === 'task.tool' || ev.type === 'task.phase' || ev.type === 'task.usage') { /* 增量事件不触发全量列表重拉 */ }
         else if (ev.type === 'workflow.updated') {
           const run = ev.data as WorkflowRunRecord
           setWorkflowRuns(prev => [run, ...prev.filter(r => r.id !== run.id)].slice(0, 60))
@@ -143,15 +174,25 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
   }, [sseStartSeq, onSelectActiveId])
 
   const loadMoreTimeline = useCallback(async (threadId: string) => {
-    if (!nextBeforeSeq) return
-    const page = await api.getThreadTimeline(threadId, nextBeforeSeq)
-    setTimeline(prev => [...page.rows.map(r => r.item), ...prev])
-    setHasMore(page.hasMore); setNextBeforeSeq(page.nextBeforeSeq)
+    if (!nextBeforeSeq || loadingMoreRef.current) return
+    const epoch = loadEpochRef.current
+    loadingMoreRef.current = true
+    try {
+      const page = await api.getThreadTimeline(threadId, nextBeforeSeq)
+      if (loadEpochRef.current !== epoch || activeIdRef.current !== threadId) return
+      setTimeline(prev => {
+        const seen = new Set(prev.map(it => it.id))
+        return [...page.rows.map(r => r.item).filter(it => !seen.has(it.id)), ...prev]
+      })
+      setHasMore(page.hasMore); setNextBeforeSeq(page.nextBeforeSeq)
+    } finally {
+      if (loadEpochRef.current === epoch) loadingMoreRef.current = false
+    }
   }, [nextBeforeSeq])
 
   const resolveRuling = useCallback(async (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => {
     await api.resolveRuling(id, decision, undefined, falseBlock, grantScope)
-    void Promise.all([api.listRulings().then(setRulings), api.listGrants().then(setGrants)]).catch(() => undefined)
+    setRulings(prev => prev.filter(r => r.id !== id))
   }, [])
 
   const revokeGrant = useCallback(async (id: string) => {
@@ -172,7 +213,7 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
   }, [])
 
   return {
-    conn, settings, providers, harnesses, threads, setThreads, timeline, hasMore,
+    conn, bootstrapped: sseStartSeq !== null, settings, providers, harnesses, threads, setThreads, timeline, hasMore,
     feed, secBusy, setSecBusy, secBusyRef, secStream, setSecStream, secTools, setSecTools,
     tasks, setTasks, rulings, setRulings, grants, setGrants, watches, setWatches,
     workflows, setWorkflows, workflowRuns, setWorkflowRuns, workItems, connectors, setConnectors, connectorPresets,

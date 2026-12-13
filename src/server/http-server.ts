@@ -149,18 +149,9 @@ export class SecretaryHttpServer {
     const send = (status: number, body: unknown) => writeJson(res, status, body)
 
     if (method === 'GET' && p === '/api/events/stream') { this.handleSse(req, res, url); return }
-    if (method === 'GET' && p === '/api/health') {
-      send(200, { ok: true, latestSeq: host.bus.latestSeq(), providers: host.providers.listProviders().length, tasks: host.tasks.list().length, chatInFlight: host.isChatInFlight() })
-      return
-    }
-    if (method === 'POST' && p === '/api/chat/abort') {
-      send(200, { ok: await host.abortChat() })
-      return
-    }
-    if (method === 'POST' && p === '/api/chat/reset') {
-      send(200, await host.resetSecretarySession())
-      return
-    }
+    if (method === 'GET' && p === '/api/health') { send(200, { ok: true, latestSeq: host.bus.latestSeq(), providers: host.providers.listProviders().length, tasks: host.tasks.list().length, chatInFlight: host.isChatInFlight() }); return }
+    if (method === 'POST' && p === '/api/chat/abort') { send(200, { ok: await host.abortChat() }); return }
+    if (method === 'POST' && p === '/api/chat/reset') { send(200, await host.resetSecretarySession()); return }
     if (method === 'POST' && p === '/api/chat') {
       const body = await read<{ text?: string }>()
       if (!body.text?.trim()) { send(400, { error: 'text 不能为空' }); return }
@@ -173,7 +164,15 @@ export class SecretaryHttpServer {
       send(200, { items: host.getFeed(Number.isFinite(limit) ? limit : 100), latestSeq: host.bus.latestSeq() })
       return
     }
-    if (method === 'GET' && p === '/api/tasks') { send(200, { items: host.tasks.list() }); return }
+    if (method === 'GET' && p === '/api/tasks') {
+      const items = host.tasks.list().map(t => {
+        if (!t.delivery?.patches) return t
+        const { patches: _patches, ...delivery } = t.delivery
+        return { ...t, delivery }
+      })
+      send(200, { items })
+      return
+    }
     if (method === 'POST' && p === '/api/tasks') {
       const body = await read<StartTaskInput>()
       if (!body.prompt?.trim()) { send(400, { error: 'prompt 不能为空' }); return }
@@ -280,10 +279,7 @@ export class SecretaryHttpServer {
       send(200, host.providers.upsertProvider({ ...body, id: decodeURIComponent(providerMatch[1]!) }))
       return
     }
-    if (method === 'DELETE' && providerMatch) {
-      send(200, { ok: host.providers.removeProvider(decodeURIComponent(providerMatch[1]!)) })
-      return
-    }
+    if (method === 'DELETE' && providerMatch) { send(200, { ok: host.providers.removeProvider(decodeURIComponent(providerMatch[1]!)) }); return }
     if (method === 'GET' && p === '/api/memory/recall') {
       const q = url.searchParams.get('q') ?? ''
       const caller = { role: 'secretary' as const, maxClearance: 'private' as const }
@@ -297,19 +293,8 @@ export class SecretaryHttpServer {
           || (e.topicKey?.toLowerCase().includes(qLower) ?? false))
         : []
       const seenIds = new Set<string>()
-      const entries = [...assembled.triggeredEntries, ...assembled.retrievedEntries, ...matchingResidents].filter(e => {
-        if (seenIds.has(e.id)) return false
-        seenIds.add(e.id)
-        return true
-      })
-      send(200, {
-        text: assembled.text,
-        entries,
-        residentEntries: assembled.residentEntries,
-        triggeredEntries: assembled.triggeredEntries,
-        retrievedEntries: assembled.retrievedEntries,
-        transcriptHits,
-      })
+      const entries = [...assembled.triggeredEntries, ...assembled.retrievedEntries, ...matchingResidents].filter(e => !seenIds.has(e.id) && (seenIds.add(e.id), true))
+      send(200, { text: assembled.text, entries, residentEntries: assembled.residentEntries, triggeredEntries: assembled.triggeredEntries, retrievedEntries: assembled.retrievedEntries, transcriptHits })
       return
     }
     for (const extra of this.opts.extraRoutes ?? []) {

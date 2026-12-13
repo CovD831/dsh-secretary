@@ -38,7 +38,7 @@
 .md-body table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: var(--text-sm); }
 .md-body th, .md-body td { border: 1px solid var(--line-soft); padding: 5px 8px; text-align: left; }
 .code-block-wrap { position: relative; margin: 8px 0; border-radius: var(--r-sm); border: 1px solid var(--line-soft); background: var(--bg-sheet); overflow: hidden; }
-.code-lang { position: absolute; top: 5px; right: 8px; font-family: var(--font-mono); font-size: 0.7rem; color: var(--ink-muted); }
+.code-lang { position: absolute; top: 5px; right: 8px; font-family: var(--font-mono); font-size: var(--text-xs); color: var(--ink-muted); }
 .code-pre { margin: 0; padding: 10px 12px; overflow-x: auto; font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.5; }
 .code-pre code { background: transparent; padding: 0; font-size: inherit; }
 .hl-kw { color: var(--hl-keyword); }

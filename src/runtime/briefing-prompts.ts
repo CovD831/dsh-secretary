@@ -131,6 +131,19 @@ async function runSinglePromptTurn(
   let segmentHasText = false
   let needsSegmentGap = false
   const executedTools = new Set<string>()
+  let pendingDelta = ''
+  let deltaTimer: ReturnType<typeof setTimeout> | undefined
+  const flushDelta = () => {
+    if (deltaTimer) { clearTimeout(deltaTimer); deltaTimer = undefined }
+    if (!pendingDelta) return
+    const batch = pendingDelta
+    pendingDelta = ''
+    bus.emit('chat.delta', { attemptId, delta: batch, source })
+  }
+  const queueDelta = (chunk: string) => {
+    pendingDelta += chunk
+    if (!deltaTimer) deltaTimer = setTimeout(flushDelta, 40)
+  }
   const unsub = session.subscribe(ev => {
     if (ev.type === 'message_start' && ev.message.role === 'assistant') {
       segmentHasText = false
@@ -139,13 +152,14 @@ async function runSinglePromptTurn(
       if (!delta) return
       if (needsSegmentGap && !segmentHasText && reply.trim()) {
         const gap = reply.endsWith('\n\n') ? '' : reply.endsWith('\n') ? '\n' : '\n\n'
-        if (gap) { reply += gap; bus.emit('chat.delta', { attemptId, delta: gap, source }) }
+        if (gap) { reply += gap; queueDelta(gap) }
       }
       needsSegmentGap = false
       segmentHasText = true
       reply += delta
-      bus.emit('chat.delta', { attemptId, delta, source })
+      queueDelta(delta)
     } else if (ev.type === 'tool_execution_start' && ev.toolName) {
+      flushDelta()
       executedTools.add(ev.toolName)
       const summary = summarizeToolPayload(ev.args, 140)
       bus.emit('chat.tool', {
@@ -162,6 +176,7 @@ async function runSinglePromptTurn(
         ...(summary ? { summary } : {}),
       })
     } else if (ev.type === 'message_end' && ev.message.role === 'assistant') {
+      flushDelta()
       if (segmentHasText) needsSegmentGap = true
       segmentHasText = false
       if (Array.isArray(ev.message.content)) {
@@ -183,6 +198,7 @@ async function runSinglePromptTurn(
   try {
     if (!isAborted()) await session.prompt(promptText)
   } finally {
+    flushDelta()
     unsub()
   }
   return { reply, ...(lastError ? { lastError } : {}), executedTools }

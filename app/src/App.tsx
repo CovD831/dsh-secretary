@@ -22,7 +22,7 @@ export function App() {
   const [dockOpen, setDockOpen] = useState(false)
   const [dockTab, setDockTab] = useState<DockTabId>('tasks')
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
-  const [activeId, setActiveId] = useState<string>('secretary')
+  const [activeId, setActiveId] = useState<string>(() => localStorage.getItem('dsh.activeThreadId') || 'secretary')
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [toast, setToast] = useState('')
   const [showNew, setShowNew] = useState(false)
@@ -48,6 +48,11 @@ export function App() {
 
   const wb = useWorkbenchData(activeId, setActiveId, flashToast)
 
+  useEffect(() => { localStorage.setItem('dsh.activeThreadId', activeId) }, [activeId])
+  useEffect(() => {
+    if (wb.bootstrapped && activeId !== 'secretary' && !wb.threads.some(t => t.id === activeId)) setActiveId('secretary')
+  }, [wb.bootstrapped, wb.threads, activeId])
+
   useWorkbenchHotkeys({
     cmdK: () => setShowCmdK(v => !v),
     sidebar: () => setSidebarCollapsed(v => !v),
@@ -65,16 +70,8 @@ export function App() {
     [wb.rulings, wb.watches, wb.threads, wb.workflowRuns, attentionTasks],
   )
 
-  const toggleDockTab = useCallback((tab: DockTabId) => {
-    setDockOpen(open => (open && dockTab === tab ? false : true))
-    setDockTab(tab)
-  }, [dockTab])
-
-  const openTaskInspector = useCallback((taskId?: string) => {
-    setSelectedTaskId(taskId ?? null)
-    setDockTab('tasks')
-    setDockOpen(true)
-  }, [])
+  const toggleDockTab = useCallback((tab: DockTabId) => { setDockOpen(open => (open && dockTab === tab ? false : true)); setDockTab(tab) }, [dockTab])
+  const openTaskInspector = useCallback((taskId?: string) => { setSelectedTaskId(taskId ?? null); setDockTab('tasks'); setDockOpen(true) }, [])
 
   useEffect(() => {
     const prefix = wb.rulings.length > 0 ? `[待裁 ${wb.rulings.length}] ` : ''
@@ -121,17 +118,11 @@ export function App() {
     return false
   }
 
-  const openPrecipitatedDraft = (draft: WorkflowRecipe) => {
-    setDraftRecipe(draft)
-    setGovTab('recipes')
-  }
-
+  const openPrecipitatedDraft = (draft: WorkflowRecipe) => { setDraftRecipe(draft); setGovTab('recipes') }
   const handlePrecipitateActiveThread = async () => {
     if (!activeThread) return
-    try {
-      const res = await api.precipitateWorkflow({ threadId: activeThread.id })
-      openPrecipitatedDraft(res.draft)
-    } catch (e) { flashToast(e instanceof Error ? e.message : String(e)) }
+    try { openPrecipitatedDraft((await api.precipitateWorkflow({ threadId: activeThread.id })).draft) }
+    catch (e) { flashToast(e instanceof Error ? e.message : String(e)) }
   }
 
   const handleHashSwitch = async (target: string) => {

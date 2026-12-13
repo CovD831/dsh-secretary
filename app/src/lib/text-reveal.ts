@@ -10,33 +10,35 @@ export function usePacedText(targetText: string, streaming: boolean): string {
   const targetRef = useRef(targetText)
   targetRef.current = targetText
 
+  const clampedLen = Math.min(visibleLen, targetText.length)
+  const needsAnim = streaming && clampedLen < targetText.length
+
   useEffect(() => {
     if (!streaming) {
-      setVisibleLen(targetText.length)
+      setVisibleLen(targetRef.current.length)
       return
     }
-    if (visibleLen > targetText.length) {
-      setVisibleLen(targetText.length)
-      return
-    }
-    if (visibleLen === targetText.length) return
+    if (!needsAnim) return
 
     let rafId = 0
+    let cancelled = false
     let lastTs = performance.now()
     const tick = (now: number) => {
+      if (cancelled) return
       const dt = now - lastTs
       lastTs = now
       setVisibleLen(cur => {
         const total = targetRef.current.length
-        if (cur >= total) return total
-        const next = cur + computeRevealStep(total - cur, dt)
-        if (next < total) rafId = requestAnimationFrame(tick)
+        const base = Math.min(cur, total)
+        if (base >= total) return total
+        const next = base + computeRevealStep(total - base, dt)
+        if (!cancelled && next < total) rafId = requestAnimationFrame(tick)
         return next
       })
     }
     rafId = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(rafId)
-  }, [targetText, streaming, visibleLen < targetText.length])
+    return () => { cancelled = true; cancelAnimationFrame(rafId) }
+  }, [streaming, needsAnim])
 
-  return streaming && visibleLen < targetText.length ? targetText.slice(0, visibleLen) : targetText
+  return needsAnim ? targetText.slice(0, clampedLen) : targetText
 }

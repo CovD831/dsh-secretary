@@ -1,6 +1,6 @@
 /** 直连工位 Diff 审阅面板：Worktree 合并/PR/丢弃工具栏 + 复用型 DiffTableView + 行内批注发回。 */
 import { GitMerge, GitPullRequest, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import type { MergePreflight, StructuredDiff, ThreadRecord } from '../../types'
 import { DiffTableView, type BatchCommentInput } from './DiffTableView'
@@ -24,7 +24,14 @@ interface DiffDockThreadPaneProps {
 
 export function DiffDockThreadPane(props: DiffDockThreadPaneProps) {
   const [viewMode, setViewMode] = useState<'unified' | 'split'>(readViewMode)
+  const [armedMerge, setArmedMerge] = useState(false)
   const [armedDiscard, setArmedDiscard] = useState(false)
+
+  useEffect(() => {
+    if (!armedMerge) return
+    const timer = setTimeout(() => setArmedMerge(false), 4000)
+    return () => clearTimeout(timer)
+  }, [armedMerge])
 
   const changeViewMode = (m: 'unified' | 'split') => {
     setViewMode(m)
@@ -67,14 +74,19 @@ export function DiffDockThreadPane(props: DiffDockThreadPaneProps) {
         <div className="diff-toolbar">
           <button
             type="button"
-            className="btn btn-primary btn-xs"
+            className={`btn btn-xs ${armedMerge ? 'btn-danger' : 'btn-primary'}`}
             disabled={props.preflight ? !props.preflight.canMerge : false}
-            onClick={() => void runAction(async () => {
-              const r = await api.mergeThread(props.thread.id)
-              return `已合入 ${r.branch} → ${r.baseBranch} (${r.mergedCommit})`
-            })}
+            onClick={() => {
+              if (!armedMerge) { setArmedMerge(true); return }
+              setArmedMerge(false)
+              void runAction(async () => {
+                const r = await api.mergeThread(props.thread.id)
+                return `已合入 ${r.branch} → ${r.baseBranch} (${r.mergedCommit})`
+              })
+            }}
+            onBlur={() => setArmedMerge(false)}
           >
-            <GitMerge size={12} /> 合并回主干
+            <GitMerge size={12} /> {armedMerge ? '确认合入?' : '合并回主干'}
           </button>
           <button
             type="button"

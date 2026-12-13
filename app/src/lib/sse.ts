@@ -13,7 +13,8 @@ const EVENT_TYPES = [
   'thread.updated', 'thread.item', 'thread.delta', 'thread.deleted', 'thread.report_ready',
   'feed.appended', 'chat.started', 'chat.delta', 'chat.tool', 'chat.steered', 'chat.retry', 'chat.done', 'chat.error', 'chat.aborted',
   'ruling.queued', 'ruling.decided', 'ruling.cancelled', 'grants.updated', 'watch.updated', 'workflow.updated', 'connectors.updated',
-  'task.started', 'task.updated', 'task.completed', 'task.failed', 'task.cancelled',
+  'workitem.updated',
+  'task.started', 'task.updated', 'task.completed', 'task.failed', 'task.cancelled', 'task.phase', 'task.usage',
   'settings.updated',
 ] as const
 

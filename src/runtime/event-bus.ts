@@ -16,7 +16,7 @@ export class RuntimeEventBus {
   private readonly listeners = new Set<RuntimeEventListener>()
   private readonly maxBuffer: number
 
-  constructor(maxBuffer = 500) {
+  constructor(maxBuffer = 2000) {
     this.maxBuffer = Math.max(50, maxBuffer)
   }
 

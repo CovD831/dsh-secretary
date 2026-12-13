@@ -14,12 +14,15 @@ export function NewThreadModal(props: {
   readonly onClose: () => void
   readonly onCreated: (th: ThreadRecord) => void
 }) {
-  const [workspaceId, setWorkspaceId] = useState(props.initialWorkspaceId || props.workspaces[0]?.id || '')
+  const initialWsId = props.initialWorkspaceId || props.workspaces[0]?.id || ''
+  const resolveWsEditMode = (wsId: string): 'worktree' | 'in-place' =>
+    props.workspaces.find(w => w.id === wsId)?.editMode ?? 'in-place'
+  const [workspaceId, setWorkspaceId] = useState(initialWsId)
   const [profileId, setProfileId] = useState('')
   const [harness, setHarness] = useState<WorkerHarnessId>(props.defaultHarness)
   const [provider, setProvider] = useState('')
   const [model, setModel] = useState('')
-  const [editMode, setEditMode] = useState<'worktree' | 'in-place'>('in-place')
+  const [editMode, setEditMode] = useState<'worktree' | 'in-place'>(() => resolveWsEditMode(initialWsId))
   const [title, setTitle] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -66,7 +69,15 @@ export function NewThreadModal(props: {
           {err && <div className="banner-err">{err}</div>}
           <div className="field">
             <label className="field-label">目标工作区</label>
-            <select className="select" value={workspaceId} onChange={e => setWorkspaceId(e.target.value)}>
+            <select
+              className="select"
+              value={workspaceId}
+              onChange={e => {
+                const nextId = e.target.value
+                setWorkspaceId(nextId)
+                setEditMode(resolveWsEditMode(nextId))
+              }}
+            >
               {props.workspaces.length === 0 && <option value="">请先在「设置」添加工作区</option>}
               {props.workspaces.map(w => <option key={w.id} value={w.id}>{w.id} ({w.baseBranch})</option>)}
             </select>

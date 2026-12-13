@@ -1,6 +1,6 @@
 /** 统一主时间线视图：支持直连线程 Paseo 级回合折叠与总秘结构化交付卡，内置 Disclosure Hold 与回底胶囊。 */
 import { ArrowDown, ArrowRightLeft, ChevronRight, FileCode2, ShieldAlert } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { DisclosureProvider, useTimelineScrollController } from '../../hooks/useDisclosureHold'
 import { isAnnotatablePlan } from '../../lib/plan-sections'
 import { extractL1Conclusion, formatDuration, formatTaskStatus } from '../../lib/summary-cleaner'
@@ -35,7 +35,7 @@ const STARTERS = [
   { label: '沉淀规则', text: '帮我沉淀一条工作流规则：修改核心代码前必须跑通类型检查与相关单测。' },
 ]
 
-export function TimelineList(props: TimelineListProps) {
+export const TimelineList = memo(function TimelineList(props: TimelineListProps) {
   const lastItem = props.items[props.items.length - 1]
   const lastFeed = props.feed[props.feed.length - 1]
   const fingerprint = props.mode === 'thread'
@@ -298,4 +298,4 @@ export function TimelineList(props: TimelineListProps) {
       </div>
     </DisclosureProvider>
   )
-}
+})
