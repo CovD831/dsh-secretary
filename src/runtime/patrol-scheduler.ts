@@ -11,7 +11,7 @@ import { redactValue } from '../spine/redact.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import type { StateStore } from '../storage/state-store.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
-import { canonicalPath, escapeSbpl, IS_POSIX, killProcessGroup, SEATBELT_DENY_ENV_RULES } from './process-control.ts'
+import { buildSeatbeltDenyEgoRules, canonicalPath, escapeSbpl, IS_POSIX, killProcessGroup, SEATBELT_DENY_ENV_RULES } from './process-control.ts'
 import type { RulingRecord } from './rulings.ts'
 import { classifyToolRisk, isHardRedline, isOsSandboxAvailable } from './sandbox.ts'
 import type { FeedEntry } from './secretary-host.ts'
@@ -60,11 +60,7 @@ const BUILTIN_JOBS: readonly { readonly id: BuiltinPatrolId; readonly name: stri
 ]
 const BUILTIN_IDS = new Set<string>(BUILTIN_JOBS.map(b => b.id))
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
-const scrubOutput = (text: string): string => {
-  const buf = Buffer.from(text, 'utf8')
-  const clipped = buf.length <= MAX_OUTPUT_BYTES ? text : `${buf.subarray(0, MAX_OUTPUT_BYTES).toString('utf8')}…[truncated]`
-  return String(redactValue(clipped).value).trim()
-}
+const scrubOutput = (text: string): string => { const b = Buffer.from(text, 'utf8'); return String(redactValue(b.length <= MAX_OUTPUT_BYTES ? text : `${b.subarray(0, MAX_OUTPUT_BYTES).toString('utf8')}…[truncated]`).value).trim() }
 function buildPrecheckChildEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { PYTHONDONTWRITEBYTECODE: '1' }
   for (const k of ['PATH', 'HOME', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'TEMP', 'TMP', 'TERM']) if (process.env[k]) env[k] = process.env[k]
@@ -74,7 +70,7 @@ export function buildPrecheckSandboxProfile(workDir: string, stateDir: string): 
   const home = canonicalPath(homedir())
   const denyDirs = ['.ssh', '.aws', '.dsh', '.pi'].map(d => canonicalPath(join(home, d))).concat(canonicalPath(join(stateDir, 'models')), canonicalPath(join(stateDir, 'connectors')))
   const denyLines = denyDirs.flatMap(d => [`(deny file-read* (subpath "${escapeSbpl(d)}"))`, `(deny file-write* (subpath "${escapeSbpl(d)}"))`]).concat('(deny file-read* (regex #"/connectors/vault\\.(key|enc)$"))')
-  return ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(allow file-write* (literal "/dev/null") (literal "/dev/tty"))', `(deny file-write* (subpath "${escapeSbpl(canonicalPath(workDir))}"))`, ...denyLines, SEATBELT_DENY_ENV_RULES].join('\n')
+  return ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(allow file-write* (literal "/dev/null") (literal "/dev/tty"))', `(deny file-write* (subpath "${escapeSbpl(canonicalPath(workDir))}"))`, ...denyLines, buildSeatbeltDenyEgoRules(home), SEATBELT_DENY_ENV_RULES].join('\n')
 }
 export async function runSandboxedPrecheck(input: { readonly command: string; readonly cwd: string; readonly stateDir: string; readonly signal: AbortSignal; readonly timeoutMs: number; readonly checkSandbox: () => boolean }): Promise<PrecheckCommandResult> {
   if (input.signal.aborted) return { exitCode: 130, stdout: '', stderr: 'aborted', aborted: true }
@@ -119,10 +115,8 @@ export class PatrolScheduler {
   private loadCustomJobs(): CustomPatrolJob[] { return this.deps.store.getRaw<CustomPatrolJob[]>(KV_PATROL_JOBS) ?? [] }
   private defaultStateOf(c: CustomPatrolJob): PatrolJobState { return { jobId: c.id, kind: 'custom', name: c.name, enabled: c.enabled, intervalMs: c.intervalMs, cooldownMs: c.cooldownMs, runCount: 0, triggerCount: 0 } }
   private validateCommandSafety(command: string, repoDir: string): void {
-    const redline = isHardRedline('bash', { command }, repoDir)
-    if (redline) throw httpErr(403, `巡检命令触碰不可豁免硬红线：${redline}`)
-    const risk = classifyToolRisk('bash', { command }, repoDir)
-    if (risk.risk !== 'safe') throw httpErr(403, `常驻巡检仅允许只读安全命令：${risk.reason ?? risk.risk}`)
+    const redline = isHardRedline('bash', { command }, repoDir); if (redline) throw httpErr(403, `巡检命令触碰不可豁免硬红线：${redline}`)
+    const risk = classifyToolRisk('bash', { command }, repoDir); if (risk.risk !== 'safe') throw httpErr(403, `常驻巡检仅允许只读安全命令：${risk.reason ?? risk.risk}`)
   }
   private getStaleSopEntry(): RegistryEntry {
     if (this.staleSopEntry) return this.staleSopEntry
@@ -134,9 +128,7 @@ export class PatrolScheduler {
     const fresh = this.loadStates(), customList = this.loadCustomJobs(), customMap = new Map(customList.map(c => [c.id, c]))
     for (const id of Object.keys(fresh)) if (!BUILTIN_IDS.has(id) && !customMap.has(id)) delete fresh[id]
     for (const c of customList) fresh[c.id] ??= this.defaultStateOf(c)
-    for (const [id, patch] of Object.entries(updates)) if (fresh[id]) {
-      fresh[id] = { ...fresh[id]!, ...patch }; if ('lastError' in patch && patch.lastError === undefined) delete (fresh[id] as { lastError?: string }).lastError
-    }
+    for (const [id, patch] of Object.entries(updates)) if (fresh[id]) { fresh[id] = { ...fresh[id]!, ...patch }; if ('lastError' in patch && patch.lastError === undefined) delete (fresh[id] as { lastError?: string }).lastError }
     if (pausedAll) for (const id of Object.keys(fresh)) fresh[id] = { ...fresh[id]!, lastPrecheckResult: 'skipped_paused' }
     this.deps.store.setRaw(KV_PATROL_STATE, fresh)
   }
@@ -220,9 +212,7 @@ export class PatrolScheduler {
       ran.push({ jobId: job.id, outcome: res.outcome, ...(res.detail ? { detail: res.detail } : {}) })
     }
     this.mergeAndSaveStates(updates)
-    if (!signal.aborted && !opts?.jobId && !this.deps.getSettings().paused && this.deps.onTickExtra) {
-      await this.deps.onTickExtra(signal).catch(() => undefined)
-    }
+    if (!signal.aborted && !opts?.jobId && !this.deps.getSettings().paused && this.deps.onTickExtra) await this.deps.onTickExtra(signal).catch(() => undefined)
     return { paused: false, ran }
   }
   private async runBuiltinJob(id: BuiltinPatrolId, state: PatrolJobState, nowMs: number, nowIso: string): Promise<{ outcome: PatrolPrecheckOutcome; detail?: string; itemCooldowns?: Record<string, string> }> {
@@ -245,9 +235,7 @@ export class PatrolScheduler {
   }
   private taskActivityMs(t: TaskRecord): number {
     const stamps = [t.createdAt, t.checkpoints?.at(-1)?.at, t.comments?.at(-1)?.at].map(s => (s ? Date.parse(s) : NaN)).filter(Number.isFinite)
-    for (const p of [t.sessionFile, t.externalTracePath]) {
-      if (p && existsSync(p)) try { stamps.push(statSync(p).mtimeMs) } catch { /* ignore */ }
-    }
+    for (const p of [t.sessionFile, t.externalTracePath]) if (p && existsSync(p)) try { stamps.push(statSync(p).mtimeMs) } catch { /* ignore */ }
     return stamps.length ? Math.max(...stamps) : NaN
   }
   private async runStaleTicketPatrol(state: PatrolJobState, nowMs: number, nowIso: string): Promise<{ outcome: PatrolPrecheckOutcome; detail?: string; itemCooldowns: Record<string, string> }> {

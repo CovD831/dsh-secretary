@@ -178,29 +178,31 @@ export class EpochMemoryInjector {
       timer.unref?.()
     })
 
-    const workPromise = this.opts.memoryRepoLock.run(async () => {
+    const workPromise = (async () => {
       if (this.opts.policy.role === 'secretary' && existsSync(join(this.opts.memoryDir, 'm6', 'ledger.md'))) {
         await tickM6AttentionLifecycle(this.opts.memory, this.opts.memoryDir, this.opts.now()).catch(() => undefined)
       }
-      if (!existsSync(this.opts.memoryDir)) return undefined
-      return assembleMemoryPrompt({
-        dir: this.opts.memoryDir,
-        caller: callerFromPolicy(this.opts.policy),
-        query,
-        ...(recentMessages ? { recentMessages } : {}),
-        ftsIndex: this.opts.ftsIndex,
-        includeResident: false,
-        excludeEntryIds: excludeSet,
-        residentOverflowPolicy: 'degrade',
-        budgets: {
-          residentMaxChars: this.opts.policy.residentMaxChars,
-          triggeredMaxChars: Math.min(1000, this.opts.policy.deltaMaxChars),
-          retrievedMaxChars: Math.min(1000, this.opts.policy.deltaMaxChars),
-          attentionMaxChars: 600,
-        },
-        now: this.opts.now(),
+      return this.opts.memoryRepoLock.run(async () => {
+        if (!existsSync(this.opts.memoryDir)) return undefined
+        return assembleMemoryPrompt({
+          dir: this.opts.memoryDir,
+          caller: callerFromPolicy(this.opts.policy),
+          query,
+          ...(recentMessages ? { recentMessages } : {}),
+          ftsIndex: this.opts.ftsIndex,
+          includeResident: false,
+          excludeEntryIds: excludeSet,
+          residentOverflowPolicy: 'degrade',
+          budgets: {
+            residentMaxChars: this.opts.policy.residentMaxChars,
+            triggeredMaxChars: Math.min(1000, this.opts.policy.deltaMaxChars),
+            retrievedMaxChars: Math.min(1000, this.opts.policy.deltaMaxChars),
+            attentionMaxChars: 600,
+          },
+          now: this.opts.now(),
+        })
       })
-    })
+    })()
 
     let res: Awaited<typeof workPromise> | '__timeout'
     try {
@@ -229,12 +231,14 @@ export class EpochMemoryInjector {
 
     const delivered = [...res.triggeredEntries, ...res.retrievedEntries]
     for (const e of delivered) this.injectedAtTurn.set(entryKey(e), this.epochTurn)
+    const attentionItems = res.attentionItems.filter(a => a.status !== 'pending' || !excludeSet.has(a.id))
+    for (const a of attentionItems) if (a.status === 'pending') this.injectedAtTurn.set(a.id, this.epochTurn)
     const includedIds = delivered.map(e => e.id)
     const droppedIds = [...res.receipt.triggered.droppedIds, ...res.receipt.retrieved.droppedIds, ...res.receipt.attention.droppedIds]
     const sections: string[] = []
     if (res.triggeredEntries.length > 0) sections.push(`## Triggered\n${res.triggeredEntries.map(e => `- [${e.id}] ${e.taint === 'external_untrusted' ? '[UNTRUSTED_EXTERNAL] ' : ''}${e.statement.replace(/[\r\n]+/g, ' ').trim()}`).join('\n')}`)
     if (res.retrievedEntries.length > 0) sections.push(`## Retrieved\n${res.retrievedEntries.map(e => `- [${e.id}] ${e.taint === 'external_untrusted' ? '[UNTRUSTED_EXTERNAL] ' : ''}${e.statement.replace(/[\r\n]+/g, ' ').trim()}`).join('\n')}`)
-    if (res.attentionItems.length > 0) sections.push(`## Attention\n${res.attentionItems.map(a => `- [${a.id}] (${a.kind}/${a.status}) ${a.question.replace(/[\r\n]+/g, ' ').trim()}`).join('\n')}`)
+    if (attentionItems.length > 0) sections.push(`## Attention\n${attentionItems.map(a => `- [${a.id}] (${a.kind}/${a.status}) ${a.question.replace(/[\r\n]+/g, ' ').trim()}`).join('\n')}`)
     const text = clipDeltaText(sections, this.opts.policy.deltaMaxChars)
 
     this.opts.appender.append({

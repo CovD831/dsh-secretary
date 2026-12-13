@@ -67,7 +67,8 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
   const capSandbox = resolveCapabilitySandboxOpts(ctx.task.capabilities)
   const capPrompt = buildCapabilityPrompt(ctx.task.capabilities, ctx.task.workDir)
   const taskTempDir = join(ctx.stateDir, 'task-tmp', ctx.task.id)
-  const sandbox = ctx.task.mode === 'coding' ? createSandboxedBashOperations(ctx.task.workDir, { tempDir: taskTempDir }) : undefined
+  const denyReadDirs = [join(ctx.stateDir, 'connectors'), join(ctx.stateDir, 'models')]
+  const sandbox = ctx.task.mode === 'coding' ? createSandboxedBashOperations(ctx.task.workDir, { tempDir: taskTempDir, extraDenyReadDirs: denyReadDirs }) : undefined
   const defaultTimeoutMs = ctx.task.mode === 'readonly' ? 180_000 : 600_000
   const traceFile = ctx.task.externalTracePath ?? join(ctx.sessionsDir ?? join(ctx.stateDir, 'sessions'), `${ctx.task.id}.jsonl`)
   const traceRec = createExternalTraceRecorder({

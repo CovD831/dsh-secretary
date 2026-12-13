@@ -17,9 +17,10 @@ function buildPreToolHookScript(): string {
 import os from 'node:os'
 import path from 'node:path'
 
-const HARD_PATH_RE = /(?:^|\\\/)(?:\\.dsh|\\.pi|\\.ssh|\\.aws|\\.env(?:[*?][^\\/]*|\\.[^\\/]+|rc)?|id_(?:rsa|ed25519|ecdsa)|[^\\/]+_ed25519)(?=$|\\\/)/i
+const HARD_PATH_RE = /(?:^|\\\/)(?:\\.dsh|\\.pi|\\.ssh|\\.aws|\\.env(?:[*?][^\\/]*|\\.[^\\/]+|rc)?|id_(?:rsa|ed25519|ecdsa)|[^\\/]+_ed25519|connectors\\\/vault\\.(?:key|enc)|models\\\/(?:byok-providers|web-search)\\.json)(?=$|\\\/)/i
 const EGO_PATH_RE = /(?:\\.local\\\/share\\\/ego\\b|ego\\s+lite\\.app\\b|com\\.citrolabs\\.ego\\.)/i
 const BASH_ENV_RE = /(?:^|[\\s"'=/>(<;|&])\\.env(?:\\.[a-zA-Z0-9_.-]+|rc)?(?=$|[\\s"';|&>)\\]])/i
+const BASH_SECRET_FILE_RE = /(?:^|[\\s"'=/>(<;|&])(?:[^\\s"']*\\/)?(?:connectors\\/vault\\.(?:key|enc)|models\\/(?:byok-providers|web-search)\\.json)(?=$|[\\s"';|&>)\\]])/i
 const BASH_DIR_RE = /(?:^|[\\s"'=/>(<;|&])(?:~\\/|\\$HOME\\/|\\/[^\\s"']*\\/)?\\.(?:dsh|pi|ssh|aws)(?=$|[\\s/"';|&>)])/i
 const BASH_BYPASS_RE = /\\bosascript\\b[\\s\\S]*\\bdo\\s+shell\\s+script\\b|\\bsandbox-exec\\b/i
 const BASH_EGO_RE = /(?:\\bego-browser\\b|ego[\\s\\\\]+lite\\.app|\\.local\\\/share\\\/ego\\b|com\\.citrolabs\\.ego\\.)/i
@@ -148,6 +149,7 @@ if (toolName === 'Bash') {
   const cmd = String(toolInput.command || toolInput.cmd || '').replace(/\\\\\\r?\\n/g, ' ').trim()
   if (cmd) {
     if (BASH_ENV_RE.test(cmd)) deny('Hard redline blocked .env access in command')
+    if (BASH_SECRET_FILE_RE.test(cmd)) deny('Hard redline blocked connector vault / model key file in command')
     if (BASH_DIR_RE.test(cmd)) deny('Hard redline blocked sensitive host dir (~/.ssh|~/.aws|~/.dsh|~/.pi)')
     if (BASH_BYPASS_RE.test(cmd)) deny('Hard redline blocked sandbox bypass (sandbox-exec / osascript)')
     if (BASH_EGO_RE.test(cmd)) deny('Hard redline blocked ego-browser / Ego Lite IPC escape')

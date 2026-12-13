@@ -7,7 +7,7 @@ import type { StateStore } from '../../storage/state-store.ts'
 import type { ApprovalGrantScope } from '../approval-grants.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
 import type { RulingManager } from '../rulings.ts'
-import { isBlockedIp, type LookupFn } from '../web-ssrf.ts'
+import { isBlockedIp, readStreamWithCap, type LookupFn } from '../web-ssrf.ts'
 import {
   CONNECTOR_PRESETS, type ConnectorAuthKind, type ConnectorCallInput, type ConnectorCallResult,
   type ConnectorHttpMethod, type ConnectorPresetId, type PublicConnectorView,
@@ -84,6 +84,7 @@ async function assertHostAllowed(url: URL, allowPrivateHost: boolean, lookupFn: 
     return
   }
   const addrs = await lookupFn(host)
+  if (addrs.length === 0) throw httpErr(403, `域名 ${host} DNS 解析为空，已拦截`)
   for (const a of addrs) {
     if (isBlockedIp(a.address)) throw httpErr(403, `域名 ${host} 解析到受限私网 IP ${a.address}${isFakeIp(a.address) ? FAKE_IP_HINT : ''}`)
   }
@@ -286,8 +287,8 @@ export class ConnectorGateway {
         this.audit(cfg.id, method, normalizedPath, resp.status, false, err)
         return { ok: false, connectorId: cfg.id, method, path: normalizedPath, status: resp.status, latencyMs: Date.now() - t0, body: '', wrapped: wrapUntrusted(cfg.id, err), error: err }
       }
-      const rawBuf = Buffer.from(await resp.arrayBuffer()).subarray(0, MAX_BODY_READ_BYTES)
-      const cleanBody = scrubSecretsFromText(rawBuf.toString('utf8'), allSecrets).slice(0, MAX_RETURN_CHARS)
+      const { body: streamedBody } = await readStreamWithCap(resp, MAX_BODY_READ_BYTES)
+      const cleanBody = scrubSecretsFromText(streamedBody, allSecrets).slice(0, MAX_RETURN_CHARS)
       const ok = resp.status >= 200 && resp.status < 300
       this.audit(cfg.id, method, normalizedPath, resp.status, ok)
       return {

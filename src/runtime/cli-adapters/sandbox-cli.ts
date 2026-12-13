@@ -61,14 +61,22 @@ export function buildCliSandboxProfile(
   harness: ExternalHarnessId,
   workDir: string,
   extraWriteDirs: readonly string[] = [],
-  opts?: { readonly readonly?: boolean },
+  opts?: { readonly readonly?: boolean; readonly extraDenyReadDirs?: readonly string[] },
 ): string {
   const home = canonicalPath(homedir())
-  const denyDirs = ['.ssh', '.aws', '.dsh'].map(d => canonicalPath(join(home, d)))
-  const denyLines = denyDirs.flatMap(d => [
-    `(deny file-read* (subpath "${escapeSbpl(d)}"))`,
-    `(deny file-write* (subpath "${escapeSbpl(d)}"))`,
-  ])
+  const denyDirs = [
+    '.ssh', '.aws', '.dsh',
+    '.dsh-secretary-v3/connectors', '.dsh-secretary-v3/models',
+  ].map(d => canonicalPath(join(home, d)))
+  const denyLines = [
+    ...denyDirs.flatMap(d => [
+      `(deny file-read* (subpath "${escapeSbpl(d)}"))`,
+      `(deny file-write* (subpath "${escapeSbpl(d)}"))`,
+    ]),
+    ...(opts?.extraDenyReadDirs ?? []).filter(Boolean).map(d => `(deny file-read* (subpath "${escapeSbpl(canonicalPath(d))}"))`),
+    '(deny file-read* (regex #"/connectors/vault\\.(key|enc)$"))',
+    '(deny file-read* (regex #"/models/(?:byok-providers|web-search)\\.json$"))',
+  ]
 
   const writeDirs = new Set<string>([
     ...(opts?.readonly ? [] : [canonicalPath(workDir)]),
@@ -99,6 +107,7 @@ export interface SpawnSandboxedCliOptions {
   readonly tempDir?: string
   readonly isolatedHome?: string
   readonly extraWriteDirs?: readonly string[]
+  readonly extraDenyReadDirs?: readonly string[]
   readonly preserveXdgConfig?: boolean
   readonly readonly?: boolean
   readonly env?: NodeJS.ProcessEnv
@@ -197,7 +206,7 @@ export function spawnSandboxedCli(opts: SpawnSandboxedCliOptions): SandboxedCliH
 
   const spawnCmd = useSandbox ? SANDBOX_EXEC_BIN : opts.command
   const spawnArgs = useSandbox
-    ? ['-p', buildCliSandboxProfile(opts.harness, opts.workDir, extraDirs, { readonly: opts.readonly }), opts.command, ...opts.args]
+    ? ['-p', buildCliSandboxProfile(opts.harness, opts.workDir, extraDirs, { readonly: opts.readonly, extraDenyReadDirs: opts.extraDenyReadDirs }), opts.command, ...opts.args]
     : [...opts.args]
 
   const child = spawn(spawnCmd, spawnArgs, {

@@ -13,38 +13,20 @@ import type { MemoryScope } from './types.ts'
 import type { MemoryWriter } from './writer.ts'
 
 export interface DreamCursorState {
-  readonly lastSeq: number
-  readonly lastRunAt?: string
-  readonly lastDeepAt?: string
-  readonly failCount: number
-  readonly lastFailedRange?: { readonly fromSeq: number; readonly throughSeq: number }
-  readonly totalRuns: number
-  readonly lastSummary?: string
+  readonly lastSeq: number; readonly lastRunAt?: string; readonly lastDeepAt?: string
+  readonly failCount: number; readonly lastFailedRange?: { readonly fromSeq: number; readonly throughSeq: number }
+  readonly totalRuns: number; readonly lastSummary?: string
 }
 
 export interface DreamRunReport {
-  readonly sessionId: string
-  readonly trigger: 'compaction' | 'idle' | 'scheduled' | 'ticket_end' | 'manual'
+  readonly sessionId: string; readonly trigger: 'compaction' | 'idle' | 'scheduled' | 'ticket_end' | 'manual'
   readonly status: 'completed' | 'skipped' | 'failed' | 'unmeasured'
-  readonly fromSeq: number
-  readonly throughSeq: number
-  readonly batchesProcessed?: number
-  readonly extracted: number
-  readonly accepted: number
-  readonly conflicted: number
-  readonly rejectedQuotes: number
-  readonly promotedM4: number
-  readonly demotedResident: number
-  readonly deduped: number
-  readonly detail?: string
-  readonly at: string
+  readonly fromSeq: number; readonly throughSeq: number; readonly batchesProcessed?: number
+  readonly extracted: number; readonly accepted: number; readonly conflicted: number; readonly rejectedQuotes: number
+  readonly promotedM4: number; readonly demotedResident: number; readonly deduped: number; readonly detail?: string; readonly at: string
 }
 
-export interface DreamStatusSummary {
-  readonly running: boolean
-  readonly cursors: Readonly<Record<string, DreamCursorState>>
-  readonly lastReport?: DreamRunReport
-}
+export interface DreamStatusSummary { readonly running: boolean; readonly cursors: Readonly<Record<string, DreamCursorState>>; readonly lastReport?: DreamRunReport }
 
 export interface MemoryDreamerOptions {
   readonly memoryDir: string
@@ -222,7 +204,7 @@ export class MemoryDreamer {
       const slice: SessionWindowSlice = await readUnextractedSessionWindow(this.opts.persistence, input.sessionId, {
         afterSeq: advanceSeq, maxChars: 12_000, ...(this.opts.classifyTrigger ? { classifyTrigger: this.opts.classifyTrigger } : {}),
       })
-      if (batch === 0 && !input.force && trigger === 'idle') {
+      if (batch === 0 && !input.force) {
         const lastRunMs = cur.lastRunAt ? Date.parse(cur.lastRunAt) : NaN
         if (Number.isFinite(lastRunMs) && nowMs - lastRunMs < IDLE_COOLDOWN_MS) return this.skippedReport(input.sessionId, trigger, cur.lastSeq, 'idle-cooldown')
         if (slice.lines.length < IDLE_MIN_LINES && slice.totalChars < IDLE_MIN_CHARS) return this.skippedReport(input.sessionId, trigger, cur.lastSeq, 'below-threshold')
@@ -270,6 +252,20 @@ export class MemoryDreamer {
         break
       }
 
+      const u = (outcome as { usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; total?: number; costTotal?: number } }).usage
+      if (u && ((u.input ?? 0) > 0 || (u.output ?? 0) > 0 || (u.total ?? 0) > 0)) {
+        const inputTok = u.input ?? 0, outputTok = u.output ?? 0, cacheWrite = u.cacheWrite ?? 0
+        const totalTok = u.total ?? (inputTok + outputTok + (u.cacheRead ?? 0) + cacheWrite)
+        this.opts.appender.append({
+          id: `usage:dreamer:${input.sessionId}:${slice.fromSeq}-${slice.throughSeq}:${randomUUID().slice(0, 8)}`,
+          at: nowIso, stream: 'memory:dream', type: 'usage.recorded', source: { kind: 'system', ref: 'dreamer' }, evidence: [], taint: 'trusted',
+          payload: {
+            taskId: `dream:${input.sessionId}`, mode: 'readonly', role: 'dreamer', model: outcome.model,
+            tokens: { input: inputTok, output: outputTok, total: totalTok, ...(u.cacheRead ? { cacheRead: u.cacheRead } : {}), ...(cacheWrite ? { cacheWrite } : {}) },
+            billableTokens: (inputTok + outputTok + cacheWrite) || totalTok, ...(u.costTotal !== undefined ? { costTotal: u.costTotal } : {}),
+          },
+        })
+      }
       extracted += outcome.candidates.length
       const res = await this.admitBatch({ sessionId: input.sessionId, trigger, slice, candidates: outcome.candidates, model: outcome.model, defaultWorkspace: input.defaultWorkspace, nowIso })
       accepted += res.accepted; conflicted += res.conflicted; rejectedQuotes += res.rejectedQuotes; modifiedIds.push(...res.modifiedIds)
