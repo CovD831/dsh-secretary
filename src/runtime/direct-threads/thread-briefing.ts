@@ -39,6 +39,7 @@ export interface ThreadSupervisorBridgeDeps {
   readonly appender: SpineAppender
   readonly bus: RuntimeEventBus
   readonly complete?: TextCompletionFn
+  readonly enableLlmDistill?: boolean
   readonly patchReport: (threadId: string, report: ThreadSupervisorReport) => ThreadRecord | undefined
   readonly appendFeed: (entry: {
     readonly id: string; readonly at: string; readonly role: 'boss' | 'secretary' | 'system'
@@ -116,7 +117,7 @@ export class ThreadSupervisorBridge {
 
   clearPending(): void { this.deps.store.setRaw(KV_PENDING_THREAD_REPORTS, []) }
 
-  recordTurnEnded(rec: ThreadRecord, outcome: DirectTurnOutcome): Promise<void> {
+  recordTurnEnded(rec: ThreadRecord, outcome: DirectTurnOutcome, opts?: { readonly llmDistill?: boolean }): Promise<void> {
     if (this.deps.isClosed?.()) return Promise.resolve()
     const status: ThreadSupervisorReport['status'] = outcome.error ? 'error' : outcome.aborted ? 'aborted' : 'completed'
     const cleanReply = scrub(outcome.assistantText)
@@ -131,7 +132,8 @@ export class ThreadSupervisorBridge {
     }
     this.persistReport(rec, promptPreview, initialReport)
 
-    const shouldDistill = Boolean(this.deps.complete) && status === 'completed' && needsDistillation(cleanReply)
+    const allowLlm = opts?.llmDistill ?? this.deps.enableLlmDistill ?? Boolean(this.deps.complete)
+    const shouldDistill = allowLlm && Boolean(this.deps.complete) && status === 'completed' && needsDistillation(cleanReply)
     if (!shouldDistill) {
       this.finalizeSideEffects(rec, initialReport)
       return Promise.resolve()

@@ -83,7 +83,9 @@ async function runCli(argv: readonly string[]): Promise<void> {
   if (cmd === 'serve') {
     const app = await createBackendApp({ stateDir, ...(modDirs.length ? { moduleDirs: modDirs } : {}), includeBuiltinDeposits: !flags.noBuiltinDeposits })
     const bound = await app.start(port)
-    void runWorkspacesGc(app.host).catch(() => undefined)
+    void runWorkspacesGc(app.host, {
+      activeWorkDirs: () => app.threads.list({ includeArchived: true }).map(t => t.workDir),
+    }).catch(() => undefined)
     const url = `http://127.0.0.1:${bound}`
     console.log(JSON.stringify({ ok: true, url, stateDir, modules: app.modules.list().length }))
     console.error(`dsh-secretary v3 已启动: ${url}`)

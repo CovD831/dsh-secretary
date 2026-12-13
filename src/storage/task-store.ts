@@ -190,12 +190,21 @@ export class TaskStore {
 
   prune(maxRows = 200): number {
     const keep = Math.max(0, Math.floor(maxRows))
+    const preserved = `(
+      status IN ('running', 'queued', 'waiting_approval', 'waiting_quota')
+      OR (
+        json_extract(data_json, '$.editMode') = 'worktree'
+        AND json_extract(data_json, '$.branch') IS NOT NULL
+        AND json_extract(data_json, '$.worktreeMergedAt') IS NULL
+        AND json_extract(data_json, '$.worktreeCleanedAt') IS NULL
+      )
+    )`
     if (keep === 0) {
-      const res = this.store.db.prepare('DELETE FROM tasks').run()
+      const res = this.store.db.prepare(`DELETE FROM tasks WHERE NOT ${preserved}`).run()
       return Number(res.changes)
     }
     const res = this.store.db.prepare(`
-      DELETE FROM tasks WHERE id NOT IN (
+      DELETE FROM tasks WHERE NOT ${preserved} AND id NOT IN (
         SELECT id FROM tasks ORDER BY created_at DESC, rowid DESC LIMIT ?
       )
     `).run(keep)

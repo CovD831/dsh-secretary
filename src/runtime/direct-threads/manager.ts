@@ -42,6 +42,7 @@ export interface DirectThreadManagerDeps {
 export class DirectThreadManager {
   readonly threadStore: ThreadStore
   private readonly drivers = new Map<string, { driver: DirectSessionDriver; lastActiveMs: number }>()
+  private readonly activeRunPromises = new Map<string, Promise<void>>()
   private readonly now: () => Date
   private readonly idleTimer: ReturnType<typeof setInterval>
   private closed = false
@@ -95,37 +96,29 @@ export class DirectThreadManager {
     const baseDir = input.cwd ?? ws?.repository
     if (!baseDir) throw httpErr(400, '未指定工作目录且尚未配置工作区')
 
-    const id = `th-${randomUUID().slice(0, 10)}`
-    const editMode: ThreadEditMode = input.editMode ?? ws?.editMode ?? 'in-place'
+    const id = `th-${randomUUID().slice(0, 10)}`, editMode: ThreadEditMode = input.editMode ?? ws?.editMode ?? 'in-place'
     const profile = input.profileId ? resolveAgentProfile(input.profileId, settings, { mode: 'coding', providers: this.deps.providers }) : undefined
     const harness: WorkerHarnessId = input.harness ?? profile?.harness ?? settings.harnesses?.defaults?.coding ?? 'pi'
-    const provider = input.provider ?? profile?.provider
-    const model = input.model ?? profile?.model
-    const effort = input.effort ?? profile?.effort
+    const provider = input.provider ?? profile?.provider, model = input.model ?? profile?.model, effort = input.effort ?? profile?.effort
     const capabilities = input.capabilities ?? (profile?.capabilities.length ? profile.capabilities : undefined)
     const strictIsolation = input.strictIsolation ?? profile?.strictIsolation
-    let workDir = baseDir
-    let branch: string | undefined
+    let workDir = baseDir, branch: string | undefined
 
     if (editMode === 'worktree') {
       if (!ws) throw httpErr(400, 'worktree 模式需要已注册的 Git 工作区')
       const iso = checkMandateIsolation('local-write', ws)
       if (iso.kind === 'deny') throw httpErr(403, iso.blockers.join('; '))
-      const targetDir = join(this.deps.stateDir, 'worktrees', id)
-      const prov = await provisionWorktree({ ticketId: id, workspace: ws, executionName: id, targetDir, appender: this.deps.appender })
-      workDir = targetDir
+      workDir = join(this.deps.stateDir, 'worktrees', id)
+      const prov = await provisionWorktree({ ticketId: id, workspace: ws, executionName: id, targetDir: workDir, appender: this.deps.appender })
       branch = prov.branch
-      if (ws.prepare?.trim()) {
-        await runWorkspacePrepare({ workDir, prepare: ws.prepare, stateDir: this.deps.stateDir }).catch(() => undefined)
-      }
+      if (ws.prepare?.trim()) await runWorkspacePrepare({ workDir, prepare: ws.prepare, stateDir: this.deps.stateDir }).catch(() => undefined)
     }
 
     const nowIso = this.now().toISOString()
     return this.emitUpdated({
       id, title: input.title?.trim() || `${ws?.id ?? '直连'} · ${profile?.label ?? harness}`,
       ...(ws ? { workspaceId: ws.id, baseBranch: ws.baseBranch } : {}), harness,
-      ...(input.profileId ? { profileId: input.profileId } : {}),
-      ...(provider ? { provider } : {}),
+      ...(input.profileId ? { profileId: input.profileId } : {}), ...(provider ? { provider } : {}),
       ...(model ? { model } : {}), ...(effort ? { effort } : {}),
       ...(capabilities?.length ? { capabilities: [...capabilities] } : {}),
       ...(strictIsolation !== undefined ? { strictIsolation } : {}),
@@ -153,12 +146,7 @@ export class DirectThreadManager {
       ...(patch.strictIsolation !== undefined ? { strictIsolation: patch.strictIsolation } : {}),
       ...(patch.harness !== undefined ? { harness: patch.harness, canSteer: patch.harness === 'pi' } : {}),
     }
-    if (
-      (patch.harness && patch.harness !== cur.harness)
-      || (patch.provider !== undefined && patch.provider !== cur.provider)
-      || (patch.model !== undefined && patch.model !== cur.model)
-      || (patch.strictIsolation !== undefined && patch.strictIsolation !== cur.strictIsolation)
-    ) {
+    if ((patch.harness && patch.harness !== cur.harness) || (patch.provider !== undefined && patch.provider !== cur.provider) || (patch.model !== undefined && patch.model !== cur.model) || (patch.strictIsolation !== undefined && patch.strictIsolation !== cur.strictIsolation)) {
       void this.releaseDriver(id)
     }
     return this.emitUpdated(next)
@@ -217,50 +205,49 @@ export class DirectThreadManager {
     if (!text) throw httpErr(400, '消息不能为空')
 
     const resolvedAtts = (input.attachmentIds ?? []).flatMap(aid => { const s = this.deps.attachments.get(aid); return s ? [s] : [] })
-    const attRefs = resolvedAtts.map(a => this.deps.attachments.toRef(a))
-    const files = (input.files ?? []).map(f => f.trim()).filter(Boolean)
-    const requested: ThreadDeliveryMode = input.delivery ?? 'auto'
-    const origin: ThreadTurnOrigin = input.origin ?? 'boss'
-    const driver = this.getOrCreateDriver(rec)
-    const busy = driver.isBusy() || rec.status === 'running' || rec.status === 'waiting_approval'
+    const attRefs = resolvedAtts.map(a => this.deps.attachments.toRef(a)), files = (input.files ?? []).map(f => f.trim()).filter(Boolean)
+    const requested: ThreadDeliveryMode = input.delivery ?? 'auto', origin: ThreadTurnOrigin = input.origin ?? 'boss'
+    const driver = this.getOrCreateDriver(rec), busy = driver.isBusy() || rec.status === 'running' || rec.status === 'waiting_approval'
 
     if (busy) {
       if (requested === 'interrupt') {
         await driver.abort()
+        const prev = this.activeRunPromises.get(threadId)
+        if (prev) {
+          let timer: ReturnType<typeof setTimeout> | undefined
+          await Promise.race([prev.catch(() => undefined), new Promise<void>(r => { timer = setTimeout(r, 2500); timer.unref?.() })]).finally(() => { if (timer) clearTimeout(timer) })
+        }
       } else {
         if ((requested === 'steer' || requested === 'auto') && driver.canSteer && driver.steer && await driver.steer(text)) {
-          const item = this.appendAndEmit(threadId, {
-            id: `u-${randomUUID().slice(0, 10)}`, kind: 'user_message', createdAt: this.now().toISOString(),
-            text, origin, delivery: 'steer', ...(files.length ? { files } : {}), ...(attRefs.length ? { attachments: attRefs } : {}),
-          })
+          const item = this.appendAndEmit(threadId, { id: `u-${randomUUID().slice(0, 10)}`, kind: 'user_message', createdAt: this.now().toISOString(), text, origin, delivery: 'steer', ...(files.length ? { files } : {}), ...(attRefs.length ? { attachments: attRefs } : {}) })
           return { ok: true, threadId, appliedDelivery: 'steer', item }
         }
-        const queued: QueuedThreadMessage = {
-          id: `q-${randomUUID().slice(0, 8)}`, text, origin, ...(files.length ? { files } : {}),
-          ...(attRefs.length ? { attachments: attRefs } : {}), createdAt: this.now().toISOString(),
-        }
+        const queued: QueuedThreadMessage = { id: `q-${randomUUID().slice(0, 8)}`, text, origin, ...(files.length ? { files } : {}), ...(attRefs.length ? { attachments: attRefs } : {}), createdAt: this.now().toISOString() }
         this.emitUpdated({ ...rec, queueHeld: false, queuedMessages: [...(rec.queuedMessages ?? []), queued] })
-        const note = (requested === 'steer' || requested === 'auto')
-          ? `${rec.harness} 当前无法回合中实时插队，已自动排入下轮队列` : undefined
+        const note = (requested === 'steer' || requested === 'auto') ? `${rec.harness} 当前无法回合中实时插队，已自动排入下轮队列` : undefined
         return { ok: true, threadId, appliedDelivery: 'queue', queued, ...(note ? { note } : {}) }
       }
     }
 
+    const latestRec = this.get(threadId) ?? rec
     const userItem = this.appendAndEmit(threadId, {
       id: `u-${randomUUID().slice(0, 10)}`, kind: 'user_message', createdAt: this.now().toISOString(),
       text, origin, delivery: requested === 'interrupt' ? 'interrupt' : 'direct',
       ...(files.length ? { files } : {}), ...(attRefs.length ? { attachments: attRefs } : {}),
     })
-    const nextTitle = rec.title.includes(' · ') && this.threadStore.listItems(threadId, { limit: 3 }).rows.length <= 1
-      ? text.replace(/\s+/g, ' ').slice(0, 48) : rec.title
-    const runningRec = this.emitUpdated({ ...rec, title: nextTitle, status: 'running', lastError: undefined, queueHeld: false })
-    void executeDirectTurn({
+    const nextTitle = latestRec.title.includes(' · ') && this.threadStore.listItems(threadId, { limit: 3 }).rows.length <= 1
+      ? text.replace(/\s+/g, ' ').slice(0, 48) : latestRec.title
+    const runningRec = this.emitUpdated({ ...latestRec, title: nextTitle, status: 'running', lastError: undefined, queueHeld: false })
+    const runPromise = executeDirectTurn({
       rec: runningRec, driver, input: { prompt: text, files, attachments: resolvedAtts }, origin,
       threadStore: this.threadStore, bus: this.deps.bus, appender: this.deps.appender, now: this.now,
       isClosed: () => this.closed, getThread: id => this.get(id), emitUpdated: r => this.emitUpdated(r),
       appendAndEmit: (tid, it) => this.appendAndEmit(tid, it), onTurnEnded: this.deps.onTurnEnded,
       onDrainNext: tid => { void this.drainNextQueued(tid) },
+    }).finally(() => {
+      if (this.activeRunPromises.get(threadId) === runPromise) this.activeRunPromises.delete(threadId)
     })
+    this.activeRunPromises.set(threadId, runPromise)
     return { ok: true, threadId, appliedDelivery: requested === 'interrupt' ? 'interrupt' : 'direct', item: userItem }
   }
 
@@ -329,10 +316,7 @@ export class DirectThreadManager {
   private async evictIdleDrivers(): Promise<void> {
     const cutoff = Date.now() - IDLE_DRIVER_TTL_MS
     for (const [id, entry] of this.drivers) {
-      if (!entry.driver.isBusy() && entry.lastActiveMs < cutoff) {
-        this.drivers.delete(id)
-        await entry.driver.dispose().catch(() => undefined)
-      }
+      if (!entry.driver.isBusy() && entry.lastActiveMs < cutoff) { this.drivers.delete(id); await entry.driver.dispose().catch(() => undefined) }
     }
   }
 

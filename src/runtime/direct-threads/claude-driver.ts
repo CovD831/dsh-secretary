@@ -1,6 +1,5 @@
 /** Claude Code 原生双向 stream-json 长会话驱动：零冷启多轮、Seatbelt + 0500 PreToolUse 守卫、结构化流与中断恢复。 */
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { PreToolGuardPolicy } from '../../modules/flywheel.ts'
 import type { Settings } from '../../policy.ts'
@@ -51,6 +50,7 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
   private overlaySettingsPath?: string
   private externalSessionId?: string
   private activeTurn?: ClaudePendingTurn
+  private readonly abortedByProc = new Map<SandboxedCliHandle, ClaudePendingTurn>()
   private disposed = false
 
   constructor(private readonly deps: ClaudeDirectDriverDeps) {
@@ -84,27 +84,21 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
       forbidPatterns: [...basePolicy.forbidPatterns, ...EXTERNAL_CAPABILITY_SPEND_PATTERNS],
     }
     this.cleanupFiles()
-    try {
-      this.hook = prepareClaudePreToolHook({
-        stateDir: this.deps.stateDir, taskId: this.deps.thread.id, workDir: this.deps.thread.workDir, policy,
-      })
-    } catch { this.hook = undefined }
+    this.hook = prepareClaudePreToolHook({
+      stateDir: this.deps.stateDir, taskId: this.deps.thread.id, workDir: this.deps.thread.workDir, policy,
+    })
 
     const settingsObj: Record<string, unknown> = {}
     const envOverlay: Record<string, string> = {}
     if (overrideEnv?.ANTHROPIC_BASE_URL) envOverlay.ANTHROPIC_BASE_URL = overrideEnv.ANTHROPIC_BASE_URL
     if (overrideEnv?.ANTHROPIC_AUTH_TOKEN) envOverlay.ANTHROPIC_AUTH_TOKEN = overrideEnv.ANTHROPIC_AUTH_TOKEN
     if (Object.keys(envOverlay).length > 0) settingsObj.env = envOverlay
-    if (this.hook) {
-      settingsObj.hooks = { PreToolUse: [{ matcher: this.hook.matcher, hooks: [{ type: 'command', command: this.hook.command }] }] }
-    }
-    if (Object.keys(settingsObj).length > 0) {
-      const dir = join(tmpdir(), `dsh-claude-direct-${this.deps.thread.id}`)
-      mkdirSync(dir, { recursive: true, mode: 0o700 })
-      this.overlaySettingsPath = join(dir, 'settings.json')
-      writeFileSync(this.overlaySettingsPath, JSON.stringify(settingsObj), { mode: 0o600 })
-      args.push('--settings', this.overlaySettingsPath)
-    }
+    settingsObj.hooks = { PreToolUse: [{ matcher: this.hook.matcher, hooks: [{ type: 'command', command: this.hook.command }] }] }
+    const dir = join(this.deps.stateDir, 'claude-direct', this.deps.thread.id)
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    this.overlaySettingsPath = join(dir, 'settings.json')
+    writeFileSync(this.overlaySettingsPath, JSON.stringify(settingsObj), { mode: 0o600 })
+    args.push('--settings', this.overlaySettingsPath)
 
     const capSandbox = resolveCapabilitySandboxOpts(this.deps.thread.capabilities)
     const proc = spawnSandboxedCli({
@@ -114,12 +108,19 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
       ...(capSandbox.preserveXdgConfig ? { preserveXdgConfig: true } : {}),
       isolatedHome: override?.isolatedHome, env: overrideEnv, stdin: 'pipe',
       timeoutMs: 60 * 60_000, idleTimeoutMs: 20 * 60_000,
-      onStdoutLine: line => this.handleLine(line),
+      onStdoutLine: line => this.handleLine(line, proc),
       onPgid: pgid => callbacks.onPgid?.(pgid),
     })
     this.proc = proc
     void proc.wait().then(res => {
-      if (this.proc === proc) this.proc = undefined
+      const abortedTurn = this.abortedByProc.get(proc)
+      if (abortedTurn) {
+        this.abortedByProc.delete(proc)
+        abortedTurn.resolve({ assistantText: abortedTurn.assistantText, aborted: true, tokens: abortedTurn.tokens, costTotal: abortedTurn.costTotal })
+        return
+      }
+      if (this.proc !== proc) return
+      this.proc = undefined
       callbacks.onPgid?.(null)
       if (!this.activeTurn) return
       const t = this.activeTurn
@@ -132,7 +133,8 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
     return proc
   }
 
-  private handleLine(rawLine: string): void {
+  private handleLine(rawLine: string, ownerProc: SandboxedCliHandle): void {
+    if (this.proc !== ownerProc) return
     const out = applyClaudeStreamLine(rawLine, this.activeTurn, this.externalSessionId)
     if (out.sessionId) this.externalSessionId = out.sessionId
     if (out.finished && this.activeTurn) {
@@ -146,10 +148,11 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
     if (this.disposed) throw new Error('会话已释放')
     const proc = this.ensureProcess(callbacks)
     return new Promise<DirectTurnResult>(resolve => {
-      this.activeTurn = {
+      const turn: ClaudePendingTurn = {
         callbacks, resolve, assistantText: '', aborted: false,
         startedTools: new Map(), blockIndexToTool: new Map(),
       }
+      this.activeTurn = turn
       const msg = { type: 'user', message: { role: 'user', content: buildUserContent(input) } }
       proc.writeStdin(`${JSON.stringify(msg)}\n`)
     })
@@ -157,10 +160,17 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
 
   async abort(): Promise<boolean> {
     if (!this.activeTurn) return false
-    this.activeTurn.aborted = true
+    const t = this.activeTurn
+    t.aborted = true
+    this.activeTurn = undefined
     const proc = this.proc
     this.proc = undefined
-    proc?.terminate()
+    if (proc) {
+      this.abortedByProc.set(proc, t)
+      proc.terminate()
+    } else {
+      t.resolve({ assistantText: t.assistantText, aborted: true, tokens: t.tokens, costTotal: t.costTotal })
+    }
     return true
   }
 

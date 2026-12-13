@@ -164,6 +164,14 @@ export class ThreadStore {
     let count = 0
     for (const r of rows) {
       const rec = JSON.parse(r.data_json) as ThreadRecord
+      const pgid = rec.activePgid
+      if (typeof pgid === 'number' && Number.isInteger(pgid) && pgid > 1 && pgid !== process.pid && pgid !== process.ppid) {
+        const target = process.platform === 'win32' ? pgid : -pgid
+        try {
+          process.kill(target, 0)
+          process.kill(target, 'SIGTERM')
+        } catch { /* process group already dead or EPERM */ }
+      }
       this.upsertThread({
         ...rec,
         status: 'idle',

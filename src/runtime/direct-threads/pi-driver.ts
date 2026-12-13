@@ -1,5 +1,5 @@
 /** Pi 内置长会话直连驱动：常驻 AgentSession，完整复用 Seatbelt、Deposit 扩展、审批门禁与实时 steer。 */
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   createAgentSession, createBashToolDefinition, DefaultResourceLoader, SessionManager, SettingsManager,
@@ -13,7 +13,6 @@ import type { ProviderManager } from '../providers.ts'
 import type { RulingManager } from '../rulings.ts'
 import { createBudgetedReadToolDefinition, createSandboxedBashOperations } from '../sandbox.ts'
 import { buildCapabilityPrompt, resolveCapabilitySandboxOpts } from '../capabilities.ts'
-import { maskOldToolOutputs } from '../worker-context.ts'
 import {
   buildCodingEnvPrompt, computeBillableTaskTokens, createWorkerGuardExtension,
   type TaskRecord, type TaskTokenUsage, type ToolRiskOracle,
@@ -49,23 +48,17 @@ function summarizeToolArgs(args: unknown): string | undefined {
 
 function previewText(val: unknown, max = 600): string | undefined {
   if (typeof val === 'string') return val.trim().slice(0, max) || undefined
-  if (isRec(val)) {
-    if (Array.isArray(val.content)) {
-      const joined = val.content.map(c => (isRec(c) && typeof c.text === 'string' ? c.text : '')).filter(Boolean).join('\n').trim()
-      if (joined) return joined.slice(0, max)
-    }
-    try { return JSON.stringify(val).slice(0, max) } catch { return undefined }
+  if (!isRec(val)) return undefined
+  if (Array.isArray(val.content)) {
+    const joined = val.content.map(c => (isRec(c) && typeof c.text === 'string' ? c.text : '')).filter(Boolean).join('\n').trim()
+    if (joined) return joined.slice(0, max)
   }
-  return undefined
+  try { return JSON.stringify(val).slice(0, max) } catch { return undefined }
 }
 
 function formatPromptWithFiles(input: DirectTurnInput): string {
-  const parts: string[] = []
-  if (input.files && input.files.length > 0) {
-    parts.push(`相关文件上下文：\n${input.files.map(f => `- ${f}`).join('\n')}`)
-  }
-  parts.push(input.prompt)
-  return parts.join('\n\n')
+  const head = input.files?.length ? `相关文件上下文：\n${input.files.map(f => `- ${f}`).join('\n')}\n\n` : ''
+  return `${head}${input.prompt}`
 }
 
 export class PiDirectDriver implements DirectSessionDriver {
@@ -77,13 +70,32 @@ export class PiDirectDriver implements DirectSessionDriver {
   private modelKey = ''
   private busy = false
   private activeAbort?: AbortController
+  private currentSignal?: AbortSignal
+  private currentCallbacks?: DirectTurnCallbacks
   private disposed = false
 
   constructor(private readonly deps: PiDirectDriverDeps) {}
 
   isBusy(): boolean { return this.busy }
 
-  private async ensureSession(callbacks: DirectTurnCallbacks, signal: AbortSignal): Promise<AgentSession> {
+  private createDynamicSignal(): AbortSignal {
+    const self = this
+    return {
+      get aborted() { return self.currentSignal?.aborted ?? false },
+      get reason() { return self.currentSignal?.reason },
+      addEventListener(type: string, listener: EventListenerOrEventListenerObject, options?: AddEventListenerOptions | boolean) {
+        self.currentSignal?.addEventListener(type, listener, options)
+      },
+      removeEventListener(type: string, listener: EventListenerOrEventListenerObject, options?: EventListenerOptions | boolean) {
+        self.currentSignal?.removeEventListener(type, listener, options)
+      },
+      dispatchEvent(ev: Event) { return self.currentSignal?.dispatchEvent(ev) ?? false },
+      throwIfAborted() { self.currentSignal?.throwIfAborted?.() },
+      onabort: null,
+    } as unknown as AbortSignal
+  }
+
+  private async ensureSession(): Promise<AgentSession> {
     const settings = this.deps.getSettings()
     const explicitModel = this.deps.thread.model
       ? this.deps.providers.resolveExplicitModel(this.deps.thread.provider, this.deps.thread.model)
@@ -119,41 +131,25 @@ export class PiDirectDriver implements DirectSessionDriver {
     const ws = settings.workspaces.find(w => w.id === this.deps.thread.workspaceId)
     const approvalMode: ApprovalMode = ws?.approvalMode ?? settings.approvalMode ?? 'smart-auto'
     const pseudoTask: TaskRecord = {
-      id: this.deps.thread.id,
-      title: this.deps.thread.title,
-      mode: 'coding',
-      status: 'running',
-      harness: 'pi',
-      workspaceId: this.deps.thread.workspaceId,
-      workDir: this.deps.thread.workDir,
-      editMode: this.deps.thread.editMode,
-      prompt: '',
-      createdAt: this.deps.thread.createdAt,
+      id: this.deps.thread.id, title: this.deps.thread.title, mode: 'coding', status: 'running', harness: 'pi',
+      workspaceId: this.deps.thread.workspaceId, workDir: this.deps.thread.workDir, editMode: this.deps.thread.editMode,
+      prompt: '', createdAt: this.deps.thread.createdAt,
     }
     const guardExt = createWorkerGuardExtension({
       task: pseudoTask,
       approvalMode,
       verifyCommands: [],
       sandboxOps: sandbox.operations,
-      signal,
+      signal: this.createDynamicSignal(),
       bus: this.deps.bus,
       rulings: this.deps.rulings,
       patches: [],
       verifyResults: [],
-      setStatus: status => { callbacks.onWaitingApproval?.(status === 'waiting_approval') },
+      setStatus: status => { this.currentCallbacks?.onWaitingApproval?.(status === 'waiting_approval') },
       ...(this.deps.getRiskOracle ? { getRiskOracle: this.deps.getRiskOracle } : {}),
     })
-    const maskExt: InlineExtension = {
-      name: 'v4-direct-mask',
-      hidden: true,
-      factory: pi => {
-        pi.on('context', ev => ({
-          messages: maskOldToolOutputs(ev.messages as unknown as Array<{ readonly role: string; readonly content: unknown; readonly toolName?: string }>) as unknown as typeof ev.messages,
-        }))
-      },
-    }
     const extraExts = this.deps.getExtraExtensions?.({ mode: 'coding', taskId: this.deps.thread.id, workDir: this.deps.thread.workDir }) ?? []
-    const piSettings = SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: true, maxRetries: 2 } })
+    const piSettings = SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: true, maxRetries: 2 }, cacheWarming: 'off' })
     const loader = new DefaultResourceLoader({
       cwd: this.deps.thread.workDir,
       agentDir,
@@ -162,10 +158,11 @@ export class PiDirectDriver implements DirectSessionDriver {
       noSkills: true,
       noPromptTemplates: true,
       noThemes: true,
+      noContextFiles: true,
+      systemPrompt: '你是运行在本地受控工作区的工程协作助手，具备文件读写、搜索与终端执行能力。请先查证再修改，简洁直接汇报结果与文件路径。',
       appendSystemPrompt: [buildCodingEnvPrompt(this.deps.thread.workDir), ...(capPrompt ? [capPrompt] : [])],
       extensionFactories: [
         createTraceRecorderExtension({ appender: this.deps.appender, streamId: `thread:${this.deps.thread.id}` }),
-        maskExt,
         guardExt,
         ...extraExts,
       ],
@@ -176,10 +173,11 @@ export class PiDirectDriver implements DirectSessionDriver {
     const sm = savedFile && existsSync(savedFile)
       ? SessionManager.open(savedFile, this.deps.sessionsDir)
       : SessionManager.create(this.deps.thread.workDir, this.deps.sessionsDir)
+    const extraTools = this.deps.getExtraWorkerTools?.({ taskId: this.deps.thread.id, ...(this.deps.thread.workspaceId ? { workspaceId: this.deps.thread.workspaceId } : {}) }) ?? []
     const customTools: ToolDefinition[] = [
       createBashToolDefinition(this.deps.thread.workDir, { operations: sandbox.operations }) as unknown as ToolDefinition,
       createBudgetedReadToolDefinition(this.deps.thread.workDir, 'coding') as unknown as ToolDefinition,
-      ...(this.deps.getExtraWorkerTools?.({ taskId: this.deps.thread.id, ...(this.deps.thread.workspaceId ? { workspaceId: this.deps.thread.workspaceId } : {}) }) ?? []),
+      ...extraTools,
     ]
     const { session } = await createAgentSession({
       cwd: this.deps.thread.workDir,
@@ -188,6 +186,7 @@ export class PiDirectDriver implements DirectSessionDriver {
       model: resolved.model,
       thinkingLevel: (this.deps.thread.effort === 'max' ? 'xhigh' : this.deps.thread.effort as 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | undefined)
         ?? ('roleConfig' in resolved ? resolved.roleConfig?.thinkingLevel : undefined) ?? 'medium',
+      tools: ['read', 'edit', 'write', 'grep', 'find', 'ls', 'bash', ...extraTools.map(t => t.name)],
       customTools,
       resourceLoader: loader,
       sessionManager: sm,
@@ -196,7 +195,7 @@ export class PiDirectDriver implements DirectSessionDriver {
     this.session = session
     this.sessionManager = sm
     this.modelKey = key
-    callbacks.onSessionMeta({
+    this.currentCallbacks?.onSessionMeta({
       sessionFile: sm.getSessionFile(),
       model: `${resolved.model.provider}/${resolved.model.id}`,
     })
@@ -208,12 +207,14 @@ export class PiDirectDriver implements DirectSessionDriver {
     this.busy = true
     const ctrl = new AbortController()
     this.activeAbort = ctrl
+    this.currentSignal = ctrl.signal
+    this.currentCallbacks = callbacks
     let assistantText = ''
     const toolStartedAt = new Map<string, number>()
     let unsub: (() => void) | undefined
 
     try {
-      const session = await this.ensureSession(callbacks, ctrl.signal)
+      const session = await this.ensureSession()
       const baseStats = session.getSessionStats()
       unsub = session.subscribe(ev => {
         if (ev.type === 'message_update') {
@@ -267,11 +268,7 @@ export class PiDirectDriver implements DirectSessionDriver {
       const cacheWrite = Math.max(0, endStats.tokens.cacheWrite - baseStats.tokens.cacheWrite)
       const total = Math.max(0, endStats.tokens.total - baseStats.tokens.total)
       const tokens: TaskTokenUsage = {
-        input: inputTok,
-        output: outputTok,
-        cacheRead,
-        cacheWrite,
-        total,
+        input: inputTok, output: outputTok, cacheRead, cacheWrite, total,
         billable: computeBillableTaskTokens({ input: inputTok, output: outputTok, cacheWrite, total }),
       }
       const costDelta = Math.max(0, endStats.cost - baseStats.cost)
@@ -284,6 +281,8 @@ export class PiDirectDriver implements DirectSessionDriver {
       unsub?.()
       this.busy = false
       if (this.activeAbort === ctrl) this.activeAbort = undefined
+      if (this.currentSignal === ctrl.signal) this.currentSignal = undefined
+      if (this.currentCallbacks === callbacks) this.currentCallbacks = undefined
     }
   }
 
@@ -306,5 +305,6 @@ export class PiDirectDriver implements DirectSessionDriver {
     this.session?.dispose()
     this.session = undefined
     this.sessionManager = undefined
+    try { rmSync(join(this.deps.stateDir, 'task-tmp', this.deps.thread.id), { recursive: true, force: true }) } catch { /* ignore */ }
   }
 }

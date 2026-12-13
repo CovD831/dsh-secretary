@@ -98,8 +98,12 @@ export async function initGitWorkspace(rawPath: string, initialCommit = false): 
   return { ok: true, alreadyGitRepo: false, probe: await inspectDirectory(dir) }
 }
 
+export interface RunWorkspacesGcOptions {
+  readonly activeWorkDirs?: readonly string[] | (() => readonly string[])
+}
+
 /** 对本进程托管的 worktree 运行受 `workspace.gc` 硬闸保护的安全回收（仅清理已结束、干净且已合并分支）。 */
-export async function runWorkspacesGc(host: SecretaryHost): Promise<{
+export async function runWorkspacesGc(host: SecretaryHost, opts?: RunWorkspacesGcOptions): Promise<{
   readonly checked: number
   readonly removed: number
   readonly kept: number
@@ -107,6 +111,8 @@ export async function runWorkspacesGc(host: SecretaryHost): Promise<{
 }> {
   const wtRoot = safeReal(join(host.stateDir, 'worktrees'))
   const tasks = host.tasks.list()
+  const rawActive = typeof opts?.activeWorkDirs === 'function' ? opts.activeWorkDirs() : (opts?.activeWorkDirs ?? [])
+  const activeDirectDirs = new Set(rawActive.filter(Boolean).map(safeReal))
   const now = new Date().toISOString()
   const results: Array<{ readonly workspaceId: string; readonly path: string; readonly branch?: string; readonly removed: boolean; readonly branchRemoved: boolean; readonly reason?: string }> = []
 
@@ -120,7 +126,8 @@ export async function runWorkspacesGc(host: SecretaryHost): Promise<{
       const treeReal = safeReal(tree.path)
       if (treeReal === repoReal || !treeReal.startsWith(`${wtRoot}${sep}`)) continue
       const task = tasks.find(t => t.workDir && safeReal(t.workDir) === treeReal)
-      const ended = !task || (task.status !== 'running' && task.status !== 'queued' && task.status !== 'waiting_approval')
+      const endedByTask = !task || (task.status !== 'running' && task.status !== 'queued' && task.status !== 'waiting_approval' && task.status !== 'waiting_quota')
+      const ended = endedByTask && !activeDirectDirs.has(treeReal)
       const mergedIntoBase = tree.branch ? await isBranchMergedIntoBase(ws.repository, tree.branch, ws.baseBranch) : undefined
       const subject: GcSubject = {
         ticket: {
@@ -155,7 +162,7 @@ export async function runWorkspacesGc(host: SecretaryHost): Promise<{
   return { checked: results.length, removed, kept: results.length - removed, results }
 }
 
-export function createWorkspaceExtrasRoutes(host: SecretaryHost): ExtraRouteHandler {
+export function createWorkspaceExtrasRoutes(host: SecretaryHost, opts?: RunWorkspacesGcOptions): ExtraRouteHandler {
   return async (req, _res, url, readJson, sendJson) => {
     const method = (req.method ?? 'GET').toUpperCase()
     const p = url.pathname
@@ -186,7 +193,7 @@ export function createWorkspaceExtrasRoutes(host: SecretaryHost): ExtraRouteHand
       return true
     }
     if (method === 'POST' && p === '/api/workspaces/gc') {
-      sendJson(200, await runWorkspacesGc(host))
+      sendJson(200, await runWorkspacesGc(host, opts))
       return true
     }
     return false

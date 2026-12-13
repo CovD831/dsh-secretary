@@ -9,7 +9,7 @@ import type { ExternalHarnessId } from '../cli-adapters/types.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
 import type { ProviderManager } from '../providers.ts'
 import type { RulingManager } from '../rulings.ts'
-import type { TaskTokenUsage, ToolRiskOracle } from '../worker-guard.ts'
+import { buildUsageRecordedPayload, type TaskTokenUsage, type ToolRiskOracle } from '../worker-guard.ts'
 import { ClaudeDirectDriver } from './claude-driver.ts'
 import { ExternalDirectDriver } from './external-driver.ts'
 import { PiDirectDriver } from './pi-driver.ts'
@@ -83,10 +83,42 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
   const toolSummaries: string[] = []
   let streamedAssistant = ''
   let deltaBuf = '', reasonBuf = '', flushTimer: ReturnType<typeof setTimeout> | undefined
+  let lastAssistantDbMs = 0, lastReasoningDbMs = 0, assistantDirty = false, reasoningDirty = false
+  let lastAppendedItemId: string | undefined
+  let turnTokens: TaskTokenUsage | undefined
+  let turnCostTotal = 0
+  const startedAtMs = Date.now()
+  const DB_FLUSH_INTERVAL_MS = 500
+  const unsubItem = deps.bus.subscribe(ev => {
+    if (ev.type === 'thread.item' && ev.data && typeof ev.data === 'object') {
+      const d = ev.data as { threadId?: string; item?: { id?: string } }
+      if (d.threadId === threadId && d.item?.id) lastAppendedItemId = d.item.id
+    }
+  })
+
+  const appendLocal = (item: ThreadTimelineItem) => {
+    lastAppendedItemId = item.id
+    return deps.appendAndEmit(threadId, item)
+  }
+
+  const flushDirtyItems = () => {
+    const nowMs = Date.now()
+    if (reasoningDirty && reasoningItem) {
+      deps.threadStore.updateItem(threadId, reasoningItem)
+      reasoningDirty = false
+      lastReasoningDbMs = nowMs
+    }
+    if (assistantDirty && assistantItem) {
+      deps.threadStore.updateItem(threadId, assistantItem)
+      assistantDirty = false
+      lastAssistantDbMs = nowMs
+    }
+  }
 
   const sealActiveAssistant = () => {
     if (assistantItem) {
-      deps.appendAndEmit(threadId, { ...assistantItem, streaming: false, updatedAt: deps.now().toISOString() })
+      assistantDirty = false
+      appendLocal({ ...assistantItem, streaming: false, updatedAt: deps.now().toISOString() })
       assistantItem = undefined
       assistantId = `a-${randomUUID().slice(0, 10)}`
     }
@@ -94,104 +126,135 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
 
   const flushDeltas = () => {
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = undefined }
+    const nowMs = Date.now()
     if (reasonBuf) {
       const chunk = reasonBuf; reasonBuf = ''
       if (!reasoningItem) {
         reasoningItem = { id: reasoningId, kind: 'reasoning', createdAt: deps.now().toISOString(), text: chunk, streaming: true }
-        deps.appendAndEmit(threadId, reasoningItem)
+        appendLocal(reasoningItem)
+        lastReasoningDbMs = nowMs
+        reasoningDirty = false
       } else {
         reasoningItem = { ...reasoningItem, text: reasoningItem.text + chunk }
-        deps.threadStore.updateItem(threadId, reasoningItem)
         deps.bus.emit('thread.delta', { threadId, itemId: reasoningId, kind: 'reasoning', delta: chunk })
+        if (nowMs - lastReasoningDbMs >= DB_FLUSH_INTERVAL_MS) {
+          deps.threadStore.updateItem(threadId, reasoningItem)
+          lastReasoningDbMs = nowMs
+          reasoningDirty = false
+        } else {
+          reasoningDirty = true
+        }
       }
     }
     if (deltaBuf) {
       const chunk = deltaBuf; deltaBuf = ''
-      // 若期间插入了新用户插队消息或工具卡片，必须封存旧气泡并在其下方新开 assistant 气泡
-      if (assistantItem) {
-        const tailRow = deps.threadStore.listItems(threadId, { limit: 1 }).rows[0]
-        if (tailRow && tailRow.item.id !== assistantItem.id) sealActiveAssistant()
+      if (assistantItem && lastAppendedItemId && lastAppendedItemId !== assistantItem.id) {
+        sealActiveAssistant()
       }
       if (!assistantItem) {
         assistantItem = {
           id: assistantId, kind: 'assistant_message', createdAt: deps.now().toISOString(),
           text: chunk, streaming: true, harness: deps.rec.harness, model: deps.getThread(threadId)?.model,
         }
-        deps.appendAndEmit(threadId, assistantItem)
+        appendLocal(assistantItem)
+        lastAssistantDbMs = nowMs
+        assistantDirty = false
       } else {
         assistantItem = { ...assistantItem, text: assistantItem.text + chunk }
-        deps.threadStore.updateItem(threadId, assistantItem)
         deps.bus.emit('thread.delta', { threadId, itemId: assistantId, kind: 'assistant_message', delta: chunk })
+        if (nowMs - lastAssistantDbMs >= DB_FLUSH_INTERVAL_MS) {
+          deps.threadStore.updateItem(threadId, assistantItem)
+          lastAssistantDbMs = nowMs
+          assistantDirty = false
+        } else {
+          assistantDirty = true
+        }
       }
     }
   }
   const scheduleFlush = () => { if (!flushTimer) { flushTimer = setTimeout(flushDeltas, 40); flushTimer.unref?.() } }
 
-  const result = await deps.driver.sendTurn(deps.input, {
-    onSessionMeta: meta => {
-      const cur = deps.getThread(threadId)
-      if (!cur) return
-      deps.emitUpdated({
-        ...cur,
-        ...(meta.sessionFile ? { sessionFile: meta.sessionFile } : {}),
-        ...(meta.externalSessionId ? { externalSessionId: meta.externalSessionId } : {}),
-        ...(meta.model ? { model: meta.model } : {}),
-      })
-    },
-    onPgid: pgid => {
-      const cur = deps.getThread(threadId)
-      if (cur) deps.threadStore.upsertThread({ ...cur, activePgid: pgid ?? undefined })
-    },
-    onAssistantDelta: d => { streamedAssistant += d; deltaBuf += d; scheduleFlush() },
-    onReasoningDelta: d => { reasonBuf += d; scheduleFlush() },
-    onToolStart: t => {
-      flushDeltas()
-      sealActiveAssistant()
-      const existing = toolItems.get(t.callId)
-      const item: ToolCallItem = existing
-        ? { ...existing, summary: t.summary ?? existing.summary, inputPreview: t.inputPreview ?? existing.inputPreview, updatedAt: deps.now().toISOString() }
-        : { id: `tc-${t.callId}`, kind: 'tool_call', createdAt: deps.now().toISOString(), callId: t.callId, name: t.name, category: t.category, status: 'running', summary: t.summary, inputPreview: t.inputPreview }
-      toolItems.set(t.callId, item)
-      deps.appendAndEmit(threadId, item)
-    },
-    onToolEnd: t => {
-      flushDeltas()
-      const existing = toolItems.get(t.callId)
-      const item: ToolCallItem = existing
-        ? { ...existing, status: t.status, outputPreview: t.outputPreview, diffPreview: t.diffPreview, durationMs: t.durationMs, updatedAt: deps.now().toISOString() }
-        : { id: `tc-${t.callId || randomUUID().slice(0, 8)}`, kind: 'tool_call', createdAt: deps.now().toISOString(), callId: t.callId, name: t.name, category: 'other', status: t.status, outputPreview: t.outputPreview, diffPreview: t.diffPreview, durationMs: t.durationMs }
-      toolItems.set(t.callId, item)
-      deps.appendAndEmit(threadId, item)
-      if (toolSummaries.length < 12) {
-        const detail = item.summary ? `(${item.summary.slice(0, 60)})` : ''
-        toolSummaries.push(`${item.name}${detail}:${t.status}`)
-      }
-    },
-    onUsage: (tokens, costTotal) => {
-      const cur = deps.getThread(threadId)
-      if (!cur) return
-      const merged: TaskTokenUsage = {
-        input: (cur.tokens?.input ?? 0) + tokens.input,
-        output: (cur.tokens?.output ?? 0) + tokens.output,
-        cacheRead: (cur.tokens?.cacheRead ?? 0) + (tokens.cacheRead ?? 0),
-        cacheWrite: (cur.tokens?.cacheWrite ?? 0) + (tokens.cacheWrite ?? 0),
-        total: (cur.tokens?.total ?? 0) + tokens.total,
-      }
-      deps.emitUpdated({ ...cur, tokens: merged, costTotal: (cur.costTotal ?? 0) + (costTotal ?? 0) })
-    },
-    onWaitingApproval: waiting => {
-      const cur = deps.getThread(threadId)
-      if (cur && cur.status !== (waiting ? 'waiting_approval' : 'running')) {
-        deps.emitUpdated({ ...cur, status: waiting ? 'waiting_approval' : 'running' })
-      }
-    },
-  })
+  let result
+  try {
+    result = await deps.driver.sendTurn(deps.input, {
+      onSessionMeta: meta => {
+        const cur = deps.getThread(threadId)
+        if (!cur) return
+        deps.emitUpdated({
+          ...cur,
+          ...(meta.sessionFile ? { sessionFile: meta.sessionFile } : {}),
+          ...(meta.externalSessionId ? { externalSessionId: meta.externalSessionId } : {}),
+          ...(meta.model ? { model: meta.model } : {}),
+        })
+      },
+      onPgid: pgid => {
+        const cur = deps.getThread(threadId)
+        if (cur) deps.threadStore.upsertThread({ ...cur, activePgid: pgid ?? undefined })
+      },
+      onAssistantDelta: d => { streamedAssistant += d; deltaBuf += d; scheduleFlush() },
+      onReasoningDelta: d => { reasonBuf += d; scheduleFlush() },
+      onToolStart: t => {
+        flushDeltas()
+        flushDirtyItems()
+        sealActiveAssistant()
+        const existing = toolItems.get(t.callId)
+        const item: ToolCallItem = existing
+          ? { ...existing, summary: t.summary ?? existing.summary, inputPreview: t.inputPreview ?? existing.inputPreview, updatedAt: deps.now().toISOString() }
+          : { id: `tc-${t.callId}`, kind: 'tool_call', createdAt: deps.now().toISOString(), callId: t.callId, name: t.name, category: t.category, status: 'running', summary: t.summary, inputPreview: t.inputPreview }
+        toolItems.set(t.callId, item)
+        appendLocal(item)
+      },
+      onToolEnd: t => {
+        flushDeltas()
+        flushDirtyItems()
+        const existing = toolItems.get(t.callId)
+        const item: ToolCallItem = existing
+          ? { ...existing, status: t.status, outputPreview: t.outputPreview, diffPreview: t.diffPreview, durationMs: t.durationMs, updatedAt: deps.now().toISOString() }
+          : { id: `tc-${t.callId || randomUUID().slice(0, 8)}`, kind: 'tool_call', createdAt: deps.now().toISOString(), callId: t.callId, name: t.name, category: 'other', status: t.status, outputPreview: t.outputPreview, diffPreview: t.diffPreview, durationMs: t.durationMs }
+        toolItems.set(t.callId, item)
+        appendLocal(item)
+        if (toolSummaries.length < 12) {
+          const detail = item.summary ? `(${item.summary.slice(0, 60)})` : ''
+          toolSummaries.push(`${item.name}${detail}:${t.status}`)
+        }
+      },
+      onUsage: (tokens, costTotal) => {
+        turnTokens = {
+          input: (turnTokens?.input ?? 0) + tokens.input,
+          output: (turnTokens?.output ?? 0) + tokens.output,
+          cacheRead: (turnTokens?.cacheRead ?? 0) + (tokens.cacheRead ?? 0),
+          cacheWrite: (turnTokens?.cacheWrite ?? 0) + (tokens.cacheWrite ?? 0),
+          total: (turnTokens?.total ?? 0) + tokens.total,
+        }
+        turnCostTotal += costTotal ?? 0
+        const cur = deps.getThread(threadId)
+        if (!cur) return
+        const merged: TaskTokenUsage = {
+          input: (cur.tokens?.input ?? 0) + tokens.input,
+          output: (cur.tokens?.output ?? 0) + tokens.output,
+          cacheRead: (cur.tokens?.cacheRead ?? 0) + (tokens.cacheRead ?? 0),
+          cacheWrite: (cur.tokens?.cacheWrite ?? 0) + (tokens.cacheWrite ?? 0),
+          total: (cur.tokens?.total ?? 0) + tokens.total,
+        }
+        deps.emitUpdated({ ...cur, tokens: merged, costTotal: (cur.costTotal ?? 0) + (costTotal ?? 0) })
+      },
+      onWaitingApproval: waiting => {
+        const cur = deps.getThread(threadId)
+        if (cur && cur.status !== (waiting ? 'waiting_approval' : 'running')) {
+          deps.emitUpdated({ ...cur, status: waiting ? 'waiting_approval' : 'running' })
+        }
+      },
+    })
+  } finally {
+    unsubItem()
+  }
 
   flushDeltas()
-  if (reasoningItem) deps.appendAndEmit(threadId, { ...reasoningItem, streaming: false })
-  if (assistantItem) deps.appendAndEmit(threadId, { ...assistantItem, streaming: false, updatedAt: deps.now().toISOString() })
+  flushDirtyItems()
+  if (reasoningItem) { reasoningDirty = false; appendLocal({ ...reasoningItem, streaming: false }) }
+  if (assistantItem) { assistantDirty = false; appendLocal({ ...assistantItem, streaming: false, updatedAt: deps.now().toISOString() }) }
   if (result.error) {
-    deps.appendAndEmit(threadId, { id: `err-${randomUUID().slice(0, 8)}`, kind: 'error', createdAt: deps.now().toISOString(), message: result.error })
+    appendLocal({ id: `err-${randomUUID().slice(0, 8)}`, kind: 'error', createdAt: deps.now().toISOString(), message: result.error })
   }
   const latest = deps.getThread(threadId)
   if (!latest || deps.isClosed()) return
@@ -207,6 +270,20 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
     type: 'thread.turn_ended', source: { kind: 'system', ref: 'direct-threads' }, evidence: [], taint: 'trusted',
     payload: { threadId, turnId, origin, harness: settled.harness, workspaceId: settled.workspaceId, aborted: Boolean(result.aborted), error: result.error },
   })
+  if (turnTokens && turnTokens.total > 0) {
+    const usagePayload = buildUsageRecordedPayload({
+      taskId: threadId, mode: 'coding', harness: settled.harness,
+      ...(settled.model ? { model: settled.model } : {}),
+      ...(settled.workspaceId ? { workspaceId: settled.workspaceId } : {}),
+      tokens: turnTokens, ...(turnCostTotal > 0 ? { costTotal: turnCostTotal } : {}),
+      durationMs: Math.max(0, Date.now() - startedAtMs),
+    })
+    deps.appender.append({
+      id: `usage:thread:${threadId}:${turnId}`, at: endedAt, stream: `thread:${threadId}`,
+      type: 'usage.recorded', source: { kind: 'system', ref: 'direct-threads' }, evidence: [], taint: 'trusted',
+      payload: { ...usagePayload, role: 'direct_thread', threadId, turnId },
+    })
+  }
   deps.onTurnEnded?.(settled, {
     turnId,
     origin,

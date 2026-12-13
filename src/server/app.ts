@@ -157,7 +157,9 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       return !Number.isFinite(lastDeepMs) || nowMs - lastDeepMs >= DEEP_DREAM_INTERVAL_MS
     },
     runScheduledDream: sid => host.dreamer.maybeRunScheduled(sid),
-    runWorktreeGc: () => runWorkspacesGc(host),
+    runWorktreeGc: () => runWorkspacesGc(host, {
+      activeWorkDirs: () => (threads ? threads.list({ includeArchived: true }).map(t => t.workDir) : []),
+    }),
     dispatchReadonlyTask: input => host.tasks.start({
       mode: 'readonly', title: input.title, prompt: input.prompt, workspaceId: input.workspaceId,
     }),
@@ -193,7 +195,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     store: host.store,
     appender: host.appender,
     bus: host.bus,
-    complete: host.providers.createTextCompletionFn(() => host.getSettings(), 'fastWorker'),
+    enableLlmDistill: false,
     patchReport: (tid, rep) => threads?.patchReport(tid, rep),
     appendFeed: e => host.appendFeed(e),
     isClosed: () => closed,
@@ -214,13 +216,16 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       : [],
     getExtraWorkerTools: ctx => buildConnectorWorkerTools(() => connectors, ctx),
     getRiskOracle: () => oracle,
-    getPreToolPolicy: () => extractPreToolGuardPolicy([]),
+    getPreToolPolicy: () => extractPreToolGuardPolicy(
+      modules
+        ? modules.list().flatMap(m => {
+          const manifest = modules!.getDepositManifest(m.id)
+          return manifest ? [{ id: m.id, stage: m.stage, manifest }] : []
+        })
+        : [],
+    ),
     onTurnEnded: (rec, outcome) => {
       void threadBridge?.recordTurnEnded(rec, outcome)
-      if (!host.getSettings().paused && rec.sessionFile && host.providers.resolveRoleModel('dreamer', host.getSettings())) {
-        const sid = host.traceStore.listSessions().find(s => s.filePath === rec.sessionFile)?.sessionId
-        if (sid) void host.dreamer.runNow({ sessionId: sid, force: false, runDeep: false, trigger: 'ticket_end', ...(rec.workspaceId ? { defaultWorkspace: rec.workspaceId } : {}) }).catch(() => undefined)
-      }
     },
     ...(options.now ? { now: options.now } : {}),
   })
@@ -249,7 +254,9 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     host,
     extraRoutes: [
       createMemoryRoutes(host),
-      createWorkspaceExtrasRoutes(host),
+      createWorkspaceExtrasRoutes(host, {
+        activeWorkDirs: () => (threads ? threads.list({ includeArchived: true }).map(t => t.workDir) : []),
+      }),
       createModuleRoutes(modules),
       createEvalRoutes(host, modules),
       createStage4Routes(host),
