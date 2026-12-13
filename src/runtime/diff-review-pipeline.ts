@@ -151,7 +151,7 @@ export async function collectCallerContextSlice(workDir: string, entryFiles: rea
 export function resolveDiffReviewStageStrategy(stage: ModuleStage, tier: DiffPipelineRiskTier): Stage2DispatchDecision {
   if (stage === 'disabled' || stage === 'shadow') return { shouldRun: false, execution: 'skip', blocking: false, reason: 'stage-inactive' }
   if (tier === 'fast') return { shouldRun: false, execution: 'skip', blocking: false, reason: 'fast-tier' }
-  if (stage === 'observe') return { shouldRun: true, execution: 'async_observe', blocking: false, reason: 'observe-non-blocking' }
+  if (stage === 'observe') return { shouldRun: false, execution: 'skip', blocking: false, reason: 'observe-deterministic-only' }
   return { shouldRun: true, execution: 'sync_enforce', blocking: true, reason: 'blocking-enforce' }
 }
 
@@ -244,9 +244,11 @@ export async function runDiffReviewPipeline(input: DiffReviewPipelineInput): Pro
   }
   const dispatch = resolveDiffReviewStageStrategy(input.stage, tier)
   if (!dispatch.shouldRun || tier === 'fast') {
-    const verdict = depositResult?.verdict.kind === 'unmeasured'
+    const verdict: DiffReviewVerdict = depositResult?.verdict.kind === 'unmeasured'
       ? depositResult.verdict
-      : evaluateDiffReview({ workflowRiskTier: 'fast', codeChangedPaths: stage0.realCodeFiles, changedPaths: stage0.summary.changedFiles })
+      : tier === 'fast'
+        ? evaluateDiffReview({ workflowRiskTier: 'fast', codeChangedPaths: stage0.realCodeFiles, changedPaths: stage0.summary.changedFiles })
+        : { kind: 'unmeasured', cause: 'no-evidence', detail: 'observe 模式仅记录 Stage 0/1 确定性指标，跳过 Stage 3 LLM 复核' }
     return { tier, stage0, dispatch, ...(depositResult ? { depositResult } : {}), callerContext: '', harness, verdict, blocking: false }
   }
   const callerContext = await collectCallerContextSlice(input.workDir, stage0.realCodeFiles)

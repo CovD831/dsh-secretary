@@ -16,7 +16,7 @@ import type { TaskRunner } from './workers.ts'
 const HarnessParam = Type.Optional(Type.Union([
   Type.Literal('pi'), Type.Literal('claude'), Type.Literal('codex'),
   Type.Literal('dsh'), Type.Literal('opencode'), Type.Literal('agy'), Type.Literal('gemini'),
-], { description: 'harness 参数默认必须留空以遵循老板配置的默认执行器，严禁擅自填写 claude/codex 等外部 CLI（除非老板在对话中明确点名指定）' }))
+], { description: '默认留空遵循老板配置；除非老板明确点名，严禁擅自填写外部 CLI' }))
 
 export interface SecretaryToolsHost {
   readonly memoryDir: string
@@ -42,6 +42,7 @@ export interface SecretaryToolsHost {
 }
 
 const MAX_TASK_STATUS_BYTES = 4096
+const MAX_FULL_PATCH_CHARS = 24_000
 
 function countPatchLines(patch: string): { addedLines: number; removedLines: number } {
   let addedLines = 0, removedLines = 0
@@ -52,15 +53,51 @@ function countPatchLines(patch: string): { addedLines: number; removedLines: num
   return { addedLines, removedLines }
 }
 const clipStr = (s: string | undefined, max: number): string | undefined => !s || s.length <= max ? s : `${s.slice(0, max)}…[truncated]`
+const clipHeadTailStr = (s: string, max: number): string => {
+  if (s.length <= max) return s
+  const head = Math.floor(max * 0.45), tail = Math.max(200, max - head - 48)
+  return `${s.slice(0, head)}\n…[omitted ${s.length - head - tail} chars]…\n${s.slice(-tail)}`
+}
 const scrubStr = (s: string | undefined): string | undefined => s === undefined ? undefined : String(redactValue(s).value)
+
+function scrubFullTaskRecord(rec: TaskRecord): TaskRecord {
+  return {
+    ...rec,
+    prompt: scrubStr(rec.prompt) ?? '',
+    ...(rec.prepareOutput !== undefined ? { prepareOutput: scrubStr(rec.prepareOutput) } : {}),
+    ...(rec.error !== undefined ? { error: scrubStr(rec.error) } : {}),
+    ...(rec.delivery ? {
+      delivery: {
+        ...rec.delivery,
+        summary: scrubStr(rec.delivery.summary) ?? '',
+        patches: rec.delivery.patches.map(p => ({ ...p, patch: scrubStr(p.patch) ?? '' })),
+        verifyResults: rec.delivery.verifyResults.map(v => ({ ...v, outputTail: scrubStr(v.outputTail) ?? '' })),
+      },
+    } : {}),
+  }
+}
 
 function formatTaskDetailPayload(rec: TaskRecord | undefined, includeFullPatch?: boolean): { text: string; details: readonly unknown[] } {
   if (!rec) return { text: '[]', details: [] }
-  if (includeFullPatch) return { text: JSON.stringify([rec]), details: [rec] }
-  const scrubbed: TaskRecord = {
-    ...rec,
-    ...(rec.prepareOutput !== undefined ? { prepareOutput: scrubStr(rec.prepareOutput) } : {}),
-    ...(rec.error !== undefined ? { error: scrubStr(rec.error) } : {}),
+  const scrubbed = scrubFullTaskRecord(rec)
+  if (includeFullPatch) {
+    let candidate = scrubbed
+    let json = JSON.stringify([candidate])
+    if (json.length > MAX_FULL_PATCH_CHARS && candidate.delivery) {
+      const perPatchBudget = Math.max(1000, Math.floor((MAX_FULL_PATCH_CHARS - 4000) / Math.max(1, candidate.delivery.patches.length)))
+      candidate = {
+        ...candidate,
+        ...(candidate.prepareOutput !== undefined ? { prepareOutput: clipStr(candidate.prepareOutput, 2000) } : {}),
+        delivery: {
+          ...candidate.delivery,
+          summary: clipStr(candidate.delivery.summary, 2000) ?? '',
+          patches: candidate.delivery.patches.map(p => ({ ...p, patch: clipHeadTailStr(p.patch, perPatchBudget) })),
+        },
+      }
+      json = JSON.stringify([candidate])
+    }
+    if (json.length > MAX_FULL_PATCH_CHARS) json = `${json.slice(0, MAX_FULL_PATCH_CHARS - 20)}…[truncated]`
+    return { text: json, details: [candidate] }
   }
   const fullJson = JSON.stringify([scrubbed])
   if (Buffer.byteLength(fullJson, 'utf8') <= MAX_TASK_STATUS_BYTES) return { text: fullJson, details: [scrubbed] }
@@ -91,7 +128,7 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
     defineTool({
       name: 'run_readonly',
       label: 'Run Read-Only Worker',
-      description: '在后台异步派发只读子代理查文件/搜代码/分析项目（免 Worktree 秒启；单个简单快查可传 waitInline: true 在 6s 内同轮带回结果，并行/耗时侦察省略）。宽泛调研优先收束为 1 个任务，避免拆成多个并发任务。harness 参数默认必须留空以遵循老板配置的默认执行器，严禁擅自填写 claude/codex 等外部 CLI（除非老板在对话中明确点名指定）。',
+      description: '在后台异步派发只读子代理查文件/搜代码/分析项目（免 Worktree 秒启；单个简单快查可传 waitInline: true 在 6s 内同轮带回结果，并行/耗时侦察省略）。宽泛调研优先收束为 1 个任务，避免拆成多个并发任务。',
       parameters: Type.Object({
         title: Type.String(), prompt: Type.String(), workspace: Type.Optional(Type.String()),
         harness: HarnessParam, workItemId: Type.Optional(Type.String()), waitInline: Type.Optional(Type.Boolean()),
@@ -126,7 +163,7 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
     defineTool({
       name: 'run_task',
       label: 'Run Coding Task',
-      description: '在后台异步派发编码子代理修改代码或执行命令（严格继承工作区隔离策略如 Worktree 与沙箱，立即返回 taskId）。若刚用 run_readonly 侦察过，必须把已定位的精确文件路径、行号、关键符号与测试命令直接贴入 prompt，避免编码子代理从零重扫。harness 参数默认必须留空以遵循老板配置的默认执行器，严禁擅自填写 claude/codex 等外部 CLI（除非老板在对话中明确点名指定）。',
+      description: '在后台异步派发编码子代理修改代码或执行命令（严格继承工作区隔离策略如 Worktree 与沙箱，立即返回 taskId）。若刚用 run_readonly 侦察过，必须把已定位的精确文件路径、行号、关键符号与测试命令直接贴入 prompt，避免编码子代理从零重扫。',
       parameters: Type.Object({
         title: Type.String(),
         prompt: Type.String(),
@@ -189,26 +226,12 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
         includeFullPatch: Type.Optional(Type.Boolean()),
       }),
       execute: async (_id, params) => {
-        if (params.taskId) {
-          const out = formatTaskDetailPayload(host.tasks.get(params.taskId), params.includeFullPatch)
-          return { content: [{ type: 'text', text: out.text }], details: out.details }
-        }
+    if (params.taskId) { const out = formatTaskDetailPayload(host.tasks.get(params.taskId), params.includeFullPatch); return { content: [{ type: 'text', text: out.text }], details: out.details } }
         const compact: readonly unknown[] = host.tasks.list().slice(-(params.limit ?? 10)).map(rec => ({
-          id: rec.id,
-          title: rec.title,
-          mode: rec.mode,
-          status: rec.status,
-          ...(rec.harness ? { harness: rec.harness } : {}),
-          ...(rec.workItemId ? { workItemId: rec.workItemId } : {}),
-          createdAt: rec.createdAt,
-          ...(rec.endedAt ? { endedAt: rec.endedAt } : {}),
-          ...(rec.error ? { error: rec.error } : {}),
-          ...(rec.delivery ? {
-            changedFiles: rec.delivery.changedFiles,
-            durationMs: rec.delivery.durationMs,
-            briefStatus: rec.delivery.briefStatus,
-            brief: rec.delivery.brief?.trim() || buildFallbackBrief(rec),
-          } : {}),
+          id: rec.id, title: rec.title, mode: rec.mode, status: rec.status,
+          ...(rec.harness ? { harness: rec.harness } : {}), ...(rec.workItemId ? { workItemId: rec.workItemId } : {}),
+          createdAt: rec.createdAt, ...(rec.endedAt ? { endedAt: rec.endedAt } : {}), ...(rec.error ? { error: rec.error } : {}),
+          ...(rec.delivery ? { changedFiles: rec.delivery.changedFiles, durationMs: rec.delivery.durationMs, briefStatus: rec.delivery.briefStatus, brief: rec.delivery.brief?.trim() || buildFallbackBrief(rec) } : {}),
         }))
         return { content: [{ type: 'text', text: JSON.stringify(compact) }], details: compact }
       },
@@ -217,15 +240,7 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
       name: 'ask_boss',
       label: 'Ask Boss',
       description: '向老板发出带选项的结构化决策卡（最多 3 项）。',
-      parameters: Type.Object({
-        question: Type.String(),
-        options: Type.Array(Type.Object({
-          id: Type.String(),
-          label: Type.String(),
-          consequence: Type.String(),
-          recommended: Type.Optional(Type.Boolean()),
-        })),
-      }),
+      parameters: Type.Object({ question: Type.String(), options: Type.Array(Type.Object({ id: Type.String(), label: Type.String(), consequence: Type.String(), recommended: Type.Optional(Type.Boolean()) })) }),
       execute: async (_id, params) => {
         const item = host.rulings.enqueueQuestion({ question: params.question, options: params.options.slice(0, 3) })
         host.appendFeed({ id: `ask-${item.id}`, at: item.createdAt, role: 'secretary', kind: 'ruling', text: item.question, rulingId: item.id, meta: { options: item.options } })
@@ -251,12 +266,9 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
       description: '写入一条长期偏好/事实记忆（必须附带老板原话中的逐字引证）。layer 说明：m2=老板个人长期偏好/汇报规范/禁忌红线（最常用）；m1=通用事实/人物背景；m3=指定工作区知识（须填 workspaceKey）。',
       parameters: Type.Object({
         layer: Type.Union([Type.Literal('m1'), Type.Literal('m2'), Type.Literal('m3')]),
-        statement: Type.String(),
-        verbatimQuote: Type.String(),
-        slug: Type.Optional(Type.String()),
-        topicKey: Type.Optional(Type.String()),
-        workspaceKey: Type.Optional(Type.String()),
-        resident: Type.Optional(Type.Boolean()),
+        statement: Type.String(), verbatimQuote: Type.String(),
+        slug: Type.Optional(Type.String()), topicKey: Type.Optional(Type.String()),
+        workspaceKey: Type.Optional(Type.String()), resident: Type.Optional(Type.Boolean()),
       }),
       execute: async (_id, params) => {
         const bossText = host.getLastBossText()
@@ -271,24 +283,14 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
         const asciiSlug = rawSlug.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64)
         const safeSlug = asciiSlug || (rawSlug ? `topic-${createHash('sha1').update(rawSlug).digest('hex').slice(0, 10)}` : 'general')
         const ref = host.appender.append({
-          id: `mem:boss:${randomUUID().slice(0, 10)}`,
-          at: host.now().toISOString(),
-          stream: `memory:${params.layer}`,
-          type: 'trigger.received',
-          source: { kind: 'human', ref: 'boss' },
-          evidence: [],
-          taint: 'trusted',
-          payload: { text: bossText },
+          id: `mem:boss:${randomUUID().slice(0, 10)}`, at: host.now().toISOString(),
+          stream: `memory:${params.layer}`, type: 'trigger.received',
+          source: { kind: 'human', ref: 'boss' }, evidence: [], taint: 'trusted', payload: { text: bossText },
         })
         const res = await host.memory.propose({
-          layer: params.layer,
-          scope: params.layer === 'm3' && params.workspaceKey ? `workspace:${params.workspaceKey.trim()}` : 'global',
-          sourceType: 'user_direct',
-          sourceRef: ref,
-          author: 'user',
-          statement: params.statement,
-          verbatimQuote: quote,
-          evidenceText: bossText,
+          layer: params.layer, scope: params.layer === 'm3' && params.workspaceKey ? `workspace:${params.workspaceKey.trim()}` : 'global',
+          sourceType: 'user_direct', sourceRef: ref, author: 'user',
+          statement: params.statement, verbatimQuote: quote, evidenceText: bossText,
           ...(params.layer === 'm1' || params.layer === 'm3' ? { slug: safeSlug } : {}),
           ...(params.topicKey ? { topicKey: params.topicKey } : {}),
           ...(params.workspaceKey ? { workspaceKey: params.workspaceKey.trim() } : {}),

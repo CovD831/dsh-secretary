@@ -166,24 +166,18 @@ export class SecretaryHost {
     this.store.setRaw(KV_SETTINGS, merged); this.bus.emit('settings.updated', merged); return merged
   }
 
-  getFeed(limit = 100): FeedEntry[] {
-    const list = this.store.getRaw<FeedEntry[]>(KV_FEED) ?? []
-    return limit > 0 ? list.slice(-limit) : list
-  }
-
+  getFeed(limit = 100): FeedEntry[] { const list = this.store.getRaw<FeedEntry[]>(KV_FEED) ?? []; return limit > 0 ? list.slice(-limit) : list }
   appendFeed(entry: FeedEntry): FeedEntry {
     const list = this.store.getRaw<FeedEntry[]>(KV_FEED) ?? []
     if (list.some(i => i.id === entry.id)) return entry
     this.store.setRaw(KV_FEED, [...list, entry].slice(-300)); this.bus.emit('feed.appended', entry, entry.at); return entry
   }
-
   getActiveSecretarySessionId(): string | undefined {
     const live = this.secretarySessionManager?.getSessionId()
     if (live) return live
     const saved = this.store.getRaw<{ sessionFile?: string }>(KV_SECRETARY_SESSION)?.sessionFile
     return saved ? this.traceStore.listSessions().find(s => s.filePath === saved)?.sessionId : undefined
   }
-
   private async rollbackSessionToLeaf(prevLeafId: string | null): Promise<void> {
     if (!this.secretarySession) return
     if (prevLeafId) { await this.secretarySession.navigateTree(prevLeafId, { summarize: false }).catch(() => undefined); return }
@@ -201,7 +195,7 @@ export class SecretaryHost {
 
     const agentDir = join(this.stateDir, 'agent')
     mkdirSync(agentDir, { recursive: true })
-    const piSettings = SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: true, maxRetries: 3 } })
+    const piSettings = SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: true, maxRetries: 3 }, cacheWarming: 'off' })
     if (this.epochInjector.isResidentDirty) await this.epochInjector.refreshResidentCache().catch(() => undefined)
     const wsList = this.getSettings().workspaces, initialWsSnapshot = formatWorkspaceSnapshot(wsList), initialResident = this.epochInjector.residentSection()
     const staticAppend = buildStaticSecretaryAppendPrompt(wsList, initialResident)
@@ -269,25 +263,15 @@ export class SecretaryHost {
     const rec = this.tasks.get(taskId)
     if (!rec) throw Object.assign(new Error(`未找到任务: ${taskId}`), { statusCode: 404 })
     if (this.bossChatInFlight || this.briefingExec.isInFlight()) throw Object.assign(new Error('秘书正在回复中，请稍候再解读'), { statusCode: 409 })
-    removePendingTaskContext(this.store, taskId)
-    return this.briefingExec.run([rec])
+    removePendingTaskContext(this.store, taskId); return this.briefingExec.run([rec])
   }
-
   async abortChat(): Promise<boolean> {
     if (!this.bossChatInFlight && !this.briefingExec.isInFlight()) return false
-    if (this.bossChatInFlight) {
-      this.bossChatAborted = true; await this.secretarySession?.abort().catch(() => undefined)
-      this.bus.emit('chat.aborted', { at: this.now().toISOString() }); return true
-    }
+    if (this.bossChatInFlight) { this.bossChatAborted = true; await this.secretarySession?.abort().catch(() => undefined); this.bus.emit('chat.aborted', { at: this.now().toISOString() }); return true }
     await this.briefingExec.preempt(); return true
   }
-
   async steerChat(text: string, mode: 'steer' | 'followUp' = 'steer'): Promise<{ readonly ok: true; readonly mode: 'steer' | 'followUp'; readonly bossEntry: FeedEntry }> {
-    return executeSecretarySteer({
-      inFlight: this.bossChatInFlight, aborted: this.bossChatAborted, session: this.secretarySession,
-      now: this.now, setLastBossText: t => { this.lastBossText = t },
-      appendFeed: e => this.appendFeed(e), emitBus: (type, data, at) => this.bus.emit(type, data, at),
-    }, text, mode)
+    return executeSecretarySteer({ inFlight: this.bossChatInFlight, aborted: this.bossChatAborted, session: this.secretarySession, now: this.now, setLastBossText: t => { this.lastBossText = t }, appendFeed: e => this.appendFeed(e), emitBus: (type, data, at) => this.bus.emit(type, data, at) }, text, mode)
   }
 
   async chat(text: string): Promise<{ readonly bossEntry: FeedEntry; readonly replyEntry: FeedEntry; readonly sessionId: string; readonly aborted?: boolean }> {
@@ -319,21 +303,12 @@ export class SecretaryHost {
     }
   }
 
-  async distillTask(id: string, force = false) {
-    const rec = this.tasks.get(id)
-    if (!rec) return undefined
-    await this.distiller.distill(rec, { force })
-    return this.tasks.get(id)
-  }
-
+  async distillTask(id: string, force = false) { const rec = this.tasks.get(id); if (!rec) return undefined; await this.distiller.distill(rec, { force }); return this.tasks.get(id) }
   async close(): Promise<void> {
     if (this.closed) return
-    this.closed = true
-    this.dreamer.shutdown(); this.distiller.dispose(); this.briefing.dispose()
-    await this.briefingExec.preempt()
-    this.rulings.dispose(); this.secretarySession?.dispose()
-    await this.tasks.shutdown()
-    await this.flusher.flush().catch(() => undefined)
+    this.closed = true; this.dreamer.shutdown(); this.distiller.dispose(); this.briefing.dispose()
+    await this.briefingExec.preempt(); this.rulings.dispose(); this.secretarySession?.dispose()
+    await this.tasks.shutdown(); await this.flusher.flush().catch(() => undefined)
     this.ftsIndex.close(); this.transcriptFts.close(); this.store.close()
     try { this.releaseLock() } catch { /* ignore */ }
   }

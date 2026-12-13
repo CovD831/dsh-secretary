@@ -87,7 +87,7 @@ export function buildDepositExtension(
   info: LoadedModuleInfo,
   pkg: LoadedDepositPackage,
   recordMetric: (m: ModuleInvocationMetric) => void,
-  ctx: { readonly taskId?: string; readonly workDir?: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer },
+  ctx: { readonly taskId?: string; readonly workDir?: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer; readonly hasAcceptanceGate?: boolean },
 ): InlineExtension | undefined {
   if (!pkg.admission.admitted) return undefined
   const manifest = pkg.admission.manifest
@@ -235,6 +235,10 @@ export function buildDepositExtension(
           const tier = classifyDiffRiskTier({ codeChangedPaths: codeChanged, changedCodeLines: diff.changedCodeLines })
           if (tier === 'fast') {
             v = evaluateDiffReview({ workflowRiskTier: 'fast', codeChangedPaths: codeChanged, changedPaths: allChanged })
+          } else if (!isBlocking) {
+            v = { kind: 'unmeasured', cause: 'no-evidence', detail: 'observe 模式仅记录 Stage 0/1 确定性指标，跳过 Stage 3 LLM 复核' }
+          } else if (ctx.hasAcceptanceGate) {
+            v = { kind: 'allow', produced: { delegatedTo: 'acceptanceGate' } }
           } else if (diffReviewRejects >= 2) {
             v = evaluateDiffReview({ workflowRiskTier: 'elevated', codeChangedPaths: codeChanged, changedPaths: allChanged, rejectedRounds: diffReviewRejects })
           } else if (!ctx.runDiffReview) {
@@ -245,24 +249,10 @@ export function buildDepositExtension(
               taskPrompt: ctx.taskPrompt ?? '', workDir: ctx.workDir ?? '',
               codeChangedPaths: codeChanged, changedPaths: allChanged, changedCodeLines: diff.changedCodeLines, verifySummary,
             }
-            const finishReview = (review: DiffReviewOutcome): Verdict => {
-              const res = evaluateDiffReview({ workflowRiskTier: 'elevated', codeChangedPaths: codeChanged, changedPaths: allChanged, review, rejectedRounds: diffReviewRejects })
-              if (res.kind === 'deny') diffReviewRejects += 1
-              return res
-            }
-            if (!isBlocking) {
-              let reviewPromise: Promise<DiffReviewOutcome>
-              try { reviewPromise = ctx.runDiffReview(req) } catch (err) { reviewPromise = Promise.reject(err) }
-              const bg: Promise<void> = reviewPromise.then(
-                review => { emit('agent_before_settle', finishReview(review), Date.now() - t0) },
-                err => { emit('agent_before_settle', finishReview({ status: 'unavailable', detail: err instanceof Error ? err.message : String(err) }), Date.now() - t0) },
-              ).catch(() => undefined).finally(() => { pendingObserveReviews.delete(bg) })
-              pendingObserveReviews.add(bg)
-              return undefined
-            }
             const review = await ctx.runDiffReview(req)
               .catch((err: unknown) => ({ status: 'unavailable' as const, detail: err instanceof Error ? err.message : String(err) }))
-            v = finishReview(review)
+            v = evaluateDiffReview({ workflowRiskTier: 'elevated', codeChangedPaths: codeChanged, changedPaths: allChanged, review, rejectedRounds: diffReviewRejects })
+            if (v.kind === 'deny') diffReviewRejects += 1
           }
         }
 

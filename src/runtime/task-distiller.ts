@@ -4,7 +4,7 @@ import type { TaskRecord } from './worker-guard.ts'
 
 const SHORT_BYPASS_CHARS = 220
 const SHORT_BYPASS_LINES = 5
-const FAST_STRUCTURED_CHARS = 500
+const FAST_STRUCTURED_CHARS = 2_500
 const MAX_DISTILL_INPUT_CHARS = 6000
 const MAX_FALLBACK_CHARS = 360
 const TABLE_SEP_RE = /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/m
@@ -103,14 +103,16 @@ export function buildDistillUserPrompt(task: TaskRecord): string {
   return lines.join('\n\n')
 }
 
-/** 确定性摘要快路径：短而清晰且无长报错日志/表格/代码块时免调 LLM，直接结构化返回。 */
+/** 确定性摘要快路径：清晰结构化总结（<=2500字符且无长报错日志/表格/代码块）免调 LLM，直接结构化返回。 */
 export function tryDeterministicBrief(task: TaskRecord): string | undefined {
   const raw = (task.delivery?.summary ?? '').trim()
   if (!needsDistillation(raw)) return raw || '任务已完成'
   if (task.status !== 'completed' || raw.length > FAST_STRUCTURED_CHARS) return undefined
   if (TABLE_SEP_RE.test(raw) || raw.includes('```') || ERROR_LOG_RE.test(raw)) return undefined
   const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean)
-  if (lines.length === 0 || lines.length > 8 || lines.some(l => l.length > 140)) return undefined
+  if (lines.length === 0 || lines.length > 24 || lines.some(l => l.length > 240)) return undefined
+  const structuredCount = lines.filter(l => /^(?:[-*•]|\d+[.)]|#{1,4}\s)/.test(l)).length
+  if (raw.length > 500 && structuredCount < 2) return undefined
   return buildFallbackBrief(task)
 }
 

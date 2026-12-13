@@ -6,7 +6,7 @@ import type { DepositDraft } from '../authoring/types.ts'
 import { KV } from '../kv.ts'
 import { computeMemoryBelievabilityMetrics } from '../memory/lifecycle.ts'
 import type { MemoryBelievabilityMetrics } from '../memory/types.ts'
-import { buildCalibratedGateRecord, computeExpectedCalibrationError, fitTemperatureScaler } from '../rsi/calibration.ts'
+import { buildCalibratedGateRecord, calibrateProbability, computeExpectedCalibrationError, fitTemperatureScaler } from '../rsi/calibration.ts'
 import { readM0Events } from '../rsi/online-collector.ts'
 import { extractSessionStepSequence, mineWorkflowSopDrafts } from '../rsi/sop-miner.ts'
 import { extractSessionPtr } from '../rsi/trace-bridge.ts'
@@ -182,11 +182,12 @@ export async function getCalibrationStatus(input: {
   const minSamples = resolveMinSamples(input.minSamples)
   const collected = collectApprovalCalibrationRecords(await readM0Events({ db: input.db, memoryDir: input.memoryDir }))
   const labeledCount = collected.matchedCount
+  const hasLowBand = collected.samples.some(s => s.rawScore < 0.3), hasHighBand = collected.samples.some(s => s.rawScore >= 0.3)
   return {
     currentScaler: input.store.get(KV.governance.temperatureScaler) ?? null,
     eceReport: computeExpectedCalibrationError(collected.records),
     labeledCount, cleanCount: collected.cleanCount, defectCount: collected.defectCount, minSamples,
-    readyToFit: collected.cleanCount > 0 && collected.defectCount > 0 && labeledCount >= minSamples,
+    readyToFit: collected.cleanCount > 0 && collected.defectCount > 0 && labeledCount >= minSamples && hasLowBand && hasHighBand,
   }
 }
 
@@ -203,8 +204,14 @@ export async function fitAndPersistCalibration(input: {
   })
   if (labeledCount < minSamples) return fail(`已回填样本不足 (${labeledCount} < ${minSamples})，保持 unmeasured`)
   if (collected.cleanCount === 0 || collected.defectCount === 0) return fail('样本仅含单一类别，保持 unmeasured')
+  if (!collected.samples.some(s => s.rawScore < 0.3) || !collected.samples.some(s => s.rawScore >= 0.3)) {
+    return fail('样本仅覆盖单侧风险带（缺少 <0.3 低分或 >=0.3 高分对照），拒绝外推拟合，保持 unmeasured')
+  }
   const scaler = fitTemperatureScaler(collected.samples)
   if (!scaler.fitted) return fail('温度缩放拟合未满足条件 (fitted=false)，保持 unmeasured')
+  if (calibrateProbability(0.18, scaler) >= 0.2) {
+    return fail('拟合结果将安全分值 (<0.2) 外推越过审批阈值，保持 unmeasured')
+  }
 
   const postRecords = collected.records.map(r => buildCalibratedGateRecord({
     gateId: r.gateId, callId: r.callId, ticketId: r.ticketId, rawScore: r.rawScore,

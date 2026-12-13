@@ -50,7 +50,7 @@ export interface ExecutePiTaskContext {
   readonly isClosed: () => boolean; readonly now: () => Date; readonly diffReviewStage: ModuleStage; readonly deposits?: readonly PostHocDepositEntry[]
   readonly onBackgroundReview?: (p: Promise<void>) => void; readonly runDiffReview: IsolatedDiffReviewer
   readonly acceptanceGate?: AcceptanceGate; readonly protectedPaths?: readonly string[]
-  readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer }) => readonly InlineExtension[]
+  readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer; readonly hasAcceptanceGate?: boolean }) => readonly InlineExtension[]
   readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: () => readonly string[]; readonly getRiskOracle?: () => ToolRiskOracle | undefined
   readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string; readonly prompt: string; readonly getSessionId: () => string | undefined }) => readonly ToolDefinition[]
   readonly registerPiSession: (taskId: string, session: ActivePiSessionHandle) => void; readonly unregisterPiSession: (taskId: string) => void
@@ -76,7 +76,9 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
   const agentDir = join(ctx.stateDir, 'agent')
   mkdirSync(agentDir, { recursive: true }); mkdirSync(ctx.sessionsDir, { recursive: true })
   const stream = createTaskStreamEmitter(ctx.bus, initial.id)
-  const { capsuleText } = await injectCodingCapsule(initial, ctx.prompt, ctx.memoryDir, ctx.declaredPaths)
+  const isReworkResume = Boolean(ctx.resumePrompt && initial.sessionFile && existsSync(initial.sessionFile))
+  const { capsuleText } = isReworkResume ? { capsuleText: '' } : await injectCodingCapsule(initial, ctx.prompt, ctx.memoryDir, ctx.declaredPaths)
+  const priorReworkBillable = isReworkResume ? (initial.tokens?.billable ?? computeBillableTaskTokens({ input: initial.tokens?.input ?? 0, output: initial.tokens?.output ?? 0, cacheWrite: initial.tokens?.cacheWrite ?? 0, total: initial.tokens?.total ?? 0 })) : 0
   const patches: Array<{ path: string; patch: string }> = [], verifyResults: VerifyCommandOutcome[] = []
   let quotaRetryCount = 0, assistantText = '', totCost = 0, priorCost = 0
   let totUsage: TaskTokenUsage = { input: 0, output: 0, total: 0 }, priorUsage: TaskTokenUsage = { ...ZERO_STATS }
@@ -88,7 +90,10 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
     if (ctx.isClosed()) return rec
     const saved = ctx.upsert(rec); ctx.bus.emit('task.cancelled', saved); return saved
   }
-  const maskExt: InlineExtension = { name: 'v3-context-mask', hidden: true, factory: pi => { pi.on('context', ev => ({ messages: maskOldToolOutputs(ev.messages as unknown as Array<{ readonly role: string; readonly content: unknown; readonly toolName?: string }>) as unknown as typeof ev.messages })) } }
+  const maskExt: InlineExtension = { name: 'v3-context-mask', hidden: true, factory: pi => {
+    pi.on('before_agent_start', ev => { const s = ev.systemPrompt.replace(/\n*<docs>\n[\s\S]*?<\/docs>\n*/g, '\n\n'); return s !== ev.systemPrompt ? { systemPrompt: s } : undefined })
+    pi.on('context', ev => ({ messages: maskOldToolOutputs(ev.messages as unknown as Array<{ readonly role: string; readonly content: unknown; readonly toolName?: string }>) as unknown as typeof ev.messages }))
+  } }
   let activeCleanup: (() => void) | undefined
 
   try {
@@ -131,12 +136,12 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       }
       const extraExts = ctx.getExtraExtensions?.({
         mode: initial.mode, taskId: initial.id, workDir: initial.workDir, ...(ctx.declaredPaths ? { declaredPaths: ctx.declaredPaths } : {}),
-        ...(initial.mode === 'coding' ? { taskPrompt: initial.prompt, runDiffReview: trackedRunDiffReview } : {}),
+        ...(initial.mode === 'coding' ? { taskPrompt: initial.prompt, runDiffReview: trackedRunDiffReview, hasAcceptanceGate: Boolean(ctx.acceptanceGate) } : {}),
       }) ?? []
       hasDepositReview = extraExts.some(e => e.name === 'deposit:verify.diff-review')
       const hasSettle = extraExts.length > 0 || (initial.mode === 'coding' && ctx.verifyCommands.length > 0)
       const mkSettleHook = (name: string, fn: () => void): InlineExtension => ({ name, hidden: true, factory: pi => { pi.on('agent_before_settle', () => { fn(); return undefined }) } })
-      const piSettings = SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: false } })
+      const piSettings = SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: false }, cacheWarming: 'off' })
       const extraExtPaths = [...(ctx.getExtraExtensionPaths?.() ?? [])], extraSkillPaths = filterSkillPathsForMode(ctx.getExtraSkillPaths?.() ?? [], initial.mode)
       const loader = new DefaultResourceLoader({
         cwd: initial.workDir, agentDir, settingsManager: piSettings, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
@@ -182,7 +187,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
           if (!breakerReason && consecutiveErrors >= MAX_CONSECUTIVE_TOOL_ERRORS) { breakerReason = `连续 ${consecutiveErrors} 次工具调用报错或被拦截，已自动熔断防止死循环`; void session.abort() }
         } else if (ev.type === 'turn_end' && !breakerReason) {
           turns += 1; syncUsage(); stream.emitUsage(totUsage, totCost)
-          if (totUsage.billable! > ctx.maxTokens) breakerReason = `任务非缓存 Token 消耗 (${totUsage.billable}，含缓存总计 ${totUsage.total}) 超过预算上限 (${ctx.maxTokens})，已自动熔断止损`
+          if ((totUsage.billable! + priorReworkBillable) > ctx.maxTokens) breakerReason = `任务非缓存 Token 消耗 (${totUsage.billable! + priorReworkBillable}，含缓存总计 ${totUsage.total}) 超过预算上限 (${ctx.maxTokens})，已自动熔断止损`
           else if (turns >= ctx.maxTurns) breakerReason = `任务执行已达轮次上限 (${ctx.maxTurns} 轮)，已自动熔断止损`
           if (breakerReason) void session.abort()
         }

@@ -1,15 +1,18 @@
 /** RTK 风格入模前终端输出裁剪器：纯函数压缩测试/类型检查/Git/长日志噪声，零篡改历史。 */
 
 const ANSI_RE = /\x1b\[[0-9;]*[a-zA-Z]/g
-const TEST_CMD_RE = /\b(?:vitest|jest|pnpm\s+(?:-\w+\s+)*test|npm\s+test|node\s+--test)\b/i
+const TEST_CMD_RE = /\b(?:vitest|jest|pytest|cargo\s+test|go\s+test|pnpm\s+(?:-\w+\s+)*test|npm\s+test|node\s+--test)\b/i
+const BUILD_CMD_RE = /\b(?:vite\s+build|pnpm\s+(?:-\w+\s+)*(?:build|build:app)|npm\s+run\s+build|tsc\s+-b)\b/i
 const TSC_CMD_RE = /\b(?:tsc|typecheck)\b/i
 const GIT_CMD_RE = /\bgit\s+(status|diff|log)\b/i
-const PASS_LINE_RE = /^\s*(?:✓|✔|PASS\b|ok\s+\d+)/
-const TEST_KEEP_RE = /(?:FAIL\b|ERR(?:OR)?\b|Error:|AssertionError|Expected|Received|^\s*at\s+|^\s*[❯×✕]|Test Files|Tests\s+\d|Duration\b|Snapshots\b|Summary\b)/i
+const PASS_LINE_RE = /^\s*(?:✓|✔|PASS\b|PASSED\b|---\s+PASS:|ok\s+(?:\d+|\S+)|test\s+\S+\s+\.\.\.\s+ok\b|\S+::\S+\s+PASSED\b)/
+const TEST_KEEP_RE = /(?:FAIL(?:ED)?\b|ERR(?:OR)?\b|Error:|AssertionError|Expected|Received|^\s*at\s+|^\s*[❯×✕]|Test Files|Tests\s+\d|test result:|Duration\b|Snapshots\b|Summary\b|={3,})/i
+const BUILD_NOISE_RE = /^\s*(?:transforming|rendering chunks|computing gzip size|✓\s+\d+\s+modules|dist\/\S+\s+[\d.]+\s+[kM]?B\b)/i
+const BUILD_KEEP_RE = /(?:error\b|ERR(?:OR)?\b|WARN(?:ING)?\b|built in\b|Done in\b|Build\s+(?:succeeded|failed)|Failed to)/i
 const DIAG_HEAD_RE = /^(.+?\(\d+,\d+\)|.+?:\d+:\d+)\s*[-:]\s*error\s+TS\d+:/
 
 export function isFilterableCommand(command: string): boolean {
-  return TEST_CMD_RE.test(command) || TSC_CMD_RE.test(command) || GIT_CMD_RE.test(command)
+  return TEST_CMD_RE.test(command) || BUILD_CMD_RE.test(command) || TSC_CMD_RE.test(command) || GIT_CMD_RE.test(command)
 }
 
 function clipHeadTail(text: string, maxChars: number): string {
@@ -36,26 +39,26 @@ function collapseRepeats(lines: readonly string[]): string[] {
   return out
 }
 
-function filterTestOutput(text: string): string {
+function foldNoisyLines(text: string, noiseRe: RegExp, keepRe: RegExp, label: string, minNoise = 4): string {
   const lines = text.split(/\r?\n/)
-  const passLines = lines.filter(l => PASS_LINE_RE.test(l) && !TEST_KEEP_RE.test(l))
-  if (passLines.length <= 4) return collapseRepeats(lines).join('\n')
+  const noiseLines = lines.filter(l => noiseRe.test(l) && !keepRe.test(l))
+  if (noiseLines.length <= minNoise) return collapseRepeats(lines).join('\n')
   const out: string[] = []
   let collapsed = 0
   let insertedSummary = false
   for (const line of lines) {
-    if (PASS_LINE_RE.test(line) && !TEST_KEEP_RE.test(line)) {
+    if (noiseRe.test(line) && !keepRe.test(line)) {
       collapsed += 1
       continue
     }
-    if (collapsed > 0 && !insertedSummary && (TEST_KEEP_RE.test(line) || line.trim() === '')) {
-      out.push(`[collapsed ${collapsed} passing test lines]`)
+    if (collapsed > 0 && !insertedSummary && (keepRe.test(line) || line.trim() === '')) {
+      out.push(`[collapsed ${collapsed} ${label}]`)
       collapsed = 0
       insertedSummary = true
     }
     out.push(line)
   }
-  if (collapsed > 0) out.push(`[collapsed ${collapsed} passing test lines]`)
+  if (collapsed > 0) out.push(`[collapsed ${collapsed} ${label}]`)
   return collapseRepeats(out).join('\n')
 }
 
@@ -106,12 +109,13 @@ function filterGitOutput(subcmd: string, text: string, maxChars: number): string
   return text
 }
 
-/** 入模前裁剪命令输出（只压缩测试绿灯/重复诊断/超长 Git 与日志，保留失败栈与关键计数）。 */
-export function filterCommandOutput(command: string, output: string, maxChars = 12_000): string {
+/** 入模前裁剪命令输出（只压缩测试绿灯/构建进度/重复诊断/超长 Git 与日志，保留失败栈与关键计数）。 */
+export function filterCommandOutput(command: string, output: string, maxChars = 6_000): string {
   if (!output) return output
   const clean = output.replace(ANSI_RE, '')
   let filtered = clean
-  if (TEST_CMD_RE.test(command)) filtered = filterTestOutput(clean)
+  if (TEST_CMD_RE.test(command)) filtered = foldNoisyLines(clean, PASS_LINE_RE, TEST_KEEP_RE, 'passing test lines', 4)
+  else if (BUILD_CMD_RE.test(command)) filtered = foldNoisyLines(clean, BUILD_NOISE_RE, BUILD_KEEP_RE, 'build progress lines', 6)
   else if (TSC_CMD_RE.test(command)) filtered = filterTscOutput(clean)
   else {
     const gitMatch = GIT_CMD_RE.exec(command)

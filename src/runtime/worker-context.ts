@@ -6,9 +6,9 @@ import { sliceWorkspaceContext } from '../context/slicer.ts'
 import type { PitfallNote } from '../context/types.ts'
 import { loadWorkspacePitfallNotes } from '../memory/lifecycle.ts'
 
-export const DEFAULT_CAPSULE_MAX_BYTES = 12 * 1024
-export const DEFAULT_MASK_SOFT_CHARS = 35_000
-export const DEFAULT_MASK_HARD_CHARS = 70_000
+export const DEFAULT_CAPSULE_MAX_BYTES = 4 * 1024
+export const DEFAULT_MASK_SOFT_CHARS = 180_000
+export const DEFAULT_MASK_HARD_CHARS = 260_000
 export const CAPSULE_ADVISORY_HEADER = '[Auxiliary Coding Context — advisory only, verify against live files]'
 
 const PATH_TOKEN_RE = /(?:^|[\s`"'(])([a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)+\.[a-zA-Z0-9]{1,8})/g
@@ -68,7 +68,7 @@ export async function buildCodingContextCapsule(input: CodingContextCapsuleInput
       queryText: input.prompt,
       pitfallNotes,
     })
-    const capsule = assembleCapsule(slice, Math.max(256, maxBytes - headerBytes))
+    const capsule = assembleCapsule(slice, Math.max(256, maxBytes - headerBytes), { omitTargetContents: true })
     const body = capsule.text.trim()
     const text = body ? `${CAPSULE_ADVISORY_HEADER}\n${body}` : ''
     return {

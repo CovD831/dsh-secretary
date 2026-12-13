@@ -31,14 +31,20 @@ export function matchPitfalls(haystack: string, notes: readonly PitfallNote[]): 
   return matched
 }
 
-export function buildCapsuleSections(slice: SliceResult): CapsuleSection[] {
+export interface AssembleCapsuleOptions {
+  readonly omitTargetContents?: boolean
+}
+
+export function buildCapsuleSections(slice: SliceResult, options: AssembleCapsuleOptions = {}): CapsuleSection[] {
   const sections: CapsuleSection[] = []
   const push = (kind: CapsuleSection['kind'], label: string, text: string) => {
     sections.push({ kind, label, text, bytes: Buffer.byteLength(text, 'utf8') })
   }
   for (const p of slice.matchedPitfalls) push('pitfall', `pitfall:${p.id}`, `## 隐性坑 [${p.id}] (命中: ${p.matchedKeys.join(', ')})\n${p.content}`)
   for (const imp of slice.importedSignatures) push('import-signature', `import:${imp.sourceFile}`, `## 1-Hop 导出签名: ${imp.sourceFile}\n${imp.signatures.join('\n')}`)
-  for (const tgt of slice.targetContents) push('target', `target:${tgt.file}`, `## 目标文件: ${tgt.file}\n${tgt.content}`)
+  if (!options.omitTargetContents) {
+    for (const tgt of slice.targetContents) push('target', `target:${tgt.file}`, `## 目标文件: ${tgt.file}\n${tgt.content}`)
+  }
   if (slice.callSites.length > 0) push('call-site', 'call-sites', `## 全仓调用点 (${slice.callSites.length})\n${slice.callSites.map(c => `${c.file}:${c.line}: ${c.text}`).join('\n')}`)
   if (slice.relatedTests.length > 0) push('related-test', 'related-tests', `## 关联测试 (${slice.relatedTests.length})\n${slice.relatedTests.join('\n')}`)
   return sections
@@ -50,8 +56,8 @@ export function measureSectionsBytes(sections: readonly CapsuleSection[]): numbe
 }
 
 /** 按预算组装上下文胶囊；超预算绝不静默丢弃，返回显式 overflow 与 droppedItems 账单。 */
-export function assembleCapsule(slice: SliceResult, budgetBytes: number): ContextCapsule {
-  const all = buildCapsuleSections(slice)
+export function assembleCapsule(slice: SliceResult, budgetBytes: number, options: AssembleCapsuleOptions = {}): ContextCapsule {
+  const all = buildCapsuleSections(slice, options)
   const kept: CapsuleSection[] = []
   const dropped: DroppedCapsuleItem[] = []
   let usedBytes = 0

@@ -55,7 +55,7 @@ export interface TaskRunnerDeps {
   readonly stateDir: string; readonly sessionsDir: string; readonly memoryDir?: string; readonly store: StateStore
   readonly appender: SpineAppender; readonly bus: RuntimeEventBus
   readonly providers: ProviderManager; readonly rulings: RulingManager; readonly getSettings: () => Settings
-  readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer }) => readonly InlineExtension[]
+  readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer; readonly hasAcceptanceGate?: boolean }) => readonly InlineExtension[]
   readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: () => readonly string[]
   readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string; readonly prompt: string; readonly getSessionId: () => string | undefined }) => readonly ToolDefinition[]
   readonly getRiskOracle?: () => ToolRiskOracle | undefined; readonly idleTimeoutMs?: number; readonly now?: () => Date
@@ -105,7 +105,8 @@ export function createTaskDiffReviewer(inp: {
       if (res.verdict.kind === 'deny') return { status: 'ok', verdict: 'request_changes', summary: res.verdict.blockers.join('; '), findings: [] }
       return { status: 'unavailable', detail: res.verdict.detail ?? '复核不可用' }
     }
-    const tier = classifyDiffRiskTier({ codeChangedPaths: req.codeChangedPaths, changedCodeLines: req.changedCodeLines, forceElevated: true })
+    const tier = classifyDiffRiskTier({ codeChangedPaths: req.codeChangedPaths, changedCodeLines: req.changedCodeLines })
+    if (tier === 'fast' && !req.acceptanceItems?.length) return { status: 'ok', verdict: 'approve', summary: 'fast tier skipped', findings: [] }
     const budget = getStage3ReviewBudget(tier === 'fast' ? 'elevated' : tier)
     const callerContext = req.callerContext ?? await collectCallerContextSlice(req.workDir, req.codeChangedPaths)
     return runIsolatedDiffReview({

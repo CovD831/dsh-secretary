@@ -214,15 +214,15 @@ describe('Stage 1: 风险分级、事后确定性 Deposit 与 1-Hop 上下文', 
 })
 
 describe('Stage 2 & Stage 3: 模式分流、预算控制、跨 Harness 复核与返工提示', () => {
-  it('Stage 2 分流：observe 异步不阻塞且不触发 diff_review 阶段通知；active/enforce 同步拦截并通知', async () => {
+  it('Stage 2 分流：observe 仅记录确定性 Stage 0/1 指标并跳过 Stage 3 LLM；active/enforce 同步拦截并通知', async () => {
     expect(resolveDiffReviewStageStrategy('disabled', 'high_risk').execution).toBe('skip')
     expect(resolveDiffReviewStageStrategy('active', 'fast').execution).toBe('skip')
-    expect(resolveDiffReviewStageStrategy('observe', 'elevated').execution).toBe('async_observe')
+    expect(resolveDiffReviewStageStrategy('observe', 'elevated').execution).toBe('skip')
     expect(resolveDiffReviewStageStrategy('active', 'elevated').execution).toBe('sync_enforce')
 
     const ws = makeTempDir('pipe-ws-')
     const phases: string[] = []
-    const observeDone = vi.fn()
+    const extSpy = vi.fn(async () => ({ exitCode: 0, output: '{}' }))
     const obsRes = await runDiffReviewPipeline({
       taskPrompt: 'fix bug',
       workDir: ws,
@@ -231,21 +231,12 @@ describe('Stage 2 & Stage 3: 模式分流、预算控制、跨 Harness 复核与
       getSettings: () => makeSettings({ defaults: { diffReview: 'claude' } }),
       stage0: makeStage0(),
       onPhase: p => phases.push(p),
-      onObserveComplete: observeDone,
-      runExternalReview: async () => ({
-        exitCode: 0,
-        output: JSON.stringify({
-          verdict: 'request_changes',
-          findings: [{ severity: 'critical', file: 'src/a.ts', line: 10, issue: 'unwired guard', evidence: 'src/a.ts:10 unused' }],
-        }),
-      }),
+      runExternalReview: extSpy,
     })
     expect(obsRes.blocking).toBe(false)
-    expect(obsRes.verdict).toMatchObject({ kind: 'unmeasured', cause: 'observe-async' })
+    expect(obsRes.verdict).toMatchObject({ kind: 'unmeasured', cause: 'no-evidence' })
     expect(phases).toEqual([])
-    await obsRes.backgroundReview
-    expect(observeDone).toHaveBeenCalledTimes(1)
-    expect(observeDone.mock.calls[0]?.[0]?.verdict.kind).toBe('deny')
+    expect(extSpy).not.toHaveBeenCalled()
 
     const activePhases: string[] = []
     const actRes = await runDiffReviewPipeline({
