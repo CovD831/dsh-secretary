@@ -65,6 +65,7 @@ export interface ExternalWorkerRunInput {
   readonly resumeSessionId?: string
   readonly tempDir?: string
   readonly extraWriteDirs?: readonly string[]
+  readonly extraDenyReadDirs?: readonly string[]
   readonly preserveXdgConfig?: boolean
   readonly env?: NodeJS.ProcessEnv
   readonly signal?: AbortSignal

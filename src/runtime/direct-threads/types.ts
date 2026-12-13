@@ -70,6 +70,7 @@ export interface ThreadRecord {
   readonly externalSessionId?: string
   readonly importedFrom?: { readonly provider: 'claude' | 'codex'; readonly sessionId: string; readonly importedAt: string }
   readonly activePgid?: number
+  readonly activePgidIdentity?: { readonly lstart: string; readonly comm: string }
   readonly tokens?: TaskTokenUsage
   readonly costTotal?: number
   readonly lastError?: string

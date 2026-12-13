@@ -207,9 +207,21 @@ export class MemoryDreamer {
       if (batch === 0 && !input.force) {
         const lastRunMs = cur.lastRunAt ? Date.parse(cur.lastRunAt) : NaN
         if (Number.isFinite(lastRunMs) && nowMs - lastRunMs < IDLE_COOLDOWN_MS) return this.skippedReport(input.sessionId, trigger, cur.lastSeq, 'idle-cooldown')
-        if (slice.lines.length < IDLE_MIN_LINES && slice.totalChars < IDLE_MIN_CHARS) return this.skippedReport(input.sessionId, trigger, cur.lastSeq, 'below-threshold')
+        if (slice.lines.length < IDLE_MIN_LINES && slice.totalChars < IDLE_MIN_CHARS) {
+          if (trigger === 'ticket_end') {
+            cursors[input.sessionId] = { ...cur, lastRunAt: nowIso, totalRuns: cur.totalRuns + 1 }
+            saveCappedCursors(this.opts.saveCursors, cursors, input.sessionId)
+          }
+          return this.skippedReport(input.sessionId, trigger, cur.lastSeq, 'below-threshold')
+        }
       }
-      if (slice.lines.length === 0) break
+      if (slice.lines.length === 0) {
+        if (batch === 0 && trigger === 'ticket_end') {
+          cursors[input.sessionId] = { ...cur, lastRunAt: nowIso, totalRuns: cur.totalRuns + 1 }
+          saveCappedCursors(this.opts.saveCursors, cursors, input.sessionId)
+        }
+        break
+      }
       if (firstFromSeq === undefined) firstFromSeq = slice.fromSeq
 
       const outcome = await this.opts.extractFn({ sessionId: input.sessionId, slice, signal: this.abortCtrl.signal })

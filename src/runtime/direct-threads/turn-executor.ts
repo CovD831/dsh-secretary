@@ -8,6 +8,7 @@ import type { ThreadStore } from '../../storage/thread-store.ts'
 import type { ExternalHarnessId } from '../cli-adapters/types.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
 import type { ProviderManager } from '../providers.ts'
+import { capturePgidIdentity } from '../long-run-control.ts'
 import type { RulingManager } from '../rulings.ts'
 import { buildUsageRecordedPayload, type TaskTokenUsage, type ToolRiskOracle } from '../worker-guard.ts'
 import { ClaudeDirectDriver } from './claude-driver.ts'
@@ -189,7 +190,13 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
       },
       onPgid: pgid => {
         const cur = deps.getThread(threadId)
-        if (cur) deps.threadStore.upsertThread({ ...cur, activePgid: pgid ?? undefined })
+        if (!cur) return
+        const id = pgid ? capturePgidIdentity(pgid) : undefined
+        deps.threadStore.upsertThread({
+          ...cur,
+          activePgid: pgid ?? undefined,
+          activePgidIdentity: id ? { lstart: id.lstart, comm: id.comm } : undefined,
+        })
       },
       onAssistantDelta: d => { streamedAssistant += d; deltaBuf += d; scheduleFlush() },
       onReasoningDelta: d => { reasonBuf += d; scheduleFlush() },
@@ -263,6 +270,7 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
     status: result.error ? 'error' : 'idle',
     lastError: result.error,
     activePgid: undefined,
+    activePgidIdentity: undefined,
   })
   const endedAt = deps.now().toISOString()
   deps.appender.append({

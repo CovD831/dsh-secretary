@@ -75,7 +75,7 @@ export function buildCliSandboxProfile(
     ]),
     ...(opts?.extraDenyReadDirs ?? []).filter(Boolean).map(d => `(deny file-read* (subpath "${escapeSbpl(canonicalPath(d))}"))`),
     '(deny file-read* (regex #"/connectors/vault\\.(key|enc)$"))',
-    '(deny file-read* (regex #"/models/(?:byok-providers|web-search)\\.json$"))',
+    '(deny file-read* (regex #"/models/(byok-providers|web-search|auth)\\.json$"))',
   ]
 
   const writeDirs = new Set<string>([

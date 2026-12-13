@@ -104,6 +104,7 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
     const proc = spawnSandboxedCli({
       harness: 'claude', command, args, workDir: this.deps.thread.workDir,
       tempDir: join(this.deps.stateDir, 'task-tmp', this.deps.thread.id),
+      extraDenyReadDirs: [join(this.deps.stateDir, 'connectors'), join(this.deps.stateDir, 'models')],
       ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
       ...(capSandbox.preserveXdgConfig ? { preserveXdgConfig: true } : {}),
       isolatedHome: override?.isolatedHome, env: overrideEnv, stdin: 'pipe',

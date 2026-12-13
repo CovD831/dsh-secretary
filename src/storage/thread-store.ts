@@ -1,5 +1,6 @@
 /** 规范化 SQLite threads 与 thread_items 投影存储（WAL 模式、O(1) 单行更新、游标分页与只读投影重建安全）。 */
 import type { StoredTimelineRow, ThreadRecord, ThreadTimelineItem } from '../runtime/direct-threads/types.ts'
+import { capturePgidIdentity } from '../runtime/long-run-control.ts'
 import type { StateStore } from './state-store.ts'
 
 export interface ListThreadsOptions {
@@ -167,15 +168,19 @@ export class ThreadStore {
       const pgid = rec.activePgid
       if (typeof pgid === 'number' && Number.isInteger(pgid) && pgid > 1 && pgid !== process.pid && pgid !== process.ppid) {
         const target = process.platform === 'win32' ? pgid : -pgid
-        try {
-          process.kill(target, 0)
-          process.kill(target, 'SIGTERM')
-        } catch { /* process group already dead or EPERM */ }
+        const live = rec.activePgidIdentity ? capturePgidIdentity(pgid) : undefined
+        if (rec.activePgidIdentity && live && live.lstart === rec.activePgidIdentity.lstart) {
+          try {
+            process.kill(target, 0)
+            process.kill(target, 'SIGTERM')
+          } catch { /* process group already dead or EPERM */ }
+        }
       }
       this.upsertThread({
         ...rec,
         status: 'idle',
         activePgid: undefined,
+        activePgidIdentity: undefined,
         lastError: rec.lastError ?? '服务重启，会话已恢复为待命态（可继续发送消息续聊）',
         updatedAt: nowIso,
       })

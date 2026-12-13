@@ -16,8 +16,17 @@ export interface DreamExtractCandidate {
   readonly triggerKeys?: readonly string[]
 }
 
+export interface DreamExtractUsage {
+  readonly input?: number
+  readonly output?: number
+  readonly cacheRead?: number
+  readonly cacheWrite?: number
+  readonly total?: number
+  readonly costTotal?: number
+}
+
 export type DreamExtractOutcome =
-  | { readonly ok: true; readonly candidates: readonly DreamExtractCandidate[]; readonly model: string }
+  | { readonly ok: true; readonly candidates: readonly DreamExtractCandidate[]; readonly model: string; readonly usage?: DreamExtractUsage }
   | { readonly ok: false; readonly status: 'unavailable' | 'timeout' | 'parse_error'; readonly reason: string }
 
 export type DreamExtractorFn = (input: {
@@ -32,7 +41,7 @@ export type TextCompletionFn = (input: {
   readonly maxTokens?: number
   readonly temperature?: number
   readonly signal?: AbortSignal
-}) => Promise<{ readonly text: string; readonly model: string } | undefined>
+}) => Promise<{ readonly text: string; readonly model: string; readonly usage?: DreamExtractUsage } | undefined>
 
 const RawCandidateSchema = z.object({
   layer: z.enum(['m1', 'm2', 'm3']),
@@ -104,7 +113,7 @@ export function createTextDreamExtractor(complete: TextCompletionFn | undefined,
       const attemptPrompt = attempt === 1
         ? userPrompt
         : `${userPrompt}\n\n[重试提示] 上次响应未通过校验（${lastParseError || '超时'}）。请严格只输出一个合法 JSON 对象 {"candidates":[...]}，不要附加任何解释或 Markdown 围栏。`
-      let res: { readonly text: string; readonly model: string } | undefined
+      let res: { readonly text: string; readonly model: string; readonly usage?: DreamExtractUsage } | undefined
       try {
         res = await complete({ system: DREAM_SYSTEM, user: attemptPrompt, maxTokens: 4096, temperature: 0.1, signal: combined })
       } catch (err) {
@@ -134,7 +143,7 @@ export function createTextDreamExtractor(complete: TextCompletionFn | undefined,
         if (attempt >= maxAttempts || signal?.aborted) return { ok: false, status: 'parse_error', reason: lastParseError }
         continue
       }
-      return { ok: true, candidates, model: res.model }
+      return { ok: true, candidates, model: res.model, ...(res.usage ? { usage: res.usage } : {}) }
     }
     return { ok: false, status: 'parse_error', reason: lastParseError || '做梦提炼失败' }
   }

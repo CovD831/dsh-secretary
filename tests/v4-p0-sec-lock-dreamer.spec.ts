@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -51,11 +51,31 @@ describe('P0 Security Lock, EpochInjector Deadlock/Cooldown, Dreamer Threshold &
     const profile = buildCliSandboxProfile('claude', workDir, [], { extraDenyReadDirs: [customDeny] })
 
     expect(profile).toContain('/connectors/vault\\.(key|enc)$')
-    expect(profile).toContain('/models/(?:byok-providers|web-search)\\.json$')
+    expect(profile).toContain('/models/(byok-providers|web-search|auth)\\.json$')
     expect(profile).toContain(join(homedir(), '.dsh-secretary-v3/connectors'))
     expect(profile).toContain(join(homedir(), '.dsh-secretary-v3/models'))
     expect(profile).toContain(`(deny file-read* (subpath "`)
     expect(profile).toContain('ego-browser')
+
+    if (process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec')) {
+      const tmpStateDir = mkTmp('sbpl-probe-state-')
+      mkdirSync(join(tmpStateDir, 'models'), { recursive: true })
+      mkdirSync(join(tmpStateDir, 'connectors'), { recursive: true })
+      const secretByok = 'SECRET_BYOK_KEY_PROBE_999'
+      const secretVault = 'SECRET_VAULT_KEY_PROBE_999'
+      writeFileSync(join(tmpStateDir, 'models', 'byok-providers.json'), JSON.stringify({ key: secretByok }))
+      writeFileSync(join(tmpStateDir, 'connectors', 'vault.key'), secretVault)
+
+      // Deliberately omit extraDenyReadDirs to prove POSIX ERE regex itself blocks both paths
+      const regexOnlyProfile = buildCliSandboxProfile('claude', workDir)
+      const p1 = spawnSync('/usr/bin/sandbox-exec', ['-p', regexOnlyProfile, '/bin/cat', join(tmpStateDir, 'models', 'byok-providers.json')], { encoding: 'utf8' })
+      expect(p1.status).not.toBe(0)
+      expect(p1.stdout).not.toContain(secretByok)
+
+      const p2 = spawnSync('/usr/bin/sandbox-exec', ['-p', regexOnlyProfile, '/bin/cat', join(tmpStateDir, 'connectors', 'vault.key')], { encoding: 'utf8' })
+      expect(p2.status).not.toBe(0)
+      expect(p2.stdout).not.toContain(secretVault)
+    }
 
     const precheckProfile = buildPrecheckSandboxProfile(workDir, mkTmp('precheck-state-'))
     expect(precheckProfile).toContain('ego-browser')

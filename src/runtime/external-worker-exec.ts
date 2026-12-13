@@ -117,7 +117,9 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
     try {
       return await runExternalWorker({
         harness, taskId: ctx.task.id, mode: ctx.task.mode, workDir: ctx.task.workDir, prompt,
-        ...(resumeSessionId ? { resumeSessionId } : {}), tempDir: taskTempDir, timeoutMs: defaultTimeoutMs,
+        ...(resumeSessionId ? { resumeSessionId } : {}), tempDir: taskTempDir,
+        extraDenyReadDirs: denyReadDirs,
+        timeoutMs: defaultTimeoutMs,
         ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
         ...(capSandbox.preserveXdgConfig ? { preserveXdgConfig: true } : {}),
         ...(preparedHook ? { preToolHook: { command: preparedHook.command, matcher: preparedHook.matcher } } : {}),

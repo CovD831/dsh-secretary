@@ -74,6 +74,7 @@ export class ExternalDirectDriver implements DirectSessionDriver {
         prompt: buildPrompt(input),
         ...(this.externalSessionId ? { resumeSessionId: this.externalSessionId } : {}),
         tempDir: join(this.deps.stateDir, 'task-tmp', this.deps.thread.id),
+        extraDenyReadDirs: [join(this.deps.stateDir, 'connectors'), join(this.deps.stateDir, 'models')],
         ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
         ...(capSandbox.preserveXdgConfig ? { preserveXdgConfig: true } : {}),
         timeoutMs: 600_000,

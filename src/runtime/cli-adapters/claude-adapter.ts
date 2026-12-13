@@ -286,6 +286,7 @@ export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<E
       readonly: input.mode === 'readonly',
       tempDir: input.tempDir,
       extraWriteDirs: input.extraWriteDirs,
+      ...(input.extraDenyReadDirs?.length ? { extraDenyReadDirs: input.extraDenyReadDirs } : {}),
       preserveXdgConfig: input.preserveXdgConfig,
       env: input.env,
       signal: input.signal,
