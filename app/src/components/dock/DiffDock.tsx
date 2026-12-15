@@ -206,11 +206,13 @@ export function DiffDock(props: DiffDockProps) {
         ) : props.activeTab === 'diff' && props.thread ? (
           <DiffDockThreadPane
             thread={props.thread}
+            threads={props.threads}
             diff={diff}
             preflight={preflight}
             loading={loading}
             selectedPath={selectedPath}
             onSelectPath={setSelectedPath}
+            onOpenThread={props.onOpenThread}
             onRefresh={loadDiff}
             onBanner={setBanner}
             onThreadUpdated={props.onThreadUpdated}

@@ -1,5 +1,6 @@
 /** 前端共享 DTO 契约（与后端 HTTP + SSE 真源保持只读投影一致）。 */
 import type { AcceptanceContract, AcceptanceReport, ApprovalGrantScope, DiffLineComment, ReworkCheckpoint } from './types-focus.ts'
+import type { HandoffPackMeta, ThreadRaceMeta } from './types-p1.ts'
 export * from './types-focus.ts'
 export * from './types-gov.ts'
 export * from './types-p1.ts'
@@ -107,6 +108,7 @@ export interface ThreadRecord {
   readonly queuedMessages?: readonly QueuedMessage[]
   readonly lastReport?: ThreadSupervisorReport
   readonly persistent?: ThreadPersistentConfig
+  readonly race?: ThreadRaceMeta
   readonly diffStat?: { readonly additions: number; readonly deletions: number; readonly files: number }
   readonly worktreeMergedAt?: string
   readonly worktreeCleanedAt?: string
@@ -121,7 +123,7 @@ export type ThreadTimelineItem =
   | { readonly id: string; readonly kind: 'reasoning'; readonly createdAt: string; readonly text: string; readonly streaming?: boolean; readonly durationMs?: number }
   | { readonly id: string; readonly kind: 'tool_call'; readonly createdAt: string; readonly updatedAt?: string; readonly callId?: string; readonly name: string; readonly category: ToolCallCategory; readonly status: ToolCallStatus; readonly summary?: string; readonly inputPreview?: string; readonly outputPreview?: string; readonly diffPreview?: string; readonly durationMs?: number }
   | { readonly id: string; readonly kind: 'permission_request'; readonly createdAt: string; readonly rulingId: string; readonly toolName: string; readonly question: string; readonly status: 'pending' | 'approved' | 'rejected' | 'cancelled' }
-  | { readonly id: string; readonly kind: 'handoff'; readonly createdAt: string; readonly fromHarness: WorkerHarnessId; readonly toHarness: WorkerHarnessId; readonly summary: string }
+  | { readonly id: string; readonly kind: 'handoff'; readonly createdAt: string; readonly fromHarness: WorkerHarnessId; readonly toHarness: WorkerHarnessId; readonly summary: string; readonly handoffPack?: HandoffPackMeta }
   | { readonly id: string; readonly kind: 'notification'; readonly createdAt: string; readonly level: 'info' | 'warning' | 'error'; readonly message: string }
   | { readonly id: string; readonly kind: 'error'; readonly createdAt: string; readonly message: string }
 

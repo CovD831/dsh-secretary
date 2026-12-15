@@ -26,6 +26,7 @@ interface ThreadSidebarProps {
   readonly onOpenFocus: () => void
   readonly onOpenTasks: () => void
   readonly onOpenNew: (workspaceId?: string) => void
+  readonly onOpenRace: () => void
   readonly onOpenImport: () => void
   readonly onOpenGov: (tab: GovTabId) => void
   readonly onOpenCmdK: () => void
@@ -71,6 +72,9 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
       <div className="sidebar-actions">
         <button type="button" className="btn btn-primary btn-sm btn-grow" onClick={() => props.onOpenNew()}>
           <Plus size={14} /> 新建工位
+        </button>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={props.onOpenRace} title="发起多执行器平行赛马">
+          ⚡ 赛马
         </button>
         <button type="button" className="btn btn-ghost btn-sm" onClick={props.onOpenImport} title="导入本机 Claude / Codex 历史会话">
           <History size={14} /> 导入
@@ -211,6 +215,11 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
                     </div>
                     <div className="nav-row-meta" onClick={() => props.onSelect(th.id)}>
                       <span className="mono">{th.harness}</span>
+                      {th.race && (
+                        <span className={`pill ${th.race.outcome === 'winner' ? 'pill-sage' : th.race.outcome === 'discarded' ? 'pill-rust' : 'pill-brass'}`}>
+                          {th.race.outcome === 'winner' ? '胜出' : th.race.outcome === 'discarded' ? '已淘汰' : '赛马'}
+                        </span>
+                      )}
                       {th.status === 'resting' && <span className="pill pill-slate">休眠</span>}
                       {th.status !== 'resting' && th.persistent?.enabled && (
                         <span className="pill pill-brass mono tabular">∞ {th.persistent.round}/{th.persistent.maxRounds}</span>

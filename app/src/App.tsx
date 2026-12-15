@@ -6,6 +6,7 @@ import { DiffDock, type DockTabId } from './components/dock/DiffDock'
 import { ConnectorConnectModal } from './components/governance/ConnectorConnectModal'
 import { GovernanceModal, type GovTabId } from './components/governance/GovernanceModal'
 import { ImportSessionModal, NewThreadModal } from './components/sidebar/NewThreadModal'
+import { RaceModal } from './components/sidebar/RaceModal'
 import { ThreadSidebar } from './components/sidebar/ThreadSidebar'
 import { TimelineList } from './components/timeline/TimelineList'
 import { Topbar } from './components/Topbar'
@@ -13,6 +14,7 @@ import { useWorkbenchData } from './hooks/useWorkbenchData'
 import { useWorkbenchHotkeys } from './hooks/useWorkbenchHotkeys'
 import { api } from './lib/api'
 import { computeFocusBadge } from './lib/focus-count'
+import { runSlashCommand } from './lib/slash-actions'
 import { classifyTaskGroups } from './lib/summary-cleaner'
 import type { ConnectorPromptMeta, WorkerHarnessId, WorkflowRecipe } from './types'
 
@@ -28,6 +30,8 @@ export function App() {
   const [showNew, setShowNew] = useState(false)
   const [newWsId, setNewWsId] = useState<string | undefined>(undefined)
   const [showImport, setShowImport] = useState(false)
+  const [showRace, setShowRace] = useState(false)
+  const [racePrefillPrompt, setRacePrefillPrompt] = useState('')
   const [showCmdK, setShowCmdK] = useState(false)
   const [govTab, setGovTab] = useState<GovTabId | null>(null)
   const [draftRecipe, setDraftRecipe] = useState<WorkflowRecipe | null>(null)
@@ -92,34 +96,16 @@ export function App() {
     }
   }
 
-  const handleSlash = async (cmd: string, arg: string): Promise<boolean> => {
-    if (cmd === '/diff' || cmd === '/persist') {
-      if (cmd === '/persist' && !activeThread) { flashToast('请先进入直连工位再配置持续交付'); return true }
-      setDockTab(activeThread ? 'diff' : 'tasks'); setDockOpen(true); return true
-    }
-    if (cmd === '/clear' && !activeThread) { await api.resetSecretaryChat(); flashToast('总秘上下文已归档重置'); return true }
-    if (cmd === '/handoff' && activeThread) {
-      const target = (arg.trim().split(/\s+/)[0] || 'claude') as WorkerHarnessId
-      await api.handoffThread(activeThread.id, target, arg.trim().slice(target.length).trim() || undefined)
-      flashToast(`已交接给 ${target}`)
-      return true
-    }
-    if (cmd === '/review' && activeThread) {
-      await api.sendThreadMessage(activeThread.id, { text: '请先审阅当前工作区全部改动，指出潜在边界 Bug、安全风险与测试缺口。', delivery: 'auto' })
-      return true
-    }
-    const recipe = wb.workflows.find(r => `/${r.id}` === cmd)
-    if (recipe) {
-      if (!arg.trim()) { flashToast(`请在 ${cmd} 后补充具体任务描述`); return true }
-      const wsId = activeThread?.workspaceId ?? wb.settings.workspaces[0]?.id
-      const run = await api.runWorkflow(recipe.id, { input: arg.trim(), ...(wsId ? { workspaceId: wsId } : {}) })
-      wb.setWorkflowRuns(prev => [run, ...prev.filter(r => r.id !== run.id)])
-      setDockTab('workflows'); setDockOpen(true)
-      flashToast(`已启动协同工作流 /${recipe.id}`)
-      return true
-    }
-    return false
-  }
+  const handleSlash = (cmd: string, arg: string) => runSlashCommand(cmd, arg, {
+    activeThread,
+    defaultWorkspaceId: wb.settings.workspaces[0]?.id,
+    workflows: wb.workflows,
+    setDockTab,
+    setDockOpen,
+    setWorkflowRuns: wb.setWorkflowRuns,
+    openRaceModal: prefill => { setRacePrefillPrompt(prefill); setShowRace(true) },
+    flashToast,
+  })
 
   const openPrecipitatedDraft = (draft: WorkflowRecipe) => { setDraftRecipe(draft); setGovTab('recipes') }
   const handlePrecipitateActiveThread = async () => {
@@ -176,6 +162,7 @@ export function App() {
           onOpenFocus={() => toggleDockTab('focus')}
           onOpenTasks={() => toggleDockTab('tasks')}
           onOpenNew={wsId => { setNewWsId(wsId); setShowNew(true) }}
+          onOpenRace={() => { setRacePrefillPrompt(''); setShowRace(true) }}
           onOpenImport={() => setShowImport(true)}
           onOpenGov={setGovTab}
           onOpenCmdK={() => setShowCmdK(true)}
@@ -274,6 +261,21 @@ export function App() {
         <ImportSessionModal
           onClose={() => setShowImport(false)}
           onImported={th => { wb.setThreads(prev => [th, ...prev.filter(x => x.id !== th.id)]); setActiveId(th.id); flashToast('已接管本机历史会话') }}
+        />
+      )}
+      {showRace && (
+        <RaceModal
+          workspaces={wb.settings.workspaces}
+          harnesses={wb.harnesses}
+          providers={wb.providers}
+          initialWorkspaceId={activeThread?.workspaceId}
+          initialPrompt={racePrefillPrompt}
+          onClose={() => setShowRace(false)}
+          onStarted={threads => {
+            wb.setThreads(prev => [...threads, ...prev.filter(x => !threads.some(t => t.id === x.id))])
+            if (threads[0]) setActiveId(threads[0].id)
+            setDockTab('diff'); setDockOpen(true); setShowRace(false)
+          }}
         />
       )}
       {govTab && (
