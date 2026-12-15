@@ -75,6 +75,24 @@ export function Topbar(props: {
         {props.activeThread && (
           <button
             type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => props.onOpenDock('diff')}
+            title="配置或查看持续交付与自动验收 (/persist)"
+          >
+            {props.activeThread.status === 'resting' ? (
+              <span className="pill pill-slate">休眠中</span>
+            ) : props.activeThread.persistent?.enabled ? (
+              <span className="pill pill-brass mono tabular">
+                ∞ {props.activeThread.persistent.round}/{props.activeThread.persistent.maxRounds}
+              </span>
+            ) : (
+              '∞ 持续'
+            )}
+          </button>
+        )}
+        {props.activeThread && (
+          <button
+            type="button"
             className={`btn btn-ghost btn-sm${props.dockOpen && props.dockTab === 'diff' ? ' is-active' : ''}`}
             onClick={() => props.onOpenDock('diff')}
             title="Live Diff 审阅 (⌘⇧D)"

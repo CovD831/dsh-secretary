@@ -93,7 +93,10 @@ export function App() {
   }
 
   const handleSlash = async (cmd: string, arg: string): Promise<boolean> => {
-    if (cmd === '/diff') { setDockTab(activeThread ? 'diff' : 'tasks'); setDockOpen(true); return true }
+    if (cmd === '/diff' || cmd === '/persist') {
+      if (cmd === '/persist' && !activeThread) { flashToast('请先进入直连工位再配置持续交付'); return true }
+      setDockTab(activeThread ? 'diff' : 'tasks'); setDockOpen(true); return true
+    }
     if (cmd === '/clear' && !activeThread) { await api.resetSecretaryChat(); flashToast('总秘上下文已归档重置'); return true }
     if (cmd === '/handoff' && activeThread) {
       const target = (arg.trim().split(/\s+/)[0] || 'claude') as WorkerHarnessId

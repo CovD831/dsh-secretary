@@ -1,6 +1,6 @@
 /** 强类型 REST API 客户端：与后端所有路由路径和 JSON 字段（items / entries）100% 对齐。 */
 import type {
-  AcceptanceItem, AgentProfile, AppSettings, ApprovalGrant, ApprovalGrantScope, AttachmentRef, CapabilityId, ConnectorPreset, ConnectorTestResult, ExternalAppTarget, FeedEntry, GatewayDiscovery,
+  AcceptanceItem, AcceptanceReport, AgentProfile, AppSettings, ApprovalGrant, ApprovalGrantScope, AttachmentRef, CapabilityId, ConnectorPreset, ConnectorTestResult, ExternalAppTarget, FeedEntry, GatewayDiscovery,
   HarnessProbe, ImportableSession, MergePreflight, ProviderSummary, PublicConnectorView, RulingItem, StructuredDiff,
   TaskRecord, TaskTraceEvent, ThreadRecord, ThreadTimelineItem, UpsertConnectorPayload, WatchItem, WorkItemRecord, WorkerHarnessId, WorkflowRecipe, WorkflowRunRecord,
 } from '../types'
@@ -53,6 +53,14 @@ export const api = {
   removeQueued: (id: string, qid: string) => request<{ thread: ThreadRecord }>(`/api/threads/${encodeURIComponent(id)}/queue/${encodeURIComponent(qid)}`, { method: 'DELETE' }),
   handoffThread: (id: string, harness: WorkerHarnessId, note?: string) =>
     request<{ thread: ThreadRecord }>(`/api/threads/${encodeURIComponent(id)}/handoff`, { method: 'POST', body: JSON.stringify({ harness, ...(note ? { note } : {}) }) }).then(r => r.thread),
+  updateThreadPersistent: (
+    id: string,
+    body: { enabled: boolean; goal?: string; commands?: string[]; protectedPaths?: string[]; maxRounds?: number; maxTokenBudget?: number; deadlineMinutes?: number },
+  ) => request<{ thread: ThreadRecord }>(`/api/threads/${encodeURIComponent(id)}/persistent`, { method: 'PUT', body: JSON.stringify(body) }),
+  verifyThreadPersistent: (id: string) =>
+    request<{ thread: ThreadRecord; report: AcceptanceReport }>(`/api/threads/${encodeURIComponent(id)}/persistent/verify`, { method: 'POST', body: '{}' }),
+  wakeThreadPersistent: (id: string) =>
+    request<{ ok: boolean; thread: ThreadRecord }>(`/api/threads/${encodeURIComponent(id)}/persistent/wake`, { method: 'POST', body: '{}' }),
 
   // Thread Diff & Worktree
   getThreadDiff: (id: string) => request<StructuredDiff>(`/api/threads/${encodeURIComponent(id)}/diff`),

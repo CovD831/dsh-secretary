@@ -47,6 +47,7 @@ function formatCompactTokens(total: number): string {
 function dotClass(status: ThreadRecord['status']): string {
   if (status === 'running') return 'pulse-dot is-running'
   if (status === 'waiting_approval') return 'pulse-dot is-approval'
+  if (status === 'resting') return 'pulse-dot is-resting'
   if (status === 'error') return 'pulse-dot is-error'
   return 'pulse-dot is-idle'
 }
@@ -210,6 +211,10 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
                     </div>
                     <div className="nav-row-meta" onClick={() => props.onSelect(th.id)}>
                       <span className="mono">{th.harness}</span>
+                      {th.status === 'resting' && <span className="pill pill-slate">休眠</span>}
+                      {th.status !== 'resting' && th.persistent?.enabled && (
+                        <span className="pill pill-brass mono tabular">∞ {th.persistent.round}/{th.persistent.maxRounds}</span>
+                      )}
                       {th.lastReport?.origin === 'secretary' && <span className="pill pill-sage">总秘</span>}
                       {th.lastReport?.needsBoss && <span className="pill pill-rust">待拍板</span>}
                       {(th.queuedMessages?.length ?? 0) > 0 && <span className="pill pill-slate tabular">排队 {th.queuedMessages!.length}</span>}
