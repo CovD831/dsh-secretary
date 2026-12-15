@@ -36,6 +36,25 @@ export interface AcceptanceInput {
 export const DEFAULT_MAX_REWORK_ROUNDS = 2
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
 const uniq = <T>(xs: readonly T[]): T[] => [...new Set(xs)]
+const ANSI_RE = /\x1B\[[0-?]*[ -/]*[@-~]/g
+const TEST_FILE_RE = /(?:^|\/)(?:tests?|__tests__|spec)\/|\.(?:spec|test)\.[a-z0-9]+$/i
+
+function parsePassedTestCount(output: string | undefined): number | undefined {
+  if (!output) return undefined
+  const clean = output.replace(ANSI_RE, '')
+  const nodePass = /ℹ\s*pass\s+(\d+)/i.exec(clean)
+  if (nodePass) return Number(nodePass[1])
+  const vitestPass = /\bTests\s+(?:\d+\s+failed\s*\|\s*)?(\d+)\s+passed\b/i.exec(clean)
+  if (vitestPass) return Number(vitestPass[1])
+  const cargoPass = /\btest result:\s*ok\.\s*(\d+)\s+passed;\s*0\s+failed\b/i.exec(clean)
+  if (cargoPass) return Number(cargoPass[1])
+  const pytestPass = /(?:^|\n|=+\s*)(\d+)\s+passed\b/im.exec(clean)
+  if (pytestPass) return Number(pytestPass[1])
+  const goPasses = clean.match(/^---\s+PASS:/gm)
+  return goPasses?.length ? goPasses.length : undefined
+}
+
+const hasTestFileChange = (files?: readonly string[]): boolean => Boolean(files?.some(f => TEST_FILE_RE.test(f.trim().replace(/\\/g, '/').replace(/^\.\//, ''))))
 
 export function validateProtectedPath(raw: string): string {
   const s = String(raw).trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '')
@@ -110,6 +129,7 @@ const countOf = (vs: readonly AcceptanceItemVerdict[]): AcceptanceCounts => ({
 
 export interface BuildAcceptanceReportInput {
   readonly contract: AcceptanceContract; readonly workItemId?: string; readonly round: number; readonly commandResults: readonly VerifyCommandOutcome[]
+  readonly changedFiles?: readonly string[]
   readonly browserCheckResults?: readonly { readonly itemId: string; readonly result: BrowserCheckResult }[]
   readonly judge?: { readonly status: 'ok'; readonly verdicts: readonly RawAcceptanceVerdict[] } | { readonly status: 'unavailable'; readonly detail: string }
   readonly tamperBlockers?: readonly string[]; readonly extraFailures?: readonly string[]; readonly at: string
@@ -146,8 +166,13 @@ export function buildAcceptanceReport(inp: BuildAcceptanceReportInput): Acceptan
   const detRow = (id: string, criterion: string, command: string, required: boolean, standalone: boolean) => {
     const r = inp.commandResults.find(x => x.command === command), probe = probes.get(command), tail = r?.outputTail ? `\n${r.outputTail}` : ''
     const unmeasured = !r || isUnmeasuredExit(r.exitCode, r.outputTail)
-    const status: AcceptanceItemStatus = unmeasured ? 'unmeasured' : r!.exitCode !== 0 ? 'fail' : probe?.discriminative === false ? 'non_discriminative' : 'pass'
-    const note = status === 'non_discriminative' ? '（基线 commit 上该命令已通过，无区分力，不能证明本次改动）' : ''
+    const basePass = probe?.discriminative === false ? parsePassedTestCount(probe.outputTail) : undefined
+    const afterPass = probe?.discriminative === false && !unmeasured && r?.exitCode === 0 ? parsePassedTestCount(r.outputTail) : undefined
+    const incrementalPass = basePass !== undefined && afterPass !== undefined && afterPass > basePass && hasTestFileChange(inp.changedFiles)
+    const status: AcceptanceItemStatus = unmeasured ? 'unmeasured' : r!.exitCode !== 0 ? 'fail' : probe?.discriminative === false && !incrementalPass ? 'non_discriminative' : 'pass'
+    const note = status === 'non_discriminative'
+      ? '（基线 commit 上该命令已通过，无区分力，不能证明本次改动）'
+      : incrementalPass ? `（新增通过用例 ${basePass} → ${afterPass}，具备增量测试区分力）` : ''
     const fix = status === 'fail' ? { fixInstruction: `修复使命令通过：${command}` } : {}
     rows.push({ required, standalone, v: { id, criterion, kind: 'deterministic', status, command, evidence: `$ ${command} => exit ${r?.exitCode ?? 'null'}${note}${tail}`.slice(0, 1200), ...fix } })
   }

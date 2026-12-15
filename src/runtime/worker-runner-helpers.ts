@@ -86,7 +86,7 @@ export async function loadPostHocDepositsFromState(stateDir: string, store: Stat
 
 export function createTaskDiffReviewer(inp: {
   readonly taskId: string; readonly stateDir: string; readonly diffReviewStage: ModuleStage
-  readonly bus: RuntimeEventBus; readonly getSettings: () => Settings; readonly providers: ProviderManager
+  readonly bus: RuntimeEventBus; readonly appender?: SpineAppender; readonly getSettings: () => Settings; readonly providers: ProviderManager
   readonly reviewSignal: AbortSignal
 }): IsolatedDiffReviewer {
   return async req => {
@@ -97,7 +97,7 @@ export function createTaskDiffReviewer(inp: {
     if (reviewHarness !== 'pi' && !req.acceptanceItems?.length) {
       const res = await runDiffReviewPipeline({
         taskId: inp.taskId, taskPrompt: req.taskPrompt, workDir: req.workDir, stateDir: inp.stateDir, stage: 'active',
-        getSettings: inp.getSettings, providers: inp.providers, verifySummary: req.verifySummary, signal: inp.reviewSignal,
+        getSettings: inp.getSettings, providers: inp.providers, ...(inp.appender ? { appender: inp.appender } : {}), verifySummary: req.verifySummary, signal: inp.reviewSignal,
         ...(req.baseBranch ? { baseBranch: req.baseBranch } : {}),
       })
       if (res.review) return res.review
@@ -113,6 +113,7 @@ export function createTaskDiffReviewer(inp: {
       ...req, ...(callerContext ? { callerContext } : {}),
       maxTurns: budget.maxTurns, maxTokens: budget.maxTokens, timeoutMs: budget.timeoutMs, zeroTools: budget.zeroTools,
       stateDir: inp.stateDir, providers: inp.providers, getSettings: inp.getSettings, signal: inp.reviewSignal,
+      taskId: inp.taskId, ...(inp.appender ? { appender: inp.appender } : {}),
     })
   }
 }
@@ -138,7 +139,7 @@ export async function dispatchTaskWorker(inp: {
   const reviewSignal = AbortSignal.any([inp.signal, inp.shutdownSignal])
   const runDiffReview = createTaskDiffReviewer({
     taskId: active.id, stateDir: deps.stateDir, diffReviewStage,
-    bus: deps.bus, getSettings: deps.getSettings, providers: deps.providers, reviewSignal,
+    bus: deps.bus, appender: deps.appender, getSettings: deps.getSettings, providers: deps.providers, reviewSignal,
   })
   const declaredPaths = inp.declaredPaths?.length ? inp.declaredPaths : inp.initial.declaredPaths
   const hasAcceptanceRubric = Boolean(inp.acceptance?.items.some(i => !i.command && !i.browserCheck))

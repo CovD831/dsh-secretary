@@ -220,20 +220,18 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
       name: 'task_status',
       label: 'Task Status',
       description: '查询后台任务状态（不传 taskId 返回精简列表与 brief；传 taskId 默认返回 ≤4KB 详情与 patch 统计，需要完整补丁时设 includeFullPatch=true）。',
-      parameters: Type.Object({
-        taskId: Type.Optional(Type.String()),
-        limit: Type.Optional(Type.Number()),
-        includeFullPatch: Type.Optional(Type.Boolean()),
-      }),
+      parameters: Type.Object({ taskId: Type.Optional(Type.String()), limit: Type.Optional(Type.Number()), includeFullPatch: Type.Optional(Type.Boolean()) }),
       execute: async (_id, params) => {
-    if (params.taskId) { const out = formatTaskDetailPayload(host.tasks.get(params.taskId), params.includeFullPatch); return { content: [{ type: 'text', text: out.text }], details: out.details } }
-        const compact: readonly unknown[] = host.tasks.list().slice(-(params.limit ?? 10)).map(rec => ({
-          id: rec.id, title: rec.title, mode: rec.mode, status: rec.status,
-          ...(rec.harness ? { harness: rec.harness } : {}), ...(rec.workItemId ? { workItemId: rec.workItemId } : {}),
+        if (params.taskId) { const out = formatTaskDetailPayload(host.tasks.get(params.taskId), params.includeFullPatch); return { content: [{ type: 'text', text: out.text }], details: out.details } }
+        const all = host.tasks.list(), limit = params.limit ?? 10, byStatus: Record<string, number> = {}
+        for (const r of all) byStatus[r.status] = (byStatus[r.status] ?? 0) + 1
+        const items: readonly unknown[] = all.slice(-limit).map(rec => ({
+          id: rec.id, title: rec.title, mode: rec.mode, status: rec.status, ...(rec.harness ? { harness: rec.harness } : {}), ...(rec.workItemId ? { workItemId: rec.workItemId } : {}),
           createdAt: rec.createdAt, ...(rec.endedAt ? { endedAt: rec.endedAt } : {}), ...(rec.error ? { error: rec.error } : {}),
           ...(rec.delivery ? { changedFiles: rec.delivery.changedFiles, durationMs: rec.delivery.durationMs, briefStatus: rec.delivery.briefStatus, brief: rec.delivery.brief?.trim() || buildFallbackBrief(rec) } : {}),
         }))
-        return { content: [{ type: 'text', text: JSON.stringify(compact) }], details: compact }
+        const payload = { total: all.length, truncated: all.length > limit, byStatus, items }
+        return { content: [{ type: 'text', text: JSON.stringify(payload) }], details: items }
       },
     }),
     defineTool({

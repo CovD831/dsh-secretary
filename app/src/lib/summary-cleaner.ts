@@ -54,9 +54,9 @@ export function stripFillerPreamble(raw: string): string {
 
 export function stripInlineMarkdown(text: string): string {
   return text
-    .replace(/^#{1,6}\s+/, '')
-    .replace(/^>\s*/, '')
-    .replace(/^(?:[-*+]|\d+[.)])\s+/, '')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^>\s*/gm, '')
+    .replace(/^(?:[-*+]|\d+[.)])\s+/gm, '')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')

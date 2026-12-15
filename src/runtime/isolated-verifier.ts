@@ -1,10 +1,12 @@
 /** 隔离态对抗 diff 复核内核：高风险分级、独立无历史只读 Pi 会话审阅与三态诚实 JSON 解析。 */
+import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type InlineExtension } from '@earendil-works/pi-coding-agent'
 import type { DiffReviewFinding, DiffReviewOutcome, DiffReviewSeverity } from '../judgement/gates/diff-review.ts'
 import type { Settings } from '../policy.ts'
 import { redactValue } from '../spine/redact.ts'
+import type { SpineAppender } from '../spine/types.ts'
 import { collectForkPointDiffSummary } from './git-diff.ts'
 import type { ProviderManager } from './providers.ts'
 import { checkReadonlyToolGuard } from './sandbox.ts'
@@ -29,6 +31,9 @@ export interface IsolatedDiffReviewInput extends IsolatedDiffReviewRequest {
   readonly stateDir: string
   readonly providers: ProviderManager
   readonly getSettings: () => Settings
+  readonly appender?: SpineAppender
+  readonly taskId?: string
+  readonly now?: () => Date
   readonly signal?: AbortSignal
   readonly timeoutMs?: number
   readonly maxTurns?: number
@@ -237,6 +242,20 @@ export async function runIsolatedDiffReview(input: IsolatedDiffReviewInput): Pro
     const msg = String(redactValue(err instanceof Error ? err.message : String(err)).value)
     return { status: 'unavailable', detail: `独立复核模型请求失败：${msg}` }
   } finally {
+    if (session && input.appender) {
+      const stats = session.getSessionStats()
+      if (stats.tokens.total > 0) {
+        const billableTokens = computeBillableTaskTokens(stats.tokens)
+        const role = input.acceptanceItems?.length ? 'acceptance_judge' : 'diff_review'
+        input.appender.append({
+          id: `usage:${input.taskId ?? 'review'}:${role}:${randomUUID().slice(0, 8)}`,
+          at: (input.now?.() ?? new Date()).toISOString(),
+          stream: input.taskId ? `ticket:${input.taskId}` : 'system:diff-review',
+          type: 'usage.recorded', source: { kind: 'system', ref: 'diff-review' }, evidence: [], taint: 'trusted',
+          payload: { ...(input.taskId ? { taskId: input.taskId } : {}), mode: 'readonly', role, harness: 'pi', model: reviewerModel, tokens: stats.tokens, billableTokens, costTotal: stats.cost },
+        })
+      }
+    }
     if (timer) clearTimeout(timer)
     if (onExternalAbort) input.signal?.removeEventListener('abort', onExternalAbort)
     unsub?.(); session?.dispose()

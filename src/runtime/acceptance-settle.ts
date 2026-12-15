@@ -65,7 +65,7 @@ export function createAcceptanceGate(d: AcceptanceGateDeps): AcceptanceGate {
     }
     const contractCmds = new Set(allAcceptanceCommands(d.contract))
     const extra = [...(inp.blockers ?? []), ...(inp.verifyResults ?? []).filter(v => v.exitCode !== 0 && !contractCmds.has(v.command)).map(v => `验证命令失败：${v.command} (exit ${v.exitCode})`)]
-    const report = buildAcceptanceReport({ contract: d.contract, workItemId: d.workItemId, round: reworkCount + 1, commandResults, ...(browserCheckResults.length ? { browserCheckResults } : {}), ...(judge ? { judge } : {}), tamperBlockers, ...(extra.length ? { extraFailures: extra } : {}), at: d.now().toISOString() })
+    const report = buildAcceptanceReport({ contract: d.contract, workItemId: d.workItemId, round: reworkCount + 1, commandResults, changedFiles: inp.changedFiles, ...(browserCheckResults.length ? { browserCheckResults } : {}), ...(judge ? { judge } : {}), tamperBlockers, ...(extra.length ? { extraFailures: extra } : {}), at: d.now().toISOString() })
     const res = decideAcceptance({ report, prevFingerprints: cur.acceptanceFailureFingerprints, reworkCount, maxReworkRounds: d.contract.maxReworkRounds })
     d.workItems.recordAcceptanceReport(d.workItemId, res.report)
     d.patchTask(d.task.id, { acceptanceFailureFingerprints: res.report.overall === 'fail' ? res.report.failureFingerprints : [] })

@@ -79,7 +79,7 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
   let assistantId = `a-${randomUUID().slice(0, 10)}`
   let reasoningId = `r-${randomUUID().slice(0, 10)}`
   let assistantItem: AssistantMessageItem | undefined
-  let reasoningItem: ReasoningItem | undefined
+  let reasoningItem: ReasoningItem | undefined, reasoningStartMs = 0
   const toolItems = new Map<string, ToolCallItem>()
   const toolSummaries: string[] = []
   let streamedAssistant = ''
@@ -131,7 +131,7 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
     if (reasonBuf) {
       const chunk = reasonBuf; reasonBuf = ''
       if (!reasoningItem) {
-        reasoningItem = { id: reasoningId, kind: 'reasoning', createdAt: deps.now().toISOString(), text: chunk, streaming: true }
+        reasoningStartMs = nowMs; reasoningItem = { id: reasoningId, kind: 'reasoning', createdAt: deps.now().toISOString(), text: chunk, streaming: true }
         appendLocal(reasoningItem)
         lastReasoningDbMs = nowMs
         reasoningDirty = false
@@ -258,7 +258,7 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
 
   flushDeltas()
   flushDirtyItems()
-  if (reasoningItem) { reasoningDirty = false; appendLocal({ ...reasoningItem, streaming: false }) }
+  if (reasoningItem) { reasoningDirty = false; appendLocal({ ...reasoningItem, streaming: false, ...(reasoningStartMs ? { durationMs: Math.max(0, Date.now() - reasoningStartMs) } : {}) }) }
   if (assistantItem) { assistantDirty = false; appendLocal({ ...assistantItem, streaming: false, updatedAt: deps.now().toISOString() }) }
   if (result.error) {
     appendLocal({ id: `err-${randomUUID().slice(0, 8)}`, kind: 'error', createdAt: deps.now().toISOString(), message: result.error })

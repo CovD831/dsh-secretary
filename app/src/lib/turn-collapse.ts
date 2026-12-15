@@ -49,7 +49,15 @@ export function summarizeRun(items: readonly CollapsibleStep[]): {
   readonly hasFailed: boolean
 } {
   let reads = 0, edits = 0, searches = 0, commands = 0, otherTools = 0, thoughts = 0, totalMs = 0, failed = 0
+  let minStartMs = Number.POSITIVE_INFINITY, maxEndMs = Number.NEGATIVE_INFINITY
   for (const it of items) {
+    const startMs = Date.parse(it.createdAt)
+    if (Number.isFinite(startMs)) {
+      if (startMs < minStartMs) minStartMs = startMs
+      const endFromUpdated = it.kind === 'tool_call' && it.updatedAt ? Date.parse(it.updatedAt) : Number.NaN
+      const endMs = Number.isFinite(endFromUpdated) ? endFromUpdated : startMs + (it.durationMs ?? 0)
+      if (endMs > maxEndMs) maxEndMs = endMs
+    }
     if (it.kind === 'reasoning') {
       thoughts += 1
       totalMs += it.durationMs ?? 0
@@ -63,6 +71,8 @@ export function summarizeRun(items: readonly CollapsibleStep[]): {
     else if (it.category === 'bash') commands += 1
     else otherTools += 1
   }
+  const spanMs = Number.isFinite(minStartMs) && Number.isFinite(maxEndMs) ? Math.max(0, maxEndMs - minStartMs) : 0
+  const displayMs = Math.max(totalMs, spanMs)
   const parts: string[] = []
   if (reads) parts.push(`读 ${reads}`)
   if (searches) parts.push(`查 ${searches}`)
@@ -74,7 +84,7 @@ export function summarizeRun(items: readonly CollapsibleStep[]): {
   return {
     label: `已完成 ${items.length} 步过程操作`,
     detail: parts.join(' · '),
-    durationLabel: formatDuration(totalMs),
+    durationLabel: formatDuration(displayMs),
     hasFailed: failed > 0,
   }
 }

@@ -1,6 +1,7 @@
 /** 成熟桌面工作台风格左栏（Linear / Codex / Paseo 一脉相承）：无框降噪行、置顶主频道与后台工作入口、按工作区聚合直连工位、固定底部治理坞。 */
 import { Archive, Bell, BookOpen, Bot, Command, FolderGit2, GitBranch, History, Inbox, Moon, Plus, Settings as SettingsIcon, Shield, Sun, Trash2 } from 'lucide-react'
 import { memo, useState } from 'react'
+import { stripInlineMarkdown } from '../../lib/summary-cleaner'
 import type { ThreadRecord, WorkspaceDef } from '../../types'
 
 import type { DockTabId } from '../dock/DiffDock'
@@ -230,8 +231,8 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
                       {th.importedFrom && <span className="pill pill-slate">已接管</span>}
                     </div>
                     {th.lastReport?.brief && (
-                      <div className="nav-row-brief" title={th.lastReport.brief} onClick={() => props.onSelect(th.id)}>
-                        {th.lastReport.brief}
+                      <div className="nav-row-brief" title={stripInlineMarkdown(th.lastReport.brief)} onClick={() => props.onSelect(th.id)}>
+                        {stripInlineMarkdown(th.lastReport.brief)}
                       </div>
                     )}
                   </div>

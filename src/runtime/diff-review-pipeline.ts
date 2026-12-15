@@ -10,6 +10,7 @@ import { runExternalWorker } from './cli-adapters/registry.ts'
 import type { ExternalHarnessId, WorkerHarnessId } from './cli-adapters/types.ts'
 import { collectForkPointDiffSummary, type ForkPointDiffSummary } from './git-diff.ts'
 import { parseDiffReviewOutcome, runIsolatedDiffReview, type IsolatedDiffReviewInput } from './isolated-verifier.ts'
+import type { SpineAppender } from '../spine/types.ts'
 import type { ProviderManager } from './providers.ts'
 import type { DiffReviewDelivery, VerifyCommandOutcome } from './worker-guard.ts'
 
@@ -42,7 +43,7 @@ export type PiDiffReviewExecutor = (input: IsolatedDiffReviewInput) => Promise<D
 export type DiffReviewVerdict = Verdict | { readonly kind: 'unmeasured'; readonly cause: 'observe-async'; readonly detail: string }
 export interface DiffReviewPipelineInput {
   readonly taskId?: string; readonly taskPrompt: string; readonly workDir: string; readonly stateDir: string; readonly stage: ModuleStage
-  readonly getSettings: () => Settings; readonly providers?: ProviderManager; readonly baseBranch?: string; readonly cacheKey?: string
+  readonly getSettings: () => Settings; readonly providers?: ProviderManager; readonly appender?: SpineAppender; readonly baseBranch?: string; readonly cacheKey?: string
   readonly verifyCommands?: readonly PostHocCommandRecord[] | null; readonly verifySummary?: string
   readonly deposits?: readonly PostHocDepositEntry[]; readonly rejectedRounds?: number; readonly signal?: AbortSignal
   readonly onPhase?: (phase: 'diff_review') => void; readonly onObserveComplete?: (result: DiffReviewPipelineResult) => void | Promise<void>
@@ -195,7 +196,7 @@ async function executeStage3Review(
       taskPrompt: input.taskPrompt, workDir: input.workDir, stateDir: input.stateDir, providers: input.providers, getSettings: input.getSettings,
       codeChangedPaths: stage0.realCodeFiles, changedPaths: stage0.summary.changedFiles, changedCodeLines: stage0.realCodeLines,
       ...(input.verifySummary ? { verifySummary: input.verifySummary } : {}), ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
-      ...(callerContext ? { callerContext } : {}), ...(input.signal ? { signal: input.signal } : {}),
+      ...(callerContext ? { callerContext } : {}), ...(input.signal ? { signal: input.signal } : {}), ...(input.appender ? { appender: input.appender } : {}), ...(input.taskId ? { taskId: input.taskId } : {}),
       maxTurns: budget.maxTurns, maxTokens: budget.maxTokens, timeoutMs: budget.timeoutMs, zeroTools: budget.zeroTools,
     })
   }

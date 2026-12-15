@@ -3,6 +3,7 @@ import { Bell, Check, ChevronRight, Plus, RefreshCw, ShieldCheck, ThumbsDown, Th
 import { useState } from 'react'
 import { api } from '../../lib/api'
 import { waitingGates } from '../../lib/focus-count'
+import { stripInlineMarkdown } from '../../lib/summary-cleaner'
 import type { ApprovalGrant, ApprovalGrantScope, RulingItem, TaskRecord, ThreadRecord, WatchItem, WorkflowRunRecord, WorkspaceDef } from '../../types'
 import { WorkflowGateCards, WorkflowRunningRows } from './FocusWorkflowCards'
 
@@ -129,7 +130,7 @@ export function FocusInboxPanel(props: FocusInboxPanelProps) {
                   <span className="pill pill-rust">{th.status === 'error' ? '异常' : th.status === 'waiting_approval' ? '待审批' : '待拍板'}</span>{' '}
                   {th.title}
                 </span>
-                <span className="gov-row-sub">{th.lastReport?.brief ?? th.lastError ?? th.harness}</span>
+                <span className="gov-row-sub">{th.lastReport?.brief ? stripInlineMarkdown(th.lastReport.brief) : (th.lastError ?? th.harness)}</span>
               </div>
               <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onOpenThread(th.id)}>
                 进入 <ChevronRight size={12} />

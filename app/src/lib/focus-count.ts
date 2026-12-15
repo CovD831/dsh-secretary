@@ -1,5 +1,5 @@
 /** 「需我关注」聚合计数与流水线拍板门提取（纯函数）。 */
-import type { RulingItem, ThreadRecord, WatchItem, WorkflowRunRecord, WorkflowStepRun } from '../types'
+import type { RulingItem, ThreadRecord, WatchItem, WorkflowRunRecord, WorkflowStepRun } from '../types.ts'
 
 export interface GateInfo {
   readonly run: WorkflowRunRecord
@@ -22,11 +22,15 @@ export function computeFocusBadge(src: {
   readonly watches: readonly WatchItem[]
   readonly threads: readonly ThreadRecord[]
   readonly runs: readonly WorkflowRunRecord[]
-  readonly attentionTasks: number
+  readonly attentionTasks?: number
 }): number {
   const triggered = src.watches.filter(w => w.status === 'triggered').length
-  const attentionThreads = src.threads.filter(t => t.status === 'waiting_approval' || t.status === 'error' || Boolean(t.lastReport?.needsBoss)).length
+  const rulingTaskIds = new Set(src.rulings.map(r => r.taskId).filter((id): id is string => Boolean(id)))
+  const attentionThreads = src.threads.filter(t => {
+    if (t.status === 'error' || Boolean(t.lastReport?.needsBoss)) return true
+    return t.status === 'waiting_approval' && !rulingTaskIds.has(t.id)
+  }).length
   const pendingIds = new Set(src.rulings.map(r => r.id))
   const orphanGates = waitingGates(src.runs).filter(g => !g.rulingId || !pendingIds.has(g.rulingId)).length
-  return src.rulings.length + triggered + attentionThreads + src.attentionTasks + orphanGates
+  return src.rulings.length + triggered + attentionThreads + orphanGates
 }
