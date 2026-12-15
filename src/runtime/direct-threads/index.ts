@@ -11,3 +11,8 @@ export {
 export { buildThreadSecretaryTools } from './secretary-tools.ts'
 export { PersistentThreadController, type ConfigurePersistentInput, type PersistentThreadControllerDeps } from './persistent-controller.ts'
 export { buildPersistentWorkerTools } from './persistent-helpers.ts'
+export { buildStructuredHandoffPack } from './handoff-pack.ts'
+export {
+  ThreadRaceManager, type PickRaceInput, type PickRaceResult, type RaceCompareResult,
+  type RaceContenderComparison, type RaceContenderInput, type StartRaceInput, type ThreadRaceManagerDeps,
+} from './race-manager.ts'

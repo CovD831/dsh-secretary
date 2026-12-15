@@ -18,6 +18,7 @@ import type { RulingManager } from '../rulings.ts'
 import { listImportableSessions, readImportableSessionTimeline, type ImportableSessionEntry } from '../session-discovery.ts'
 import type { ToolRiskOracle } from '../worker-guard.ts'
 import type { AttachmentStore } from '../workspace-files.ts'
+import { buildStructuredHandoffPack } from './handoff-pack.ts'
 import { createDirectSessionDriver, executeDirectTurn } from './turn-executor.ts'
 import type {
   CreateThreadInput, DirectSessionDriver, DirectTurnOutcome, QueuedThreadMessage, SendMessageInput, SendMessageOutcome,
@@ -122,7 +123,7 @@ export class DirectThreadManager {
       ...(capabilities?.length ? { capabilities: [...capabilities] } : {}),
       ...(strictIsolation !== undefined ? { strictIsolation } : {}),
       editMode, workDir, ...(branch ? { branch } : {}), status: 'idle', canSteer: harness === 'pi' || harness === 'codex',
-      createdAt: nowIso, updatedAt: nowIso,
+      ...(input.race ? { race: input.race } : {}), createdAt: nowIso, updatedAt: nowIso,
     })
   }
 
@@ -291,16 +292,11 @@ export class DirectThreadManager {
     if (cur.status === 'running') throw httpErr(409, '请先停止当前回复再切换执行器交接')
     const fromHarness = cur.harness
     await this.releaseDriver(threadId)
-    const recent = this.threadStore.listItems(threadId, { limit: 12 }).rows
-      .map(r => (r.item.kind === 'user_message' ? `用户: ${r.item.text.slice(0, 200)}` : r.item.kind === 'assistant_message' ? `助手: ${r.item.text.slice(0, 260)}` : ''))
-      .filter(Boolean).slice(-6).join('\n')
-    const summary = note?.trim() || `从 ${fromHarness} 交接至 ${targetHarness}（保留同一工作目录 ${cur.workDir}）`
-    this.appendAndEmit(threadId, { id: `ho-${randomUUID().slice(0, 8)}`, kind: 'handoff', createdAt: this.now().toISOString(), fromHarness, toHarness: targetHarness, summary })
+    const { rows } = this.threadStore.listItems(threadId, { limit: 60 })
+    const { summary, prompt, pack } = await buildStructuredHandoffPack({ thread: cur, rows, note })
+    this.appendAndEmit(threadId, { id: `ho-${randomUUID().slice(0, 8)}`, kind: 'handoff', createdAt: this.now().toISOString(), fromHarness, toHarness: targetHarness, summary, handoffPack: pack })
     const updated = this.emitUpdated({ ...cur, harness: targetHarness, canSteer: targetHarness === 'pi' || targetHarness === 'codex', externalSessionId: undefined, sessionFile: undefined })
-    if (note?.trim() || recent) {
-      const prompt = `[跨执行器交接上下文：原执行器 ${fromHarness}]\n${recent ? `近期对话摘要：\n${recent}\n\n` : ''}${note?.trim() || '请接手当前工作目录继续协助开发。'}`
-      await this.sendMessage(threadId, { text: prompt, delivery: 'auto', origin: 'handoff' })
-    }
+    if (prompt) await this.sendMessage(threadId, { text: prompt, delivery: 'auto', origin: 'handoff' })
     return this.get(threadId) ?? updated
   }
 

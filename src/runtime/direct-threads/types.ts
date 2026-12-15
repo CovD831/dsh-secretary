@@ -78,6 +78,21 @@ export interface QueuedThreadMessage {
   readonly held?: boolean
 }
 
+export interface ThreadRaceMeta {
+  readonly raceId: string
+  readonly label: string
+  readonly prompt: string
+  readonly peerThreadIds: readonly string[]
+  readonly outcome?: 'running' | 'winner' | 'discarded'
+}
+
+export interface HandoffPackMeta {
+  readonly changedFiles: readonly string[]
+  readonly additions: number
+  readonly deletions: number
+  readonly failedItems?: readonly string[]
+}
+
 export interface ThreadRecord {
   readonly id: string
   readonly title: string
@@ -107,6 +122,7 @@ export interface ThreadRecord {
   readonly queuedMessages?: readonly QueuedThreadMessage[]
   readonly lastReport?: ThreadSupervisorReport
   readonly persistent?: ThreadPersistentConfig
+  readonly race?: ThreadRaceMeta
   readonly worktreeMergedAt?: string
   readonly worktreeCleanedAt?: string
   readonly createdAt: string
@@ -178,6 +194,7 @@ export interface HandoffItem {
   readonly fromHarness: WorkerHarnessId
   readonly toHarness: WorkerHarnessId
   readonly summary: string
+  readonly handoffPack?: HandoffPackMeta
 }
 
 export interface NotificationItem {
@@ -250,7 +267,7 @@ export interface CreateThreadInput {
   readonly title?: string; readonly workspaceId?: string; readonly profileId?: string; readonly harness?: WorkerHarnessId
   readonly provider?: string; readonly model?: string; readonly effort?: string
   readonly capabilities?: readonly CapabilityId[]; readonly strictIsolation?: boolean
-  readonly editMode?: ThreadEditMode; readonly cwd?: string
+  readonly editMode?: ThreadEditMode; readonly cwd?: string; readonly race?: ThreadRaceMeta
 }
 
 export interface SendMessageInput {

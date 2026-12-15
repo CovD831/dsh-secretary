@@ -10,7 +10,7 @@ import type { Settings } from '../policy.ts'
 import { buildConnectorSecretaryTools, buildConnectorWorkerTools, ConnectorGateway } from '../runtime/connectors/index.ts'
 import {
   buildPersistentWorkerTools, buildThreadSecretaryTools, DirectThreadManager,
-  PersistentThreadController, ThreadSupervisorBridge,
+  PersistentThreadController, ThreadRaceManager, ThreadSupervisorBridge,
 } from '../runtime/direct-threads/index.ts'
 import { NotificationDispatcher } from '../runtime/notifications.ts'
 import { PatrolScheduler, runSandboxedPrecheck } from '../runtime/patrol-scheduler.ts'
@@ -31,6 +31,7 @@ import { createStage4Routes } from './stage4-routes.ts'
 import { createStage6bRoutes } from './stage6b-routes.ts'
 import { createStage7Routes } from './stage7-routes.ts'
 import { createV4PersistentRoutes } from './v4-persistent-routes.ts'
+import { createV4RaceRoutes } from './v4-race-routes.ts'
 import { createV4Routes } from './v4-routes.ts'
 import { createWebStaticRoute } from './web-static.ts'
 import { createWorkflowRoutes } from './workflow-routes.ts'
@@ -50,6 +51,7 @@ export interface BackendAppOptions {
 export interface BackendApp {
   readonly host: SecretaryHost
   readonly threads: DirectThreadManager
+  readonly races: ThreadRaceManager
   readonly threadBridge: ThreadSupervisorBridge
   readonly watches: WatchManager
   readonly connectors: ConnectorGateway
@@ -216,6 +218,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     emitUpdated: rec => threads!.emitUpdated(rec), appendAndEmit: (tid, item) => threads!.appendAndEmit(tid, item),
     sendMessage: (tid, inp) => threads!.sendMessage(tid, inp), ...(options.now ? { now: options.now } : {}),
   })
+  const races = new ThreadRaceManager({ appender: host.appender, getSettings: () => host.getSettings(), threads, persistent, ...(options.now ? { now: options.now } : {}) })
 
   workflows = new WorkflowRunner({
     stateDir,
@@ -250,6 +253,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       createStage6bRoutes(host, { modules }),
       createStage7Routes(host, modules, patrol),
       createV4PersistentRoutes(persistent),
+      createV4RaceRoutes(races),
       createV4Routes(host, threads, attachments),
       createFocusRoutes(host, watches),
       createConnectorRoutes(connectors),
@@ -263,7 +267,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   })
 
   return {
-    host, threads, threadBridge, watches, connectors, notifier, workflows, modules, oracle, patrol, server,
+    host, threads, races, threadBridge, watches, connectors, notifier, workflows, modules, oracle, patrol, server,
     start: async (port = 0) => { const bound = await server.start(port); patrol.start(); return bound },
     close: async () => {
       closed = true; unsubNotifier(); threadBridge?.dispose(); persistent?.close()
