@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import type { MergePreflight, StructuredDiff, ThreadRecord } from '../../types'
 import { DiffTableView, type BatchCommentInput } from './DiffTableView'
+import { ThreadPersistentBar } from './ThreadPersistentBar'
 
 const readViewMode = (): 'unified' | 'split' => {
   try { return localStorage.getItem('dsh.diff.viewMode') === 'split' ? 'split' : 'unified' } catch { return 'unified' }
@@ -70,6 +71,13 @@ export function DiffDockThreadPane(props: DiffDockThreadPaneProps) {
 
   return (
     <>
+      <ThreadPersistentBar
+        thread={props.thread}
+        onThreadUpdated={props.onThreadUpdated}
+        onRefreshDiff={() => props.onRefresh(true)}
+        onBanner={props.onBanner}
+        onToast={props.onToast}
+      />
       {isWorktreeLive && (
         <div className="diff-toolbar">
           <button

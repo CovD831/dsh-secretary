@@ -10,6 +10,7 @@ export interface PopoverOption {
 
 export const SLASH_COMMANDS: readonly PopoverOption[] = [
   { key: '/diff', label: '/diff', hint: '展开右侧 Live Diff 审阅面板', value: '/diff' },
+  { key: '/persist', label: '/persist', hint: '配置当前工位持续交付与自动验收', value: '/persist' },
   { key: '/review', label: '/review', hint: '请当前工位先做一轮全面代码与风险复核', value: '/review' },
   { key: '/handoff', label: '/handoff <harness>', hint: '带上下文交接给另一执行器（如 /handoff claude）', value: '/handoff ' },
   { key: '/plan', label: '/plan', hint: '先输出变更计划与受影响文件，不要立即改动', value: '/plan ' },

@@ -55,6 +55,11 @@ export function DiffDock(props: DiffDockProps) {
 
   const threadRef = useRef(props.thread)
   threadRef.current = props.thread
+  const prevStatusRef = useRef<{ id?: string; status?: ThreadRecord['status'] }>({})
+  const diffStatKey = props.thread?.diffStat
+    ? `${props.thread.diffStat.files}:${props.thread.diffStat.additions}:${props.thread.diffStat.deletions}`
+    : ''
+  const prevDiffKeyRef = useRef<{ id?: string; key: string }>({ key: '' })
 
   const loadDiff = useCallback(async (preserveBanner = false) => {
     const th = threadRef.current
@@ -88,6 +93,19 @@ export function DiffDock(props: DiffDockProps) {
   useEffect(() => {
     if (props.open && props.activeTab === 'diff') void loadDiff(false)
   }, [props.open, props.activeTab, props.thread?.id, loadDiff])
+
+  useEffect(() => {
+    const curId = props.thread?.id
+    const curStatus = props.thread?.status
+    const prev = prevStatusRef.current
+    const prevDiff = prevDiffKeyRef.current
+    prevStatusRef.current = { id: curId, status: curStatus }
+    prevDiffKeyRef.current = { id: curId, key: diffStatKey }
+    if (!props.open || props.activeTab !== 'diff' || !curId || prev.id !== curId) return
+    const settled = prev.status === 'running' && (curStatus === 'idle' || curStatus === 'resting' || curStatus === 'error')
+    const diffStatChanged = prevDiff.id === curId && prevDiff.key !== diffStatKey
+    if (settled || diffStatChanged) void loadDiff(true)
+  }, [props.open, props.activeTab, props.thread?.id, props.thread?.status, diffStatKey, loadDiff])
 
   const startResize = (e: ReactPointerEvent<HTMLButtonElement>) => {
     e.preventDefault()

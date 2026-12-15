@@ -1,12 +1,12 @@
 /** 前端共享 DTO 契约（与后端 HTTP + SSE 真源保持只读投影一致）。 */
-import type { AcceptanceReport, ApprovalGrantScope, DiffLineComment, ReworkCheckpoint } from './types-focus.ts'
+import type { AcceptanceContract, AcceptanceReport, ApprovalGrantScope, DiffLineComment, ReworkCheckpoint } from './types-focus.ts'
 export * from './types-focus.ts'
 export * from './types-gov.ts'
 export * from './types-p1.ts'
 
 export type WorkerHarnessId = 'pi' | 'claude' | 'codex' | 'omp' | 'dsh' | 'opencode' | 'agy' | 'gemini'
 export type CapabilityId = 'gflow' | 'colab' | 'web' | 'github' | 'cloudflare'
-export type ThreadStatus = 'idle' | 'running' | 'waiting_approval' | 'error'
+export type ThreadStatus = 'idle' | 'running' | 'waiting_approval' | 'resting' | 'error'
 export type ToolCallCategory = 'read' | 'edit' | 'bash' | 'search' | 'web' | 'mcp' | 'other'
 export type ToolCallStatus = 'running' | 'completed' | 'failed' | 'canceled'
 export type ExternalAppTarget = 'cursor' | 'vscode' | 'zed' | 'terminal' | 'ghostty' | 'finder'
@@ -38,11 +38,47 @@ export interface QueuedMessage {
 export interface ThreadSupervisorReport {
   readonly turnId: string
   readonly at: string
-  readonly origin: 'boss' | 'secretary' | 'handoff'
+  readonly origin: 'boss' | 'secretary' | 'handoff' | 'persistent'
   readonly status: 'completed' | 'error' | 'aborted'
   readonly brief: string
   readonly needsBoss?: boolean
   readonly toolCount?: number
+}
+
+export type ThreadPersistentHaltedReason =
+  | 'passed'
+  | '2-strike'
+  | 'max_rounds'
+  | 'budget_exhausted'
+  | 'deadline'
+  | 'tampered'
+  | 'unmeasured'
+  | 'needs_boss'
+  | 'manual_stop'
+
+export interface ThreadRestCondition {
+  readonly kind: 'delay' | 'command'
+  readonly wakeAt: string
+  readonly intervalMs?: number
+  readonly checkCommand?: string
+  readonly reason: string
+  readonly lastCheckedAt?: string
+  readonly lastObservation?: string
+}
+
+export interface ThreadPersistentConfig {
+  readonly enabled: boolean
+  readonly goal?: string
+  readonly maxRounds: number
+  readonly maxTokenBudget?: number
+  readonly deadlineAt?: string
+  readonly round: number
+  readonly failedHypotheses?: readonly string[]
+  readonly haltedReason?: ThreadPersistentHaltedReason
+  readonly failureFingerprints?: readonly string[]
+  readonly rest?: ThreadRestCondition
+  readonly acceptance?: AcceptanceContract
+  readonly latestAcceptanceReport?: AcceptanceReport
 }
 
 export interface ThreadRecord {
@@ -70,6 +106,7 @@ export interface ThreadRecord {
   readonly queueHeld?: boolean
   readonly queuedMessages?: readonly QueuedMessage[]
   readonly lastReport?: ThreadSupervisorReport
+  readonly persistent?: ThreadPersistentConfig
   readonly diffStat?: { readonly additions: number; readonly deletions: number; readonly files: number }
   readonly worktreeMergedAt?: string
   readonly worktreeCleanedAt?: string
@@ -79,7 +116,7 @@ export interface ThreadRecord {
 }
 
 export type ThreadTimelineItem =
-  | { readonly id: string; readonly kind: 'user_message'; readonly createdAt: string; readonly text: string; readonly origin?: 'boss' | 'secretary' | 'handoff'; readonly delivery?: 'direct' | 'steer' | 'queue' | 'interrupt'; readonly files?: readonly string[]; readonly attachments?: readonly AttachmentRef[] }
+  | { readonly id: string; readonly kind: 'user_message'; readonly createdAt: string; readonly text: string; readonly origin?: 'boss' | 'secretary' | 'handoff' | 'persistent'; readonly delivery?: 'direct' | 'steer' | 'queue' | 'interrupt'; readonly files?: readonly string[]; readonly attachments?: readonly AttachmentRef[] }
   | { readonly id: string; readonly kind: 'assistant_message'; readonly createdAt: string; readonly updatedAt?: string; readonly text: string; readonly streaming?: boolean; readonly harness?: WorkerHarnessId; readonly model?: string }
   | { readonly id: string; readonly kind: 'reasoning'; readonly createdAt: string; readonly text: string; readonly streaming?: boolean; readonly durationMs?: number }
   | { readonly id: string; readonly kind: 'tool_call'; readonly createdAt: string; readonly updatedAt?: string; readonly callId?: string; readonly name: string; readonly category: ToolCallCategory; readonly status: ToolCallStatus; readonly summary?: string; readonly inputPreview?: string; readonly outputPreview?: string; readonly diffPreview?: string; readonly durationMs?: number }
