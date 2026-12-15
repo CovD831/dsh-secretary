@@ -11,7 +11,9 @@ import {
 import { RuntimeEventBus } from '../src/runtime/event-bus.ts'
 import { ProviderManager } from '../src/runtime/providers.ts'
 import { RulingManager } from '../src/runtime/rulings.ts'
-import { isOsSandboxAvailable } from '../src/runtime/sandbox.ts'
+import { RuleDecisionOracle } from '../src/eval/oracle.ts'
+import { classifyToolRisk, isOsSandboxAvailable } from '../src/runtime/sandbox.ts'
+import { createWorkerGuardExtension, type TaskRecord } from '../src/runtime/worker-guard.ts'
 import { AttachmentStore } from '../src/runtime/workspace-files.ts'
 import { createBackendApp } from '../src/server/app.ts'
 import { SecretaryHttpServer } from '../src/server/http-server.ts'
@@ -469,6 +471,47 @@ describe('Pillar 2: DirectThread Persistent & Resting Mode + Frozen Acceptance L
       expect(putRes.status).toBe(200)
     } finally {
       await app.close()
+    }
+  })
+
+  it('allows thread_rest without triggering worker-guard approval under smart-auto or always-ask', async () => {
+    const dir = makeTempDir('pth-guard-')
+    const repo = makeTempDir('pth-guard-repo-')
+    const store = new StateStore(join(dir, 'state.sqlite'))
+    ensureSpineSchema(store.db)
+    const bus = new RuntimeEventBus()
+    const flusher = createSpineFlusher(store.db, createGitShardSink({ dir: join(dir, 'mem'), lock: new GitRepoLock() }))
+    const appender = createSpineAppender(store, flusher)
+    const rulings = new RulingManager(store, appender, bus)
+    const oracle = new RuleDecisionOracle({ store, appender })
+    try {
+      expect(classifyToolRisk('thread_rest', { seconds: 120, checkCommand: 'test -f ready.flag', reason: 'wait' }, repo)).toEqual({
+        risk: 'safe',
+        rawScore: 0.05,
+      })
+      for (const approvalMode of ['smart-auto', 'always-ask'] as const) {
+        let handler: ((ev: { toolName: string; toolCallId: string; input: unknown }) => Promise<unknown>) | undefined
+        const task: TaskRecord = {
+          id: `tk-rest-${approvalMode}`, mode: 'coding', title: 'rest-test', prompt: 'p',
+          workDir: repo, editMode: 'in-place', status: 'running', createdAt: new Date().toISOString(),
+        }
+        const ext = createWorkerGuardExtension({
+          task, approvalMode, verifyCommands: [], signal: new AbortController().signal,
+          bus, rulings, setStatus: () => undefined, patches: [], verifyResults: [],
+          getRiskOracle: () => oracle,
+        })
+        const factory = typeof ext === 'function' ? ext : ext.factory
+        factory({ on: (ev: string, fn: typeof handler) => { if (ev === 'tool_call') handler = fn } } as never)
+        const res = await handler!({
+          toolName: 'thread_rest',
+          toolCallId: `c-${approvalMode}`,
+          input: { seconds: 120, checkCommand: 'test -f ready.flag', reason: 'wait' },
+        })
+        expect(res).toBeUndefined()
+      }
+      expect(rulings.list({ status: 'pending' })).toHaveLength(0)
+    } finally {
+      store.close()
     }
   })
 })

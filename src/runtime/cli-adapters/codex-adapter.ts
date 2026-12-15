@@ -52,6 +52,14 @@ function accumulateCodexUsage(
   }
 }
 
+export function buildCodexByokArgs(env?: Record<string, string | undefined>, extraArgs?: readonly string[]): string[] {
+  const baseUrl = env?.OPENAI_BASE_URL?.trim()
+  if (!baseUrl || extraArgs?.some(a => /model_provider\s*=/.test(a))) return []
+  const escaped = baseUrl.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+  const auth = env?.OPENAI_API_KEY?.trim() ? 'env_key="OPENAI_API_KEY",' : 'requires_openai_auth=false,'
+  return ['-c', 'model_provider=dsh_byok', '-c', `model_providers.dsh_byok={name="dsh_byok",base_url="${escaped}",${auth}wire_api="responses"}`]
+}
+
 /** 运行 Codex CLI (`exec --json` / `exec resume <id> --json`) 并解析 NDJSON 事件。 */
 export async function runCodexAdapter(input: ExternalWorkerRunInput): Promise<ExternalWorkerRunResult> {
   const command = input.config?.command ?? 'codex'
@@ -61,6 +69,7 @@ export async function runCodexAdapter(input: ExternalWorkerRunInput): Promise<Ex
   if (input.mode === 'readonly') args.push('--sandbox', 'read-only')
   if (input.config?.model?.trim()) args.push('-m', input.config.model.trim())
   if (input.config?.effort) args.push('-c', `model_reasoning_effort=${input.config.effort}`)
+  args.push(...buildCodexByokArgs(input.env, input.config?.extraArgs))
   if (input.config?.extraArgs?.length) args.push(...input.config.extraArgs)
   args.push('--', input.prompt)
 

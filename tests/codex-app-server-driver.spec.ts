@@ -61,6 +61,7 @@ rl.on('line', async (line) => {
   }
   log({ method: msg.method, params: msg.params })
   if (msg.method === 'initialize') {
+    log({ argv: process.argv.slice(2), envBase: process.env.OPENAI_BASE_URL ?? null, hasEnvKey: Boolean(process.env.OPENAI_API_KEY) })
     send({ id: msg.id, result: { userAgent: 'mock-codex/0.177.4', codexHome: '/tmp/mock', platformFamily: 'unix', platformOs: 'macos' } })
     return
   }
@@ -386,5 +387,57 @@ describe('CodexAppServerDriver', () => {
       const logEntries = readFileSync(h.rpcLogPath, 'utf8').trim().split('\n').map(l => JSON.parse(l) as { method?: string; params?: { threadId?: string } })
       expect(logEntries.some(e => e.method === 'thread/resume' && e.params?.threadId === 'thr-1')).toBe(true)
     } finally { await h.cleanup() }
+  })
+
+  it('injects -c model_provider=dsh_byok config overrides when thread uses a BYOK provider', async () => {
+    const dir = makeTempDir('codex-byok-state-')
+    const workDir = makeTempDir('codex-byok-work-')
+    const mockPath = writeMockCodexServer(dir)
+    const rpcLogPath = join(workDir, 'rpc-byok.jsonl')
+    const store = new StateStore(join(dir, 'state.sqlite'))
+    ensureSpineSchema(store.db)
+    const bus = new RuntimeEventBus()
+    const flusher = createSpineFlusher(store.db, createGitShardSink({ dir: join(dir, 'mem'), lock: new GitRepoLock() }))
+    const appender = createSpineAppender(store, flusher)
+    const providers = await ProviderManager.create(dir)
+    providers.upsertProvider({
+      id: 'pinhaozhan',
+      name: 'pinhaozhan',
+      baseUrl: 'https://pinhaozhan.vip/v1/',
+      apiKey: 'sk-test-byok-only',
+      api: 'openai-responses',
+      models: [{ id: 'deepseek-v4.1-flash', name: 'deepseek-v4.1-flash' }],
+    })
+    const rulings = new RulingManager(store, appender, bus)
+    const settings: Settings = {
+      paused: false, approvalMode: 'smart-auto', briefingMode: 'auto', models: {},
+      harnesses: { overrides: { codex: { command: mockPath, extraArgs: [] } } },
+      workspaces: [{ id: 'ws-1', repository: workDir, baseBranch: 'main', branchPrefix: 'sec/', isolation: 'I2', editMode: 'in-place', cowPaths: [], verifyCommands: [], approvalMode: 'smart-auto' }],
+    }
+    const thread: ThreadRecord = {
+      id: 'th-codex-byok', title: 'Codex BYOK', workspaceId: 'ws-1', harness: 'codex',
+      provider: 'pinhaozhan', model: 'deepseek-v4.1-flash',
+      editMode: 'in-place', workDir, status: 'idle', canSteer: true,
+      createdAt: '2026-12-15T00:00:00Z', updatedAt: '2026-12-15T00:00:00Z',
+    }
+    const origLog = process.env.MOCK_RPC_LOG
+    process.env.MOCK_RPC_LOG = rpcLogPath
+    const driver = new CodexAppServerDriver({ thread, stateDir: dir, getSettings: () => settings, providers, rulings })
+    try {
+      const res = await driver.sendTurn({ prompt: 'Hello BYOK' }, makeCallbacks().callbacks)
+      expect(res.error).toBeUndefined()
+      const initEntry = readFileSync(rpcLogPath, 'utf8').trim().split('\n')
+        .map(l => JSON.parse(l) as { argv?: string[]; envBase?: string | null; hasEnvKey?: boolean })
+        .find(e => Array.isArray(e.argv))
+      expect(initEntry?.envBase).toBe('https://pinhaozhan.vip/v1')
+      expect(initEntry?.hasEnvKey).toBe(true)
+      expect(initEntry?.argv).toContain('model_provider=dsh_byok')
+      expect(initEntry?.argv?.some(a => a.includes('model_providers.dsh_byok=') && a.includes('base_url="https://pinhaozhan.vip/v1"') && a.includes('wire_api="responses"'))).toBe(true)
+    } finally {
+      await driver.dispose()
+      store.close()
+      if (origLog === undefined) delete process.env.MOCK_RPC_LOG
+      else process.env.MOCK_RPC_LOG = origLog
+    }
   })
 })

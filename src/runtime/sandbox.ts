@@ -125,7 +125,7 @@ export function checkReadonlyToolGuard(toolName: string, input: unknown, workDir
 export function classifyToolRisk(toolName: string, input: unknown, workDir: string): ToolRiskAssessment {
   const redline = isHardRedline(toolName, input, workDir)
   if (redline) return { risk: 'hard-redline', rawScore: 0.96, reason: redline }
-  if (SAFE_READ_TOOLS.has(toolName)) return { risk: 'safe', rawScore: 0.05 }
+  if (SAFE_READ_TOOLS.has(toolName) || toolName === 'thread_rest') return { risk: 'safe', rawScore: 0.05 }
   if (FILE_WRITE_TOOLS.has(toolName)) {
     const raw = extractPathArg(input)
     if (!raw) return { risk: 'ask', rawScore: 0.78, reason: `缺少目标路径参数` }
