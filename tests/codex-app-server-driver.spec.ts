@@ -416,7 +416,7 @@ describe('CodexAppServerDriver', () => {
     }
     const thread: ThreadRecord = {
       id: 'th-codex-byok', title: 'Codex BYOK', workspaceId: 'ws-1', harness: 'codex',
-      provider: 'pinhaozhan', model: 'deepseek-v4.1-flash',
+      provider: 'pinhaozhan', model: 'pinhaozhan/deepseek-v4.1-flash',
       editMode: 'in-place', workDir, status: 'idle', canSteer: true,
       createdAt: '2026-12-15T00:00:00Z', updatedAt: '2026-12-15T00:00:00Z',
     }
@@ -426,9 +426,13 @@ describe('CodexAppServerDriver', () => {
     try {
       const res = await driver.sendTurn({ prompt: 'Hello BYOK' }, makeCallbacks().callbacks)
       expect(res.error).toBeUndefined()
-      const initEntry = readFileSync(rpcLogPath, 'utf8').trim().split('\n')
-        .map(l => JSON.parse(l) as { argv?: string[]; envBase?: string | null; hasEnvKey?: boolean })
-        .find(e => Array.isArray(e.argv))
+      const entries = readFileSync(rpcLogPath, 'utf8').trim().split('\n')
+        .map(l => JSON.parse(l) as { method?: string; params?: { model?: string }; argv?: string[]; envBase?: string | null; hasEnvKey?: boolean })
+      const initEntry = entries.find(e => Array.isArray(e.argv))
+      const startThread = entries.find(e => e.method === 'thread/start')
+      const startTurn = entries.find(e => e.method === 'turn/start')
+      expect(startThread?.params?.model).toBe('deepseek-v4.1-flash')
+      expect(startTurn?.params?.model).toBe('deepseek-v4.1-flash')
       expect(initEntry?.envBase).toBe('https://pinhaozhan.vip/v1')
       expect(initEntry?.hasEnvKey).toBe(true)
       expect(initEntry?.argv).toContain('model_provider=dsh_byok')

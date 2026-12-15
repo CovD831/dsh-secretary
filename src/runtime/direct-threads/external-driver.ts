@@ -7,7 +7,7 @@ import { toTaskTokenUsage } from '../external-worker-exec.ts'
 import { resolveCapabilitySandboxOpts } from '../capabilities.ts'
 import type { ProviderManager } from '../providers.ts'
 import {
-  classifyToolCategory, type DirectSessionDriver, type DirectTurnCallbacks,
+  classifyToolCategory, stripProviderModelPrefix, type DirectSessionDriver, type DirectTurnCallbacks,
   type DirectTurnInput, type DirectTurnResult, type ThreadRecord,
 } from './types.ts'
 
@@ -55,10 +55,11 @@ export class ExternalDirectDriver implements DirectSessionDriver {
     const providerId = this.deps.thread.provider || override?.providerId
     const env = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, this.harness) : undefined
     const capSandbox = resolveCapabilitySandboxOpts(this.deps.thread.capabilities)
+    const normalizedModel = stripProviderModelPrefix(this.deps.thread.model, providerId)
     const mergedCfg = {
       ...(override ?? {}),
       ...(providerId ? { providerId } : {}),
-      ...(this.deps.thread.model ? { model: this.deps.thread.model } : {}),
+      ...(normalizedModel ? { model: normalizedModel } : {}),
       ...(this.deps.thread.effort ? { effort: this.deps.thread.effort as HarnessEffort } : {}),
       ...(this.deps.thread.strictIsolation !== undefined ? { strictIsolation: this.deps.thread.strictIsolation } : {}),
     }

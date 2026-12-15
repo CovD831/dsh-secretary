@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Settings } from '../src/policy.ts'
 import {
-  buildStructuredHandoffPack, DirectThreadManager, PersistentThreadController, ThreadRaceManager,
+  buildStructuredHandoffPack, DirectThreadManager, PersistentThreadController, stripProviderModelPrefix, ThreadRaceManager,
   type DirectSessionDriver, type DirectTurnCallbacks, type DirectTurnInput, type DirectTurnResult,
   type HandoffItem, type ThreadRecord,
 } from '../src/runtime/direct-threads/index.ts'
@@ -401,6 +401,8 @@ describe('Direction B: Multi-Agent Racing & Structured /handoff Context Pack', (
     try {
       const res = await fetch(`http://127.0.0.1:${port}/api/races/rc-missing/compare`)
       expect(res.status).toBe(404)
+      expect(stripProviderModelPrefix('pinhaozhan/deepseek-v4.1-flash', 'pinhaozhan')).toBe('deepseek-v4.1-flash')
+      expect(stripProviderModelPrefix('workbuddy-ai/gemini-4', 'magpie')).toBe('workbuddy-ai/gemini-4')
     } finally {
       await app.close()
     }

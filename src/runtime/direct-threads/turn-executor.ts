@@ -179,6 +179,7 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
           ...cur,
           ...(meta.sessionFile ? { sessionFile: meta.sessionFile } : {}),
           ...(meta.externalSessionId ? { externalSessionId: meta.externalSessionId } : {}),
+          ...(meta.provider && !cur.provider ? { provider: meta.provider } : {}),
           ...(meta.model ? { model: meta.model } : {}),
         })
       },

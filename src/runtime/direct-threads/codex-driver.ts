@@ -13,7 +13,7 @@ import {
   handleCodexServerRequest, isRec, type CumulativeCodexUsage,
 } from './codex-rpc.ts'
 import {
-  classifyToolCategory, type DirectSessionDriver, type DirectTurnCallbacks,
+  classifyToolCategory, stripProviderModelPrefix, type DirectSessionDriver, type DirectTurnCallbacks,
   type DirectTurnInput, type DirectTurnResult, type ThreadRecord, type ToolCallStatus,
 } from './types.ts'
 
@@ -106,7 +106,7 @@ export class CodexAppServerDriver implements DirectSessionDriver {
         capabilities: { experimentalApi: true, requestAttestation: false },
       })
       rpc.notify('initialized')
-      const model = (this.deps.thread.model || override?.model)?.trim() || undefined
+      const model = stripProviderModelPrefix(this.deps.thread.model || override?.model, providerId)
       const capPrompt = buildCapabilityPrompt(this.deps.thread.capabilities, this.deps.thread.workDir)
       const common = {
         cwd: this.deps.thread.workDir, approvalPolicy: this.approvalPolicyFor(settings), sandbox: 'workspace-write',
@@ -261,7 +261,7 @@ export class CodexAppServerDriver implements DirectSessionDriver {
           const { rpc, threadId } = await this.ensureThread(callbacks)
           if (turn.aborted) { this.settleTurn(turn, { assistantText: turn.assistantText, aborted: true }); return }
           const settings = this.deps.getSettings(), override = settings.harnesses?.overrides?.codex
-          const model = (this.deps.thread.model || override?.model)?.trim() || undefined
+          const model = stripProviderModelPrefix(this.deps.thread.model || override?.model, this.deps.thread.provider || override?.providerId)
           const rawEffort = (this.deps.thread.effort || override?.effort)?.trim()
           const effort = rawEffort === 'max' ? 'xhigh' : rawEffort
           const res = await rpc.request('turn/start', {

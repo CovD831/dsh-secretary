@@ -8,7 +8,7 @@ import { spawnSandboxedCli, type SandboxedCliHandle } from '../cli-adapters/sand
 import { EXTERNAL_CAPABILITY_SPEND_PATTERNS, resolveCapabilitySandboxOpts } from '../capabilities.ts'
 import type { ProviderManager } from '../providers.ts'
 import { applyClaudeStreamLine, type ClaudePendingTurn } from './claude-parser.ts'
-import type { DirectSessionDriver, DirectTurnCallbacks, DirectTurnInput, DirectTurnResult, ThreadRecord } from './types.ts'
+import { stripProviderModelPrefix, type DirectSessionDriver, type DirectTurnCallbacks, type DirectTurnInput, type DirectTurnResult, type ThreadRecord } from './types.ts'
 
 export interface ClaudeDirectDriverDeps {
   readonly thread: ThreadRecord
@@ -72,8 +72,8 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
       '--include-partial-messages', '--verbose', '--permission-mode', 'acceptEdits',
     ]
     if (strictIso) args.push('--strict-mcp-config', '--disable-slash-commands')
-    const model = this.deps.thread.model || override?.model
-    if (model?.trim()) args.push('--model', model.trim())
+    const model = stripProviderModelPrefix(this.deps.thread.model || override?.model, providerId)
+    if (model) args.push('--model', model)
     const effort = this.deps.thread.effort || override?.effort
     if (effort?.trim()) args.push('--effort', effort.trim())
     if (this.externalSessionId) args.push('--resume', this.externalSessionId)

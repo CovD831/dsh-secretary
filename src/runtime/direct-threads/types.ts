@@ -235,7 +235,7 @@ export interface DirectTurnInput {
 }
 
 export interface DirectTurnCallbacks {
-  readonly onSessionMeta: (meta: { readonly sessionFile?: string; readonly externalSessionId?: string; readonly model?: string }) => void
+  readonly onSessionMeta: (meta: { readonly sessionFile?: string; readonly externalSessionId?: string; readonly provider?: string; readonly model?: string }) => void
   readonly onPgid?: (pgid: number | null) => void
   readonly onAssistantDelta: (delta: string) => void
   readonly onReasoningDelta: (delta: string) => void
@@ -261,6 +261,13 @@ export interface DirectSessionDriver {
   steer?(text: string): Promise<boolean>
   abort(): Promise<boolean>
   dispose(): Promise<void>
+}
+
+export function stripProviderModelPrefix(model?: string, providerId?: string): string | undefined {
+  const m = model?.trim()
+  if (!m) return undefined
+  const p = providerId?.trim()
+  return p && m.startsWith(`${p}/`) ? (m.slice(p.length + 1).trim() || undefined) : m
 }
 
 export interface CreateThreadInput {

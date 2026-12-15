@@ -183,7 +183,10 @@ export class ProviderManager {
     const rawModel = modelId?.trim()
     if (!rawModel) return undefined
     const pid = providerId?.trim()
-    if (pid) return this.runtime.getModel(pid, rawModel)
+    if (pid) {
+      return this.runtime.getModel(pid, rawModel)
+        ?? (rawModel.startsWith(`${pid}/`) ? this.runtime.getModel(pid, rawModel.slice(pid.length + 1)) : undefined)
+    }
     const slash = rawModel.indexOf('/')
     if (slash > 0) {
       const prefix = rawModel.slice(0, slash)

@@ -196,7 +196,8 @@ export class PiDirectDriver implements DirectSessionDriver {
     this.modelKey = key
     this.currentCallbacks?.onSessionMeta({
       sessionFile: sm.getSessionFile(),
-      model: `${resolved.model.provider}/${resolved.model.id}`,
+      ...(!this.deps.thread.provider ? { provider: resolved.model.provider } : {}),
+      model: resolved.model.id,
     })
     return session
   }
