@@ -235,7 +235,7 @@ export class DirectThreadManager {
       text, origin, delivery: requested === 'interrupt' ? 'interrupt' : 'direct',
       ...(files.length ? { files } : {}), ...(attRefs.length ? { attachments: attRefs } : {}),
     })
-    const nextTitle = latestRec.title.includes(' · ') && this.threadStore.listItems(threadId, { limit: 3 }).rows.length <= 1
+    const nextTitle = !latestRec.race && latestRec.title.includes(' · ') && this.threadStore.listItems(threadId, { limit: 3 }).rows.length <= 1
       ? text.replace(/\s+/g, ' ').slice(0, 48) : latestRec.title
     const prep = this.deps.onPrepareTurn ? this.deps.onPrepareTurn(latestRec, text, origin) : { rec: latestRec, prompt: text }
     const runningRec = this.emitUpdated({ ...prep.rec, title: nextTitle, status: 'running', lastError: undefined, queueHeld: false })

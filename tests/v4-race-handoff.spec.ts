@@ -191,6 +191,10 @@ describe('Direction B: Multi-Agent Racing & Structured /handoff Context Pack', (
       const codexOther = started.threads.find(t => t.race?.label === 'Codex-Other')!
       const heldLoser = started.threads.find(t => t.race?.label === 'Runner-Hold')!
 
+      expect(winner.title).toContain('Claude-Winner')
+      expect(codexOther.title).toContain('Codex-Other')
+      expect(heldLoser.title).toContain('Runner-Hold')
+
       await vi.waitFor(() => {
         expect(h.threads.get(winner.id)?.persistent?.latestAcceptanceReport?.overall).toBe('pass')
         expect(h.threads.get(codexOther.id)?.persistent?.latestAcceptanceReport?.overall).toBe('fail')
@@ -358,6 +362,28 @@ describe('Direction B: Multi-Agent Racing & Structured /handoff Context Pack', (
       const directPack = await buildStructuredHandoffPack({ thread: h.threads.get(th.id)!, rows: h.threads.getTimeline(th.id, { limit: 50 }).rows })
       const diffSection = directPack.prompt.split('## 近期失败与报错')[0]!
       expect(diffSection.length).toBeLessThanOrEqual(2700)
+    } finally {
+      await h.close()
+    }
+  })
+
+  it('rolls back created threads and worktrees when persistent.configure fails', async () => {
+    const repo = makeTempDir('race-rb-')
+    initGitRepo(repo)
+    const h = await createRaceHarness({ repo, handler: () => ({ assistantText: 'ok' }) })
+    try {
+      const bad = await fetch(`${h.baseUrl}/api/races`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          workspaceId: 'ws-race', prompt: 'rollback test',
+          persistent: { enabled: true, protectedPaths: ['../escape'] },
+          contenders: [{ harness: 'pi', label: 'A' }, { harness: 'codex', label: 'B' }],
+        }),
+      })
+      expect(bad.status).toBe(400)
+      expect(h.threads.list({ includeArchived: true })).toHaveLength(0)
+      const wtDir = join(h.stateDir, 'worktrees')
+      expect(existsSync(wtDir) ? execFileSync('ls', [wtDir], { encoding: 'utf8' }).trim() : '').toBe('')
     } finally {
       await h.close()
     }

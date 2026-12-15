@@ -92,15 +92,34 @@ export class ThreadRaceManager {
     const baseTitle = input.title?.trim() || prompt.replace(/\s+/g, ' ').slice(0, 32)
     const labels = parsedContenders.map(c => c.label?.trim() || `${c.harness}${c.model ? `/${c.model}` : ''}`)
     const created: ThreadRecord[] = []
+    let withRace: ThreadRecord[] = []
+    const wantPersistent = input.persistent?.enabled === true
+      || (input.persistent?.enabled !== false && (input.persistent?.commands?.length ?? 0) > 0)
+    if (wantPersistent && !this.deps.persistent) throw httpErr(500, '持续模式控制器未就绪')
 
     try {
       for (let i = 0; i < parsedContenders.length; i++) {
         const c = parsedContenders[i]!, label = labels[i]!
-        const th = await this.deps.threads.create({
+        created.push(await this.deps.threads.create({
           title: `${baseTitle} · ${label}`, workspaceId: ws.id, editMode: 'worktree',
           harness: c.harness, provider: c.provider, model: c.model, profileId: c.profileId, effort: c.effort,
-        })
-        created.push(th)
+        }))
+      }
+      const allIds = created.map(t => t.id)
+      withRace = created.map((th, i) => this.deps.threads.emitUpdated({
+        ...th,
+        race: { raceId, label: labels[i]!, prompt, peerThreadIds: allIds.filter(id => id !== th.id), outcome: 'running' },
+      }))
+      if (wantPersistent) {
+        const p = input.persistent!
+        const res = await Promise.allSettled(withRace.map(th => this.deps.persistent!.configure(th.id, {
+          enabled: true, goal: p.goal?.trim() || prompt,
+          ...(p.commands ? { commands: p.commands } : {}),
+          ...(p.protectedPaths ? { protectedPaths: p.protectedPaths } : {}),
+          ...(p.maxRounds !== undefined ? { maxRounds: p.maxRounds } : {}),
+        })))
+        const failed = res.find((r): r is PromiseRejectedResult => r.status === 'rejected')
+        if (failed) throw failed.reason
       }
     } catch (err) {
       for (const th of created) {
@@ -109,25 +128,7 @@ export class ThreadRaceManager {
       }
       throw err
     }
-
     const allIds = created.map(t => t.id)
-    const withRace = created.map((th, i) => this.deps.threads.emitUpdated({
-      ...th,
-      race: { raceId, label: labels[i]!, prompt, peerThreadIds: allIds.filter(id => id !== th.id), outcome: 'running' },
-    }))
-
-    const wantPersistent = input.persistent?.enabled === true
-      || (input.persistent?.enabled !== false && (input.persistent?.commands?.length ?? 0) > 0)
-    if (wantPersistent) {
-      if (!this.deps.persistent) throw httpErr(500, '持续模式控制器未就绪')
-      const p = input.persistent!
-      await Promise.all(withRace.map(th => this.deps.persistent!.configure(th.id, {
-        enabled: true, goal: p.goal?.trim() || prompt,
-        ...(p.commands ? { commands: p.commands } : {}),
-        ...(p.protectedPaths ? { protectedPaths: p.protectedPaths } : {}),
-        ...(p.maxRounds !== undefined ? { maxRounds: p.maxRounds } : {}),
-      })))
-    }
 
     this.deps.appender.append({
       id: `race:${raceId}:started`, at: this.now().toISOString(),
@@ -159,8 +160,8 @@ export class ThreadRaceManager {
       const hasDir = Boolean(th.workDir && existsSync(th.workDir))
       const liveWt = hasDir && th.editMode === 'worktree' && Boolean(th.branch) && !th.worktreeMergedAt && !th.worktreeCleanedAt && Boolean(ws)
       const [diff, preflight] = await Promise.all([
-        hasDir ? collectStructuredTaskDiff(th.workDir, th.baseBranch) : Promise.resolve(EMPTY_DIFF),
-        liveWt ? checkMergePreflight(threadAsTask(th), ws!) : Promise.resolve(null),
+        hasDir ? collectStructuredTaskDiff(th.workDir, th.baseBranch).catch(() => EMPTY_DIFF) : Promise.resolve(EMPTY_DIFF),
+        liveWt ? checkMergePreflight(threadAsTask(th), ws!).catch(() => null) : Promise.resolve(null),
       ])
       const acceptanceReport = th.persistent?.latestAcceptanceReport
       return { thread: th, diff, preflight, ...(acceptanceReport ? { acceptanceReport } : {}) }
