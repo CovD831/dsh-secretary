@@ -155,6 +155,9 @@ export const TimelineList = memo(function TimelineList(props: TimelineListProps)
                 <div key={item.id} className="handoff-divider">
                   <ArrowRightLeft size={14} />
                   <span>交接：{item.fromHarness} → {item.toHarness} · {item.summary}</span>
+                  {item.handoffPack && (
+                    <span className="pill pill-slate mono tabular">改动 {item.handoffPack.changedFiles.length} 文件 · +{item.handoffPack.additions}/-{item.handoffPack.deletions}</span>
+                  )}
                 </div>
               )
             }

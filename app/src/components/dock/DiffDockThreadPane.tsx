@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import type { MergePreflight, StructuredDiff, ThreadRecord } from '../../types'
 import { DiffTableView, type BatchCommentInput } from './DiffTableView'
+import { RaceCompareBar } from './RaceCompareBar'
 import { ThreadPersistentBar } from './ThreadPersistentBar'
 
 const readViewMode = (): 'unified' | 'split' => {
@@ -12,11 +13,13 @@ const readViewMode = (): 'unified' | 'split' => {
 
 interface DiffDockThreadPaneProps {
   readonly thread: ThreadRecord
+  readonly threads: readonly ThreadRecord[]
   readonly diff: StructuredDiff | null
   readonly preflight: MergePreflight | null
   readonly loading: boolean
   readonly selectedPath: string
   readonly onSelectPath: (path: string) => void
+  readonly onOpenThread: (id: string) => void
   readonly onRefresh: (preserveBanner?: boolean) => Promise<void>
   readonly onBanner: (msg: string) => void
   readonly onThreadUpdated: () => void
@@ -71,6 +74,17 @@ export function DiffDockThreadPane(props: DiffDockThreadPaneProps) {
 
   return (
     <>
+      {props.thread.race && (
+        <RaceCompareBar
+          thread={props.thread}
+          threads={props.threads}
+          onOpenThread={props.onOpenThread}
+          onThreadUpdated={props.onThreadUpdated}
+          onRefreshDiff={() => props.onRefresh(true)}
+          onBanner={props.onBanner}
+          onToast={props.onToast}
+        />
+      )}
       <ThreadPersistentBar
         thread={props.thread}
         onThreadUpdated={props.onThreadUpdated}

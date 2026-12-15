@@ -1,4 +1,6 @@
-/** P1 Orca 对标 DTO 契约：右栏只读 GitHub Issues/PR & CI 面板 + 飞书/Telegram/Webhook 轻量推送通知。 */
+/** P1 Orca 对标 DTO 契约：右栏只读 GitHub Issues/PR & CI 面板 + 飞书/Telegram/Webhook 轻量推送通知 + 多执行器赛马。 */
+import type { AcceptanceReport, MergePreflight, StructuredDiff, ThreadRecord, WorkerHarnessId } from './types.ts'
+
 export interface GitHubIssueItem {
   readonly number: number
   readonly title: string
@@ -83,4 +85,65 @@ export interface UpsertNotificationPayload {
   readonly secret?: string
   readonly clearSecret?: boolean
   readonly chatId?: string
+}
+
+export interface ThreadRaceMeta {
+  readonly raceId: string
+  readonly label: string
+  readonly prompt: string
+  readonly peerThreadIds: readonly string[]
+  readonly outcome?: 'running' | 'winner' | 'discarded'
+}
+
+export interface HandoffPackMeta {
+  readonly changedFiles: readonly string[]
+  readonly additions: number
+  readonly deletions: number
+  readonly failedItems?: readonly string[]
+}
+
+export interface RaceContenderInput {
+  readonly harness: WorkerHarnessId
+  readonly provider?: string
+  readonly model?: string
+  readonly profileId?: string
+  readonly effort?: string
+  readonly label?: string
+}
+
+export interface StartRaceInput {
+  readonly workspaceId: string
+  readonly prompt: string
+  readonly title?: string
+  readonly files?: readonly string[]
+  readonly attachmentIds?: readonly string[]
+  readonly persistent?: {
+    readonly enabled?: boolean
+    readonly goal?: string
+    readonly commands?: readonly string[]
+    readonly protectedPaths?: readonly string[]
+    readonly maxRounds?: number
+  }
+  readonly contenders: readonly RaceContenderInput[]
+}
+
+export interface RaceContenderComparison {
+  readonly thread: ThreadRecord
+  readonly diff: StructuredDiff
+  readonly preflight: MergePreflight | null
+  readonly acceptanceReport?: AcceptanceReport
+}
+
+export interface RaceCompareResponse {
+  readonly raceId: string
+  readonly prompt: string
+  readonly contenders: readonly RaceContenderComparison[]
+}
+
+export interface PickRaceOutcome {
+  readonly ok: boolean
+  readonly raceId: string
+  readonly winnerThreadId: string
+  readonly merged?: { readonly branch: string; readonly baseBranch: string; readonly mergedCommit: string }
+  readonly discardedThreadIds: readonly string[]
 }

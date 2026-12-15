@@ -1,7 +1,7 @@
 /** 强类型 REST API 客户端：与后端所有路由路径和 JSON 字段（items / entries）100% 对齐。 */
 import type {
   AcceptanceItem, AcceptanceReport, AgentProfile, AppSettings, ApprovalGrant, ApprovalGrantScope, AttachmentRef, CapabilityId, ConnectorPreset, ConnectorTestResult, ExternalAppTarget, FeedEntry, GatewayDiscovery,
-  HarnessProbe, ImportableSession, MergePreflight, ProviderSummary, PublicConnectorView, RulingItem, StructuredDiff,
+  HarnessProbe, ImportableSession, MergePreflight, PickRaceOutcome, ProviderSummary, PublicConnectorView, RaceCompareResponse, RulingItem, StartRaceInput, StructuredDiff,
   TaskRecord, TaskTraceEvent, ThreadRecord, ThreadTimelineItem, UpsertConnectorPayload, WatchItem, WorkItemRecord, WorkerHarnessId, WorkflowRecipe, WorkflowRunRecord,
 } from '../types'
 
@@ -61,6 +61,14 @@ export const api = {
     request<{ thread: ThreadRecord; report: AcceptanceReport }>(`/api/threads/${encodeURIComponent(id)}/persistent/verify`, { method: 'POST', body: '{}' }),
   wakeThreadPersistent: (id: string) =>
     request<{ ok: boolean; thread: ThreadRecord }>(`/api/threads/${encodeURIComponent(id)}/persistent/wake`, { method: 'POST', body: '{}' }),
+
+  // Multi-Agent Racing
+  startRace: (body: StartRaceInput) =>
+    request<{ raceId: string; threads: ThreadRecord[] }>('/api/races', { method: 'POST', body: JSON.stringify(body) }),
+  compareRace: (raceId: string) =>
+    request<RaceCompareResponse>(`/api/races/${encodeURIComponent(raceId)}/compare`),
+  pickRaceWinner: (raceId: string, body: { winnerThreadId: string; action?: 'merge' | 'keep'; cleanupLosers?: boolean }) =>
+    request<PickRaceOutcome>(`/api/races/${encodeURIComponent(raceId)}/pick`, { method: 'POST', body: JSON.stringify(body) }),
 
   // Thread Diff & Worktree
   getThreadDiff: (id: string) => request<StructuredDiff>(`/api/threads/${encodeURIComponent(id)}/diff`),

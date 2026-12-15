@@ -13,6 +13,7 @@ export const SLASH_COMMANDS: readonly PopoverOption[] = [
   { key: '/persist', label: '/persist', hint: '配置当前工位持续交付与自动验收', value: '/persist' },
   { key: '/review', label: '/review', hint: '请当前工位先做一轮全面代码与风险复核', value: '/review' },
   { key: '/handoff', label: '/handoff <harness>', hint: '带上下文交接给另一执行器（如 /handoff claude）', value: '/handoff ' },
+  { key: '/race', label: '/race <任务>', hint: '开启多执行器平行赛马并对比 Diff 择优合入', value: '/race ' },
   { key: '/plan', label: '/plan', hint: '先输出变更计划与受影响文件，不要立即改动', value: '/plan ' },
   { key: '/clear', label: '/clear', hint: '归档并开启新上下文（总秘频道）', value: '/clear' },
 ]
