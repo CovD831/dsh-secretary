@@ -1,12 +1,41 @@
 /** Direct Thread 统一时间线与长会话驱动契约（对标 Paseo AgentTimelineItem & Queue/Steer 状态机）。 */
 import type { CapabilityId } from '../../policy.ts'
 import type { WorkerHarnessId } from '../cli-adapters/types.ts'
+import type { AcceptanceContract, AcceptanceReport } from '../work-item-acceptance.ts'
 import type { TaskTokenUsage } from '../worker-guard.ts'
 
-export type ThreadStatus = 'idle' | 'running' | 'waiting_approval' | 'error'
+export type ThreadStatus = 'idle' | 'running' | 'waiting_approval' | 'resting' | 'error'
 export type ThreadEditMode = 'worktree' | 'in-place'
 export type ThreadDeliveryMode = 'auto' | 'steer' | 'queue' | 'interrupt'
-export type ThreadTurnOrigin = 'boss' | 'secretary' | 'handoff'
+export type ThreadTurnOrigin = 'boss' | 'secretary' | 'handoff' | 'persistent'
+export type ThreadPersistentHaltedReason =
+  | 'passed' | '2-strike' | 'max_rounds' | 'budget_exhausted'
+  | 'deadline' | 'tampered' | 'unmeasured' | 'needs_boss' | 'manual_stop'
+
+export interface ThreadRestCondition {
+  readonly kind: 'delay' | 'command'
+  readonly wakeAt: string
+  readonly intervalMs?: number
+  readonly checkCommand?: string
+  readonly reason: string
+  readonly lastCheckedAt?: string
+  readonly lastObservation?: string
+}
+
+export interface ThreadPersistentConfig {
+  readonly enabled: boolean
+  readonly goal?: string
+  readonly maxRounds: number
+  readonly maxTokenBudget?: number
+  readonly deadlineAt?: string
+  readonly round: number
+  readonly failedHypotheses?: readonly string[]
+  readonly haltedReason?: ThreadPersistentHaltedReason
+  readonly failureFingerprints?: readonly string[]
+  readonly rest?: ThreadRestCondition
+  readonly acceptance?: AcceptanceContract
+  readonly latestAcceptanceReport?: AcceptanceReport
+}
 export type ToolCallCategory = 'read' | 'edit' | 'bash' | 'search' | 'web' | 'mcp' | 'other'
 export type ToolCallStatus = 'running' | 'completed' | 'failed' | 'canceled'
 
@@ -77,6 +106,7 @@ export interface ThreadRecord {
   readonly queueHeld?: boolean
   readonly queuedMessages?: readonly QueuedThreadMessage[]
   readonly lastReport?: ThreadSupervisorReport
+  readonly persistent?: ThreadPersistentConfig
   readonly worktreeMergedAt?: string
   readonly worktreeCleanedAt?: string
   readonly createdAt: string

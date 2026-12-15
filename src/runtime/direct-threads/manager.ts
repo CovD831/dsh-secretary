@@ -36,6 +36,8 @@ export interface DirectThreadManagerDeps {
   readonly getExtraExtensions?: (ctx: { readonly mode: 'coding'; readonly taskId: string; readonly workDir: string }) => readonly InlineExtension[]
   readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string }) => readonly ToolDefinition[]; readonly getRiskOracle?: () => ToolRiskOracle | undefined
   readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined; readonly onTurnEnded?: (rec: ThreadRecord, outcome: DirectTurnOutcome) => void
+  readonly onPrepareTurn?: (rec: ThreadRecord, text: string, origin: ThreadTurnOrigin) => { readonly rec: ThreadRecord; readonly prompt: string }
+  readonly onAbortThread?: (rec: ThreadRecord) => ThreadRecord | undefined
   readonly createDriverOverride?: (rec: ThreadRecord) => DirectSessionDriver; readonly now?: () => Date; readonly homeDir?: string
 }
 
@@ -43,9 +45,7 @@ export class DirectThreadManager {
   readonly threadStore: ThreadStore
   private readonly drivers = new Map<string, { driver: DirectSessionDriver; lastActiveMs: number }>()
   private readonly activeRunPromises = new Map<string, Promise<void>>()
-  private readonly now: () => Date
-  private readonly idleTimer: ReturnType<typeof setInterval>
-  private closed = false
+  private readonly now: () => Date; private readonly idleTimer: ReturnType<typeof setInterval>; private closed = false
 
   constructor(private readonly deps: DirectThreadManagerDeps) {
     this.now = deps.now ?? (() => new Date())
@@ -71,7 +71,7 @@ export class DirectThreadManager {
     return id ? list.find(w => w.id === id) : list[0]
   }
 
-  private emitUpdated(rec: ThreadRecord): ThreadRecord {
+  emitUpdated(rec: ThreadRecord): ThreadRecord {
     const saved = this.threadStore.upsertThread({ ...rec, updatedAt: this.now().toISOString() })
     this.deps.bus.emit('thread.updated', saved)
     return saved
@@ -79,11 +79,10 @@ export class DirectThreadManager {
 
   patchReport(threadId: string, report: ThreadSupervisorReport): ThreadRecord | undefined {
     const cur = this.get(threadId)
-    if (!cur) return undefined
-    return this.emitUpdated({ ...cur, lastReport: report })
+    return cur ? this.emitUpdated({ ...cur, lastReport: report }) : undefined
   }
 
-  private appendAndEmit(threadId: string, item: ThreadTimelineItem): ThreadTimelineItem {
+  appendAndEmit(threadId: string, item: ThreadTimelineItem): ThreadTimelineItem {
     const row = this.threadStore.appendItem(threadId, item)
     this.deps.bus.emit('thread.item', { threadId, seq: row.seq, item })
     return item
@@ -237,16 +236,15 @@ export class DirectThreadManager {
     })
     const nextTitle = latestRec.title.includes(' · ') && this.threadStore.listItems(threadId, { limit: 3 }).rows.length <= 1
       ? text.replace(/\s+/g, ' ').slice(0, 48) : latestRec.title
-    const runningRec = this.emitUpdated({ ...latestRec, title: nextTitle, status: 'running', lastError: undefined, queueHeld: false })
+    const prep = this.deps.onPrepareTurn ? this.deps.onPrepareTurn(latestRec, text, origin) : { rec: latestRec, prompt: text }
+    const runningRec = this.emitUpdated({ ...prep.rec, title: nextTitle, status: 'running', lastError: undefined, queueHeld: false })
     const runPromise = executeDirectTurn({
-      rec: runningRec, driver, input: { prompt: text, files, attachments: resolvedAtts }, origin,
+      rec: runningRec, driver, input: { prompt: prep.prompt, files, attachments: resolvedAtts }, origin,
       threadStore: this.threadStore, bus: this.deps.bus, appender: this.deps.appender, now: this.now,
       isClosed: () => this.closed, getThread: id => this.get(id), emitUpdated: r => this.emitUpdated(r),
       appendAndEmit: (tid, it) => this.appendAndEmit(tid, it), onTurnEnded: this.deps.onTurnEnded,
       onDrainNext: tid => { void this.drainNextQueued(tid) },
-    }).finally(() => {
-      if (this.activeRunPromises.get(threadId) === runPromise) this.activeRunPromises.delete(threadId)
-    })
+    }).finally(() => { if (this.activeRunPromises.get(threadId) === runPromise) this.activeRunPromises.delete(threadId) })
     this.activeRunPromises.set(threadId, runPromise)
     return { ok: true, threadId, appliedDelivery: requested === 'interrupt' ? 'interrupt' : 'direct', item: userItem }
   }
@@ -262,10 +260,10 @@ export class DirectThreadManager {
   async abort(threadId: string): Promise<boolean> {
     const cur = this.get(threadId)
     if (!cur) throw httpErr(404, `未找到线程: ${threadId}`)
-    const entry = this.drivers.get(threadId)
-    const stopped = entry ? await entry.driver.abort() : false
-    if (stopped || cur.status === 'running' || cur.status === 'waiting_approval') {
-      this.emitUpdated({ ...this.get(threadId)!, status: 'idle', queueHeld: Boolean(cur.queuedMessages?.length) })
+    const entry = this.drivers.get(threadId), stopped = entry ? await entry.driver.abort() : false
+    const patched = this.deps.onAbortThread?.(this.get(threadId)!)
+    if (stopped || cur.status === 'running' || cur.status === 'waiting_approval' || patched) {
+      this.emitUpdated({ ...(patched ?? this.get(threadId)!), status: 'idle', queueHeld: Boolean(cur.queuedMessages?.length) })
       return true
     }
     return false
