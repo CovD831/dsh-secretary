@@ -12,6 +12,7 @@ import { capturePgidIdentity } from '../long-run-control.ts'
 import type { RulingManager } from '../rulings.ts'
 import { buildUsageRecordedPayload, type TaskTokenUsage, type ToolRiskOracle } from '../worker-guard.ts'
 import { ClaudeDirectDriver } from './claude-driver.ts'
+import { CodexAppServerDriver } from './codex-driver.ts'
 import { ExternalDirectDriver } from './external-driver.ts'
 import { PiDirectDriver } from './pi-driver.ts'
 import type {
@@ -37,22 +38,15 @@ export interface CreateDriverDeps {
 export function createDirectSessionDriver(rec: ThreadRecord, deps: CreateDriverDeps): DirectSessionDriver {
   if (deps.createDriverOverride) return deps.createDriverOverride(rec)
   if (rec.harness === 'pi') {
-    return new PiDirectDriver({
-      thread: rec, stateDir: deps.stateDir, sessionsDir: deps.sessionsDir, providers: deps.providers,
-      bus: deps.bus, appender: deps.appender, rulings: deps.rulings, getSettings: deps.getSettings,
-      getExtraExtensions: deps.getExtraExtensions, getExtraWorkerTools: deps.getExtraWorkerTools, getRiskOracle: deps.getRiskOracle,
-    })
+    return new PiDirectDriver({ thread: rec, stateDir: deps.stateDir, sessionsDir: deps.sessionsDir, providers: deps.providers, bus: deps.bus, appender: deps.appender, rulings: deps.rulings, getSettings: deps.getSettings, getExtraExtensions: deps.getExtraExtensions, getExtraWorkerTools: deps.getExtraWorkerTools, getRiskOracle: deps.getRiskOracle })
   }
   if (rec.harness === 'claude') {
-    return new ClaudeDirectDriver({
-      thread: rec, stateDir: deps.stateDir, getSettings: deps.getSettings,
-      providers: deps.providers, getPreToolPolicy: deps.getPreToolPolicy,
-    })
+    return new ClaudeDirectDriver({ thread: rec, stateDir: deps.stateDir, getSettings: deps.getSettings, providers: deps.providers, getPreToolPolicy: deps.getPreToolPolicy })
   }
-  return new ExternalDirectDriver({
-    thread: rec, harness: rec.harness as ExternalHarnessId, stateDir: deps.stateDir,
-    getSettings: deps.getSettings, providers: deps.providers,
-  })
+  if (rec.harness === 'codex') {
+    return new CodexAppServerDriver({ thread: rec, stateDir: deps.stateDir, getSettings: deps.getSettings, providers: deps.providers, rulings: deps.rulings, getPreToolPolicy: deps.getPreToolPolicy, getRiskOracle: deps.getRiskOracle })
+  }
+  return new ExternalDirectDriver({ thread: rec, harness: rec.harness as ExternalHarnessId, stateDir: deps.stateDir, getSettings: deps.getSettings, providers: deps.providers })
 }
 
 export interface ExecuteDirectTurnDeps {

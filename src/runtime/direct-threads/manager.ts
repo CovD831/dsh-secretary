@@ -121,7 +121,7 @@ export class DirectThreadManager {
       ...(model ? { model } : {}), ...(effort ? { effort } : {}),
       ...(capabilities?.length ? { capabilities: [...capabilities] } : {}),
       ...(strictIsolation !== undefined ? { strictIsolation } : {}),
-      editMode, workDir, ...(branch ? { branch } : {}), status: 'idle', canSteer: harness === 'pi',
+      editMode, workDir, ...(branch ? { branch } : {}), status: 'idle', canSteer: harness === 'pi' || harness === 'codex',
       createdAt: nowIso, updatedAt: nowIso,
     })
   }
@@ -143,7 +143,7 @@ export class DirectThreadManager {
       ...(patch.effort !== undefined ? { effort: patch.effort || undefined } : {}),
       ...(patch.capabilities !== undefined ? { capabilities: patch.capabilities.length ? [...patch.capabilities] : undefined } : {}),
       ...(patch.strictIsolation !== undefined ? { strictIsolation: patch.strictIsolation } : {}),
-      ...(patch.harness !== undefined ? { harness: patch.harness, canSteer: patch.harness === 'pi' } : {}),
+      ...(patch.harness !== undefined ? { harness: patch.harness, canSteer: patch.harness === 'pi' || patch.harness === 'codex' } : {}),
     }
     if ((patch.harness && patch.harness !== cur.harness) || (patch.provider !== undefined && patch.provider !== cur.provider) || (patch.model !== undefined && patch.model !== cur.model) || (patch.strictIsolation !== undefined && patch.strictIsolation !== cur.strictIsolation)) {
       void this.releaseDriver(id)
@@ -179,7 +179,7 @@ export class DirectThreadManager {
     const saved = this.emitUpdated({
       id, title: entry.title, ...(ws ? { workspaceId: ws.id, baseBranch: ws.baseBranch } : {}),
       harness: input.provider, ...(entry.model ? { model: entry.model } : {}),
-      editMode: 'in-place', workDir, status: 'idle', canSteer: false, externalSessionId: entry.sessionId,
+      editMode: 'in-place', workDir, status: 'idle', canSteer: input.provider === 'codex', externalSessionId: entry.sessionId,
       importedFrom: { provider: input.provider, sessionId: entry.sessionId, importedAt: nowIso },
       createdAt: nowIso, updatedAt: nowIso,
     })
@@ -296,7 +296,7 @@ export class DirectThreadManager {
       .filter(Boolean).slice(-6).join('\n')
     const summary = note?.trim() || `从 ${fromHarness} 交接至 ${targetHarness}（保留同一工作目录 ${cur.workDir}）`
     this.appendAndEmit(threadId, { id: `ho-${randomUUID().slice(0, 8)}`, kind: 'handoff', createdAt: this.now().toISOString(), fromHarness, toHarness: targetHarness, summary })
-    const updated = this.emitUpdated({ ...cur, harness: targetHarness, canSteer: targetHarness === 'pi', externalSessionId: undefined, sessionFile: undefined })
+    const updated = this.emitUpdated({ ...cur, harness: targetHarness, canSteer: targetHarness === 'pi' || targetHarness === 'codex', externalSessionId: undefined, sessionFile: undefined })
     if (note?.trim() || recent) {
       const prompt = `[跨执行器交接上下文：原执行器 ${fromHarness}]\n${recent ? `近期对话摘要：\n${recent}\n\n` : ''}${note?.trim() || '请接手当前工作目录继续协助开发。'}`
       await this.sendMessage(threadId, { text: prompt, delivery: 'auto', origin: 'handoff' })

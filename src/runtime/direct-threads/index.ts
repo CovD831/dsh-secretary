@@ -2,6 +2,7 @@ export * from './types.ts'
 export { DirectThreadManager, type DirectThreadManagerDeps } from './manager.ts'
 export { PiDirectDriver } from './pi-driver.ts'
 export { ClaudeDirectDriver } from './claude-driver.ts'
+export { CodexAppServerDriver, type CodexAppServerDriverDeps } from './codex-driver.ts'
 export { ExternalDirectDriver } from './external-driver.ts'
 export {
   buildDeterministicThreadBrief, THREAD_REPORT_SYSTEM_PROMPT, ThreadSupervisorBridge,
