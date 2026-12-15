@@ -45,19 +45,9 @@ async function readLargeJson<T>(req: IncomingMessage): Promise<T> {
 
 function threadAsTask(th: ThreadRecord): TaskRecord {
   return {
-    id: th.id,
-    title: th.title,
-    mode: 'coding',
-    status: th.status === 'running' ? 'running' : 'completed',
-    harness: th.harness,
-    workspaceId: th.workspaceId,
-    workDir: th.workDir,
-    editMode: th.editMode,
-    branch: th.branch,
-    prompt: '',
-    createdAt: th.createdAt,
-    worktreeMergedAt: th.worktreeMergedAt,
-    worktreeCleanedAt: th.worktreeCleanedAt,
+    id: th.id, title: th.title, mode: 'coding', status: th.status === 'running' ? 'running' : 'completed',
+    harness: th.harness, workspaceId: th.workspaceId, workDir: th.workDir, editMode: th.editMode,
+    branch: th.branch, prompt: '', createdAt: th.createdAt, worktreeMergedAt: th.worktreeMergedAt, worktreeCleanedAt: th.worktreeCleanedAt,
   }
 }
 
@@ -280,6 +270,10 @@ export function createV4Routes(host: SecretaryHost, threads: DirectThreadManager
       if (method === 'POST' && mergeMatch) {
         const th = requireThread(mergeMatch[1]!)
         if (th.status === 'running') throw httpErr(409, '请等待当前回复完成后再合并')
+        const rep = th.persistent?.latestAcceptanceReport
+        if (th.persistent?.acceptance && (rep?.overall === 'fail' || (rep?.tamperBlockers?.length ?? 0) > 0)) {
+          throw httpErr(409, rep?.tamperBlockers?.length ? `验收文件曾被篡改，禁止合并：${rep.tamperBlockers.join('；')}` : '验收尚未通过，禁止合并到目标分支')
+        }
         const outcome = await mergeWorktreeTask(threadAsTask(th), requireWs(th))
         threads.threadStore.upsertThread({ ...th, worktreeMergedAt: new Date().toISOString(), updatedAt: new Date().toISOString() })
         sendJson(200, outcome)

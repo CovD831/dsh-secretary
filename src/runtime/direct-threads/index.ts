@@ -8,3 +8,5 @@ export {
   type PendingThreadReportEntry, type ThreadSupervisorBridgeDeps,
 } from './thread-briefing.ts'
 export { buildThreadSecretaryTools } from './secretary-tools.ts'
+export { PersistentThreadController, type ConfigurePersistentInput, type PersistentThreadControllerDeps } from './persistent-controller.ts'
+export { buildPersistentWorkerTools } from './persistent-helpers.ts'

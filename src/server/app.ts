@@ -8,7 +8,10 @@ import { extractPreToolGuardPolicy } from '../modules/flywheel.ts'
 import { buildModuleSecretaryTools, createModuleRoutes, ModuleManager } from '../modules/index.ts'
 import type { Settings } from '../policy.ts'
 import { buildConnectorSecretaryTools, buildConnectorWorkerTools, ConnectorGateway } from '../runtime/connectors/index.ts'
-import { buildThreadSecretaryTools, DirectThreadManager, ThreadSupervisorBridge } from '../runtime/direct-threads/index.ts'
+import {
+  buildPersistentWorkerTools, buildThreadSecretaryTools, DirectThreadManager,
+  PersistentThreadController, ThreadSupervisorBridge,
+} from '../runtime/direct-threads/index.ts'
 import { NotificationDispatcher } from '../runtime/notifications.ts'
 import { PatrolScheduler, runSandboxedPrecheck } from '../runtime/patrol-scheduler.ts'
 import { isOsSandboxAvailable } from '../runtime/sandbox.ts'
@@ -27,6 +30,7 @@ import { createNotificationRoutes } from './notification-routes.ts'
 import { createStage4Routes } from './stage4-routes.ts'
 import { createStage6bRoutes } from './stage6b-routes.ts'
 import { createStage7Routes } from './stage7-routes.ts'
+import { createV4PersistentRoutes } from './v4-persistent-routes.ts'
 import { createV4Routes } from './v4-routes.ts'
 import { createWebStaticRoute } from './web-static.ts'
 import { createWorkflowRoutes } from './workflow-routes.ts'
@@ -82,6 +86,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   let oracle: RuleDecisionOracle | undefined
   let workflows: WorkflowRunner | undefined
   let threads: DirectThreadManager | undefined
+  let persistent: PersistentThreadController | undefined
   let threadBridge: ThreadSupervisorBridge | undefined
   let watches: WatchManager | undefined
   let connectors: ConnectorGateway | undefined
@@ -125,18 +130,8 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     getRiskOracle: () => oracle,
   })
 
-  modules = new ModuleManager({
-    moduleDirs,
-    builtinModuleDirs,
-    store: host.store,
-    appender: host.appender,
-    ...(options.now ? { now: options.now } : {}),
-  })
-  oracle = new RuleDecisionOracle({
-    store: host.store,
-    appender: host.appender,
-    ...(options.now ? { now: options.now } : {}),
-  })
+  modules = new ModuleManager({ moduleDirs, builtinModuleDirs, store: host.store, appender: host.appender, ...(options.now ? { now: options.now } : {}) })
+  oracle = new RuleDecisionOracle({ store: host.store, appender: host.appender, ...(options.now ? { now: options.now } : {}) })
   await modules.reload()
 
   const patrol = new PatrolScheduler({
@@ -163,7 +158,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     dispatchReadonlyTask: input => host.tasks.start({
       mode: 'readonly', title: input.title, prompt: input.prompt, workspaceId: input.workspaceId,
     }),
-    onTickExtra: async sig => { if (watches) await watches.tickAll(sig) },
+    onTickExtra: async sig => { if (watches) await watches.tickAll(sig); if (persistent) await persistent.tickResting(sig) },
     ...(options.now ? { now: options.now } : {}),
   })
 
@@ -202,32 +197,24 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     ...(options.now ? { now: options.now } : {}),
   })
   threads = new DirectThreadManager({
-    stateDir,
-    sessionsDir: host.sessionsDir,
-    store: host.store,
-    appender: host.appender,
-    bus: host.bus,
-    providers: host.providers,
-    rulings: host.rulings,
-    attachments,
-    getSettings: () => host.getSettings(),
-    getExtraExtensions: ctx => modules
-      ? modules.buildBindings({ mode: ctx.mode, taskId: ctx.taskId, workDir: ctx.workDir }).inlineExtensions
-      : [],
-    getExtraWorkerTools: ctx => buildConnectorWorkerTools(() => connectors, ctx),
+    stateDir, sessionsDir: host.sessionsDir, store: host.store, appender: host.appender, bus: host.bus,
+    providers: host.providers, rulings: host.rulings, attachments, getSettings: () => host.getSettings(),
+    getExtraExtensions: ctx => modules ? modules.buildBindings({ mode: ctx.mode, taskId: ctx.taskId, workDir: ctx.workDir }).inlineExtensions : [],
+    getExtraWorkerTools: ctx => [...buildConnectorWorkerTools(() => connectors, ctx), ...buildPersistentWorkerTools(() => persistent, ctx)],
     getRiskOracle: () => oracle,
-    getPreToolPolicy: () => extractPreToolGuardPolicy(
-      modules
-        ? modules.list().flatMap(m => {
-          const manifest = modules!.getDepositManifest(m.id)
-          return manifest ? [{ id: m.id, stage: m.stage, manifest }] : []
-        })
-        : [],
-    ),
-    onTurnEnded: (rec, outcome) => {
-      void threadBridge?.recordTurnEnded(rec, outcome)
-    },
+    getPreToolPolicy: () => extractPreToolGuardPolicy(modules ? modules.list().flatMap(m => {
+      const manifest = modules!.getDepositManifest(m.id); return manifest ? [{ id: m.id, stage: m.stage, manifest }] : []
+    }) : []),
+    onPrepareTurn: (rec, text, origin) => persistent ? persistent.prepareTurn(rec, text, origin) : { rec, prompt: text },
+    onAbortThread: rec => persistent?.handleAbort(rec),
+    onTurnEnded: (rec, outcome) => { void threadBridge?.recordTurnEnded(rec, outcome); void persistent?.onTurnEnded(rec, outcome) },
     ...(options.now ? { now: options.now } : {}),
+  })
+  persistent = new PersistentThreadController({
+    stateDir, appender: host.appender, bus: host.bus, getSettings: () => host.getSettings(), providers: host.providers,
+    getThread: id => threads!.get(id), listThreads: () => threads!.list({ includeArchived: true }),
+    emitUpdated: rec => threads!.emitUpdated(rec), appendAndEmit: (tid, item) => threads!.appendAndEmit(tid, item),
+    sendMessage: (tid, inp) => threads!.sendMessage(tid, inp), ...(options.now ? { now: options.now } : {}),
   })
 
   workflows = new WorkflowRunner({
@@ -262,6 +249,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       createStage4Routes(host),
       createStage6bRoutes(host, { modules }),
       createStage7Routes(host, modules, patrol),
+      createV4PersistentRoutes(persistent),
       createV4Routes(host, threads, attachments),
       createFocusRoutes(host, watches),
       createConnectorRoutes(connectors),
@@ -275,31 +263,11 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   })
 
   return {
-    host,
-    threads,
-    threadBridge,
-    watches,
-    connectors,
-    notifier,
-    workflows,
-    modules,
-    oracle,
-    patrol,
-    server,
-    start: async (port = 0) => {
-      const bound = await server.start(port)
-      patrol.start()
-      return bound
-    },
+    host, threads, threadBridge, watches, connectors, notifier, workflows, modules, oracle, patrol, server,
+    start: async (port = 0) => { const bound = await server.start(port); patrol.start(); return bound },
     close: async () => {
-      closed = true
-      unsubNotifier()
-      threadBridge?.dispose()
-      await patrol.stop()
-      await workflows!.shutdown()
-      await threads!.close()
-      await server.close()
-      await host.close()
+      closed = true; unsubNotifier(); threadBridge?.dispose(); persistent?.close()
+      await patrol.stop(); await workflows!.shutdown(); await threads!.close(); await server.close(); await host.close()
     },
   }
 }
