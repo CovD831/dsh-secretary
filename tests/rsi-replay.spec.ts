@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { StateStore as Store } from '../src/storage/state-store.ts'
 import type { TraceEvent } from '../src/trace/types.ts'
-import type { DomainEvent } from '../src/core/ports.ts'
+import type { DomainEvent } from '../src/core/model.ts'
 import { createSpineAppender, ensureSpineSchema, type SpineEnvelope } from '../src/spine/index.ts'
 import {
   assertCaseSetEquality,

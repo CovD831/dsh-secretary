@@ -1,5 +1,5 @@
 /** RSI 离线回放、指针桥接与零耦合评估器公共契约。 */
-import type { DepositDraft } from '../authoring/types.ts'
+import type { DepositDraft } from '../core/model.ts'
 import type { EvaluationReading, Point } from '../judgement/types.ts'
 import type { EvidenceRef, SourceRef, SpineDraft, SpineSource, Taint } from '../spine/types.ts'
 import type { Verdict } from '../judgement/types.ts'

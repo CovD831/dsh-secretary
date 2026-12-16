@@ -1,7 +1,7 @@
 /** 聚类辅助器：1-Hop 相对导入图构建、Rung 1 草案生成与 Purity / Inverse Purity / BCubed F1 评估。 */
 import { readFile, realpath } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import type { DepositDraft } from '../authoring/types.ts'
+import type { DepositDraft } from '../core/model.ts'
 import { parseRelativeImports, resolveLocalImport, walkWorkspaceFiles } from '../context/slicer.ts'
 import { isValidScopeStage } from '../judgement/registry.ts'
 import { BASE_SCOPES } from '../judgement/types.ts'

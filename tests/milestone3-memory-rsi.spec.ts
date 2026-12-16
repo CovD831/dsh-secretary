@@ -6,7 +6,6 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 import { StateStore as Store } from '../src/storage/state-store.ts'
 import type { TraceEvent } from '../src/trace/types.ts'
-import { validateDepositDraft } from '../src/authoring/funnel.ts'
 import { matchPitfalls } from '../src/context/capsule.ts'
 import { createJudgementRegistry } from '../src/judgement/registry.ts'
 import type { RegistryEntry } from '../src/judgement/types.ts'
@@ -281,7 +280,6 @@ describe('里程碑 3C：M0 在线收集回填、Seen>=3 跨日聚类、Bootstra
     expect(snap.candidateDrafts).toHaveLength(1)
     const draft = snap.candidateDrafts[0]!
     expect(draft).toMatchObject({ kind: 'counter-rule', stage: 'shadow', enforce: false, actionClass: 'observe' })
-    expect(validateDepositDraft(draft)).toMatchObject({ ok: false, gate: 'evidence' })
   })
 
   it('Bootstrap 95% CI 跨 0 返回 unmeasured、Holdout <0.5 拒晋升 + holdout.opened、LOO 消融与温度校准 ECE 改善', async () => {
