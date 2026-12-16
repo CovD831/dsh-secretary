@@ -182,14 +182,19 @@ describe('v4 Orca Mobile Workspace, Git & Quick Commands APIs', () => {
   })
 
   it('Test 3: 快捷指令 CRUD + 沙箱只读直跑（放行 git status -sb，403 拦截 rm -rf / python3 -c）', async () => {
-    const dir = mkTmp('orca-qc-'), wsDir = join(dir, 'repo')
+    const dir = mkTmp('orca-qc-'), wsDir = join(dir, 'repo'), ws2Dir = join(dir, 'repo2')
     mkdirSync(wsDir, { recursive: true })
+    mkdirSync(ws2Dir, { recursive: true })
     execFileSync('git', ['init', '-b', 'main'], { cwd: wsDir })
+    execFileSync('git', ['init', '-b', 'feat-ws2'], { cwd: ws2Dir })
 
     const app = await createBackendApp({
       stateDir: join(dir, 'state'),
       initialSettings: {
-        workspaces: [{ id: 'ws1', repository: wsDir, baseBranch: 'main', branchPrefix: 'task/', isolation: 'I1', editMode: 'in-place' }],
+        workspaces: [
+          { id: 'ws1', repository: wsDir, baseBranch: 'main', branchPrefix: 'task/', isolation: 'I1', editMode: 'in-place' },
+          { id: 'ws2', repository: ws2Dir, baseBranch: 'feat-ws2', branchPrefix: 'task/', isolation: 'I1', editMode: 'in-place' },
+        ],
       },
     })
     const port = await app.start(0)
@@ -206,6 +211,11 @@ describe('v4 Orca Mobile Workspace, Git & Quick Commands APIs', () => {
       expect(runRo.json().ok).toBe(true)
       expect(runRo.json().exitCode).toBe(0)
       expect(String(runRo.json().output)).toContain('main')
+
+      const th2 = await app.threads.create({ workspaceId: 'ws2', harness: 'pi', editMode: 'in-place' })
+      const runWs2Thread = await reqRaw(port, 'POST', `/api/quick-commands/${gitCmd.id}/run`, { threadId: th2.id })
+      expect(runWs2Thread.status).toBe(200)
+      expect(String(runWs2Thread.json().output)).toContain('feat-ws2')
 
       const bad1 = await reqRaw(port, 'POST', '/api/quick-commands', { label: '危险删除', kind: 'command', body: 'rm -rf foo' })
       expect(bad1.status).toBe(200)

@@ -202,8 +202,8 @@ export function createV4MobileWorkspaceRoutes(host: SecretaryHost, threads: Dire
         if (!item) throw httpErr(404, `未找到快捷指令: ${id}`)
         if (item.kind !== 'command') throw httpErr(400, '仅 command 类型快捷指令支持直跑')
         const b = await readJson<Record<string, unknown>>()
-        const wsId = optStr(b.workspaceId) ?? item.workspaceId ?? host.getSettings().workspaces[0]?.id
         const threadId = optStr(b.threadId)
+        const wsId = optStr(b.workspaceId) ?? (!threadId ? (item.workspaceId ?? host.getSettings().workspaces[0]?.id) : undefined)
         if (!wsId && !threadId) throw httpErr(400, '缺少可执行的工作区上下文')
         const workDir = wsId
           ? resolveWorkDir(wsId, threadId).workDir
