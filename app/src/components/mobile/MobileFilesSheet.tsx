@@ -6,6 +6,7 @@ import type { WorkspaceFileReadResult, WorkspaceTreeEntry } from '../../types'
 interface MobileFilesSheetProps {
   readonly workspaceId: string
   readonly threadId?: string
+  readonly inline?: boolean
   readonly onClose: () => void
   readonly onInsertFileRef: (path: string) => void
   readonly onToast: (msg: string) => void
@@ -97,25 +98,9 @@ export function MobileFilesSheet(props: MobileFilesSheetProps) {
 
   const segments = curDir ? curDir.split('/').filter(Boolean) : []
 
-  return (
-    <div className="mob-overlay" role="dialog" aria-modal="true" aria-label="工作区文件">
-      <header className="mob-head">
-        <div className="mob-head-left">
-          <button type="button" className="btn btn-ghost mob-head-icon-btn" aria-label="返回会话" onClick={props.onClose}>
-            <ArrowLeft size={18} />
-          </button>
-          <div className="mob-head-stack">
-            <strong className="mob-head-title">工作区文件</strong>
-            <span className="mob-head-sub mono">{props.workspaceId}</span>
-          </div>
-        </div>
-        <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setPreview(null); setQuery(''); setCurDir('') }}>
-          <Home size={14} /> 根目录
-        </button>
-      </header>
-
-      <div className="mob-scroll">
-        {!preview ? (
+  const body = (
+    <div className="mob-scroll">
+      {!preview ? (
           <>
             <div className="mob-search-bar">
               <Search size={15} className="muted" />
@@ -212,6 +197,27 @@ export function MobileFilesSheet(props: MobileFilesSheetProps) {
           </div>
         )}
       </div>
+  )
+
+  if (props.inline) return <div className="mob-inline-pane">{body}</div>
+
+  return (
+    <div className="mob-overlay" role="dialog" aria-modal="true" aria-label="工作区文件">
+      <header className="mob-head">
+        <div className="mob-head-left">
+          <button type="button" className="btn btn-ghost mob-head-icon-btn" aria-label="返回会话" onClick={props.onClose}>
+            <ArrowLeft size={18} />
+          </button>
+          <div className="mob-head-stack">
+            <strong className="mob-head-title">工作区文件</strong>
+            <span className="mob-head-sub mono">{props.workspaceId}</span>
+          </div>
+        </div>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setPreview(null); setQuery(''); setCurDir('') }}>
+          <Home size={14} /> 根目录
+        </button>
+      </header>
+      {body}
     </div>
   )
 }

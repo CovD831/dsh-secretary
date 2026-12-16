@@ -6,6 +6,7 @@ import type { MergePreflight, StructuredDiff, ThreadRecord, WorkspaceGitStatus }
 
 interface MobileSourceSheetProps {
   readonly thread: ThreadRecord
+  readonly inline?: boolean
   readonly onClose: () => void
   readonly onThreadUpdated: () => void
   readonly onToast: (msg: string) => void
@@ -115,25 +116,17 @@ export function MobileSourceSheet(props: MobileSourceSheetProps) {
 
   const branchLabel = gitStatus?.branch || props.thread.branch || '工作区'
 
-  return (
-    <div className="mob-overlay" role="dialog" aria-modal="true" aria-label="源码与变更">
-      <header className="mob-head">
-        <div className="mob-head-left">
-          <button type="button" className="btn btn-ghost mob-head-icon-btn" aria-label="返回会话" onClick={props.onClose}>
-            <ArrowLeft size={18} />
+  const body = (
+    <div className="mob-scroll">
+      {props.inline && (
+        <div className="mob-inline-toolbar">
+          <span className="mob-head-sub mono"><GitBranch size={11} /> {branchLabel}</span>
+          <button type="button" className="btn btn-ghost btn-sm" aria-label="刷新变更" disabled={loading} onClick={() => void refresh()}>
+            <RefreshCw size={14} /> {loading ? '刷新中…' : '刷新'}
           </button>
-          <div className="mob-head-stack">
-            <strong className="mob-head-title">源码与变更</strong>
-            <span className="mob-head-sub mono"><GitBranch size={10} /> {branchLabel}</span>
-          </div>
         </div>
-        <button type="button" className="btn btn-ghost mob-head-icon-btn" aria-label="刷新" disabled={loading} onClick={() => void refresh()}>
-          <RefreshCw size={16} />
-        </button>
-      </header>
-
-      <div className="mob-scroll">
-        {wsId && gitStatus?.isGit && (
+      )}
+      {wsId && gitStatus?.isGit && (
           <section className="mob-card">
             <div className="mob-card-row">
               <strong className="tabular">变更文件 {gitStatus.files.length} · 已暂存 {stagedCount}</strong>
@@ -213,6 +206,27 @@ export function MobileSourceSheet(props: MobileSourceSheetProps) {
           })}
         </section>
       </div>
+  )
+
+  if (props.inline) return <div className="mob-inline-pane">{body}</div>
+
+  return (
+    <div className="mob-overlay" role="dialog" aria-modal="true" aria-label="源码与变更">
+      <header className="mob-head">
+        <div className="mob-head-left">
+          <button type="button" className="btn btn-ghost mob-head-icon-btn" aria-label="返回会话" onClick={props.onClose}>
+            <ArrowLeft size={18} />
+          </button>
+          <div className="mob-head-stack">
+            <strong className="mob-head-title">源码与变更</strong>
+            <span className="mob-head-sub mono"><GitBranch size={10} /> {branchLabel}</span>
+          </div>
+        </div>
+        <button type="button" className="btn btn-ghost mob-head-icon-btn" aria-label="刷新" disabled={loading} onClick={() => void refresh()}>
+          <RefreshCw size={16} />
+        </button>
+      </header>
+      {body}
     </div>
   )
 }
