@@ -1,6 +1,6 @@
 /** 连接器管理 HTTP 路由：预设清单、零明文列表、保存/删除配置与一键连通性测试。 */
 import type {
-  ConnectorAuthKind, ConnectorGateway, ConnectorPresetId, UpsertConnectorInput,
+  ConnectorAuthKind, ConnectorGateway, ConnectorKind, ConnectorPresetId, UpsertConnectorInput,
 } from '../runtime/connectors/index.ts'
 import { CONNECTOR_PRESETS } from '../runtime/connectors/index.ts'
 import type { ExtraRouteHandler } from './http-server.ts'
@@ -9,6 +9,9 @@ const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg
 const optStr = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
 const VALID_PRESETS = new Set<ConnectorPresetId>(['github', 'cloudflare', 'vercel', 'custom'])
 const VALID_AUTH = new Set<ConnectorAuthKind>(['bearer', 'header', 'query', 'basic', 'key_secret_headers', 'none'])
+const VALID_KINDS = new Set<ConnectorKind>(['http', 'ssh', 'token', 'tls'])
+const VALID_SSH_AUTH = new Set(['private_key', 'password'])
+const VALID_TOK_FMT = new Set(['token', 'json'])
 
 function safeDecode(raw: string): string {
   try { return decodeURIComponent(raw) } catch { throw httpErr(400, 'URL 参数编码非法') }
@@ -24,16 +27,28 @@ function parseHeaders(raw: unknown): Record<string, string> | undefined {
 }
 
 function parseUpsertBody(id: string, b: Record<string, unknown>): UpsertConnectorInput {
+  const kind = optStr(b.kind) as ConnectorKind | undefined
+  if (kind && !VALID_KINDS.has(kind)) throw httpErr(400, 'kind 仅支持 http / ssh / token / tls')
   const preset = optStr(b.preset) as ConnectorPresetId | undefined
   if (preset && !VALID_PRESETS.has(preset)) throw httpErr(400, 'preset 仅支持 github / cloudflare / vercel / custom')
   const authKind = optStr(b.authKind) as ConnectorAuthKind | undefined
   if (authKind && !VALID_AUTH.has(authKind)) throw httpErr(400, 'authKind 仅支持 bearer / header / query / basic / key_secret_headers / none')
+  const sshAuthType = optStr(b.sshAuthType) as 'private_key' | 'password' | undefined
+  if (sshAuthType && !VALID_SSH_AUTH.has(sshAuthType)) throw httpErr(400, 'sshAuthType 仅支持 private_key / password')
+  const tokenFormat = optStr(b.tokenFormat) as 'token' | 'json' | undefined
+  if (tokenFormat && !VALID_TOK_FMT.has(tokenFormat)) throw httpErr(400, 'tokenFormat 仅支持 token / json')
+  let sshPort: number | undefined
+  if (b.sshPort !== undefined && b.sshPort !== null && b.sshPort !== '') {
+    sshPort = Number(b.sshPort)
+    if (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535) throw httpErr(400, 'sshPort 须为 1–65535 整数')
+  }
   const defaultHeaders = parseHeaders(b.defaultHeaders)
   return {
     id,
     ...(optStr(b.name) ? { name: optStr(b.name) } : {}),
+    ...(kind ? { kind } : {}),
     ...(preset ? { preset } : {}),
-    ...(optStr(b.baseUrl) ? { baseUrl: optStr(b.baseUrl) } : {}),
+    ...(typeof b.baseUrl === 'string' ? { baseUrl: b.baseUrl.trim() } : {}),
     ...(authKind ? { authKind } : {}),
     ...(optStr(b.authHeaderName) ? { authHeaderName: optStr(b.authHeaderName) } : {}),
     ...(optStr(b.authKeyHeaderName) ? { authKeyHeaderName: optStr(b.authKeyHeaderName) } : {}),
@@ -41,6 +56,14 @@ function parseUpsertBody(id: string, b: Record<string, unknown>): UpsertConnecto
     ...(optStr(b.authQueryParam) ? { authQueryParam: optStr(b.authQueryParam) } : {}),
     ...(defaultHeaders ? { defaultHeaders } : {}),
     ...(optStr(b.probePath) ? { probePath: optStr(b.probePath) } : {}),
+    ...(optStr(b.sshHost) ? { sshHost: optStr(b.sshHost) } : {}),
+    ...(sshPort !== undefined ? { sshPort } : {}),
+    ...(optStr(b.sshUser) ? { sshUser: optStr(b.sshUser) } : {}),
+    ...(sshAuthType ? { sshAuthType } : {}),
+    ...(typeof b.sshProxyJump === 'string' ? { sshProxyJump: b.sshProxyJump.trim() } : {}),
+    ...(typeof b.envVarName === 'string' ? { envVarName: b.envVarName.trim() } : {}),
+    ...(tokenFormat ? { tokenFormat } : {}),
+    ...(typeof b.serviceHint === 'string' ? { serviceHint: b.serviceHint.trim() } : {}),
     ...(typeof b.allowPrivateHost === 'boolean' ? { allowPrivateHost: b.allowPrivateHost } : {}),
     ...(typeof b.readOnly === 'boolean' ? { readOnly: b.readOnly } : {}),
     ...(typeof b.enabled === 'boolean' ? { enabled: b.enabled } : {}),

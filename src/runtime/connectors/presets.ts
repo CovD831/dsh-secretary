@@ -3,6 +3,7 @@
 import { isIP } from 'node:net'
 import { isBlockedIp } from '../web-ssrf.ts'
 
+export type ConnectorKind = 'http' | 'ssh' | 'token' | 'tls'
 export type ConnectorAuthKind = 'bearer' | 'header' | 'query' | 'basic' | 'key_secret_headers' | 'none'
 export type ConnectorPresetId = 'github' | 'cloudflare' | 'vercel' | 'custom'
 export type ConnectorHttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
@@ -26,6 +27,7 @@ export interface ConnectorPreset {
 export interface StoredConnectorConfig {
   readonly id: string
   readonly name: string
+  readonly kind?: ConnectorKind
   readonly preset: ConnectorPresetId
   readonly baseUrl: string
   readonly authKind: ConnectorAuthKind
@@ -35,6 +37,14 @@ export interface StoredConnectorConfig {
   readonly authQueryParam?: string
   readonly defaultHeaders?: Readonly<Record<string, string>>
   readonly probePath?: string
+  readonly sshHost?: string
+  readonly sshPort?: number
+  readonly sshUser?: string
+  readonly sshAuthType?: 'private_key' | 'password'
+  readonly sshProxyJump?: string
+  readonly envVarName?: string
+  readonly tokenFormat?: 'token' | 'json'
+  readonly serviceHint?: string
   readonly allowPrivateHost: boolean
   readonly readOnly: boolean
   readonly enabled: boolean
@@ -43,6 +53,7 @@ export interface StoredConnectorConfig {
 }
 
 export interface PublicConnectorView extends StoredConnectorConfig {
+  readonly kind: ConnectorKind
   readonly secretConfigured: boolean
   readonly secretMasked?: string
   readonly secondaryConfigured?: boolean
@@ -52,6 +63,7 @@ export interface PublicConnectorView extends StoredConnectorConfig {
 export interface UpsertConnectorInput {
   readonly id: string
   readonly name?: string
+  readonly kind?: ConnectorKind
   readonly preset?: ConnectorPresetId
   readonly baseUrl?: string
   readonly authKind?: ConnectorAuthKind
@@ -61,6 +73,14 @@ export interface UpsertConnectorInput {
   readonly authQueryParam?: string
   readonly defaultHeaders?: Readonly<Record<string, string>>
   readonly probePath?: string
+  readonly sshHost?: string
+  readonly sshPort?: number
+  readonly sshUser?: string
+  readonly sshAuthType?: 'private_key' | 'password'
+  readonly sshProxyJump?: string
+  readonly envVarName?: string
+  readonly tokenFormat?: 'token' | 'json'
+  readonly serviceHint?: string
   readonly allowPrivateHost?: boolean
   readonly readOnly?: boolean
   readonly enabled?: boolean
@@ -179,4 +199,13 @@ export function deriveConnectorFromUrl(rawUrl: string): DerivedConnectorInfo | u
     authKind: 'bearer',
     probePath: '/',
   }
+}
+
+const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
+export function normalizeBaseUrl(raw: string): string {
+  let u: URL
+  try { u = new URL(raw.trim()) } catch { throw httpErr(400, `无效的 Base URL: ${raw}`) }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw httpErr(400, 'Base URL 仅支持 http/https')
+  if (u.username || u.password) throw httpErr(400, 'Base URL 严禁内嵌账号密码')
+  return `${u.origin}${u.pathname.replace(/\/+$/, '')}`
 }
