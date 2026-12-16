@@ -33,20 +33,22 @@ const MAX_CAP_BYTES = 32 * 1024
 
 export function isReadonlySshCommand(cmd: string, workDir: string): boolean {
   const clean = cmd.trim()
-  if (!clean || /[\r\n;><`]|\$\(|&&|\|\|/.test(clean)) return false
+  if (!clean || /[\r\n;><`&]|\$\(|\|\|/.test(clean)) return false
   try { assertReadonlySafeCommand(clean, workDir || process.cwd(), { label: 'SSH 命令', statusCode: 403 }) } catch { return false }
   for (const rawStage of clean.split('|')) {
     const stage = rawStage.trim()
     if (!stage) return false
     const toks = stage.split(/\s+/), bin = toks[0] ?? '', args = toks.slice(1)
+    if (bin === 'sort' && args.some(t => /^-(?:o.*|-output(?:=|$))/.test(t))) return false
+    if (bin === 'rg' && args.some(t => /^--pre(?:=|$)/.test(t))) return false
     if (SSH_SIMPLE_RO.has(bin)) continue
     if (bin === 'journalctl' && !/--(?:rotate|vacuum|flush|sync)\b/.test(stage)) continue
     if (bin === 'nginx' && args.length > 0 && args.every(t => t === '-t' || t === '-T' || t === '-v' || t === '-V')) continue
-    if (bin === 'sed' && args.includes('-n') && !args.some(t => t === '-i' || t.startsWith('-i') || t.startsWith('--in-place'))) continue
     if (bin === 'find' && !args.some(t => /^-(?:delete|exec|execdir|ok|okdir|fprint|fprintf|fls)$/.test(t))) continue
     const subSet = SSH_SUB_RO[bin]
     const sub = args.find(t => !t.startsWith('-')) ?? ''
     if (bin === 'ip' && args.some(t => /^(?:add|del|delete|set|change|replace|flush)$/.test(t))) return false
+    if (bin === 'git' && args.some(t => t === '-c' || /^-(?:c.*|-config-env(?:=|$)|-exec-path(?:=|$)|-output(?:=|$))/.test(t))) return false
     if (subSet && subSet.has(sub) && !(bin === 'git' && sub === 'branch' && args.some(t => /^-[dDmM]$/.test(t)))) continue
     return false
   }

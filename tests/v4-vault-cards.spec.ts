@@ -293,6 +293,7 @@ describe('v4 Multi-Shape Safe Cards (http | ssh | token | tls)', () => {
       'systemctl restart nginx', 'python3 -c "import os; os.system(\'id\')"', 'sh -c "id"', 'bash -c "id"',
       'node -e "console.log(1)"', 'nginx -s stop', 'docker rm -f app', 'truncate -s 0 /var/log/app.log',
       'unlink /tmp/x', 'ln -sf /a /b', 'pkill node', 'find /tmp -delete', 'ip addr del 10.0.0.1/24 dev eth0',
+      'uname & nginx -s stop', 'sort -o /tmp/x /etc/hosts', 'git -c core.pager=id status', 'rg --pre=sh foo', "sed -n '1e id' /etc/hosts",
     ]) {
       const roDeny = await sshTool.execute('s2', { connectorId: 'srv-ro', command: badCmd }, undefined, undefined, undefined as never)
       expect(JSON.parse((roDeny.content[0] as { text: string }).text).error).toContain('只读锁')
