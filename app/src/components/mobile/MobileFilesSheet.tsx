@@ -139,6 +139,9 @@ export function MobileFilesSheet(props: MobileFilesSheetProps) {
 
             <div className="mob-file-list">
               {loading && entries.length === 0 && searchResults.length === 0 && <div className="mob-empty-card">加载中…</div>}
+              {!loading && entries.length === 0 && searchResults.length === 0 && (
+                <div className="mob-empty-card">{query.trim() ? '未找到匹配文件' : '当前目录暂无文件或工作区未就绪'}</div>
+              )}
 
               {query.trim() ? searchResults.map(path => (
                 <button key={path} type="button" className="mob-file-row" onClick={() => void openFile(path)}>

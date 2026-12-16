@@ -1,35 +1,33 @@
-# STATUS — dsh-secretary v4 (`v3-pi-core` · Step 4 多形态安全卡与 hknew 公网 HTTPS 中继上线)
+# STATUS — dsh-secretary v4 (`v3-pi-core` · Step 5 Orca 级双层移动指挥台与实时工作区探索)
 
-> 更新日期：2026-12-16 ｜ 当前分支：`v3-pi-core`（合入 `swarm/vault-cards-backend` @ `04da437`、`swarm/vault-cards-ui` @ `7aafa53`；前序基线 `851f2f6`；v2 回滚基线 `v2-superagent` @ `47d0a0b`）
+> 更新日期：2026-12-17 ｜ 当前分支：`v3-pi-core`（合入 `swarm/orca-mob-backend` @ `a336251`、`swarm/orca-mob-ui` @ `31a35c3`；前序基线 `0124249`；v2 回滚基线 `v2-superagent` @ `47d0a0b`）
 
 ## 当前基线
 
-- **既有 v3/v4 护城河全量保留**：`@earendil-works/pi-coding-agent@1.8.0` 底座、物理零执行总秘、7 层 Git 记忆（M1–M6 + `git revert`）+ M0 事件脊、14 套 Deposit 与飞轮、唯一前端 `app/`（Vite 6 + React 19 + TS，严格 `style-src 'self'` CSP）、原生蜂群、应用内扫码与 PWA 全量保留。
-- **Step 4 四形态安全卡（`http | ssh | token | tls`）全链路落地**：
-  - 后端（[presets.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/connectors/presets.ts)、[ssh-exec.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/connectors/ssh-exec.ts)、[gateway.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/connectors/gateway.ts)、[tools.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/connectors/tools.ts)、[tools-exec.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/connectors/tools-exec.ts)、[worker-guard.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/worker-guard.ts)、[connector-routes.ts](file:///Users/abab/Desktop/dsh-secretary/src/server/connector-routes.ts)）：AES-256-GCM 加密保管 + 模型零明文；总秘仅暴露 `connector_list` / HTTP GET-HEAD `connector_read` / 4 形态 `connector_prompt_connect`；Worker 暴露 `connector_ssh` / `connector_exec_env`，内置 `isReadonlySshCommand` 白名单锁与 `RulingManager` 审批 + `scrubSecretsFromText` 脱敏。
-  - 前端（[ConnectorConnectModal.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/governance/ConnectorConnectModal.tsx)、[ConnectorShapeFields.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/governance/ConnectorShapeFields.tsx)、[ConnectorsTab.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/governance/ConnectorsTab.tsx)、[ConnectorPromptCard.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/timeline/ConnectorPromptCard.tsx)）：4 形态共享极简弹窗、本地 `FileReader` 文件导入与指纹脱敏卡片。
-- **`hknew` 公网 HTTPS 中继上线（`https://43-248-10-39.sslip.io`）**：
-  - [deploy-hk-relay.sh](file:///Users/abab/Desktop/dsh-secretary/scripts/deploy-hk-relay.sh) 支持 SSH 别名直连、`--webroot` Certbot 签发与 Nginx 隔离反代（仅增 `/etc/nginx/sites-available/dsh-relay` 与 `sites-enabled/dsh-relay`，零改动既有站点，`dsh-relay` 仅监听 `127.0.0.1:8780`）及 `--uninstall` 无残留卸载。
+- **既有 v3/v4 护城河全量保留**：`@earendil-works/pi-coding-agent@1.8.0` 底座、物理零执行总秘、7 层 Git 记忆 + M0 事件脊、14 套 Deposit 与飞轮、四形态安全卡（`http | ssh | token | tls`）、唯一前端 `app/`（Vite 6 + React 19 + TS，严格 `style-src 'self'` CSP）、原生蜂群、应用内扫码与 PWA 全量保留。
+- **Step 5A 后端工作区浏览器 / Git 提交 / 双向快捷指令（`src/runtime/workspace-explorer.ts`、`src/server/v4-mobile-workspace-routes.ts`）**：
+  - `resolveSafeWorkspacePath` 严格 `realpathSync` 根隔离，拦截 `..`/`\0`/前导 `-`/`.git*`/敏感凭据文件及读写符号链接逃逸（`403`）；`?raw=1` 强制 `nosniff` + `Content-Security-Policy: default-src 'none'; media-src 'self'; img-src 'self'; sandbox`。
+  - `/api/workspaces/:wsId/{tree,file,git-status,git-stage,git-commit}`（`threadId` 严格校对 `th.workspaceId === wsId`，写入记录 M0 `workspace.file_saved` / `workspace.git_committed`）。
+  - `/api/quick-commands{,/:id,/:id/run}` 持久化于 `v4-quick-commands`（预置 4 条），直跑严格复用 `isReadonlySshCommand` fail-closed 白名单与 `runSandboxedPrecheck`。
+- **Step 5B Orca 级双层移动 UI（`app/src/components/mobile/`、`app/src/styles/mobile.css`）**：
+  - Level 1 4-Tab（`会话 | 待办 | 蜂群 | 主机`）：`总秘频道` 置顶、3 桶会话分诊（`需我拍板 / 运行中 / 空闲与已完成`）、精简卡片无桌面底部栏泄漏，桌面端 `> 768px` 三栏完整不变。
+  - Level 2 全屏会话（隐藏底部 TabBar）：紧凑顶栏（`←` / `Diff` / `文件` / `⋯`）、`MobileComposer`（`🎛` 模型与推理强度切换、`⚡ 快捷指令`、`@ 选文件`、`[+]` 工具盘、`[🎙]` 端侧语音听写与卸载清理、`[↑]` 发送）、`MobileSourceSheet`（Git 暂存提交 + 单栏手风琴 Diff + 单文件返工）与 `MobileFilesSheet`（目录树、Blob 媒体预览、代码查看与限截断保护编辑）。
 
 ## 验证真值与交付态
 
-- **全仓 X-Ray 审计**：`src/**`（225）+ `app/src/**`（92）共 **317 个** `.ts`/`.tsx` 文件，**317/317 ≤ 300 非空行且 ≤ 15% 注释**、**0** `src -> app` 导入、**0** `tokens.css` 外 raw `#hex`、**0** 内联 `style=`；`bash -n scripts/deploy-hk-relay.sh` 退出 `0`。
-- **构建与全量单测**：`pnpm typecheck`、`pnpm build:app`（1723 modules）、`pnpm build` 全绿；`npx vitest run --maxWorkers=2` **77/77 测试文件、419/419 用例全绿**。
-- **Live `hknew` 公网 HTTPS + 国内 `en1` 直连实测**：
-  - `hknew` 上 `dsh-relay` 严格监听 `127.0.0.1:8780`，`certbot certificates` 显示 `43-248-10-39.sslip.io` Let's Encrypt 证书有效（89 天），既有 `pinhaozhan.vip` / `yibian.xin` 等 Nginx 配置零改动。
-  - `curl --interface en1 --resolve 43-248-10-39.sslip.io:443:43.248.10.39` 访问 `/api/relay/info` 与 `/api/relay/nodes` 均返回 **HTTP 200**（`nodesOnline: 1`，`CovDdeMac-mini.local` 在线）。
-- **Headless Chrome E2E（`390×844` 公网手机端 + `1280×860` 安全卡 UI）**：
-  - `https://43-248-10-39.sslip.io` 锁屏展示 `📷 扫一扫电脑二维码配对` 与 iOS 主屏安装条；上传真 QR PNG 自动解锁并通过 `wss://43-248-10-39.sslip.io/d/node_0c0625b4f774/api/events/ws` 绿灯连通（`.conn-dot.is-open`）。
-  - 本机 `http://127.0.0.1:4330` `GovernanceModal -> 连接器` 4 形态安全卡页签（`API 接口` / `SSH 服务器密钥` / `网站 Token` / `TLS 证书对`）全部渲染正常，**0 console / page / CSP 错误**。
-- **交付态（`4330`）**：`pid=86303` 运行最新构建（保留 `~/.dsh-secretary-v3`），`bindHost: "127.0.0.1"`、`tunnel: off`、`relay.state: "connected"`（`https://43-248-10-39.sslip.io`）、`devicesCount: 0`（已吊销临时 E2E 设备）并已开启全新公网配对会话。
+- **全仓 X-Ray 审计**：`src/`（227）+ `app/src/`（102）共 **329 个** `.ts`/`.tsx` 文件，**329/329 ≤ 300 非空行且 ≤ 15% 注释**、**0** `src -> app` TS 导入、**0** `tokens.css` 外 raw `#hex`、**0** JSX 内联 `style=`。
+- **构建与全量单测**：`pnpm build:app`（1732 modules，`index-BR3AUmpb.js` + `style-COS4iWDU.css`）、`pnpm typecheck`、`pnpm build` 全绿；`npx vitest run --maxWorkers=2` **78/78 测试文件、422/422 用例全绿**。
+- **Headless Chrome `390×844` + `1280×860` 实机渲染巡检**：全部 6 视图 `scrollWidth === 390`（桌面 `1280`），0 console errors、0 page exceptions、0 CSP 错误。
+- **Live `hknew` 公网 HTTPS 中继同步（`https://43-248-10-39.sslip.io`）**：
+  - 已运行 `bash scripts/deploy-hk-relay.sh hknew` 更新 `/opt/dsh-relay/`；`en1` 直连校验 `CovDdeMac-mini.local` `online: true`，首页精准引用新构建 `index-BR3AUmpb.js` / `style-COS4iWDU.css`。
+  - 本机 `4330`（`pid=93482`）已重启并保持 `relay.state: "connected"`，**完整保留老板已配对真机设备（`mob_105d68df4d14`），未吊销**。
 
 ## 已证伪 / 明确不做项
 
-- **SSH 只读判定禁用纯黑名单**：改为 fail-closed 白名单 `isReadonlySshCommand`（封禁 `;`/`&`/`&&`/`||`/`>`/`<`/反引号/`$(` 及写/执行参数如 `sort -o`、`rg --pre`、`git -c`、`sed`），防止绕过 `readOnly` 锁与审批闸。
-- **Certbot 仅依赖 `webroot` 插件**：不假定目标主机预装 `python3-certbot-nginx`，通过独立 `/var/www/dsh-relay-acme` 签发与自动续期证书。
+- **截断文件禁开编辑**：`MobileFilesSheet` 对 >256KB 截断文本隐藏 `编辑` 按钮并拦截保存，杜绝误截断覆盖磁盘大文件。
+- **手风琴折叠防回弹**：`MobileSourceSheet` 仅首次加载自动展开首个 Diff 文件，不因 `expandedPath` 变化重拉接口。
 
 ## 下一步（≤ 5 条）
 
-1. **真机扫码接入**：在 Android / iPhone 浏览器打开 `https://43-248-10-39.sslip.io` 安装到桌面，点击 `📷 扫一扫电脑二维码配对` 扫描电脑端配对二维码即可公网操控 `CovDdeMac-mini.local`。
-2. **安全卡实兵建卡**：在电脑端「连接器」尝试录入 `hknew` SSH 密钥或 API/Token/TLS 凭据，验证总秘零明文代巡检流程。
-3. **远端同步与分支清理（待老板确认后）**：推送 `v3-pi-core` 至远端并清理已合入的 `swarm/vault-cards-backend`、`swarm/vault-cards-ui` 临时分支。
+1. **真机直连验收**：老板手机无需重新扫码，直接刷新或重开桌面 PWA `https://43-248-10-39.sslip.io` 即可体验 Orca 双层移动 UI、语音口述、快捷指令与代码/Diff 浏览。
+2. **远端同步与分支清理（待老板确认后）**：推送 `v3-pi-core` 至远端，并清理已合入的 `swarm/*` 临时分支。
