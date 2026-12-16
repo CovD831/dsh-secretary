@@ -224,3 +224,45 @@ export interface CreateSwarmInput {
   readonly maxAutoTurns?: number
   readonly members: readonly CreateSwarmMemberInput[]
 }
+
+export interface MobileReachableEndpoint {
+  readonly kind: 'tailscale' | 'lan'
+  readonly ip: string
+  readonly iface: string
+  readonly origin: string
+  readonly recommended: boolean
+}
+
+export interface MobileDeviceView {
+  readonly id: string
+  readonly name: string
+  readonly lastIp: string
+  readonly userAgent: string
+  readonly pairedAt: string
+  readonly lastSeenAt: string
+}
+
+export interface ActivePairingView {
+  readonly expiresAt: string
+  readonly pin: string
+  readonly pairUrl: string
+  readonly qrSvgDataUrl: string
+}
+
+export interface MobileStatusView {
+  readonly enabled: boolean
+  readonly bindHost: '127.0.0.1' | '0.0.0.0'
+  readonly port: number
+  readonly endpoints: readonly MobileReachableEndpoint[]
+  readonly devices: readonly MobileDeviceView[]
+  readonly activePairing: ActivePairingView | null
+}
+
+export interface MobileAuthCheckView {
+  readonly ok: true
+  readonly isLoopback: boolean
+  readonly mobileEnabled: boolean
+  readonly authenticated: boolean
+  readonly deviceId?: string
+  readonly deviceName?: string
+}

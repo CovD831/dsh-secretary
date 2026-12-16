@@ -1,5 +1,5 @@
 /** 成熟桌面工作台风格左栏（Linear / Codex / Paseo 一脉相承）：无框降噪行、置顶主频道与后台工作入口、按工作区聚合直连工位、固定底部治理坞。 */
-import { Archive, Bell, BookOpen, Bot, Command, FolderGit2, GitBranch, History, Inbox, Moon, Plus, Settings as SettingsIcon, Shield, Sun, Trash2, Users } from 'lucide-react'
+import { Archive, Bell, BookOpen, Bot, Command, FolderGit2, GitBranch, History, Inbox, LogOut, Moon, Plus, Settings as SettingsIcon, Shield, Smartphone, Sun, Trash2, Users } from 'lucide-react'
 import { memo, useState } from 'react'
 import { stripInlineMarkdown } from '../../lib/summary-cleaner'
 import type { ThreadRecord, WorkspaceDef } from '../../types'
@@ -35,6 +35,9 @@ interface ThreadSidebarProps {
   readonly onArchive: (id: string) => void
   readonly onDelete: (id: string) => void
   readonly onRename?: (id: string, title: string) => void
+  readonly isLoopback?: boolean
+  readonly onOpenMobilePair?: () => void
+  readonly onMobileLogout?: () => void
 }
 
 function formatBranch(branch: string): string {
@@ -283,6 +286,15 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
             <Command size={12} /> 快速跳转
             <span className="mono muted">⌘K</span>
           </button>
+          {props.isLoopback !== false && props.onOpenMobilePair ? (
+            <button type="button" className="btn btn-ghost btn-xs" onClick={props.onOpenMobilePair} title="手机端扫码配对与设备管理">
+              <Smartphone size={13} /> 手机
+            </button>
+          ) : props.onMobileLogout ? (
+            <button type="button" className="btn btn-ghost btn-xs" onClick={props.onMobileLogout} title="断开此手机连接">
+              <LogOut size={13} /> 断开此手机
+            </button>
+          ) : null}
           <button type="button" className="btn btn-ghost btn-xs" onClick={props.onToggleTheme} title="切换日间/夜灯主题">
             {props.theme === 'dark' ? <Sun size={13} /> : <Moon size={13} />}
           </button>

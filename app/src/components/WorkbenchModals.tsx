@@ -8,6 +8,7 @@ import { CmdKModal } from './CmdKModal'
 import type { DockTabId } from './dock/DiffDock'
 import { ConnectorConnectModal } from './governance/ConnectorConnectModal'
 import { GovernanceModal, type GovTabId } from './governance/GovernanceModal'
+import { MobilePairModal } from './governance/MobilePairModal'
 import { ImportSessionModal, NewThreadModal } from './sidebar/NewThreadModal'
 import { RaceModal } from './sidebar/RaceModal'
 import { SwarmModal } from './sidebar/SwarmModal'
@@ -32,6 +33,7 @@ interface WorkbenchModalsProps {
   readonly govTab: GovTabId | null
   readonly draftRecipe: WorkflowRecipe | null
   readonly connectPrompt: ConnectorPromptMeta | null
+  readonly showMobilePair: boolean
   readonly onCloseNew: () => void
   readonly onCloseImport: () => void
   readonly onCloseRace: () => void
@@ -39,6 +41,7 @@ interface WorkbenchModalsProps {
   readonly onCloseCmdK: () => void
   readonly onCloseGov: () => void
   readonly onCloseConnect: () => void
+  readonly onCloseMobilePair: () => void
   readonly onConsumeDraft: () => void
   readonly onSetThreads: (fn: (prev: ThreadRecord[]) => ThreadRecord[]) => void
   readonly onSetSwarms: (fn: (prev: SwarmSummaryView[]) => SwarmSummaryView[]) => void
@@ -143,6 +146,9 @@ export function WorkbenchModals(props: WorkbenchModalsProps) {
           onClose={props.onCloseConnect}
           onConnected={(_c, items, msg) => { props.onSetConnectors(items); props.onCloseConnect(); props.flashToast(msg) }}
         />
+      )}
+      {props.showMobilePair && (
+        <MobilePairModal onClose={props.onCloseMobilePair} onToast={props.flashToast} />
       )}
     </>
   )
