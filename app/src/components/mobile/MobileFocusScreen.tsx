@@ -1,0 +1,125 @@
+import { RefreshCw } from 'lucide-react'
+import { useState } from 'react'
+import type { ApprovalGrant, ApprovalGrantScope, RulingItem, TaskRecord, ThreadRecord, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef } from '../../types'
+import { FocusInboxPanel } from '../dock/FocusInboxPanel'
+import { TaskDetailPanel } from '../dock/TaskDetailPanel'
+import { TaskListPanel } from '../dock/TaskListPanel'
+import { WorkflowRunPanel } from '../dock/WorkflowRunPanel'
+
+type FocusSubTab = 'rulings' | 'tasks' | 'workflows'
+
+interface MobileFocusScreenProps {
+  readonly rulings: readonly RulingItem[]
+  readonly grants: readonly ApprovalGrant[]
+  readonly watches: readonly WatchItem[]
+  readonly threads: readonly ThreadRecord[]
+  readonly tasks: readonly TaskRecord[]
+  readonly workItems: readonly WorkItemRecord[]
+  readonly workflowRuns: readonly WorkflowRunRecord[]
+  readonly workspaces: readonly WorkspaceDef[]
+  readonly selectedTaskId: string | null
+  readonly onSelectTask: (id: string | null) => void
+  readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
+  readonly onRevokeGrant: (id: string) => Promise<void>
+  readonly onOpenThread: (threadId: string) => void
+  readonly onTaskUpdated: () => void
+  readonly onFocusRefresh: () => void
+  readonly onWorkflowRefresh: () => void
+  readonly onPrecipitateDraft: (draft: WorkflowRecipe) => void
+  readonly onToast: (msg: string) => void
+}
+
+export function MobileFocusScreen(props: MobileFocusScreenProps) {
+  const [subTab, setSubTab] = useState<FocusSubTab>('rulings')
+  const selectedTask = props.selectedTaskId ? props.tasks.find(t => t.id === props.selectedTaskId) : undefined
+
+  return (
+    <div className="mob-screen">
+      <header className="mob-head">
+        <div className="mob-head-left">
+          <h1 className="mob-head-title">待办与执行</h1>
+        </div>
+        <div className="mob-head-actions">
+          <button
+            type="button" className="btn btn-ghost mob-head-icon-btn" aria-label="刷新待办"
+            onClick={() => { props.onFocusRefresh(); props.onWorkflowRefresh(); props.onTaskUpdated() }}
+          >
+            <RefreshCw size={16} />
+          </button>
+        </div>
+      </header>
+
+      <div className="mob-seg-wrap">
+        <div className="mob-seg" role="tablist" aria-label="待办子视图">
+          <button
+            type="button" role="tab" aria-selected={subTab === 'rulings'}
+            className={`mob-seg-btn tabular${subTab === 'rulings' ? ' is-active' : ''}`}
+            onClick={() => setSubTab('rulings')}
+          >
+            待拍板 ({props.rulings.length})
+          </button>
+          <button
+            type="button" role="tab" aria-selected={subTab === 'tasks'}
+            className={`mob-seg-btn tabular${subTab === 'tasks' ? ' is-active' : ''}`}
+            onClick={() => setSubTab('tasks')}
+          >
+            后台任务 ({props.tasks.length})
+          </button>
+          <button
+            type="button" role="tab" aria-selected={subTab === 'workflows'}
+            className={`mob-seg-btn tabular${subTab === 'workflows' ? ' is-active' : ''}`}
+            onClick={() => setSubTab('workflows')}
+          >
+            流水线 ({props.workflowRuns.length})
+          </button>
+        </div>
+      </div>
+
+      <div className="mob-scroll">
+        {subTab === 'rulings' && (
+          <FocusInboxPanel
+            rulings={props.rulings}
+            grants={props.grants}
+            watches={props.watches}
+            threads={props.threads}
+            tasks={props.tasks}
+            workflowRuns={props.workflowRuns}
+            workspaces={props.workspaces}
+            onResolveRuling={props.onResolveRuling}
+            onRevokeGrant={props.onRevokeGrant}
+            onOpenThread={props.onOpenThread}
+            onOpenTask={id => { props.onSelectTask(id); setSubTab('tasks') }}
+            onOpenWorkflows={() => setSubTab('workflows')}
+            onRefreshFocus={props.onFocusRefresh}
+            onRefreshWorkflows={props.onWorkflowRefresh}
+            onToast={props.onToast}
+          />
+        )}
+
+        {subTab === 'tasks' && (
+          selectedTask ? (
+            <TaskDetailPanel
+              task={selectedTask}
+              workItems={props.workItems}
+              onBack={() => props.onSelectTask(null)}
+              onTaskUpdated={props.onTaskUpdated}
+              onToast={props.onToast}
+            />
+          ) : (
+            <TaskListPanel tasks={props.tasks} onSelectTask={id => props.onSelectTask(id)} />
+          )
+        )}
+
+        {subTab === 'workflows' && (
+          <WorkflowRunPanel
+            runs={props.workflowRuns}
+            onOpenTask={id => { props.onSelectTask(id); setSubTab('tasks') }}
+            onPrecipitate={props.onPrecipitateDraft}
+            onRefresh={props.onWorkflowRefresh}
+            onToast={props.onToast}
+          />
+        )}
+      </div>
+    </div>
+  )
+}

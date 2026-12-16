@@ -12,6 +12,7 @@ interface SwarmBoardPanelProps {
   readonly selectedSwarmId: string | null
   readonly harnesses: readonly HarnessProbe[]
   readonly providers: readonly ProviderSummary[]
+  readonly isMobileView?: boolean
   readonly onSelectSwarm: (id: string) => void
   readonly onSwarmUpdated: (swarm: SwarmSummaryView) => void
   readonly onOpenThread: (threadId: string) => void
@@ -38,6 +39,7 @@ export function SwarmBoardPanel(props: SwarmBoardPanelProps) {
   const [armedComplete, setArmedComplete] = useState(false)
   const [armedKill, setArmedKill] = useState<string | null>(null)
   const [showAdd, setShowAdd] = useState(false)
+  const [rosterOpen, setRosterOpen] = useState(!props.isMobileView)
   const [addForm, setAddForm] = useState(EMPTY_ADD)
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
@@ -103,31 +105,23 @@ export function SwarmBoardPanel(props: SwarmBoardPanelProps) {
       props.onToast(action === 'pause' ? '蜂群已暂停' : action === 'resume' ? '蜂群已恢复' : '蜂群已结项并清理临时分支')
     } catch (e) { props.onToast(e instanceof Error ? e.message : String(e)) }
   }
-
   const handleKillMember = async (name: string) => {
     if (armedKill !== name) { setArmedKill(name); return }
     setArmedKill(null)
-    try {
-      const res = await api.killSwarmMember(activeSwarm.id, name, true)
-      props.onSwarmUpdated(res.swarm)
-      props.onToast(`已撤除 @${name}`)
-    } catch (e) { props.onToast(e instanceof Error ? e.message : String(e)) }
+    try { const res = await api.killSwarmMember(activeSwarm.id, name, true); props.onSwarmUpdated(res.swarm); props.onToast(`已撤除 @${name}`) }
+    catch (e) { props.onToast(e instanceof Error ? e.message : String(e)) }
   }
-
   const handleAddMember = async () => {
     if (!addForm.name.trim() || !addForm.brief.trim()) return
     try {
       const res = await api.addSwarmMember(activeSwarm.id, {
         name: addForm.name.trim(), role: addForm.role, harness: addForm.harness, editMode: addForm.editMode,
         ...(addForm.provider.trim() ? { provider: addForm.provider.trim() } : {}),
-        ...(addForm.model.trim() ? { model: addForm.model.trim() } : {}),
-        brief: addForm.brief.trim(), wakeOnStart: true,
+        ...(addForm.model.trim() ? { model: addForm.model.trim() } : {}), brief: addForm.brief.trim(), wakeOnStart: true,
       })
-      props.onSwarmUpdated(res.swarm); setAddForm(EMPTY_ADD); setShowAdd(false)
-      props.onToast(`已增派 @${res.member.name}`)
+      props.onSwarmUpdated(res.swarm); setAddForm(EMPTY_ADD); setShowAdd(false); props.onToast(`已增派 @${res.member.name}`)
     } catch (e) { props.onToast(e instanceof Error ? e.message : String(e)) }
   }
-
   const sendPost = async () => {
     const text = draft.trim()
     if (!text || sending || activeSwarm.status === 'completed') return
@@ -140,19 +134,14 @@ export function SwarmBoardPanel(props: SwarmBoardPanelProps) {
     } catch (e) { props.onToast(e instanceof Error ? e.message : String(e)) }
     finally { setSending(false) }
   }
-
-  const insertMention = (tag: string) => {
-    setDraft(prev => `${prev}${prev && !/\s$/.test(prev) ? ' ' : ''}${tag} `)
-    inputRef.current?.focus()
-  }
-
-  const onComposerKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void sendPost() }
-  }
+  const insertMention = (tag: string) => { setDraft(prev => `${prev}${prev && !/\s$/.test(prev) ? ' ' : ''}${tag} `); inputRef.current?.focus() }
+  const onComposerKey = (e: KeyboardEvent<HTMLTextAreaElement>) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void sendPost() } }
 
   const statusTone = activeSwarm.status === 'active' ? 'pill-sage' : activeSwarm.status === 'paused' ? 'pill-brass' : 'pill-slate'
   const statusText = activeSwarm.status === 'active' ? '运行中' : activeSwarm.status === 'paused' ? '已暂停' : '已结项'
   const addModels = props.providers.flatMap(p => (!addForm.provider || p.id === addForm.provider ? p.models.map(m => m.id) : []))
+  const rosterSummary = activeSwarm.members.slice(0, 3).map(m => `@${m.name}`).join(' · ')
+  const rosterExpanded = props.isMobileView ? rosterOpen : true
 
   return (
     <div className="swarm-panel">
@@ -176,16 +165,23 @@ export function SwarmBoardPanel(props: SwarmBoardPanelProps) {
         </div>
       </div>
 
-      {activeSwarm.goal && <div className="swarm-goal">{activeSwarm.goal}</div>}
+      {activeSwarm.goal && !props.isMobileView && <div className="swarm-goal">{activeSwarm.goal}</div>}
 
       <section className="swarm-roster" aria-label="成员花名册">
         <div className="swarm-roster-head">
-          <span className="field-label">工蜂花名册（<span className="tabular">{activeSwarm.workingCount} 推进 / {activeSwarm.waitingCount} 待命</span>）</span>
+          {props.isMobileView ? (
+            <button type="button" className="btn btn-ghost btn-xs swarm-roster-toggle" onClick={() => setRosterOpen(v => !v)}>
+              <span className="tabular">工蜂 {activeSwarm.members.length} 名：{rosterSummary}{activeSwarm.members.length > 3 ? '…' : ''}</span>
+              <span>{rosterExpanded ? '▴' : '▾'}</span>
+            </button>
+          ) : (
+            <span className="field-label">工蜂花名册（<span className="tabular">{activeSwarm.workingCount} 推进 / {activeSwarm.waitingCount} 待命</span>）</span>
+          )}
           {activeSwarm.status !== 'completed' && (
-            <button type="button" className="btn btn-ghost btn-xs" onClick={() => setShowAdd(v => !v)}><Plus size={12} /> 增派工蜂</button>
+            <button type="button" className="btn btn-ghost btn-xs" onClick={() => { setRosterOpen(true); setShowAdd(v => !v) }}><Plus size={12} /> 增派工蜂</button>
           )}
         </div>
-        {showAdd && (
+        {rosterExpanded && showAdd && (
           <div className="swarm-add-form">
             <div className="swarm-add-grid">
               <input className="input input-sm mono" value={addForm.name} onChange={e => setAddForm(f => ({ ...f, name: e.target.value }))} placeholder="呼号 (如 tester)" />
@@ -212,34 +208,35 @@ export function SwarmBoardPanel(props: SwarmBoardPanelProps) {
             </div>
           </div>
         )}
-        <div className="swarm-member-list">
-          {activeSwarm.members.map(m => {
-            const dotCls = m.state === 'working' ? 'pulse-dot is-running' : m.state === 'waiting' ? 'pulse-dot is-idle' : 'pulse-dot is-killed'
-            const stateTxt = m.state === 'working' ? '推进中' : m.state === 'waiting' ? '待命' : '已撤除'
-            const isArmed = armedKill === m.name
-            return (
-              <div key={m.name} className={`swarm-member-card${m.state === 'killed' ? ' is-killed' : ''}`}>
-                <div className="swarm-member-top">
-                  <span className="topbar-group">
-                    <span className={dotCls} title={stateTxt} />
-                    <span className="mono swarm-member-name">@{m.name}</span>
-                    <span className="pill">{ROLE_LABELS[m.role]}</span>
-                    <span className="mono muted">{m.harness}{m.model ? ` · ${m.model}` : ''}</span>
-                  </span>
-                  <span className="topbar-group">
-                    {m.threadId && <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onOpenThread(m.threadId)} title="进入该成员直连工位与 Diff"><ExternalLink size={12} /> 进工位</button>}
-                    {m.state !== 'killed' && activeSwarm.status !== 'completed' && (
-                      <button type="button" className={`btn btn-xs ${isArmed ? 'btn-danger' : 'btn-ghost'}`} onClick={() => void handleKillMember(m.name)} onBlur={() => { if (isArmed) setArmedKill(null) }}>
-                        {isArmed ? '确认撤除?' : <><Trash2 size={12} /> 撤除</>}
-                      </button>
-                    )}
-                  </span>
+        {rosterExpanded && (
+          <div className="swarm-member-list">
+            {activeSwarm.members.map(m => {
+              const dotCls = m.state === 'working' ? 'pulse-dot is-running' : m.state === 'waiting' ? 'pulse-dot is-idle' : 'pulse-dot is-killed'
+              const isArmed = armedKill === m.name
+              return (
+                <div key={m.name} className={`swarm-member-card${m.state === 'killed' ? ' is-killed' : ''}`}>
+                  <div className="swarm-member-top">
+                    <span className="topbar-group">
+                      <span className={dotCls} title={m.state} />
+                      <span className="mono swarm-member-name">@{m.name}</span>
+                      <span className="pill">{ROLE_LABELS[m.role]}</span>
+                      <span className="mono muted">{m.harness}{m.model ? ` · ${m.model}` : ''}</span>
+                    </span>
+                    <span className="topbar-group">
+                      {m.threadId && <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onOpenThread(m.threadId)}><ExternalLink size={12} /> 进工位</button>}
+                      {m.state !== 'killed' && activeSwarm.status !== 'completed' && (
+                        <button type="button" className={`btn btn-xs ${isArmed ? 'btn-danger' : 'btn-ghost'}`} onClick={() => void handleKillMember(m.name)} onBlur={() => { if (isArmed) setArmedKill(null) }}>
+                          {isArmed ? '确认撤除?' : <><Trash2 size={12} /> 撤除</>}
+                        </button>
+                      )}
+                    </span>
+                  </div>
+                  {m.branch && <div className="swarm-member-meta mono"><GitBranch size={11} /> <span>{m.branch}</span></div>}
                 </div>
-                {m.branch && <div className="swarm-member-meta mono"><GitBranch size={11} /> <span>{m.branch}</span></div>}
-              </div>
-            )
-          })}
-        </div>
+              )
+            })}
+          </div>
+        )}
       </section>
 
       <div ref={boardRef} className="swarm-board" aria-label="#seq 共享消息看板">
@@ -260,24 +257,24 @@ export function SwarmBoardPanel(props: SwarmBoardPanelProps) {
         ))}
       </div>
 
-      <div className="swarm-composer">
-        <div className="swarm-chips">
-          <button type="button" className="btn btn-ghost btn-xs mono" disabled={activeSwarm.status === 'completed'} onClick={() => insertMention('@all')}>@all</button>
-          {activeSwarm.members.filter(m => m.state !== 'killed').map(m => (
-            <button key={m.name} type="button" className="btn btn-ghost btn-xs mono" disabled={activeSwarm.status === 'completed'} onClick={() => insertMention(`@${m.name}`)}>@{m.name}</button>
-          ))}
+      {activeSwarm.status === 'completed' ? (
+        <div className="swarm-completed-pill"><span className="pill pill-slate">该蜂群已结项</span></div>
+      ) : (
+        <div className="swarm-composer">
+          <div className="swarm-chips">
+            <button type="button" className="btn btn-ghost btn-xs mono" onClick={() => insertMention('@all')}>@all</button>
+            {activeSwarm.members.filter(m => m.state !== 'killed').map(m => (
+              <button key={m.name} type="button" className="btn btn-ghost btn-xs mono" onClick={() => insertMention(`@${m.name}`)}>@{m.name}</button>
+            ))}
+          </div>
+          <div className="swarm-composer-row">
+            <textarea ref={inputRef} className="wf-json-editor" rows={2} value={draft} onChange={e => setDraft(e.target.value)} onKeyDown={onComposerKey} placeholder="输入看板指令（如 @reviewer 请复核，Enter 发送）" />
+            <button type="button" className="btn btn-primary btn-sm" disabled={sending || !draft.trim()} onClick={() => void sendPost()}>
+              <Send size={13} /> 发上看板
+            </button>
+          </div>
         </div>
-        <div className="swarm-composer-row">
-          <textarea
-            ref={inputRef} className="wf-json-editor" rows={2} disabled={activeSwarm.status === 'completed'} value={draft}
-            onChange={e => setDraft(e.target.value)} onKeyDown={onComposerKey}
-            placeholder={activeSwarm.status === 'completed' ? '该蜂群已结项' : '输入看板指令（如 @reviewer 请复核，Enter 发送 / Shift+Enter 换行）'}
-          />
-          <button type="button" className="btn btn-primary btn-sm" disabled={sending || !draft.trim() || activeSwarm.status === 'completed'} onClick={() => void sendPost()}>
-            <Send size={13} /> 发上看板
-          </button>
-        </div>
-      </div>
+      )}
     </div>
   )
 }

@@ -3,8 +3,8 @@ import { buildFleetHeaders, resolveApiUrl } from './fleet-store'
 import type {
   CreateSwarmInput, CreateSwarmMemberInput, FleetDeviceEntry, GitHubCheckItem, GitHubWorkspaceOverview,
   MobileAuthCheckView, MobilePairClaimResult, MobileStatusView,
-  NotificationDeliveryLog, PublicNotificationChannel, RelayNodeSummaryView, SwarmMemberView, SwarmPostView,
-  SwarmSummaryView, ThreadRecord, UpsertNotificationPayload,
+  NotificationDeliveryLog, PublicNotificationChannel, QuickCommandItem, RelayNodeSummaryView, SwarmMemberView, SwarmPostView,
+  SwarmSummaryView, ThreadRecord, UpsertNotificationPayload, WorkspaceFileReadResult, WorkspaceGitStatus, WorkspaceTreeEntry,
 } from '../types'
 
 const enc = encodeURIComponent
@@ -109,6 +109,45 @@ export const mobileApi = {
       clearTimeout(timer)
     }
   },
+  getWorkspaceTree: (wsId: string, dir = '', threadId?: string) => {
+    const sp = new URLSearchParams()
+    if (dir) sp.set('dir', dir)
+    if (threadId) sp.set('threadId', threadId)
+    const qs = sp.toString()
+    return jsonReq<{ dir?: string; entries?: WorkspaceTreeEntry[]; items?: WorkspaceTreeEntry[] }>(
+      'GET', `/api/workspaces/${enc(wsId)}/tree${qs ? `?${qs}` : ''}`,
+    ).then(r => ({ dir: r.dir ?? dir, entries: r.entries ?? r.items ?? [] }))
+  },
+  readWorkspaceFile: (wsId: string, path: string, threadId?: string) => {
+    const sp = new URLSearchParams({ path })
+    if (threadId) sp.set('threadId', threadId)
+    return jsonReq<WorkspaceFileReadResult | { file: WorkspaceFileReadResult }>(
+      'GET', `/api/workspaces/${enc(wsId)}/file?${sp.toString()}`,
+    ).then(r => ('file' in r && r.file ? r.file : r as WorkspaceFileReadResult))
+  },
+  fetchWorkspaceRawBlob: async (wsId: string, path: string, threadId?: string): Promise<Blob> => {
+    const sp = new URLSearchParams({ path, raw: '1' })
+    if (threadId) sp.set('threadId', threadId)
+    const res = await fetch(resolveApiUrl(`/api/workspaces/${enc(wsId)}/file?${sp.toString()}`), { headers: buildFleetHeaders() })
+    if (!res.ok) throw new Error(`读取文件失败 (${res.status})`)
+    return res.blob()
+  },
+  writeWorkspaceFile: (wsId: string, body: { path: string; content: string; threadId?: string }) =>
+    jsonReq<{ ok: boolean; path: string; size?: number }>('PUT', `/api/workspaces/${enc(wsId)}/file`, body),
+  getWorkspaceGitStatus: (wsId: string, threadId?: string) =>
+    jsonReq<WorkspaceGitStatus>('GET', `/api/workspaces/${enc(wsId)}/git-status${threadId ? `?threadId=${enc(threadId)}` : ''}`),
+  stageWorkspaceGit: (wsId: string, body: { action: 'stage' | 'unstage'; paths?: string[]; all?: boolean; threadId?: string }) =>
+    jsonReq<WorkspaceGitStatus & { ok?: boolean }>('POST', `/api/workspaces/${enc(wsId)}/git-stage`, body),
+  commitWorkspaceGit: (wsId: string, body: { message: string; stageAll?: boolean; threadId?: string }) =>
+    jsonReq<{ ok: boolean; commit?: string; branch?: string; message?: string }>('POST', `/api/workspaces/${enc(wsId)}/git-commit`, body),
+  listQuickCommands: () =>
+    jsonReq<{ items?: QuickCommandItem[]; commands?: QuickCommandItem[] }>('GET', '/api/quick-commands').then(r => r.items ?? r.commands ?? []),
+  saveQuickCommand: (body: { id?: string; label: string; kind: 'prompt' | 'command'; body: string; workspaceId?: string; autoSend?: boolean }) =>
+    jsonReq<{ item?: QuickCommandItem; command?: QuickCommandItem } | QuickCommandItem>('POST', '/api/quick-commands', body)
+      .then(r => ('item' in r && r.item ? r.item : 'command' in r && r.command ? r.command : r as QuickCommandItem)),
+  deleteQuickCommand: (id: string) => jsonReq<{ ok: boolean }>('DELETE', `/api/quick-commands/${enc(id)}`),
+  runQuickCommand: (id: string, body: { workspaceId?: string; threadId?: string }) =>
+    jsonReq<{ ok: boolean; kind?: 'prompt' | 'command'; output?: string; stdout?: string; stderr?: string; exitCode?: number | null; text?: string; error?: string }>('POST', `/api/quick-commands/${enc(id)}/run`, body),
 }
 
 export const p1Api = {
