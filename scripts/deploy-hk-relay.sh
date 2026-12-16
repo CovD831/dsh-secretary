@@ -193,7 +193,7 @@ if [ -z "$RELAY_KEY" ]; then
 fi
 
 (
-  umask 077
+  as_root install -m 600 /dev/null "$ENV_FILE"
   printf 'DSH_RELAY_PORT=%s\nDSH_RELAY_HOST=0.0.0.0\nDSH_RELAY_WEB_DIR=/opt/dsh-relay/web\nDSH_RELAY_KEY=%s\n' \
     "$PORT" "$RELAY_KEY" | as_root tee "$ENV_FILE" >/dev/null
   as_root chmod 600 "$ENV_FILE"
@@ -224,7 +224,7 @@ else
     OLD_PID="$(as_root cat /opt/dsh-relay/relay.pid 2>/dev/null || true)"
     if [ -n "$OLD_PID" ]; then as_root kill "$OLD_PID" 2>/dev/null || true; fi
   fi
-  as_root bash -c "set -a; . /opt/dsh-relay/relay.env; set +a; nohup '$NODE_BIN' /opt/dsh-relay/relay.js >/opt/dsh-relay/relay.log 2>&1 & echo \$! > /opt/dsh-relay/relay.pid"
+  as_root bash -c "set -a; . /opt/dsh-relay/relay.env; set +a; nohup '$NODE_BIN' /opt/dsh-relay/relay.js </dev/null >/opt/dsh-relay/relay.log 2>&1 & echo \$! > /opt/dsh-relay/relay.pid"
 fi
 
 READY=0
@@ -311,7 +311,7 @@ if [ "$NO_HTTPS" -eq 0 ] && [ -n "$TLS_DOMAIN" ]; then
         as_root systemctl enable --now caddy >/dev/null 2>&1 || true
         as_root systemctl reload caddy >/dev/null 2>&1 || as_root systemctl restart caddy >/dev/null 2>&1 || true
       else
-        as_root caddy reload --config "$CADDYFILE" >/dev/null 2>&1 || as_root bash -c "nohup caddy run --config '$CADDYFILE' >/opt/dsh-relay/caddy.log 2>&1 &"
+        as_root caddy reload --config "$CADDYFILE" >/dev/null 2>&1 || as_root bash -c "nohup caddy run --config '$CADDYFILE' </dev/null >/opt/dsh-relay/caddy.log 2>&1 &"
       fi
       FINAL_URL="https://${TLS_DOMAIN}"
       HTTPS_STATUS="caddy"
