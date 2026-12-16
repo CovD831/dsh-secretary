@@ -43,20 +43,30 @@ export function SwarmBoardPanel(props: SwarmBoardPanelProps) {
   const [sending, setSending] = useState(false)
   const boardRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
+  const loadEpochRef = useRef(0)
+  const onSwarmUpdatedRef = useRef(props.onSwarmUpdated)
+  onSwarmUpdatedRef.current = props.onSwarmUpdated
+  const onToastRef = useRef(props.onToast)
+  onToastRef.current = props.onToast
 
   const loadSwarm = useCallback(async (id: string) => {
+    const epoch = ++loadEpochRef.current
     setLoading(true)
     try {
       const res = await api.getSwarm(id, 0)
-      props.onSwarmUpdated(res.swarm)
+      if (loadEpochRef.current !== epoch) return
+      onSwarmUpdatedRef.current(res.swarm)
       setPosts(res.posts)
-    } catch (e) { props.onToast(e instanceof Error ? e.message : String(e)) }
-    finally { setLoading(false) }
-  }, [props.onSwarmUpdated, props.onToast])
+    } catch (e) {
+      if (loadEpochRef.current === epoch) onToastRef.current(e instanceof Error ? e.message : String(e))
+    } finally {
+      if (loadEpochRef.current === epoch) setLoading(false)
+    }
+  }, [])
 
   useEffect(() => {
     setArmedComplete(false); setArmedKill(null); setShowAdd(false)
-    if (!activeSwarm?.id) { setPosts([]); return }
+    if (!activeSwarm?.id) { ++loadEpochRef.current; setPosts([]); return }
     void loadSwarm(activeSwarm.id)
   }, [activeSwarm?.id, loadSwarm])
 
@@ -179,7 +189,7 @@ export function SwarmBoardPanel(props: SwarmBoardPanelProps) {
           <div className="swarm-add-form">
             <div className="swarm-add-grid">
               <input className="input input-sm mono" value={addForm.name} onChange={e => setAddForm(f => ({ ...f, name: e.target.value }))} placeholder="呼号 (如 tester)" />
-              <select className="select select-sm" value={addForm.role} onChange={e => { const r = e.target.value as SwarmMemberRole; setAddForm(f => ({ ...f, role: r, editMode: r === 'reviewer' ? 'in-place' : 'worktree' })) }}>
+              <select className="select select-sm" value={addForm.role} onChange={e => { const r = e.target.value as SwarmMemberRole; setAddForm(f => ({ ...f, role: r, editMode: r === 'reviewer' || r === 'integrator' ? 'in-place' : 'worktree' })) }}>
                 {(['author', 'reviewer', 'integrator', 'worker'] as const).map(r => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
               </select>
               <select className="select select-sm" value={addForm.harness} onChange={e => setAddForm(f => ({ ...f, harness: e.target.value as WorkerHarnessId }))}>

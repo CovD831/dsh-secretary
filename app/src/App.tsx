@@ -13,7 +13,7 @@ import { api } from './lib/api'
 import { computeFocusBadge } from './lib/focus-count'
 import { runSlashCommand } from './lib/slash-actions'
 import { classifyTaskGroups } from './lib/summary-cleaner'
-import type { ConnectorPromptMeta, WorkerHarnessId, WorkflowRecipe } from './types'
+import type { ConnectorPromptMeta, SwarmSummaryView, WorkerHarnessId, WorkflowRecipe } from './types'
 
 export function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => (localStorage.getItem('dsh_theme') === 'dark' ? 'dark' : 'light'))
@@ -77,6 +77,9 @@ export function App() {
 
   const toggleDockTab = useCallback((tab: DockTabId) => { setDockOpen(open => (open && dockTab === tab ? false : true)); setDockTab(tab) }, [dockTab])
   const openTaskInspector = useCallback((taskId?: string) => { setSelectedTaskId(taskId ?? null); setDockTab('tasks'); setDockOpen(true) }, [])
+  const handleSwarmUpdated = useCallback((sw: SwarmSummaryView) => {
+    wb.setSwarms(prev => [sw, ...prev.filter(x => x.id !== sw.id)])
+  }, [wb.setSwarms])
 
   useEffect(() => {
     const prefix = wb.rulings.length > 0 ? `[待裁 ${wb.rulings.length}] ` : ''
@@ -238,7 +241,7 @@ export function App() {
           selectedTaskId={selectedTaskId}
           onSelectTask={setSelectedTaskId}
           onSelectSwarm={setSelectedSwarmId}
-          onSwarmUpdated={sw => wb.setSwarms(prev => [sw, ...prev.filter(x => x.id !== sw.id)])}
+          onSwarmUpdated={handleSwarmUpdated}
           onOpenNewSwarm={() => { setSwarmPrefillGoal(''); setShowSwarm(true) }}
           onOpenThread={setActiveId}
           onResolveRuling={wb.resolveRuling}

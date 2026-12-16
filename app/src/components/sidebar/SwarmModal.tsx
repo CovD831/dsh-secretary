@@ -48,7 +48,7 @@ function makePresetMembers(preset: 'author-reviewer' | 'sharded-quad', goal: str
         { name: 'author-a', role: 'author', harness: 'pi', provider: '', model: '', editMode: 'worktree', slot: 'a' },
         { name: 'author-b', role: 'author', harness: 'codex', provider: '', model: '', editMode: 'worktree', slot: 'b' },
         { name: 'reviewer', role: 'reviewer', harness: 'claude', provider: '', model: '', editMode: 'in-place' },
-        { name: 'integrator', role: 'integrator', harness: 'pi', provider: '', model: '', editMode: 'worktree' },
+        { name: 'integrator', role: 'integrator', harness: 'pi', provider: '', model: '', editMode: 'in-place' },
       ]
   return base.map((m, idx) => ({
     key: `swm-${stamp}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
@@ -191,7 +191,7 @@ export function SwarmModal(props: {
                           className="select select-sm" aria-label={`成员 ${idx + 1} 角色`} value={row.role}
                           onChange={e => {
                             const role = e.target.value as SwarmMemberRole
-                            updateRow(row.key, { role, editMode: role === 'reviewer' ? 'in-place' : 'worktree', ...(row.briefDirty ? {} : { brief: buildRoleBrief(row.name, role, goal) }) })
+                            updateRow(row.key, { role, editMode: role === 'reviewer' || role === 'integrator' ? 'in-place' : 'worktree', ...(row.briefDirty ? {} : { brief: buildRoleBrief(row.name, role, goal) }) })
                           }}
                         >
                           {(['author', 'reviewer', 'integrator', 'worker'] as const).map(r => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
