@@ -50,9 +50,15 @@ export function MobileWanControls(props: MobileWanControlsProps) {
     finally { props.onBusyChange(false); if (isTunnel) setTunnelPending(false) }
   }
 
+  const lanOpen = status.bindHost === '0.0.0.0'
+
   const handleToggleLan = () => runAction(async () => {
-    const next = await api.toggleMobileAccess(!status.enabled)
-    props.onToast(next.enabled ? `已开启远程配对监听 0.0.0.0:${next.port}` : '已关闭远程接入，仅监听 127.0.0.1')
+    const next = await api.toggleMobileAccess(!lanOpen)
+    props.onToast(
+      next.bindHost === '0.0.0.0'
+        ? `已开启局域网监听 ${next.bindHost}:${next.port}`
+        : `已关闭远程接入，仅监听 ${next.bindHost}:${next.port}`,
+    )
     return next
   })
 
@@ -170,11 +176,13 @@ export function MobileWanControls(props: MobileWanControlsProps) {
             <div className="mobile-pair-toggle-meta">
               <div className="mobile-pair-toggle-title"><Wifi size={14} /> 局域网 / Tailscale 监听</div>
               <div className="mobile-pair-toggle-sub">
-                {status.enabled ? <span className="pill pill-sage mono tabular">已开启远程配对监听 0.0.0.0:{status.port}</span> : <span className="pill mono tabular">当前仅监听 127.0.0.1</span>}
+                {lanOpen
+                  ? <span className="pill pill-sage mono tabular">已开启远程配对监听 {status.bindHost}:{status.port}</span>
+                  : <span className="pill mono tabular">当前仅监听 {status.bindHost}:{status.port}</span>}
               </div>
             </div>
-            <button type="button" role="switch" aria-checked={status.enabled} className={`btn btn-sm ${status.enabled ? 'btn-primary' : ''}`} disabled={busy} onClick={() => void handleToggleLan()}>
-              {status.enabled ? '已开启 · 点击关闭' : '开启手机接入'}
+            <button type="button" role="switch" aria-checked={lanOpen} className={`btn btn-sm ${lanOpen ? 'btn-primary' : ''}`} disabled={busy} onClick={() => void handleToggleLan()}>
+              {lanOpen ? '已开启 · 点击关闭' : '开启手机接入'}
             </button>
           </div>
           <label className="field">
@@ -192,7 +200,7 @@ export function MobileWanControls(props: MobileWanControlsProps) {
             <button type="button" className="btn btn-brass btn-sm" disabled={busy} onClick={() => void runAction(() => api.startMobilePairing(props.selectedOrigin || undefined))}>
               <QrCode size={14} /> 生成配对二维码
             </button>
-            {!status.enabled && <span className="muted mobile-pair-hint">生成时将自动开启远程配对监听</span>}
+            {!lanOpen && <span className="muted mobile-pair-hint">生成时将自动开启局域网 0.0.0.0 监听</span>}
           </div>
         </div>
       )}

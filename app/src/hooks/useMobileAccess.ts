@@ -129,9 +129,17 @@ export function useMobileAccess() {
         } catch { /* legacy server fallback */ }
       }
       appliedKeyRef.current = targetKey
+      if (status === 404 && isLoopbackHostname() && !getFleetSnapshot().activeBaseUrl) {
+        setState({
+          checking: false, locked: false, isLoopback: true, mobileEnabled: false,
+          isRelayHub: false, relayNodes: [], claiming: false, claimError: '',
+        })
+        return
+      }
       setState({
-        checking: false, locked: false, isLoopback: true, mobileEnabled: false,
-        isRelayHub: false, relayNodes: [], claiming: false, claimError: '',
+        checking: false, locked: true, isLoopback: false, mobileEnabled: true,
+        isRelayHub: false, relayNodes: [], claiming: false,
+        claimError: errHint || (err instanceof Error ? err.message : '目标主机离线或不可达'),
       })
     }
   }, [applyAuthView])
