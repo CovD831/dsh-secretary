@@ -146,24 +146,24 @@ export function DiffDock(props: DiffDockProps) {
       <button type="button" className={`dock-resizer${dragging ? ' is-dragging' : ''}`} aria-label="拖拽调整右侧栏宽度" onPointerDown={startResize} />
       <div className="dock-head">
         <div className="dock-tabs">
-          <button type="button" className={`btn btn-ghost btn-xs${props.activeTab === 'focus' ? ' is-active' : ''}`} onClick={() => props.onTabChange('focus')}>
-            需我关注 {props.focusBadgeCount > 0 ? `(${props.focusBadgeCount})` : ''}
+          <button type="button" className={`dock-tab${props.activeTab === 'focus' ? ' is-active' : ''}`} onClick={() => props.onTabChange('focus')}>
+            需我关注{props.focusBadgeCount > 0 ? ` (${props.focusBadgeCount})` : ''}
           </button>
           {props.thread && (
-            <button type="button" className={`btn btn-ghost btn-xs${props.activeTab === 'diff' ? ' is-active' : ''}`} onClick={() => props.onTabChange('diff')}>
-              Diff 审查 {diff ? `(${diff.files.length})` : ''}
+            <button type="button" className={`dock-tab${props.activeTab === 'diff' ? ' is-active' : ''}`} onClick={() => props.onTabChange('diff')}>
+              Diff{diff ? ` (${diff.files.length})` : ''}
             </button>
           )}
-          <button type="button" className={`btn btn-ghost btn-xs${props.activeTab === 'swarms' ? ' is-active' : ''}`} onClick={() => props.onTabChange('swarms')}>
-            蜂群 {props.swarms.length > 0 ? `(${props.swarms.length})` : ''}
+          <button type="button" className={`dock-tab${props.activeTab === 'swarms' ? ' is-active' : ''}`} onClick={() => props.onTabChange('swarms')}>
+            蜂群{props.swarms.length > 0 ? ` (${props.swarms.length})` : ''}
           </button>
-          <button type="button" className={`btn btn-ghost btn-xs${props.activeTab === 'tasks' ? ' is-active' : ''}`} onClick={() => props.onTabChange('tasks')}>
-            后台工作 ({props.tasks.length})
+          <button type="button" className={`dock-tab${props.activeTab === 'tasks' ? ' is-active' : ''}`} onClick={() => props.onTabChange('tasks')}>
+            后台 ({props.tasks.length})
           </button>
-          <button type="button" className={`btn btn-ghost btn-xs${props.activeTab === 'workflows' ? ' is-active' : ''}`} onClick={() => props.onTabChange('workflows')}>
+          <button type="button" className={`dock-tab${props.activeTab === 'workflows' ? ' is-active' : ''}`} onClick={() => props.onTabChange('workflows')}>
             流水线 ({props.workflowRuns.length})
           </button>
-          <button type="button" className={`btn btn-ghost btn-xs${props.activeTab === 'github' ? ' is-active' : ''}`} onClick={() => props.onTabChange('github')}>
+          <button type="button" className={`dock-tab${props.activeTab === 'github' ? ' is-active' : ''}`} onClick={() => props.onTabChange('github')}>
             GitHub
           </button>
         </div>
