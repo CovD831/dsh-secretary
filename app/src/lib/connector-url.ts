@@ -1,5 +1,5 @@
 /** 从用户粘贴的 API URL 推导连接器预设、合法 slug ID、私网标记与防钓鱼 Origin。 */
-import type { ConnectorAuthKind, ConnectorPresetId } from '../types'
+import type { ConnectorAuthKind, ConnectorKind, ConnectorPresetId } from '../types'
 
 export interface InferredConnector {
   readonly id: string
@@ -23,6 +23,19 @@ function toSlugId(host: string): string {
   if (!/^[a-z]/.test(slug)) slug = `c-${slug}`
   slug = slug.slice(0, 32).replace(/[-_]+$/g, '')
   return slug.length >= 2 ? slug : 'custom-api'
+}
+
+export function deriveConnectorSlug(kind: ConnectorKind, name: string, fallbackHint?: string): string {
+  const clean = (s: string) =>
+    s.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/-+/g, '-').replace(/^[-_]+|[-_]+$/g, '')
+  const ascii = clean(name) || clean(fallbackHint ?? '')
+  const prefix = kind === 'ssh' ? 'ssh' : kind === 'token' ? 'tok' : kind === 'tls' ? 'tls' : 'api'
+  let slug = ascii
+    ? (kind === 'ssh' && !ascii.startsWith('ssh-') ? `ssh-${ascii}` : ascii)
+    : `${prefix}-card`
+  if (!/^[a-z]/.test(slug)) slug = `${prefix}-${slug}`
+  slug = slug.slice(0, 32).replace(/[-_]+$/g, '')
+  return slug.length >= 2 ? slug : `${prefix}-card`
 }
 
 export function extractOrigin(rawUrl: string): string {

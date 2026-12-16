@@ -141,7 +141,7 @@ export function WorkbenchModals(props: WorkbenchModalsProps) {
       )}
       {props.connectPrompt && (
         <ConnectorConnectModal
-          initial={{ mode: 'prompt', prompt: props.connectPrompt, existing: props.connectors.find(c => c.id === props.connectPrompt?.id || (props.connectPrompt?.preset !== 'custom' && c.preset === props.connectPrompt?.preset)) }}
+          initial={{ mode: 'prompt', kind: props.connectPrompt.kind, prompt: props.connectPrompt, existing: props.connectors.find(c => c.id === props.connectPrompt?.id || (props.connectPrompt?.preset && props.connectPrompt.preset !== 'custom' && c.preset === props.connectPrompt.preset)) }}
           presets={props.connectorPresets}
           onClose={props.onCloseConnect}
           onConnected={(_c, items, msg) => { props.onSetConnectors(items); props.onCloseConnect(); props.flashToast(msg) }}

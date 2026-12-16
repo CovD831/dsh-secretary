@@ -734,6 +734,7 @@
   }
 
   .field-row,
+  .conn-ssh-grid,
   .metric-strip {
     grid-template-columns: 1fr;
   }
