@@ -1,17 +1,13 @@
-/** 桌面端手机配对与设备管理弹窗：局域网/Tailscale 开关、一次性二维码 + 6 位 PIN、已配对设备吊销。 */
-import { Check, Copy, QrCode, RefreshCw, Smartphone, Trash2, Wifi, X } from 'lucide-react'
+/** 桌面端手机配对与设备管理弹窗：本机设备命名、三模式公网/中继/局域网接入、二维码 + PIN 与已配对设备吊销。 */
+import { Check, Copy, Laptop, RefreshCw, Smartphone, Trash2, X } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../../lib/api'
-import type { MobileReachableEndpoint, MobileStatusView } from '../../types'
+import type { MobileStatusView } from '../../types'
+import { MobileWanControls } from './MobileWanControls'
 
 interface MobilePairModalProps {
   readonly onClose: () => void
   readonly onToast: (msg: string) => void
-}
-
-function formatEndpointLabel(ep: MobileReachableEndpoint): string {
-  const kindLabel = ep.kind === 'tailscale' ? 'Tailscale (推荐 · 跨网加密)' : '局域网 Wi-Fi'
-  return `${kindLabel} · ${ep.origin} (${ep.iface})`
 }
 
 function formatShortTime(iso: string): string {
@@ -23,6 +19,7 @@ function formatShortTime(iso: string): string {
 export function MobilePairModal({ onClose, onToast }: MobilePairModalProps) {
   const [status, setStatus] = useState<MobileStatusView | null>(null)
   const [selectedOrigin, setSelectedOrigin] = useState('')
+  const [nodeName, setNodeName] = useState('')
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -30,6 +27,9 @@ export function MobilePairModal({ onClose, onToast }: MobilePairModalProps) {
 
   const syncStatus = useCallback((next: MobileStatusView) => {
     setStatus(next)
+    if (next.node?.nodeName) {
+      setNodeName(cur => cur || next.node?.nodeName || '')
+    }
     setSelectedOrigin(cur => {
       if (cur && next.endpoints.some(ep => ep.origin === cur)) return cur
       return next.endpoints.find(ep => ep.recommended)?.origin ?? next.endpoints[0]?.origin ?? ''
@@ -56,26 +56,17 @@ export function MobilePairModal({ onClose, onToast }: MobilePairModalProps) {
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
-  const handleToggle = async () => {
-    if (!status || busy) return
+  const handleRenameNode = async () => {
+    const clean = nodeName.trim()
+    if (!clean || busy) return
     setBusy(true); setError('')
     try {
-      const next = await api.toggleMobileAccess(!status.enabled)
-      syncStatus(next)
-      onToast(next.enabled ? `已开启远程配对监听 0.0.0.0:${next.port}` : '已关闭远程接入，仅监听 127.0.0.1')
+      const next = await api.renameMobileNode(clean)
+      setStatus(next)
+      setNodeName(next.node?.nodeName ?? clean)
+      onToast(`本机名称已更新为「${next.node?.nodeName ?? clean}」`)
     } catch (e) {
-      setError(e instanceof Error ? e.message : '切换手机接入状态失败')
-    } finally { setBusy(false) }
-  }
-
-  const handleStartPairing = async () => {
-    if (busy) return
-    setBusy(true); setError('')
-    try {
-      const next = await api.startMobilePairing(selectedOrigin || undefined)
-      syncStatus(next)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '生成配对二维码失败')
+      setError(e instanceof Error ? e.message : '更新设备名称失败')
     } finally { setBusy(false) }
   }
 
@@ -110,7 +101,7 @@ export function MobilePairModal({ onClose, onToast }: MobilePairModalProps) {
         <div className="modal-head">
           <span className="topbar-group">
             <Smartphone size={16} />
-            <strong>手机端配对与远程接入</strong>
+            <strong>手机端配对与公网远程接入</strong>
           </span>
           <span className="topbar-group">
             <button type="button" className="btn btn-ghost btn-xs" onClick={() => void load()} disabled={loading || busy} title="刷新状态">
@@ -128,62 +119,41 @@ export function MobilePairModal({ onClose, onToast }: MobilePairModalProps) {
             <div className="muted">正在检测网络接口与设备会话…</div>
           ) : status ? (
             <>
-              <div className="mobile-pair-toggle-row">
-                <div className="mobile-pair-toggle-meta">
-                  <div className="mobile-pair-toggle-title">
-                    <Wifi size={14} /> 局域网 / Tailscale 手机接入
+              <div className="mobile-node-row">
+                <label className="field mobile-node-field">
+                  <span className="field-label"><Laptop size={12} /> 本机设备名称（手机端多机切换显示）</span>
+                  <div className="mobile-pair-url-row">
+                    <input
+                      type="text"
+                      className="input input-sm"
+                      maxLength={48}
+                      placeholder="例如：家里 MacBook / 公司工作站"
+                      value={nodeName}
+                      onChange={e => setNodeName(e.target.value)}
+                      disabled={busy}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={busy || !nodeName.trim() || nodeName.trim() === status.node?.nodeName}
+                      onClick={() => void handleRenameNode()}
+                    >
+                      保存名称
+                    </button>
                   </div>
-                  <div className="mobile-pair-toggle-sub">
-                    {status.enabled ? (
-                      <span className="pill pill-sage mono tabular">已开启远程配对监听 0.0.0.0:{status.port}</span>
-                    ) : (
-                      <span className="pill mono tabular">当前仅监听 127.0.0.1</span>
-                    )}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={status.enabled}
-                  className={`btn btn-sm ${status.enabled ? 'btn-primary' : ''}`}
-                  disabled={busy}
-                  onClick={() => void handleToggle()}
-                >
-                  {status.enabled ? '已开启 · 点击关闭' : '开启手机接入'}
-                </button>
-              </div>
-
-              <div className="mobile-pair-gen-box">
-                <label className="field">
-                  <span className="field-label">可达网络入口（Origin）</span>
-                  <select
-                    className="select"
-                    value={selectedOrigin}
-                    onChange={e => setSelectedOrigin(e.target.value)}
-                    disabled={busy || status.endpoints.length === 0}
-                  >
-                    {status.endpoints.length === 0 ? (
-                      <option value="">未检测到局域网或 Tailscale IP</option>
-                    ) : (
-                      status.endpoints.map(ep => (
-                        <option key={ep.origin} value={ep.origin}>{formatEndpointLabel(ep)}</option>
-                      ))
-                    )}
-                  </select>
                 </label>
-
-                <div className="mobile-pair-gen-actions">
-                  <button
-                    type="button"
-                    className="btn btn-brass btn-sm"
-                    disabled={busy}
-                    onClick={() => void handleStartPairing()}
-                  >
-                    <QrCode size={14} /> 生成一次性配对二维码
-                  </button>
-                  {!status.enabled && <span className="muted mobile-pair-hint">生成时将自动开启远程配对监听</span>}
-                </div>
               </div>
+
+              <MobileWanControls
+                status={status}
+                selectedOrigin={selectedOrigin}
+                busy={busy}
+                onSelectOrigin={setSelectedOrigin}
+                onBusyChange={setBusy}
+                onError={setError}
+                onStatus={syncStatus}
+                onToast={onToast}
+              />
 
               {pairing && (
                 <div className="mobile-qr-card">

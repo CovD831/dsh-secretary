@@ -1,7 +1,11 @@
-/** 移动端配对鉴权生命周期：?pair= 自动认领、PIN 锁屏解锁、旧版服务端 404 降级兼容与设备登出。 */
-import { useCallback, useEffect, useState } from 'react'
+/** 移动端多机鉴权生命周期：#pair= / #node= 提取、StrictMode 去重认领、Relay Hub 节点发现与 Fleet 切换。 */
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { api } from '../lib/api'
-import type { MobileAuthCheckView, MobileDeviceView } from '../types'
+import {
+  clearActiveSessionToken, getFleetSnapshot, isLoopbackHostname, parsePairInput,
+  setRelayTargetNode, subscribeFleet, upsertFleetEntry,
+} from '../lib/fleet-store'
+import type { MobileAuthCheckView, MobileNodeIdentityView, MobilePairClaimResult, RelayNodeSummaryView } from '../types'
 
 interface MobileAccessState {
   readonly checking: boolean
@@ -10,97 +14,124 @@ interface MobileAccessState {
   readonly mobileEnabled: boolean
   readonly deviceId?: string
   readonly deviceName?: string
+  readonly node?: MobileNodeIdentityView
+  readonly isRelayHub: boolean
+  readonly relayNodes: readonly RelayNodeSummaryView[]
   readonly claiming: boolean
   readonly claimError: string
 }
 
-const inflightTokenClaims = new Map<string, Promise<MobileAuthCheckView>>()
-let pendingInitialToken: string | null = typeof window !== 'undefined' ? stripPairParam() : null
+const inflightTokenClaims = new Map<string, Promise<{ auth: MobileAuthCheckView; fleetKey: string }>>()
 
 function stripPairParam(): string | null {
-  const params = new URLSearchParams(window.location.search)
-  const token = params.get('pair')?.trim() || null
-  if (!token) return null
-  params.delete('pair')
-  const qs = params.toString()
-  const cleanUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`
-  window.history.replaceState({}, '', cleanUrl)
+  if (typeof window === 'undefined') return null
+  const searchParams = new URLSearchParams(window.location.search)
+  const rawHash = window.location.hash.replace(/^#/, '')
+  const hashParams = new URLSearchParams(rawHash.includes('=') ? rawHash : '')
+  const token = hashParams.get('pair')?.trim() || searchParams.get('pair')?.trim() || null
+  const nodeId = hashParams.get('node')?.trim() || null
+  if (nodeId) setRelayTargetNode(nodeId)
+  if (searchParams.has('pair') || hashParams.has('pair') || hashParams.has('node')) {
+    searchParams.delete('pair'); hashParams.delete('pair'); hashParams.delete('node')
+    const qs = searchParams.toString(), hs = hashParams.toString()
+    window.history.replaceState({}, '', `${window.location.pathname}${qs ? `?${qs}` : ''}${hs ? `#${hs}` : ''}`)
+  }
   return token
 }
 
-function claimPairTokenOnce(token: string): Promise<MobileAuthCheckView> {
-  const existing = inflightTokenClaims.get(token)
+let pendingInitialToken: string | null = stripPairParam()
+
+function saveClaimedToFleet(res: MobilePairClaimResult, targetBaseUrl: string, viaHint?: 'tunnel' | 'relay' | 'lan'): string {
+  const origin = typeof window !== 'undefined' ? window.location.origin : ''
+  const resolvedBase = targetBaseUrl ? (targetBaseUrl.startsWith('/') ? `${origin}${targetBaseUrl}` : targetBaseUrl) : origin
+  const parsed = parsePairInput(resolvedBase)
+  const via = viaHint ?? parsed?.via ?? (isLoopbackHostname() && !targetBaseUrl ? 'local' : 'lan')
+  const nodeId = res.node?.nodeId ?? parsed?.nodeId ?? resolvedBase
+  upsertFleetEntry({
+    key: nodeId, nodeId, nodeName: res.node?.nodeName || parsed?.nodeId || resolvedBase || '远程工作台',
+    platform: res.node?.platform, baseUrl: resolvedBase, sessionToken: res.sessionToken,
+    deviceId: res.device?.id, via, lastSeenAt: new Date().toISOString(),
+  }, true)
+  return nodeId
+}
+
+async function resolveClaimOutcome(res: MobilePairClaimResult, targetBaseUrl: string, viaHint?: 'tunnel' | 'relay' | 'lan') {
+  const fleetKey = res.ok ? saveClaimedToFleet(res, targetBaseUrl, viaHint) : getFleetSnapshot().activeKey
+  try {
+    return { auth: await api.checkMobileAuth(), fleetKey }
+  } catch {
+    return {
+      fleetKey,
+      auth: {
+        ok: true as const, isLoopback: false, mobileEnabled: true, authenticated: Boolean(res.ok),
+        deviceId: res.device?.id, deviceName: res.device?.name, node: res.node,
+      },
+    }
+  }
+}
+
+function claimPairTokenOnce(token: string, targetBaseUrl: string) {
+  const cacheKey = `${targetBaseUrl}::${token}`
+  const existing = inflightTokenClaims.get(cacheKey)
   if (existing) return existing
   const promise = api.claimMobilePair({ token })
-    .then(async (res: { ok: boolean; device: MobileDeviceView }) => {
-      try {
-        return await api.checkMobileAuth()
-      } catch {
-        return {
-          ok: true as const,
-          isLoopback: false,
-          mobileEnabled: true,
-          authenticated: Boolean(res.ok),
-          deviceId: res.device?.id,
-          deviceName: res.device?.name,
-        }
-      }
-    })
-    .finally(() => {
-      if (pendingInitialToken === token) pendingInitialToken = null
-      inflightTokenClaims.delete(token)
-    })
-  inflightTokenClaims.set(token, promise)
+    .then(res => resolveClaimOutcome(res, targetBaseUrl))
+    .finally(() => { inflightTokenClaims.delete(cacheKey) })
+  inflightTokenClaims.set(cacheKey, promise)
   return promise
 }
 
 export function useMobileAccess() {
+  const fleet = useSyncExternalStore(subscribeFleet, getFleetSnapshot)
+  const appliedKeyRef = useRef<string | null>(null)
   const [state, setState] = useState<MobileAccessState>({
-    checking: true,
-    locked: false,
-    isLoopback: true,
-    mobileEnabled: false,
-    claiming: false,
-    claimError: '',
+    checking: true, locked: false, isLoopback: true, mobileEnabled: false,
+    isRelayHub: false, relayNodes: [], claiming: false, claimError: '',
   })
 
   const applyAuthView = useCallback((res: MobileAuthCheckView, claimError = '') => {
     setState({
-      checking: false,
-      locked: !res.authenticated,
-      isLoopback: res.isLoopback,
-      mobileEnabled: res.mobileEnabled,
-      deviceId: res.deviceId,
-      deviceName: res.deviceName,
-      claiming: false,
-      claimError,
+      checking: false, locked: !res.authenticated, isLoopback: res.isLoopback, mobileEnabled: res.mobileEnabled,
+      deviceId: res.deviceId, deviceName: res.deviceName, node: res.node,
+      isRelayHub: false, relayNodes: [], claiming: false, claimError,
     })
   }, [])
 
-  const recheck = useCallback(async (errHint = '') => {
+  const recheck = useCallback(async (errHint = '', targetKey = getFleetSnapshot().activeKey) => {
     try {
       const res = await api.checkMobileAuth()
+      if (getFleetSnapshot().activeKey !== targetKey) return
+      appliedKeyRef.current = targetKey
       applyAuthView(res, errHint)
     } catch (err) {
+      if (getFleetSnapshot().activeKey !== targetKey) return
       const status = (err as { status?: number })?.status
       if (status === 401 || status === 403) {
+        if (getFleetSnapshot().activeEntry?.sessionToken) clearActiveSessionToken()
+        appliedKeyRef.current = targetKey
         setState(prev => ({
-          ...prev,
-          checking: false,
-          locked: true,
-          isLoopback: false,
-          claiming: false,
-          claimError: errHint || (err instanceof Error ? err.message : '未授权访问'),
+          ...prev, checking: false, locked: true, isLoopback: false, isRelayHub: false,
+          claiming: false, claimError: errHint || (err instanceof Error ? err.message : '未授权访问'),
         }))
         return
       }
+      if (status === 404) {
+        try {
+          if ((await api.getRelayInfo()).isRelayHub) {
+            const nodes = await api.listRelayNodes().catch(() => [])
+            appliedKeyRef.current = targetKey
+            setState({
+              checking: false, locked: true, isLoopback: false, mobileEnabled: true,
+              isRelayHub: true, relayNodes: nodes, claiming: false, claimError: errHint,
+            })
+            return
+          }
+        } catch { /* legacy server fallback */ }
+      }
+      appliedKeyRef.current = targetKey
       setState({
-        checking: false,
-        locked: false,
-        isLoopback: true,
-        mobileEnabled: false,
-        claiming: false,
-        claimError: '',
+        checking: false, locked: false, isLoopback: true, mobileEnabled: false,
+        isRelayHub: false, relayNodes: [], claiming: false, claimError: '',
       })
     }
   }, [applyAuthView])
@@ -108,72 +139,68 @@ export function useMobileAccess() {
   useEffect(() => {
     let active = true
     const token = pendingInitialToken ?? stripPairParam()
-    if (token) pendingInitialToken = token
-
     if (token) {
-      void claimPairTokenOnce(token)
-        .then(res => { if (active) applyAuthView(res) })
-        .catch(err => {
+      pendingInitialToken = token
+      void claimPairTokenOnce(token, fleet.activeBaseUrl)
+        .then(res => {
+          pendingInitialToken = null
           if (!active) return
-          const msg = err instanceof Error ? err.message : '配对链接已失效或已过期'
-          void recheck(msg)
+          appliedKeyRef.current = res.fleetKey
+          applyAuthView(res.auth)
         })
-    } else {
-      void recheck()
+        .catch(err => {
+          pendingInitialToken = null
+          if (!active) return
+          void recheck(err instanceof Error ? err.message : '配对链接已失效或已过期', fleet.activeKey)
+        })
+    } else if (appliedKeyRef.current !== fleet.activeKey) {
+      setState(prev => ({ ...prev, checking: true, claimError: '' }))
+      void recheck('', fleet.activeKey)
     }
     return () => { active = false }
-  }, [applyAuthView, recheck])
+  }, [applyAuthView, fleet.activeBaseUrl, fleet.activeKey, recheck])
 
   const claimWithPin = useCallback(async (pin: string, deviceName?: string) => {
     const cleanPin = pin.replace(/\D+/g, '').slice(0, 6)
-    if (cleanPin.length !== 6) {
-      setState(prev => ({ ...prev, claimError: '请输入 6 位数字配对码' }))
-      return
-    }
+    if (cleanPin.length !== 6) { setState(prev => ({ ...prev, claimError: '请输入 6 位数字配对码' })); return }
     setState(prev => ({ ...prev, claiming: true, claimError: '' }))
     try {
-      const res = await api.claimMobilePair({
-        pin: cleanPin,
-        ...(deviceName?.trim() ? { deviceName: deviceName.trim() } : {}),
-      })
-      try {
-        const auth = await api.checkMobileAuth()
-        applyAuthView(auth)
-      } catch {
-        setState(prev => ({
-          ...prev,
-          checking: false,
-          locked: false,
-          isLoopback: false,
-          mobileEnabled: true,
-          deviceId: res.device.id,
-          deviceName: res.device.name,
-          claiming: false,
-          claimError: '',
-        }))
-      }
+      const snap = getFleetSnapshot()
+      const res = await api.claimMobilePair({ pin: cleanPin, ...(deviceName?.trim() ? { deviceName: deviceName.trim() } : {}) })
+      const out = await resolveClaimOutcome(res, snap.activeBaseUrl)
+      appliedKeyRef.current = out.fleetKey
+      applyAuthView(out.auth)
     } catch (err) {
-      setState(prev => ({
-        ...prev,
-        claiming: false,
-        locked: true,
-        claimError: err instanceof Error ? err.message : '配对失败，请确认配对码',
-      }))
+      setState(prev => ({ ...prev, claiming: false, locked: true, claimError: err instanceof Error ? err.message : '配对失败，请确认配对码' }))
     }
   }, [applyAuthView])
+
+  const claimWithPairUrl = useCallback(async (rawInput: string, deviceName?: string) => {
+    const parsed = parsePairInput(rawInput)
+    if (!parsed?.token) { setState(prev => ({ ...prev, claimError: '请粘贴包含 #pair= 或 ?pair= 的完整配对链接' })); return }
+    setState(prev => ({ ...prev, claiming: true, claimError: '' }))
+    try {
+      const res = await api.claimRemotePairAt(parsed.baseUrl, { token: parsed.token, ...(deviceName?.trim() ? { deviceName: deviceName.trim() } : {}) })
+      const out = await resolveClaimOutcome(res, parsed.baseUrl, parsed.via)
+      appliedKeyRef.current = out.fleetKey
+      applyAuthView(out.auth)
+    } catch (err) {
+      setState(prev => ({ ...prev, claiming: false, claimError: err instanceof Error ? err.message : '配对链接无效或已过期' }))
+    }
+  }, [applyAuthView])
+
+  const selectRelayNode = useCallback((nodeId: string) => {
+    appliedKeyRef.current = null
+    setRelayTargetNode(nodeId)
+  }, [])
 
   const logout = useCallback(async () => {
     pendingInitialToken = null
     try { await api.logoutMobile() } catch { /* ignore */ }
-    setState(prev => ({
-      ...prev,
-      locked: !prev.isLoopback,
-      deviceId: undefined,
-      deviceName: undefined,
-      claimError: '',
-    }))
+    clearActiveSessionToken()
+    setState(prev => ({ ...prev, locked: !prev.isLoopback, deviceId: undefined, deviceName: undefined, claimError: '' }))
     if (state.isLoopback) void recheck()
   }, [recheck, state.isLoopback])
 
-  return { ...state, claimWithPin, logout, recheck }
+  return { ...state, fleet, claimWithPin, claimWithPairUrl, selectRelayNode, logout, recheck }
 }

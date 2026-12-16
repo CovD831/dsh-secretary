@@ -1,5 +1,5 @@
-/** 极简上下文顶栏（44px）：只保留左栏开关、实时连接点、当前上下文标题与当前视图所需操作，全局入口沉入左栏底坞。 */
-import { Bell, BookmarkPlus, GitCompare, Inbox, PanelLeft, Users, Workflow } from 'lucide-react'
+/** 极简上下文顶栏（44px）：左栏开关、实时连接点、多机切换胶囊、当前上下文标题与视图操作。 */
+import { Bell, BookmarkPlus, GitCompare, Inbox, Laptop, PanelLeft, Users, Workflow } from 'lucide-react'
 import type { ConnState } from '../lib/sse'
 import type { ThreadRecord } from '../types'
 import type { DockTabId } from './dock/DiffDock'
@@ -18,6 +18,9 @@ export function Topbar(props: {
   readonly focusBadgeCount: number
   readonly activeWorkflowsCount: number
   readonly activeSwarmsCount: number
+  readonly fleetLabel: string
+  readonly fleetCount: number
+  readonly onOpenFleet: () => void
   readonly onToggleSidebar: () => void
   readonly onOpenDock: (tab: DockTabId) => void
   readonly onPrecipitateThread?: () => void
@@ -36,6 +39,17 @@ export function Topbar(props: {
           className={`conn-dot ${props.conn === 'open' ? 'is-open' : props.conn === 'connecting' ? 'is-warn' : 'is-err'}`}
           title={`实时流: ${props.conn}`}
         />
+        <button
+          type="button"
+          className="btn btn-ghost btn-xs fleet-pill"
+          aria-label="切换操控设备"
+          title="切换或添加远程电脑"
+          onClick={props.onOpenFleet}
+        >
+          <Laptop size={13} />
+          <span className="fleet-pill-name">{props.fleetLabel}</span>
+          {props.fleetCount > 1 && <span className="pill pill-brass tabular">{props.fleetCount}</span>}
+        </button>
         <div className="topbar-title-wrap">
           <span className="topbar-title">{props.activeThread ? props.activeThread.title : '总秘频道'}</span>
           {props.activeThread && (

@@ -1,5 +1,6 @@
 /** 强类型 REST API 客户端：与后端所有路由路径和 JSON 字段（items / entries）100% 对齐。 */
 import { mobileApi, swarmApi } from './api-p1'
+import { buildFleetHeaders, resolveApiUrl } from './fleet-store'
 import type {
   AcceptanceItem, AcceptanceReport, AgentProfile, AppSettings, ApprovalGrant, ApprovalGrantScope, AttachmentRef, CapabilityId, ConnectorPreset, ConnectorTestResult, ExternalAppTarget, FeedEntry, GatewayDiscovery,
   HarnessProbe, ImportableSession, MergePreflight, PickRaceOutcome, ProviderSummary, PublicConnectorView, RaceCompareResponse, RulingItem, StartRaceInput, StructuredDiff,
@@ -7,9 +8,9 @@ import type {
 } from '../types'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const headers: Record<string, string> = { ...(init?.headers as Record<string, string> | undefined) }
+  const headers = buildFleetHeaders(init?.headers as Record<string, string> | undefined)
   if (init?.body !== undefined && !headers['content-type']) headers['content-type'] = 'application/json'
-  const res = await fetch(path, { ...init, headers })
+  const res = await fetch(resolveApiUrl(path), { ...init, headers })
   const raw = await res.text()
   const data = raw ? (() => { try { return JSON.parse(raw) } catch { return { error: raw } } })() : {}
   if (!res.ok) throw new Error(typeof data?.error === 'string' ? data.error : `请求失败 (${res.status})`)

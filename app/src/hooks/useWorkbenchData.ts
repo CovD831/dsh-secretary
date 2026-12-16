@@ -1,4 +1,4 @@
-/** 工作台真源数据同步 Hook：启动拉取、SSE 增量合流与直连线程分页时间线加载。 */
+/** 工作台真源数据同步 Hook：启动拉取、WebSocket/SSE 增量合流、多机切换清空重置与直连线程分页。 */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import { connectSse, type ConnState, type StreamEvent } from '../lib/sse'
@@ -8,7 +8,10 @@ import type {
   ThreadRecord, ThreadTimelineItem, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord,
 } from '../types'
 
-export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: string) => string) => void, flashToast: (msg: string) => void, enabled = true) {
+export function useWorkbenchData(
+  activeId: string, onSelectActiveId: (fn: (cur: string) => string) => void,
+  flashToast: (msg: string) => void, enabled = true, fleetKey = '__local__',
+) {
   const [conn, setConn] = useState<ConnState>('connecting')
   const [settings, setSettings] = useState<AppSettings>({ workspaces: [] })
   const [providers, setProviders] = useState<ProviderSummary[]>([])
@@ -39,9 +42,20 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
   const activeIdRef = useRef(activeId)
   activeIdRef.current = activeId
   const loadEpochRef = useRef(0)
+  const bootEpochRef = useRef(0)
   const loadingMoreRef = useRef(false)
 
+  const resetAllState = useCallback(() => {
+    setSettings({ workspaces: [] }); setProviders([]); setHarnesses([]); setThreads([])
+    setTimeline([]); setHasMore(false); setNextBeforeSeq(undefined)
+    setFeed([]); setSecBusy(false); secBusyRef.current = false; setSecStream(''); setSecTools([])
+    setSseStartSeq(null); setTasks([]); setRulings([]); setGrants([]); setWatches([])
+    setWorkflows([]); setWorkflowRuns([]); setWorkItems([]); setConnectors([]); setConnectorPresets([])
+    setSwarms([]); setRecentSwarmPosts([])
+  }, [])
+
   const bootstrap = useCallback(async () => {
+    const epoch = ++bootEpochRef.current
     const [st, prov, ths, fd, tks, rls, grs, wts, hl, wfs, wfr, wis, conns, cPresets, swRes] = await Promise.all([
       api.getSettings().catch(() => ({ workspaces: [] } as AppSettings)),
       api.listProviders().catch(() => []),
@@ -59,19 +73,20 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
       api.listConnectorPresets().catch(() => []),
       api.listSwarms().catch(() => ({ swarms: [] as SwarmSummaryView[] })),
     ])
+    if (bootEpochRef.current !== epoch) return
     setSettings(st); setProviders(prov); setThreads(ths); setFeed(fd.items); setTasks(tks); setRulings(rls)
     setGrants(grs); setWatches(wts); setWorkflows(wfs); setWorkflowRuns(wfr); setWorkItems(wis)
     setConnectors(conns); setConnectorPresets(cPresets); setSwarms(swRes.swarms ?? [])
     secBusyRef.current = Boolean(hl.chatInFlight)
     setSecBusy(Boolean(hl.chatInFlight))
     setSseStartSeq(prev => (prev === null ? Math.max(fd.latestSeq, hl.latestSeq) : prev))
-    void api.listHarnesses().then(setHarnesses).catch(() => undefined)
+    void api.listHarnesses().then(list => { if (bootEpochRef.current === epoch) setHarnesses(list) }).catch(() => undefined)
   }, [])
 
   useEffect(() => {
-    if (!enabled) { setSseStartSeq(null); return }
-    void bootstrap()
-  }, [bootstrap, enabled])
+    resetAllState()
+    if (enabled) void bootstrap()
+  }, [bootstrap, enabled, fleetKey, resetAllState])
 
   useEffect(() => {
     const epoch = ++loadEpochRef.current
@@ -96,7 +111,7 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
       setNextBeforeSeq(res.nextBeforeSeq)
     }).catch(err => { if (live && loadEpochRef.current === epoch) flashToast(err instanceof Error ? err.message : String(err)) })
     return () => { live = false }
-  }, [activeId, enabled, flashToast])
+  }, [activeId, enabled, fleetKey, flashToast])
 
   useEffect(() => {
     if (!enabled || sseStartSeq === null) return
@@ -188,7 +203,7 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
         }
       },
     })
-  }, [enabled, sseStartSeq, onSelectActiveId])
+  }, [enabled, fleetKey, sseStartSeq, onSelectActiveId])
 
   const loadMoreTimeline = useCallback(async (threadId: string) => {
     if (!nextBeforeSeq || loadingMoreRef.current) return
@@ -218,15 +233,9 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
     flashToast('已撤销快捷授权')
   }, [flashToast])
 
-  const refreshTasks = useCallback(() => {
-    void Promise.all([api.listTasks().then(setTasks), api.listWorkItems().then(setWorkItems)]).catch(() => undefined)
-  }, [])
-
+  const refreshTasks = useCallback(() => { void Promise.all([api.listTasks().then(setTasks), api.listWorkItems().then(setWorkItems)]).catch(() => undefined) }, [])
   const refreshFocus = useCallback(() => {
-    void Promise.all([
-      api.listRulings().then(setRulings), api.listGrants().then(setGrants),
-      api.listWatches().then(setWatches), api.listThreads().then(setThreads), api.listTasks().then(setTasks),
-    ]).catch(() => undefined)
+    void Promise.all([api.listRulings().then(setRulings), api.listGrants().then(setGrants), api.listWatches().then(setWatches), api.listThreads().then(setThreads), api.listTasks().then(setTasks)]).catch(() => undefined)
   }, [])
 
   return {

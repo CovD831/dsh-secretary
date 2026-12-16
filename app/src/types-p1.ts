@@ -1,5 +1,6 @@
-/** P1 Orca 对标 DTO 契约：右栏只读 GitHub Issues/PR & CI 面板 + 飞书/Telegram/Webhook 轻量推送通知 + 多执行器赛马。 */
+/** P1 强类型 REST 客户端 & DTO：右栏只读 GitHub、通知渠道、多执行器赛马、蜂群与移动端契约。 */
 import type { AcceptanceReport, MergePreflight, StructuredDiff, ThreadRecord, WorkerHarnessId } from './types.ts'
+export * from './types-mobile.ts'
 
 export interface GitHubIssueItem {
   readonly number: number
@@ -223,46 +224,4 @@ export interface CreateSwarmInput {
   readonly goal?: string
   readonly maxAutoTurns?: number
   readonly members: readonly CreateSwarmMemberInput[]
-}
-
-export interface MobileReachableEndpoint {
-  readonly kind: 'tailscale' | 'lan'
-  readonly ip: string
-  readonly iface: string
-  readonly origin: string
-  readonly recommended: boolean
-}
-
-export interface MobileDeviceView {
-  readonly id: string
-  readonly name: string
-  readonly lastIp: string
-  readonly userAgent: string
-  readonly pairedAt: string
-  readonly lastSeenAt: string
-}
-
-export interface ActivePairingView {
-  readonly expiresAt: string
-  readonly pin: string
-  readonly pairUrl: string
-  readonly qrSvgDataUrl: string
-}
-
-export interface MobileStatusView {
-  readonly enabled: boolean
-  readonly bindHost: '127.0.0.1' | '0.0.0.0'
-  readonly port: number
-  readonly endpoints: readonly MobileReachableEndpoint[]
-  readonly devices: readonly MobileDeviceView[]
-  readonly activePairing: ActivePairingView | null
-}
-
-export interface MobileAuthCheckView {
-  readonly ok: true
-  readonly isLoopback: boolean
-  readonly mobileEnabled: boolean
-  readonly authenticated: boolean
-  readonly deviceId?: string
-  readonly deviceName?: string
 }
