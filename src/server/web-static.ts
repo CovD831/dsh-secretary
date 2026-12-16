@@ -32,7 +32,13 @@ const CSP_HEADER = [
 
 export function resolveDefaultAppDistDir(): string | undefined {
   const selfDir = dirname(fileURLToPath(import.meta.url))
-  const candidates = [resolve(selfDir, '../app/dist'), resolve(selfDir, '../../app/dist'), resolve(process.cwd(), 'app/dist')]
+  const candidates = [
+    resolve(selfDir, 'web'),
+    resolve(selfDir, 'app/dist'),
+    resolve(selfDir, '../app/dist'),
+    resolve(selfDir, '../../app/dist'),
+    resolve(process.cwd(), 'app/dist'),
+  ]
   return candidates.find(dir => existsSync(join(dir, 'index.html')))
 }
 

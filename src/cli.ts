@@ -36,6 +36,9 @@ export interface ParsedCliFlags {
   readonly host?: string
   readonly relay?: string
   readonly relayKey?: string
+  readonly webDir?: string
+  readonly tlsCert?: string
+  readonly tlsKey?: string
   readonly nodeName?: string
   readonly tunnel?: string
   readonly positionals: string[]
@@ -45,7 +48,7 @@ export function parseCliFlags(rest: readonly string[]): ParsedCliFlags {
   const modDirs: string[] = []
   const positionals: string[] = []
   let port: number | undefined, stateDir: string | undefined, lines: number | undefined
-  let host: string | undefined, relay: string | undefined, relayKey: string | undefined, nodeName: string | undefined, tunnel: string | undefined
+  let host: string | undefined, relay: string | undefined, relayKey: string | undefined, webDir: string | undefined, tlsCert: string | undefined, tlsKey: string | undefined, nodeName: string | undefined, tunnel: string | undefined
   let open = false, mobile = false, noBuiltinDeposits = false
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i]!
@@ -61,6 +64,9 @@ export function parseCliFlags(rest: readonly string[]): ParsedCliFlags {
     const vHost = takeVal('--host'); if (vHost !== undefined) { host = vHost; continue }
     const vRelay = takeVal('--relay'); if (vRelay !== undefined) { relay = vRelay; continue }
     const vRelayKey = takeVal('--relay-key'); if (vRelayKey !== undefined) { relayKey = vRelayKey; continue }
+    const vWebDir = takeVal('--web-dir'); if (vWebDir !== undefined) { webDir = vWebDir; continue }
+    const vTlsCert = takeVal('--tls-cert'); if (vTlsCert !== undefined) { tlsCert = vTlsCert; continue }
+    const vTlsKey = takeVal('--tls-key'); if (vTlsKey !== undefined) { tlsKey = vTlsKey; continue }
     const vNode = takeVal('--node-name'); if (vNode !== undefined) { nodeName = vNode; continue }
     const vTunnel = takeVal('--tunnel'); if (vTunnel !== undefined) { tunnel = vTunnel; continue }
     if (arg === '--open') { open = true; continue }
@@ -73,6 +79,9 @@ export function parseCliFlags(rest: readonly string[]): ParsedCliFlags {
     ...(host !== undefined ? { host } : {}),
     ...(relay !== undefined ? { relay } : {}),
     ...(relayKey !== undefined ? { relayKey } : {}),
+    ...(webDir !== undefined ? { webDir } : {}),
+    ...(tlsCert !== undefined ? { tlsCert } : {}),
+    ...(tlsKey !== undefined ? { tlsKey } : {}),
     ...(nodeName !== undefined ? { nodeName } : {}),
     ...(tunnel !== undefined ? { tunnel } : {}),
   }
@@ -107,10 +116,16 @@ async function runCli(argv: readonly string[]): Promise<void> {
   if (cmd === 'relay') {
     const relayPort = flags.port !== undefined && Number.isFinite(flags.port) ? flags.port : 8780
     const relayHost = flags.host?.trim() || '0.0.0.0'
-    const hub = createRelayHubServer({ ...(flags.relayKey ? { enrollKey: flags.relayKey } : {}) })
+    const tls = Boolean(flags.tlsCert?.trim() && flags.tlsKey?.trim())
+    const hub = createRelayHubServer({
+      ...(flags.relayKey ? { enrollKey: flags.relayKey } : {}),
+      ...(flags.webDir ? { webDir: flags.webDir } : {}),
+      ...(flags.tlsCert ? { tlsCertPath: flags.tlsCert } : {}),
+      ...(flags.tlsKey ? { tlsKeyPath: flags.tlsKey } : {}),
+    })
     const bound = await hub.start(relayPort, relayHost)
-    const url = `http://${relayHost === '0.0.0.0' ? '127.0.0.1' : relayHost}:${bound}`
-    console.log(JSON.stringify({ ok: true, isRelayHub: true, host: relayHost, port: bound, url }))
+    const url = `${tls ? 'https' : 'http'}://${relayHost === '0.0.0.0' ? '127.0.0.1' : relayHost}:${bound}`
+    console.log(JSON.stringify({ ok: true, isRelayHub: true, tls, host: relayHost, port: bound, url }))
     console.error(`dsh-secretary relay hub 已启动: ${relayHost}:${bound}`)
     const stop = async () => { await hub.close(); process.exit(0) }
     process.once('SIGINT', () => { void stop() })
@@ -193,7 +208,7 @@ async function runCli(argv: readonly string[]): Promise<void> {
     'secretary CLI (v3 backend)',
     '  start | stop | status | logs [--port=4330] [--state-dir=<dir>] [--open] [--mobile] [--relay=<url>] [--tunnel=quick]  后台常驻启停与日志',
     '  serve [--port=4330] [--state-dir=<dir>] [--open] [--mobile] [--relay=<url>] [--relay-key=<k>] [--node-name=<n>] [--tunnel=quick]  前台启动',
-    '  relay [--port=8780] [--host=0.0.0.0] [--relay-key=<secret>]     启动多设备公网中继中心 (Relay Hub)',
+    '  relay [--port=8780] [--host=0.0.0.0] [--relay-key=<secret>] [--web-dir=<dir>] [--tls-cert=<pem>] [--tls-key=<pem>]  启动多设备公网中继中心 (Relay Hub)',
     '  chat "<text>"                                                  向秘书发消息',
     '  feed | tasks | trace <taskId>                                  查看对话流、任务与无损轨迹',
     '  rulings | approve <id> | reject <id>                           处理挂起审批与决策卡',

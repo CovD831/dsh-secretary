@@ -59,6 +59,7 @@ export class CloudflaredTunnelManager {
   private readonly explicitBin?: string
   private readonly namedWarmupMs: number
   private readonly quickRetryDelayMs: number
+  private readonly quickTimeoutMs: number
   private child: ChildProcess | null = null
   private restartTimer?: ReturnType<typeof setTimeout>
   private mode: 'off' | 'quick' | 'named' = 'off'
@@ -74,11 +75,13 @@ export class CloudflaredTunnelManager {
 
   constructor(opts: {
     readonly store: StateStore; readonly vault: ConnectorVault
-    readonly binaryPath?: string; readonly spawnImpl?: typeof spawn; readonly namedWarmupMs?: number; readonly quickRetryDelayMs?: number
+    readonly binaryPath?: string; readonly spawnImpl?: typeof spawn
+    readonly namedWarmupMs?: number; readonly quickRetryDelayMs?: number; readonly quickTimeoutMs?: number
   }) {
     this.store = opts.store; this.vault = opts.vault
     this.spawnFn = opts.spawnImpl ?? spawn; this.explicitBin = opts.binaryPath
     this.namedWarmupMs = opts.namedWarmupMs ?? 1200; this.quickRetryDelayMs = opts.quickRetryDelayMs ?? 1500
+    this.quickTimeoutMs = opts.quickTimeoutMs ?? 15_000
     const saved = this.store.getRaw<{ mode?: string; namedPublicOrigin?: string }>(KV_MOBILE_TUNNEL)
     if (saved?.namedPublicOrigin) this.namedPublicOrigin = saved.namedPublicOrigin
     if (saved?.mode === 'named') this.mode = 'named'
@@ -165,8 +168,7 @@ export class CloudflaredTunnelManager {
     const proc = this.spawnFn(binPath, args, { stdio: ['ignore', 'pipe', 'pipe'] })
     this.child = proc
     await new Promise<void>(resolveStart => {
-      let settled = false
-      let lastErrLine = ''
+      let settled = false, lastErrLine = '', detectedQuickOrigin: string | undefined, edgeRegistered = false
       const markRunning = (origin: string) => {
         if (settled || this.child !== proc) return
         settled = true; clearTimeout(timer)
@@ -179,8 +181,11 @@ export class CloudflaredTunnelManager {
           const clean = sanitizeTunnelErrLine(line)
           if (clean && (/\bERR\b|error|failed|429/i.test(clean) || !lastErrLine)) lastErrLine = clean
         }
-        if (kind === 'quick') { const m = QUICK_URL_RE.exec(text); if (m) markRunning(m[0].toLowerCase()) }
-        else if (fixedOrigin && NAMED_READY_RE.test(text)) markRunning(fixedOrigin)
+        if (kind === 'quick') {
+          const m = QUICK_URL_RE.exec(text); if (m) detectedQuickOrigin = m[0].toLowerCase()
+          if (NAMED_READY_RE.test(text)) edgeRegistered = true
+          if (detectedQuickOrigin && edgeRegistered) markRunning(detectedQuickOrigin)
+        } else if (fixedOrigin && NAMED_READY_RE.test(text)) markRunning(fixedOrigin)
       }
       proc.stdout?.on('data', onChunk); proc.stderr?.on('data', onChunk)
       proc.once('error', err => {
@@ -207,10 +212,11 @@ export class CloudflaredTunnelManager {
       const timer = setTimeout(() => {
         if (kind === 'named' && fixedOrigin) { markRunning(fixedOrigin); return }
         if (!settled && this.child === proc) {
-          settled = true; this.state = 'error'; this.error = '等待 trycloudflare.com 隧道超时（15s）'
+          settled = true; this.state = 'error'
+          this.error = detectedQuickOrigin ? '已分配 trycloudflare.com 域名但边缘节点未注册（可能 7844 端口受阻）' : `等待 trycloudflare.com 隧道超时（${Math.round(this.quickTimeoutMs / 1000)}s）`
           void this.killChild(); resolveStart()
         }
-      }, kind === 'named' ? this.namedWarmupMs : 15_000)
+      }, kind === 'named' ? this.namedWarmupMs : this.quickTimeoutMs)
       timer.unref()
     })
   }

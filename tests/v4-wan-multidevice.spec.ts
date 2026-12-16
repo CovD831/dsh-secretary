@@ -1,13 +1,16 @@
 /** v4 公网穿透（Cloudflared Tunnel）、多设备中继（Relay Hub/Client）、RFC6455 WebSocket 与双轨门禁红绿验收。 */
+import { execFileSync, spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { createServer as createNetServer } from 'node:net'
 import { request as httpRequest, type IncomingMessage } from 'node:http'
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { request as httpsRequest } from 'node:https'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it } from 'vitest'
 import { parseCliFlags } from '../src/cli.ts'
+import { parseStandaloneRelayArgs } from '../src/relay-standalone.ts'
 import { createBackendApp } from '../src/server/app.ts'
 import { extractClientIp, isPhysicalLoopback } from '../src/server/mobile-net.ts'
 import { createRelayHubServer } from '../src/server/relay-hub.ts'
@@ -73,9 +76,13 @@ function createMockSpawn(mode: 'quick' | 'named') {
     procs.push(proc)
     setTimeout(() => {
       if (proc.exitCode !== null) return
-      if (mode === 'quick') proc.stderr.write('2026-12-16 INF |  https://test-quick-99.trycloudflare.com  |\n')
-      else proc.stderr.write('2026-12-16 INF Registered tunnel connection connIndex=0\n')
-    }, 25)
+      if (mode === 'quick') {
+        proc.stderr.write('2026-12-16 INF |  https://test-quick-99.trycloudflare.com  |\n')
+        setTimeout(() => {
+          if (proc.exitCode === null) proc.stderr.write('2026-12-16 INF Registered tunnel connection connIndex=0\n')
+        }, 15)
+      } else proc.stderr.write('2026-12-16 INF Registered tunnel connection connIndex=0\n')
+    }, 20)
     return proc as never
   }) as never
   return { spawnImpl, calls, procs }
@@ -361,6 +368,9 @@ describe('v4 WAN Tunnel、多设备中继、RFC6455 WebSocket 与双轨门禁', 
           proc.exitCode = 1; proc.emit('exit', 1, null)
         } else {
           proc.stderr.write('2026-12-16 INF | https://retry-ok-42.trycloudflare.com |\n')
+          setTimeout(() => {
+            if (proc.exitCode === null) proc.stderr.write('2026-12-16 INF Registered tunnel connection connIndex=1\n')
+          }, 15)
         }
       }, 15)
       return proc as never
@@ -407,6 +417,98 @@ describe('v4 WAN Tunnel、多设备中继、RFC6455 WebSocket 与双轨门禁', 
       expect(errMsg).not.toContain('secret123')
     } finally {
       await appFail.close()
+    }
+  })
+
+  it('Test 4c: Quick Tunnel 仅打印 trycloudflare URL 但未 Registered tunnel connection 时严禁进入 running', async () => {
+    const dir = mkTmp('wan-tunnel-nxdomain-')
+    const spawnDeadExit = (() => {
+      const proc = new EventEmitter() as EventEmitter & {
+        stdout: PassThrough; stderr: PassThrough; exitCode: number | null; killed: boolean; kill: () => boolean
+      }
+      proc.stdout = new PassThrough(); proc.stderr = new PassThrough(); proc.exitCode = null; proc.killed = false
+      proc.kill = () => { proc.killed = true; proc.exitCode = 0; queueMicrotask(() => proc.emit('exit', 0, 'SIGTERM')); return true }
+      setTimeout(() => {
+        proc.stderr.write('2026-12-16 INF | https://dead.trycloudflare.com |\n')
+        setTimeout(() => {
+          proc.stderr.write('2026-12-16 ERR failed to dial edge on port 7844\n')
+          proc.exitCode = 1; proc.emit('exit', 1, null)
+        }, 15)
+      }, 10)
+      return proc as never
+    }) as never
+
+    const appExit = await createBackendApp({
+      stateDir: join(dir, 'state-dead-exit'),
+      tunnelOptions: { binaryPath: '/mock/cloudflared', spawnImpl: spawnDeadExit, quickRetryDelayMs: 10 },
+    })
+    const portExit = await appExit.start(0)
+    try {
+      const res = await rawReq({ port: portExit, method: 'POST', path: '/api/mobile/tunnel', body: { mode: 'quick' } })
+      expect(res.status).toBe(200)
+      const tunnel = res.json()['tunnel'] as { state: string; publicOrigin?: string; error?: string }
+      expect(tunnel.state).toBe('error')
+      expect(tunnel.publicOrigin).toBeUndefined()
+      expect(tunnel.error).toContain('7844')
+    } finally {
+      await appExit.close()
+    }
+
+    // 超时场景：仅输出 URL 但一直卡在 7844 无法完成边缘注册
+    const spawnHang = (() => {
+      const proc = new EventEmitter() as EventEmitter & {
+        stdout: PassThrough; stderr: PassThrough; exitCode: number | null; killed: boolean; kill: () => boolean
+      }
+      proc.stdout = new PassThrough(); proc.stderr = new PassThrough(); proc.exitCode = null; proc.killed = false
+      proc.kill = () => { proc.killed = true; proc.exitCode = 0; queueMicrotask(() => proc.emit('exit', 0, 'SIGTERM')); return true }
+      setTimeout(() => {
+        if (proc.exitCode === null) proc.stderr.write('2026-12-16 INF | https://dead-timeout.trycloudflare.com |\n')
+      }, 10)
+      return proc as never
+    }) as never
+
+    const appTimeout = await createBackendApp({
+      stateDir: join(dir, 'state-dead-timeout'),
+      tunnelOptions: { binaryPath: '/mock/cloudflared', spawnImpl: spawnHang, quickRetryDelayMs: 10, quickTimeoutMs: 60 },
+    })
+    const portTimeout = await appTimeout.start(0)
+    try {
+      const res = await rawReq({ port: portTimeout, method: 'POST', path: '/api/mobile/tunnel', body: { mode: 'quick' } })
+      expect(res.status).toBe(200)
+      const tunnel = res.json()['tunnel'] as { state: string; publicOrigin?: string; error?: string }
+      expect(tunnel.state).toBe('error')
+      expect(tunnel.publicOrigin).toBeUndefined()
+      expect(tunnel.error).toContain('7844')
+    } finally {
+      await appTimeout.close()
+    }
+
+    // 乱序到达：Registered tunnel connection 先于 trycloudflare URL 到达也应正常进入 running
+    const spawnReverse = (() => {
+      const proc = new EventEmitter() as EventEmitter & {
+        stdout: PassThrough; stderr: PassThrough; exitCode: number | null; killed: boolean; kill: () => boolean
+      }
+      proc.stdout = new PassThrough(); proc.stderr = new PassThrough(); proc.exitCode = null; proc.killed = false
+      proc.kill = () => { proc.killed = true; proc.exitCode = 0; queueMicrotask(() => proc.emit('exit', 0, 'SIGTERM')); return true }
+      setTimeout(() => {
+        proc.stderr.write('2026-12-16 INF Registered tunnel connection connIndex=0\n')
+        setTimeout(() => {
+          if (proc.exitCode === null) proc.stderr.write('2026-12-16 INF | https://ordered-ok.trycloudflare.com |\n')
+        }, 15)
+      }, 10)
+      return proc as never
+    }) as never
+    const appReverse = await createBackendApp({
+      stateDir: join(dir, 'state-reverse'),
+      tunnelOptions: { binaryPath: '/mock/cloudflared', spawnImpl: spawnReverse, quickRetryDelayMs: 10 },
+    })
+    const portReverse = await appReverse.start(0)
+    try {
+      const res = await rawReq({ port: portReverse, method: 'POST', path: '/api/mobile/tunnel', body: { mode: 'quick' } })
+      expect(res.status).toBe(200)
+      expect(res.json()['tunnel']).toMatchObject({ mode: 'quick', state: 'running', publicOrigin: 'https://ordered-ok.trycloudflare.com' })
+    } finally {
+      await appReverse.close()
     }
   })
 
@@ -520,4 +622,112 @@ describe('v4 WAN Tunnel、多设备中继、RFC6455 WebSocket 与双轨门禁', 
       await hub.close()
     }
   })
+
+  it('Test 6: 零依赖单文件 lib/relay.js 隔离 /tmp 独立运行 + Native TLS + RelayNodeClient 接入', async () => {
+    expect(parseCliFlags(['relay', '--port=9000', '--host=127.0.0.1', '--relay-key=k1', '--web-dir=/tmp/w', '--tls-cert=/tmp/c.pem', '--tls-key=/tmp/k.pem'])).toMatchObject({
+      port: 9000, host: '127.0.0.1', relayKey: 'k1', webDir: '/tmp/w', tlsCert: '/tmp/c.pem', tlsKey: '/tmp/k.pem',
+    })
+    expect(parseStandaloneRelayArgs(['--port', '8799', '--host=127.0.0.1', '--relay-key=rk'], {})).toMatchObject({
+      port: 8799, host: '127.0.0.1', relayKey: 'rk', help: false,
+    })
+
+    const builtRelay = resolve('lib/relay.js')
+    if (!existsSync(builtRelay)) execFileSync('pnpm', ['build'], { cwd: process.cwd(), stdio: 'pipe' })
+    expect(existsSync(builtRelay)).toBe(true)
+
+    const bundleCode = readFileSync(builtRelay, 'utf8')
+    const importSpecs = [...bundleCode.matchAll(/^\s*(?:import|export)\s+[^'"]*from\s+['"]([^'"]+)['"]/gm)].map(m => m[1]!)
+    expect(importSpecs.length).toBeGreaterThan(0)
+    expect(importSpecs.every(s => s.startsWith('node:'))).toBe(true)
+
+    const isoDir = mkTmp('relay-isolated-')
+    const webDir = join(isoDir, 'web')
+    mkdirSync(webDir, { recursive: true })
+    writeFileSync(join(webDir, 'index.html'), '<!doctype html><title>HK-Relay-Isolated</title><h1>OK</h1>', 'utf8')
+    const isoRelayJs = join(isoDir, 'relay.js')
+    copyFileSync(builtRelay, isoRelayJs)
+
+    const child = spawn(process.execPath, [isoRelayJs, '--port=0', '--host=127.0.0.1', '--relay-key=iso-secret'], {
+      cwd: isoDir,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+
+    const appDir = mkTmp('relay-iso-node-')
+    const app = await createBackendApp({ stateDir: join(appDir, 'state') })
+    try {
+      const startupLine = await new Promise<string>((resP, rejP) => {
+        let buf = ''
+        const timer = setTimeout(() => rejP(new Error(`Standalone relay boot timeout: ${buf}`)), 5000)
+        child.stdout?.on('data', c => {
+          buf += String(c)
+          const idx = buf.indexOf('\n')
+          if (idx >= 0) { clearTimeout(timer); resP(buf.slice(0, idx).trim()) }
+        })
+        child.once('exit', (code, sig) => { clearTimeout(timer); rejP(new Error(`Standalone relay exited (${code ?? sig}): ${buf}`)) })
+      })
+      const meta = JSON.parse(startupLine) as { ok: boolean; isRelayHub: boolean; port: number }
+      expect(meta.ok).toBe(true)
+      expect(meta.isRelayHub).toBe(true)
+      expect(meta.port).toBeGreaterThan(0)
+
+      const htmlRes = await rawReq({ port: meta.port, method: 'GET', path: '/' })
+      expect(htmlRes.status).toBe(200)
+      expect(htmlRes.text).toContain('HK-Relay-Isolated')
+
+      const infoRes = await rawReq({ port: meta.port, method: 'GET', path: '/api/relay/info' })
+      expect(infoRes.status).toBe(200)
+      expect(infoRes.json()).toMatchObject({ ok: true, isRelayHub: true, nodesOnline: 0 })
+
+      const appPort = await app.start(0)
+      const connRes = await rawReq({
+        port: appPort, method: 'POST', path: '/api/mobile/relay',
+        body: { enabled: true, relayUrl: `http://127.0.0.1:${meta.port}`, relayKey: 'iso-secret', nodeName: 'Mac-Iso', autoPair: true },
+      })
+      expect(connRes.status).toBe(200)
+      expect((connRes.json()['relay'] as { state: string }).state).toBe('connected')
+
+      const infoAfter = await rawReq({ port: meta.port, method: 'GET', path: '/api/relay/info' })
+      expect(infoAfter.json()).toMatchObject({ ok: true, isRelayHub: true, nodesOnline: 1, totalNodes: 1 })
+    } finally {
+      await app.close()
+      if (child.exitCode === null) {
+        child.kill('SIGTERM')
+        await new Promise<void>(r => {
+          const t = setTimeout(() => { child.kill('SIGKILL'); r() }, 1500)
+          child.once('exit', () => { clearTimeout(t); r() })
+        })
+      }
+    }
+
+    // Native TLS (https://) 支持 + 缺失单边 cert/key 报错校验
+    const badHub = createRelayHubServer({ tlsCertPath: '/tmp/only-cert.pem' })
+    await expect(badHub.start(0, '127.0.0.1')).rejects.toThrow(/tlsCertPath.*tlsKeyPath/)
+
+    const tlsDir = mkTmp('relay-tls-')
+    const certPath = join(tlsDir, 'cert.pem')
+    const keyPath = join(tlsDir, 'key.pem')
+    execFileSync('openssl', [
+      'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+      '-keyout', keyPath, '-out', certPath, '-days', '1',
+      '-subj', '/CN=127.0.0.1',
+      '-addext', 'subjectAltName=IP:127.0.0.1',
+    ], { stdio: 'pipe' })
+    const tlsHub = createRelayHubServer({ tlsCertPath: certPath, tlsKeyPath: keyPath, webDir })
+    const tlsPort = await tlsHub.start(0, '127.0.0.1')
+    try {
+      const ca = readFileSync(certPath)
+      const tlsJson = await new Promise<Record<string, unknown>>((resP, rejP) => {
+        const req = httpsRequest({ host: '127.0.0.1', port: tlsPort, path: '/api/relay/info', method: 'GET', ca }, res => {
+          const chunks: Buffer[] = []
+          res.on('data', c => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)))
+          res.on('end', () => resP(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>))
+        })
+        req.on('error', rejP)
+        req.end()
+      })
+      expect(tlsJson).toMatchObject({ ok: true, isRelayHub: true })
+    } finally {
+      await tlsHub.close()
+    }
+  }, 20_000)
 })

@@ -1,11 +1,18 @@
 /** 多设备中继中心（Relay Hub）：聚合多台出站连接的宿主，按 /d/<nodeId>/ 透明复用 HTTP API、Cookie 与 WS 事件流。 */
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https'
 import type { AddressInfo } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { readJsonBody, writeJson } from './http-helpers.ts'
 import { createWebStaticRoute } from './web-static.ts'
 import { upgradeToWebSocket, type WsConnection } from './ws-codec.ts'
+
+export interface RelayHubOptions {
+  readonly port?: number; readonly host?: string; readonly enrollKey?: string; readonly webDir?: string
+  readonly tlsCertPath?: string; readonly tlsKeyPath?: string
+}
 
 export interface RelayNodeSummaryView {
   readonly nodeId: string; readonly nodeName: string; readonly platform: string
@@ -66,12 +73,11 @@ async function readRawBody(req: IncomingMessage): Promise<Buffer> {
   return Buffer.concat(chunks)
 }
 
-export function createRelayHubServer(opts: {
-  readonly port?: number; readonly host?: string; readonly enrollKey?: string; readonly webDir?: string
-} = {}): RelayHubServer {
-  let server: Server | undefined, boundPort = 0
+export function createRelayHubServer(opts: RelayHubOptions = {}): RelayHubServer {
+  let server: Server | HttpsServer | undefined, boundPort = 0
   const nodes = new Map<string, NodeRecord>()
-  const staticHandler = createWebStaticRoute(opts.webDir ? { webDir: opts.webDir } : undefined)
+  const webDir = opts.webDir?.trim()
+  const staticHandler = createWebStaticRoute(webDir ? { webDir } : undefined)
   const listNodes = (): RelayNodeSummaryView[] => [...nodes.values()].map(n => ({
     nodeId: n.nodeId, nodeName: n.nodeName, platform: n.platform, online: n.online, connectedAt: n.connectedAt, lastSeenAt: n.lastSeenAt,
   }))
@@ -198,9 +204,14 @@ export function createRelayHubServer(opts: {
     port: () => boundPort, listNodes,
     async start(port = opts.port ?? 0, host = opts.host ?? '0.0.0.0'): Promise<number> {
       if (server) return boundPort
-      const srv = createServer((req, res) => {
+      const certPath = opts.tlsCertPath?.trim(), keyPath = opts.tlsKeyPath?.trim()
+      if (Boolean(certPath) !== Boolean(keyPath)) throw new Error('启用原生 TLS 需同时提供 tlsCertPath 与 tlsKeyPath')
+      const onReq = (req: IncomingMessage, res: ServerResponse) => {
         void handleHttp(req, res).catch(err => { if (!res.headersSent) writeJson(res, 500, { error: err instanceof Error ? err.message : String(err) }) })
-      })
+      }
+      const srv: Server | HttpsServer = certPath && keyPath
+        ? createHttpsServer({ cert: readFileSync(certPath), key: readFileSync(keyPath) }, onReq)
+        : createServer(onReq)
       srv.on('upgrade', (req, socket, head) => {
         const u = new URL(req.url ?? '/', 'http://127.0.0.1')
         if (u.pathname === '/relay/connect') { handleNodeUpgrade(req, socket, head); return }
