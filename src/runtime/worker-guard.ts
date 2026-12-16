@@ -8,6 +8,7 @@ import type { RuntimeEventBus } from './event-bus.ts'
 import type { RulingManager } from './rulings.ts'
 import { isProtectedPath } from './work-item-acceptance.ts'
 import { checkReadonlyToolGuard, classifyToolRisk, isHardRedline, SAFE_READ_TOOLS } from './sandbox.ts'
+import { isReadonlySshCommand } from './connectors/ssh-exec.ts'
 import {
   DEFAULT_READ_NUDGE_TURNS, DEFAULT_READONLY_WRAPUP_TURN,
   type TaskRecord, type TaskStatus, type ToolRiskOracle, type VerifyCommandOutcome,
@@ -74,8 +75,7 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
           }
           if (ev.toolName === 'connector_ssh') {
             const cmd = typeof (ev.input as { command?: unknown })?.command === 'string' ? (ev.input as { command: string }).command : ''
-            const mutating = /(?:>>?|\b(?:rm|dd|mkfs|reboot|shutdown|poweroff|ufw|iptables|nft|passwd|userdel|kill|mv|cp|chmod|chown|mkdir|touch|tee|apt|apt-get|yum|dnf)\b|\bsystemctl\s+(?:start|stop|restart|reload|enable|disable)\b|\bsed\s+-i\b)/.test(cmd)
-            if (!cmd.trim() || mutating || isHardRedline('bash', { command: cmd }, input.task.workDir) || classifyToolRisk('bash', { command: cmd }, input.task.workDir).risk !== 'safe') {
+            if (!isReadonlySshCommand(cmd, input.task.workDir)) {
               return { block: true, reason: `只读模式拒绝执行高风险 SSH 命令：${cmd.slice(0, 120)}` }
             }
           }

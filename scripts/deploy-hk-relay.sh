@@ -29,7 +29,7 @@ SSH_TARGET=""
 PORT=8780
 DOMAIN=""
 NO_HTTPS=0
-SSH_PORT=22
+SSH_PORT=""
 LOCAL_PORT="${LOCAL_PORT:-4330}"
 PRINT_KEY=0
 UNINSTALL=0
@@ -67,18 +67,21 @@ fi
 if ! [[ "$PORT" =~ ^[0-9]+$ ]] || [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
   echo "❌ 非法端口: $PORT" >&2; exit 1
 fi
-if ! [[ "$SSH_PORT" =~ ^[0-9]+$ ]] || [ "$SSH_PORT" -lt 1 ] || [ "$SSH_PORT" -gt 65535 ]; then
+if [ -n "$SSH_PORT" ] && ( ! [[ "$SSH_PORT" =~ ^[0-9]+$ ]] || [ "$SSH_PORT" -lt 1 ] || [ "$SSH_PORT" -gt 65535 ] ); then
   echo "❌ 非法 SSH 端口: $SSH_PORT" >&2; exit 1
 fi
 if [ -n "$DOMAIN" ] && ! [[ "$DOMAIN" =~ ^[a-zA-Z0-9.-]+$ ]]; then
   echo "❌ 非法域名: $DOMAIN" >&2; exit 1
 fi
 
-SSH_OPTS=(-p "$SSH_PORT" -o ConnectTimeout=10)
+SSH_OPTS=(-o ConnectTimeout=10)
+if [ -n "$SSH_PORT" ]; then
+  SSH_OPTS+=(-p "$SSH_PORT")
+fi
 
 if [ "$UNINSTALL" -eq 1 ]; then
   echo "🧹 正在从 $SSH_TARGET 无残留卸载 dsh-relay ..." >&2
-  ssh "${SSH_OPTS[@]}" "$SSH_TARGET" bash -s <<'UNINSTALL_EOF'
+  ssh "${SSH_OPTS[@]}" -- "$SSH_TARGET" bash -s <<'UNINSTALL_EOF'
 set -euo pipefail
 as_root() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi; }
 
@@ -152,7 +155,7 @@ cp "$REPO_ROOT/lib/relay.js" "$TMP_STAGE/relay.js"
 cp -R "$REPO_ROOT/app/dist" "$TMP_STAGE/web"
 
 echo "📦 正在上传单文件零依赖中继与前端资源 (~400KB) 至 $SSH_TARGET:/opt/dsh-relay/ ..." >&2
-(cd "$TMP_STAGE" && tar czf - relay.js web) | ssh "${SSH_OPTS[@]}" "$SSH_TARGET" '
+(cd "$TMP_STAGE" && tar czf - relay.js web) | ssh "${SSH_OPTS[@]}" -- "$SSH_TARGET" '
   set -eu
   SUDO=""
   if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
@@ -380,10 +383,13 @@ if [ "$NO_HTTPS" -eq 0 ] && [ -n "$TLS_DOMAIN" ]; then
       FINAL_URL="https://${TLS_DOMAIN}"
       HTTPS_STATUS="nginx"
     else
+      LISTEN_V6=""
+      if [ -f /proc/net/if_inet6 ]; then
+        LISTEN_V6=$'\n    listen [::]:80;'
+      fi
       as_root tee "$NGINX_AVAIL" >/dev/null <<EOF
 server {
-    listen 80;
-    listen [::]:80;
+    listen 80;${LISTEN_V6}
     server_name ${TLS_DOMAIN};
 
     location / {
@@ -400,7 +406,11 @@ server {
 }
 EOF
       as_root ln -sf "$NGINX_AVAIL" "$NGINX_EN"
-      reload_nginx
+      if ! reload_nginx; then
+        as_root rm -f "$NGINX_EN" "$NGINX_AVAIL"
+        echo "❌ Nginx 预检或重载失败，已回滚 dsh-relay 站点配置" >&2
+        exit 1
+      fi
       CERT_OK=0
       if as_root test -f "$CERT_LIVE"; then
         if as_root "$CERTBOT_BIN" install --nginx -d "${TLS_DOMAIN}" --cert-name "${TLS_DOMAIN}" --redirect --non-interactive >/dev/null 2>&1; then
@@ -476,7 +486,7 @@ if [ -n "$FALLBACK_NOTE" ]; then
   printf 'DSH_RESULT_NOTE_B64=%s\n' "$(printf '%s' "$FALLBACK_NOTE" | base64 | tr -d '\n')"
 fi
 REMOTE_EOF
-REMOTE_OUT="$(ssh "${SSH_OPTS[@]}" "$SSH_TARGET" bash -s -- "$PORT" "$DOMAIN" "$NO_HTTPS" < "$TMP_STAGE/remote.sh")"
+REMOTE_OUT="$(ssh "${SSH_OPTS[@]}" -- "$SSH_TARGET" bash -s -- "$PORT" "$DOMAIN" "$NO_HTTPS" < "$TMP_STAGE/remote.sh")"
 
 FINAL_URL="$(printf '%s\n' "$REMOTE_OUT" | sed -n 's/^DSH_RESULT_URL=//p' | head -n 1)"
 RELAY_KEY="$(printf '%s\n' "$REMOTE_OUT" | sed -n 's/^DSH_RESULT_KEY=//p' | head -n 1)"

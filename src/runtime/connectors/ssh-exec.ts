@@ -9,10 +9,7 @@ import type { ApprovalGrantScope } from '../approval-grants.ts'
 import { buildSandboxChildEnv } from '../process-control.ts'
 import type { RulingManager } from '../rulings.ts'
 import { assertReadonlySafeCommand } from '../watch-probes.ts'
-import {
-  CONNECTOR_PRESETS, normalizeBaseUrl, type ConnectorKind, type ConnectorPresetId,
-  type StoredConnectorConfig, type UpsertConnectorInput,
-} from './presets.ts'
+import { type ConnectorKind, type StoredConnectorConfig } from './presets.ts'
 import { ConnectorVault, maskSecret, scrubSecretsFromText } from './vault.ts'
 
 export type SpawnLike = typeof spawn
@@ -21,14 +18,40 @@ export interface ExecConnectorDeps { readonly vault: ConnectorVault; readonly ru
 export interface ExecOutputResult { readonly ok: boolean; readonly connectorId: string; readonly exitCode: number; readonly latencyMs: number; readonly output: string; readonly wrapped: string; readonly error?: string }
 
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
-const SSH_HOST_RE = /^[a-zA-Z0-9._:-]{1,253}$/
-const SSH_USER_RE = /^[a-zA-Z0-9._-]{1,64}$/
-const SSH_JUMP_RE = /^[a-zA-Z0-9._@:-]{1,253}$/
 const ENV_VAR_RE = /^[A-Z_][A-Z0-9_]{1,63}$/
 const FORBIDDEN_ENV_VARS = new Set(['PATH', 'HOME', 'SHELL', 'IFS', 'NODE_OPTIONS'])
 const SSH_DESTRUCTIVE_RE = /\b(rm|dd|mkfs|reboot|shutdown|poweroff|ufw|iptables|nft|passwd|userdel|kill\s+-9)\b/
-const SSH_MUTATING_RE = /(?:>>?|\b(?:rm|dd|mkfs|reboot|shutdown|poweroff|ufw|iptables|nft|passwd|userdel|kill|mv|cp|chmod|chown|mkdir|touch|tee|apt|apt-get|yum|dnf)\b|\bsystemctl\s+(?:start|stop|restart|reload|enable|disable)\b|\bsed\s+-i\b)/
+const SSH_SIMPLE_RO = new Set(['uname', 'uptime', 'df', 'free', 'ls', 'cat', 'head', 'tail', 'grep', 'rg', 'ps', 'ss', 'netstat', 'hostname', 'whoami', 'id', 'date', 'stat', 'wc', 'du', 'pwd', 'which', 'sort', 'uniq', 'cut', 'tr'])
+const SSH_SUB_RO: Readonly<Record<string, ReadonlySet<string>>> = {
+  ip: new Set(['addr', 'address', 'route', 'link', 'a', 'r', 'l']),
+  systemctl: new Set(['status', 'is-active', 'is-enabled', 'list-units']),
+  certbot: new Set(['certificates']),
+  docker: new Set(['ps', 'logs', 'inspect', 'images']),
+  git: new Set(['status', 'log', 'diff', 'branch', 'rev-parse']),
+}
 const MAX_CAP_BYTES = 32 * 1024
+
+export function isReadonlySshCommand(cmd: string, workDir: string): boolean {
+  const clean = cmd.trim()
+  if (!clean || /[\r\n;><`]|\$\(|&&|\|\|/.test(clean)) return false
+  try { assertReadonlySafeCommand(clean, workDir || process.cwd(), { label: 'SSH 命令', statusCode: 403 }) } catch { return false }
+  for (const rawStage of clean.split('|')) {
+    const stage = rawStage.trim()
+    if (!stage) return false
+    const toks = stage.split(/\s+/), bin = toks[0] ?? '', args = toks.slice(1)
+    if (SSH_SIMPLE_RO.has(bin)) continue
+    if (bin === 'journalctl' && !/--(?:rotate|vacuum|flush|sync)\b/.test(stage)) continue
+    if (bin === 'nginx' && args.length > 0 && args.every(t => t === '-t' || t === '-T' || t === '-v' || t === '-V')) continue
+    if (bin === 'sed' && args.includes('-n') && !args.some(t => t === '-i' || t.startsWith('-i') || t.startsWith('--in-place'))) continue
+    if (bin === 'find' && !args.some(t => /^-(?:delete|exec|execdir|ok|okdir|fprint|fprintf|fls)$/.test(t))) continue
+    const subSet = SSH_SUB_RO[bin]
+    const sub = args.find(t => !t.startsWith('-')) ?? ''
+    if (bin === 'ip' && args.some(t => /^(?:add|del|delete|set|change|replace|flush)$/.test(t))) return false
+    if (subSet && subSet.has(sub) && !(bin === 'git' && sub === 'branch' && args.some(t => /^-[dDmM]$/.test(t)))) continue
+    return false
+  }
+  return true
+}
 
 export function wrapUntrusted(connectorId: string, body: string): string {
   const nonce = randomBytes(6).toString('hex')
@@ -44,52 +67,6 @@ export function formatSecretMask(secret: string | undefined, kind: ConnectorKind
     return `${prefix} · sha256:${createHash('sha256').update(s).digest('hex').slice(0, 8)}`
   }
   return maskSecret(s)
-}
-
-export function buildStoredConnector(id: string, input: UpsertConnectorInput, existing: StoredConnectorConfig | undefined, nowIso: string): StoredConnectorConfig {
-  const kind: ConnectorKind = input.kind ?? existing?.kind ?? 'http'
-  if (kind !== 'http' && kind !== 'ssh' && kind !== 'token' && kind !== 'tls') throw httpErr(400, `不支持的连接器类型: ${String(kind)}`)
-  const presetId: ConnectorPresetId = input.preset ?? existing?.preset ?? 'custom'
-  const preset = CONNECTOR_PRESETS.find(p => p.id === presetId)
-  const serviceHint = (input.serviceHint !== undefined ? input.serviceHint : existing?.serviceHint)?.trim().slice(0, 120) || undefined
-  const base = { id, kind, preset: presetId, allowPrivateHost: input.allowPrivateHost ?? existing?.allowPrivateHost ?? false, readOnly: input.readOnly ?? existing?.readOnly ?? false, enabled: input.enabled ?? existing?.enabled ?? true, createdAt: existing?.createdAt ?? nowIso, updatedAt: nowIso, ...(serviceHint ? { serviceHint } : {}) }
-  if (kind === 'ssh') {
-    const sshHost = (input.sshHost ?? existing?.sshHost ?? '').trim()
-    if (!SSH_HOST_RE.test(sshHost) || sshHost.startsWith('-')) throw httpErr(400, 'SSH 主机名非法（禁止以 - 开头或含特殊字符）')
-    const sshUser = (input.sshUser ?? existing?.sshUser ?? 'root').trim()
-    if (!SSH_USER_RE.test(sshUser) || sshUser.startsWith('-')) throw httpErr(400, 'SSH 用户名非法')
-    const sshPort = input.sshPort ?? existing?.sshPort ?? 22
-    if (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535) throw httpErr(400, 'SSH 端口须为 1–65535 整数')
-    const sshAuthType = input.sshAuthType ?? existing?.sshAuthType ?? 'private_key'
-    if (sshAuthType !== 'private_key' && sshAuthType !== 'password') throw httpErr(400, 'sshAuthType 仅支持 private_key / password')
-    const sshProxyJump = (input.sshProxyJump !== undefined ? input.sshProxyJump : existing?.sshProxyJump)?.trim() || undefined
-    if (sshProxyJump && (!SSH_JUMP_RE.test(sshProxyJump) || sshProxyJump.startsWith('-'))) throw httpErr(400, 'SSH ProxyJump 非法')
-    return { ...base, name: (input.name?.trim() || existing?.name || `${sshUser}@${sshHost}`).slice(0, 64), baseUrl: `ssh://${sshUser}@${sshHost}:${sshPort}`, authKind: existing?.authKind ?? 'none', probePath: 'uname -sr', sshHost, sshPort, sshUser, sshAuthType, ...(sshProxyJump ? { sshProxyJump } : {}) }
-  }
-  if (kind === 'token') {
-    const rawBase = input.baseUrl !== undefined ? input.baseUrl.trim() : (existing?.baseUrl ?? '')
-    const baseUrl = rawBase && rawBase !== `vault://token/${id}` ? normalizeBaseUrl(rawBase) : `vault://token/${id}`
-    const envVarName = (input.envVarName !== undefined ? input.envVarName : existing?.envVarName)?.trim() || undefined
-    if (envVarName && !ENV_VAR_RE.test(envVarName)) throw httpErr(400, '环境变量名须为 2–64 位大写字母/数字/下划线')
-    const tokenFormat = input.tokenFormat ?? existing?.tokenFormat ?? 'token'
-    if (tokenFormat !== 'token' && tokenFormat !== 'json') throw httpErr(400, 'tokenFormat 仅支持 token / json')
-    if (tokenFormat === 'json' && typeof input.secret === 'string' && input.secret.trim()) {
-      try { JSON.parse(input.secret.trim()) } catch { throw httpErr(400, 'JSON 格式非法') }
-    }
-    return { ...base, name: (input.name?.trim() || existing?.name || serviceHint || envVarName || id).slice(0, 64), baseUrl, authKind: input.authKind ?? existing?.authKind ?? 'bearer', probePath: input.probePath?.trim() || existing?.probePath || 'vault', ...(envVarName ? { envVarName } : {}), tokenFormat }
-  }
-  if (kind === 'tls') return { ...base, name: (input.name?.trim() || existing?.name || serviceHint || id).slice(0, 64), baseUrl: `vault://tls/${id}`, authKind: existing?.authKind ?? 'none', probePath: 'x509' }
-  const rawBase = input.baseUrl?.trim() || existing?.baseUrl || preset?.baseUrl || ''
-  if (!rawBase) throw httpErr(400, '必须填写有效的 Base URL')
-  const authKind = input.authKind ?? existing?.authKind ?? preset?.authKind ?? 'bearer'
-  const defaultHeaders = input.defaultHeaders ?? existing?.defaultHeaders ?? preset?.defaultHeaders
-  return {
-    ...base, name: (input.name?.trim() || existing?.name || preset?.name || id).slice(0, 64), baseUrl: normalizeBaseUrl(rawBase), authKind,
-    ...(authKind === 'header' ? { authHeaderName: input.authHeaderName?.trim() || existing?.authHeaderName || 'X-API-Key' } : {}),
-    ...(authKind === 'key_secret_headers' ? { authKeyHeaderName: input.authKeyHeaderName?.trim() || existing?.authKeyHeaderName || 'X-API-Key', authSecretHeaderName: input.authSecretHeaderName?.trim() || existing?.authSecretHeaderName || 'X-API-Secret' } : {}),
-    ...(authKind === 'query' ? { authQueryParam: input.authQueryParam?.trim() || existing?.authQueryParam || 'token' } : {}),
-    ...(defaultHeaders ? { defaultHeaders } : {}), probePath: input.probePath?.trim() || existing?.probePath || preset?.probePath || '/',
-  }
 }
 
 async function runSpawnCap(spawnImpl: SpawnLike, cmd: string, args: readonly string[], opts: { readonly cwd?: string; readonly env: NodeJS.ProcessEnv; readonly timeoutMs: number; readonly signal?: AbortSignal }): Promise<{ readonly code: number; readonly stdout: string; readonly stderr: string; readonly timedOut: boolean }> {
@@ -170,8 +147,7 @@ export async function runSshConnectorCall(cfg: StoredConnectorConfig, input: { r
   if ((cfg.kind ?? 'http') !== 'ssh') throw httpErr(400, `连接器「${cfg.name}」不是 SSH 安全卡`)
   const cmd = input.command.trim()
   if (!cmd) throw httpErr(400, 'SSH 命令不能为空')
-  let isReadonly = false
-  try { assertReadonlySafeCommand(cmd, ctx.workDir || process.cwd(), { label: 'SSH 命令', statusCode: 403 }); isReadonly = !SSH_MUTATING_RE.test(cmd) } catch { isReadonly = false }
+  const isReadonly = isReadonlySshCommand(cmd, ctx.workDir || process.cwd())
   if (cfg.readOnly && !isReadonly) throw httpErr(403, '该 SSH 安全卡已开启只读锁')
   if (!isReadonly) {
     const destructive = SSH_DESTRUCTIVE_RE.test(cmd)

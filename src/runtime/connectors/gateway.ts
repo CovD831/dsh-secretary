@@ -9,11 +9,11 @@ import type { RuntimeEventBus } from '../event-bus.ts'
 import type { RulingManager } from '../rulings.ts'
 import { isBlockedIp, readStreamWithCap, type LookupFn } from '../web-ssrf.ts'
 import {
-  type ConnectorCallInput, type ConnectorCallResult, type ConnectorHttpMethod,
+  buildStoredConnector, type ConnectorCallInput, type ConnectorCallResult, type ConnectorHttpMethod,
   type ConnectorKind, type PublicConnectorView, type StoredConnectorConfig, type UpsertConnectorInput,
 } from './presets.ts'
 import {
-  buildStoredConnector, formatSecretMask, runEnvConnectorCall, runSshConnectorCall,
+  formatSecretMask, runEnvConnectorCall, runSshConnectorCall,
   testNonHttpConnector, wrapUntrusted, type ExecOutputResult, type ExecToolContext, type SpawnLike,
 } from './ssh-exec.ts'
 import { ConnectorVault, scrubSecretsFromText } from './vault.ts'

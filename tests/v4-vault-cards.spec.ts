@@ -284,14 +284,30 @@ describe('v4 Multi-Shape Safe Cards (http | ssh | token | tls)', () => {
     const sshTool = workerTools.find(t => t.name === 'connector_ssh')!
     const envTool = workerTools.find(t => t.name === 'connector_exec_env')!
 
-    // ReadOnly SSH card allows readonly command and blocks mutating command with 403
+    // ReadOnly SSH card allows readonly inspection & pipes and blocks mutating/arbitrary interpreters with 403
     const roOk = await sshTool.execute('s1', { connectorId: 'srv-ro', command: 'uname -sr' }, undefined, undefined, undefined as never)
     expect((roOk.details as { ok: boolean }).ok).toBe(true)
-    const roDeny = await sshTool.execute('s2', { connectorId: 'srv-ro', command: 'systemctl restart nginx' }, undefined, undefined, undefined as never)
-    expect(JSON.parse((roDeny.content[0] as { text: string }).text).error).toContain('只读锁')
+    const roPipeOk = await sshTool.execute('s1b', { connectorId: 'srv-ro', command: 'ps aux | grep node' }, undefined, undefined, undefined as never)
+    expect((roPipeOk.details as { ok: boolean }).ok).toBe(true)
+    for (const badCmd of [
+      'systemctl restart nginx', 'python3 -c "import os; os.system(\'id\')"', 'sh -c "id"', 'bash -c "id"',
+      'node -e "console.log(1)"', 'nginx -s stop', 'docker rm -f app', 'truncate -s 0 /var/log/app.log',
+      'unlink /tmp/x', 'ln -sf /a /b', 'pkill node', 'find /tmp -delete', 'ip addr del 10.0.0.1/24 dev eth0',
+    ]) {
+      const roDeny = await sshTool.execute('s2', { connectorId: 'srv-ro', command: badCmd }, undefined, undefined, undefined as never)
+      expect(JSON.parse((roDeny.content[0] as { text: string }).text).error).toContain('只读锁')
+    }
+
+    // Mutating interpreter/stop commands on writable SSH card MUST trigger RulingManager approval!
+    const waitMicro = () => new Promise(r => setImmediate(r))
+    const pyPromise = sshTool.execute('s2b', { connectorId: 'srv-rw', command: 'python3 -c "print(1)"' }, undefined, undefined, undefined as never)
+    await waitMicro()
+    const pyRuling = c.rulings.list({ status: 'pending' })[0]!
+    expect(pyRuling.maxGrantScope).toBe('persistent')
+    c.rulings.resolve(pyRuling.id, { decision: 'reject' })
+    expect(JSON.parse(((await pyPromise).content[0] as { text: string }).text).error).toContain('拒绝')
 
     // Destructive SSH command forces maxGrantScope='once'
-    const waitMicro = () => new Promise(r => setImmediate(r))
     const rmPromise = sshTool.execute('s3', { connectorId: 'srv-rw', command: 'rm -rf /tmp/old', reason: '清理' }, undefined, undefined, undefined as never)
     await waitMicro()
     const rmRuling = c.rulings.list({ status: 'pending' })[0]!
@@ -350,6 +366,8 @@ describe('v4 Multi-Shape Safe Cards (http | ssh | token | tls)', () => {
     }
     expect(await runGuard('readonly', 'connector_exec_env', { connectorId: 'tok-real', command: 'printenv' })).toMatchObject({ block: true })
     expect(await runGuard('readonly', 'connector_ssh', { connectorId: 'srv-rw', command: 'rm /tmp/x' })).toMatchObject({ block: true })
+    expect(await runGuard('readonly', 'connector_ssh', { connectorId: 'srv-rw', command: 'python3 -c "print(1)"' })).toMatchObject({ block: true })
+    expect(await runGuard('readonly', 'connector_ssh', { connectorId: 'srv-rw', command: 'nginx -s stop' })).toMatchObject({ block: true })
     expect(await runGuard('readonly', 'connector_ssh', { connectorId: 'srv-rw', command: 'uname -sr' })).toBeUndefined()
     expect(await runGuard('coding', 'connector_ssh', { connectorId: 'srv-rw', command: 'systemctl restart nginx' })).toBeUndefined()
     expect(await runGuard('coding', 'connector_exec_env', { connectorId: 'tok-real', command: 'vercel' })).toBeUndefined()

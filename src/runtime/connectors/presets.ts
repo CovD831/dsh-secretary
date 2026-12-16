@@ -209,3 +209,39 @@ export function normalizeBaseUrl(raw: string): string {
   if (u.username || u.password) throw httpErr(400, 'Base URL 严禁内嵌账号密码')
   return `${u.origin}${u.pathname.replace(/\/+$/, '')}`
 }
+
+export function buildStoredConnector(id: string, input: UpsertConnectorInput, existing: StoredConnectorConfig | undefined, nowIso: string): StoredConnectorConfig {
+  const kind: ConnectorKind = input.kind ?? existing?.kind ?? 'http'
+  if (kind !== 'http' && kind !== 'ssh' && kind !== 'token' && kind !== 'tls') throw httpErr(400, `不支持的连接器类型: ${String(kind)}`)
+  const presetId: ConnectorPresetId = input.preset ?? existing?.preset ?? 'custom', preset = CONNECTOR_PRESETS.find(p => p.id === presetId)
+  const serviceHint = (input.serviceHint !== undefined ? input.serviceHint : existing?.serviceHint)?.trim().slice(0, 120) || undefined
+  const base = { id, kind, preset: presetId, allowPrivateHost: input.allowPrivateHost ?? existing?.allowPrivateHost ?? false, readOnly: input.readOnly ?? existing?.readOnly ?? false, enabled: input.enabled ?? existing?.enabled ?? true, createdAt: existing?.createdAt ?? nowIso, updatedAt: nowIso, ...(serviceHint ? { serviceHint } : {}) }
+  if (kind === 'ssh') {
+    const sshHost = (input.sshHost ?? existing?.sshHost ?? '').trim(), sshUser = (input.sshUser ?? existing?.sshUser ?? 'root').trim(), sshPort = input.sshPort ?? existing?.sshPort ?? 22, sshAuthType = input.sshAuthType ?? existing?.sshAuthType ?? 'private_key', sshProxyJump = (input.sshProxyJump !== undefined ? input.sshProxyJump : existing?.sshProxyJump)?.trim() || undefined
+    if (!/^[a-zA-Z0-9._:-]{1,253}$/.test(sshHost) || sshHost.startsWith('-')) throw httpErr(400, 'SSH 主机名非法（禁止以 - 开头或含特殊字符）')
+    if (!/^[a-zA-Z0-9._-]{1,64}$/.test(sshUser) || sshUser.startsWith('-')) throw httpErr(400, 'SSH 用户名非法')
+    if (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535) throw httpErr(400, 'SSH 端口须为 1–65535 整数')
+    if (sshAuthType !== 'private_key' && sshAuthType !== 'password') throw httpErr(400, 'sshAuthType 仅支持 private_key / password')
+    if (sshProxyJump && (!/^[a-zA-Z0-9._@:-]{1,253}$/.test(sshProxyJump) || sshProxyJump.startsWith('-'))) throw httpErr(400, 'SSH ProxyJump 非法')
+    return { ...base, name: (input.name?.trim() || existing?.name || `${sshUser}@${sshHost}`).slice(0, 64), baseUrl: `ssh://${sshUser}@${sshHost}:${sshPort}`, authKind: existing?.authKind ?? 'none', probePath: 'uname -sr', sshHost, sshPort, sshUser, sshAuthType, ...(sshProxyJump ? { sshProxyJump } : {}) }
+  }
+  if (kind === 'token') {
+    const rawBase = input.baseUrl !== undefined ? input.baseUrl.trim() : (existing?.baseUrl ?? ''), baseUrl = rawBase && rawBase !== `vault://token/${id}` ? normalizeBaseUrl(rawBase) : `vault://token/${id}`
+    const envVarName = (input.envVarName !== undefined ? input.envVarName : existing?.envVarName)?.trim() || undefined, tokenFormat = input.tokenFormat ?? existing?.tokenFormat ?? 'token'
+    if (envVarName && !/^[A-Z_][A-Z0-9_]{1,63}$/.test(envVarName)) throw httpErr(400, '环境变量名须为 2–64 位大写字母/数字/下划线')
+    if (tokenFormat !== 'token' && tokenFormat !== 'json') throw httpErr(400, 'tokenFormat 仅支持 token / json')
+    if (tokenFormat === 'json' && typeof input.secret === 'string' && input.secret.trim()) { try { JSON.parse(input.secret.trim()) } catch { throw httpErr(400, 'JSON 格式非法') } }
+    return { ...base, name: (input.name?.trim() || existing?.name || serviceHint || envVarName || id).slice(0, 64), baseUrl, authKind: input.authKind ?? existing?.authKind ?? 'bearer', probePath: input.probePath?.trim() || existing?.probePath || 'vault', ...(envVarName ? { envVarName } : {}), tokenFormat }
+  }
+  if (kind === 'tls') return { ...base, name: (input.name?.trim() || existing?.name || serviceHint || id).slice(0, 64), baseUrl: `vault://tls/${id}`, authKind: existing?.authKind ?? 'none', probePath: 'x509' }
+  const rawBase = input.baseUrl?.trim() || existing?.baseUrl || preset?.baseUrl || ''
+  if (!rawBase) throw httpErr(400, '必须填写有效的 Base URL')
+  const authKind = input.authKind ?? existing?.authKind ?? preset?.authKind ?? 'bearer', defaultHeaders = input.defaultHeaders ?? existing?.defaultHeaders ?? preset?.defaultHeaders
+  return {
+    ...base, name: (input.name?.trim() || existing?.name || preset?.name || id).slice(0, 64), baseUrl: normalizeBaseUrl(rawBase), authKind,
+    ...(authKind === 'header' ? { authHeaderName: input.authHeaderName?.trim() || existing?.authHeaderName || 'X-API-Key' } : {}),
+    ...(authKind === 'key_secret_headers' ? { authKeyHeaderName: input.authKeyHeaderName?.trim() || existing?.authKeyHeaderName || 'X-API-Key', authSecretHeaderName: input.authSecretHeaderName?.trim() || existing?.authSecretHeaderName || 'X-API-Secret' } : {}),
+    ...(authKind === 'query' ? { authQueryParam: input.authQueryParam?.trim() || existing?.authQueryParam || 'token' } : {}),
+    ...(defaultHeaders ? { defaultHeaders } : {}), probePath: input.probePath?.trim() || existing?.probePath || preset?.probePath || '/',
+  }
+}
