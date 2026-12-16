@@ -1,8 +1,9 @@
-/** dsh-secretary v4 主指挥台组合根：双轨频道状态机（总秘 + 直连工位）、移动端配对与单手布局、快捷键与按需右栏。 */
+/** dsh-secretary v4 主指挥台组合根：双轨频道、多机 Fleet 切换、移动端单手布局、快捷键与按需右栏。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { RichComposer } from './components/composer/RichComposer'
 import { DiffDock, type DockTabId } from './components/dock/DiffDock'
 import { type GovTabId } from './components/governance/GovernanceModal'
+import { MobileFleetDrawer } from './components/MobileFleetDrawer'
 import { MobileLockScreen } from './components/MobileLockScreen'
 import { MobileTabBar, type MobilePane } from './components/MobileTabBar'
 import { ThreadSidebar } from './components/sidebar/ThreadSidebar'
@@ -13,6 +14,7 @@ import { useMobileAccess } from './hooks/useMobileAccess'
 import { useWorkbenchData } from './hooks/useWorkbenchData'
 import { useWorkbenchHotkeys } from './hooks/useWorkbenchHotkeys'
 import { api } from './lib/api'
+import { isLoopbackHostname, removeFleetKey, selectFleetKey, upsertFleetEntry } from './lib/fleet-store'
 import { computeFocusBadge } from './lib/focus-count'
 import { runSlashCommand } from './lib/slash-actions'
 import { classifyTaskGroups } from './lib/summary-cleaner'
@@ -40,6 +42,7 @@ export function App() {
   const [selectedSwarmId, setSelectedSwarmId] = useState<string | null>(null)
   const [showCmdK, setShowCmdK] = useState(false)
   const [showMobilePair, setShowMobilePair] = useState(false)
+  const [showFleetDrawer, setShowFleetDrawer] = useState(false)
   const [govTab, setGovTab] = useState<GovTabId | null>(null)
   const [draftRecipe, setDraftRecipe] = useState<WorkflowRecipe | null>(null)
   const [connectPrompt, setConnectPrompt] = useState<ConnectorPromptMeta | null>(null)
@@ -52,13 +55,13 @@ export function App() {
     localStorage.setItem('dsh_theme', theme)
   }, [theme])
 
-  const flashToast = useCallback((msg: string) => {
-    setToast(msg)
-    setTimeout(() => setToast(cur => (cur === msg ? '' : cur)), 3200)
-  }, [])
-
+  const flashToast = useCallback((msg: string) => { setToast(msg); setTimeout(() => setToast(cur => (cur === msg ? '' : cur)), 3200) }, [])
   const mobile = useMobileAccess()
-  const wb = useWorkbenchData(activeId, setActiveId, flashToast, !mobile.locked && !mobile.checking)
+  const wb = useWorkbenchData(activeId, setActiveId, flashToast, !mobile.locked && !mobile.checking, mobile.fleet.activeKey)
+  const prevFleetKeyRef = useRef(mobile.fleet.activeKey)
+  useEffect(() => {
+    if (prevFleetKeyRef.current !== mobile.fleet.activeKey) { prevFleetKeyRef.current = mobile.fleet.activeKey; setActiveId('secretary') }
+  }, [mobile.fleet.activeKey])
 
   useEffect(() => { localStorage.setItem('dsh.activeThreadId', activeId) }, [activeId])
   useEffect(() => {
@@ -149,8 +152,30 @@ export function App() {
     }
   }
 
+  const fleetLabel = mobile.node?.nodeName || mobile.fleet.activeEntry?.nodeName || (mobile.isLoopback ? '本机' : '工作台')
+  const fleetCount = mobile.fleet.entries.length + (isLoopbackHostname() ? 1 : 0)
+  const fleetDrawer = showFleetDrawer && (
+    <MobileFleetDrawer
+      isLoopback={mobile.isLoopback} activeKey={mobile.fleet.activeKey} currentNode={mobile.node}
+      entries={mobile.fleet.entries} relayNodes={mobile.relayNodes}
+      onClose={() => setShowFleetDrawer(false)} onSelectKey={selectFleetKey}
+      onSelectRelayNode={mobile.selectRelayNode} onRemoveKey={removeFleetKey}
+      onAddEntry={entry => upsertFleetEntry(entry, true)} onToast={flashToast}
+    />
+  )
+
   if (mobile.checking) return <div className="mobile-lock-shell"><div className="mobile-lock-card muted">正在验证访问权限…</div></div>
-  if (mobile.locked) return <MobileLockScreen claiming={mobile.claiming} claimError={mobile.claimError} onClaimPin={mobile.claimWithPin} />
+  if (mobile.locked) return (
+    <>
+      <MobileLockScreen
+        claiming={mobile.claiming} claimError={mobile.claimError} node={mobile.node}
+        isRelayHub={mobile.isRelayHub} relayNodes={mobile.relayNodes} fleetCount={mobile.fleet.entries.length}
+        onSelectRelayNode={mobile.selectRelayNode} onClaimPin={mobile.claimWithPin}
+        onClaimPairUrl={mobile.claimWithPairUrl} onOpenFleetDrawer={() => setShowFleetDrawer(true)}
+      />
+      {fleetDrawer}
+    </>
+  )
 
   return (
     <div className="app-shell" data-mobile-pane={mobilePane}>
@@ -159,6 +184,7 @@ export function App() {
         attentionTasksCount={attentionTasks} runningTasksCount={runningTasks} queuedTasksCount={queuedTasks}
         totalTasksCount={wb.tasks.length} focusBadgeCount={focusBadgeCount}
         activeWorkflowsCount={activeWorkflowsCount} activeSwarmsCount={activeSwarmsCount}
+        fleetLabel={fleetLabel} fleetCount={fleetCount} onOpenFleet={() => setShowFleetDrawer(true)}
         onToggleSidebar={handleToggleSidebar} onOpenDock={toggleDockTab}
         onPrecipitateThread={activeThread ? () => void handlePrecipitateActiveThread() : undefined}
         onToast={flashToast}
@@ -170,18 +196,13 @@ export function App() {
           threads={wb.threads} workspaces={wb.settings.workspaces} pendingRulingsCount={wb.rulings.length}
           focusBadgeCount={focusBadgeCount} attentionTasksCount={attentionTasks} runningTasksCount={runningTasks}
           queuedTasksCount={queuedTasks} totalTasksCount={wb.tasks.length} secretaryBusy={wb.secBusy}
-          isLoopback={mobile.isLoopback}
-          onOpenMobilePair={() => setShowMobilePair(true)}
-          onMobileLogout={() => void mobile.logout()}
-          onSelect={selectChannel}
-          onOpenFocus={() => toggleDockTab('focus')}
-          onOpenTasks={() => toggleDockTab('tasks')}
+          isLoopback={mobile.isLoopback} onOpenMobilePair={() => setShowMobilePair(true)}
+          onMobileLogout={() => void mobile.logout()} onSelect={selectChannel}
+          onOpenFocus={() => toggleDockTab('focus')} onOpenTasks={() => toggleDockTab('tasks')}
           onOpenNew={wsId => { setNewWsId(wsId); setShowNew(true) }}
           onOpenRace={() => { setRacePrefillPrompt(''); setShowRace(true) }}
           onOpenSwarm={() => { setSwarmPrefillGoal(''); setShowSwarm(true) }}
-          onOpenImport={() => setShowImport(true)}
-          onOpenGov={setGovTab}
-          onOpenCmdK={() => setShowCmdK(true)}
+          onOpenImport={() => setShowImport(true)} onOpenGov={setGovTab} onOpenCmdK={() => setShowCmdK(true)}
           onToggleTheme={() => setTheme(t => (t === 'dark' ? 'light' : 'dark'))}
           onArchive={id => { void api.updateThread(id, { archived: true }).then(() => { if (activeId === id) setActiveId('secretary') }) }}
           onRename={(id, title) => { void api.updateThread(id, { title }).then(th => { wb.setThreads(prev => prev.map(x => x.id === id ? { ...x, title: th.title } : x)); flashToast('已重命名工位') }) }}
@@ -194,12 +215,10 @@ export function App() {
             secretaryStreamText={wb.secStream} secretaryTools={wb.secTools} hasMore={wb.hasMore}
             onLoadMore={() => { if (activeThread) void wb.loadMoreTimeline(activeThread.id) }}
             onStarterPick={text => setDrafts(prev => ({ ...prev, [activeId]: text }))}
-            onOpenTask={openTaskInspector} onOpenThread={selectChannel}
-            onOpenFocus={() => openDockPane('focus')}
+            onOpenTask={openTaskInspector} onOpenThread={selectChannel} onOpenFocus={() => openDockPane('focus')}
             onSendPlanFeedback={text => handleSend({ text, delivery: 'auto', files: [], attachmentIds: [] })}
             connectors={wb.connectors} onConnectPrompt={setConnectPrompt}
           />
-
           <RichComposer
             mode={activeThread ? 'thread' : 'secretary'} threadId={activeThread?.id}
             workspaceId={activeThread?.workspaceId ?? wb.settings.workspaces[0]?.id}
@@ -232,15 +251,13 @@ export function App() {
           onWorkflowRefresh={() => void api.listWorkflowRuns().then(wb.setWorkflowRuns)}
           onPrecipitateDraft={openPrecipitatedDraft} onOpenConnectors={() => setGovTab('connectors')}
           onSpawnedThread={(th, prompt) => { wb.setThreads(prev => [th, ...prev.filter(x => x.id !== th.id)]); selectChannel(th.id); setDrafts(prev => ({ ...prev, [th.id]: prompt })) }}
-          onPrefillPrompt={prompt => setDrafts(prev => ({ ...prev, [activeId]: prompt }))}
-          onToast={flashToast}
+          onPrefillPrompt={prompt => setDrafts(prev => ({ ...prev, [activeId]: prompt }))} onToast={flashToast}
         />
       </div>
 
       <MobileTabBar
         activePane={mobilePane} hasActiveThread={Boolean(activeThread)}
-        focusBadgeCount={focusBadgeCount} activeSwarmsCount={activeSwarmsCount}
-        onSelectPane={handleMobilePane}
+        focusBadgeCount={focusBadgeCount} activeSwarmsCount={activeSwarmsCount} onSelectPane={handleMobilePane}
       />
 
       <WorkbenchModals
@@ -261,6 +278,7 @@ export function App() {
         onOpenGov={setGovTab} onSelectSwarm={setSelectedSwarmId}
         onRefreshBootstrap={() => void wb.bootstrap()} flashToast={flashToast}
       />
+      {fleetDrawer}
     </div>
   )
 }

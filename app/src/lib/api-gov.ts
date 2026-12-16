@@ -1,4 +1,5 @@
 /** 治理面强类型 REST 客户端：覆盖模块热插拔、账本/回放/RSI/SOP、长期记忆与回滚、联网检索、巡检与校准。 */
+import { buildFleetHeaders, resolveApiUrl } from './fleet-store'
 import type {
   CalibrationStatus, EvalCaseSummary, EvalProposalsResponse, GuardDraftPrefill, LoadedModuleInfo,
   MemoryBelievabilityMetrics, MemoryCommitInfo, MemoryListResponse, MemoryRecallResponse,
@@ -7,9 +8,9 @@ import type {
 } from '../types'
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const headers: Record<string, string> = { ...(init?.headers as Record<string, string> | undefined) }
+  const headers = buildFleetHeaders(init?.headers as Record<string, string> | undefined)
   if (init?.body !== undefined && !headers['content-type']) headers['content-type'] = 'application/json'
-  const res = await fetch(path, { ...init, headers })
+  const res = await fetch(resolveApiUrl(path), { ...init, headers })
   const raw = await res.text()
   const data = raw ? (() => { try { return JSON.parse(raw) } catch { return { error: raw } } })() : {}
   if (!res.ok) {

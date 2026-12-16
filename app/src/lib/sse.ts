@@ -1,4 +1,5 @@
-/** 断线自动重连 + sinceSeq 增量重放的轻量 SSE 订阅客户端。 */
+/** WebSocket-First (/api/events/ws) + 同源 SSE (/api/events/stream) 回退的实时增量流客户端。 */
+import { isSameOriginTarget, resolveEventsSseUrl, resolveEventsWsUrl } from './fleet-store'
 
 export interface StreamEvent {
   readonly seq: number
@@ -26,46 +27,94 @@ export function connectSse(opts: {
 }): () => void {
   let lastSeq = opts.initialSeq ?? 0
   let closed = false
+  let ws: WebSocket | undefined
   let es: EventSource | undefined
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let backoffMs = 800
 
-  const open = () => {
+  const scheduleReconnect = () => {
+    if (closed) return
+    if (retryTimer) clearTimeout(retryTimer)
+    opts.onState('reconnecting')
+    retryTimer = setTimeout(openWs, backoffMs)
+    backoffMs = Math.min(8000, Math.round(backoffMs * 1.6))
+  }
+
+  const handleFrame = (raw: string) => {
+    try {
+      const parsed = JSON.parse(raw) as Partial<StreamEvent> & { kind?: string }
+      if (parsed.kind === 'connected' && !parsed.type) return
+      if (typeof parsed.type !== 'string') return
+      if (typeof parsed.seq === 'number' && parsed.seq > lastSeq) lastSeq = parsed.seq
+      opts.onEvent(parsed as StreamEvent)
+    } catch { /* ignore malformed frame */ }
+  }
+
+  const openSseFallback = () => {
+    if (closed) return
+    const src = new EventSource(resolveEventsSseUrl(lastSeq))
+    es = src
+    src.onopen = () => { backoffMs = 800; opts.onState('open') }
+    const handle = (raw: MessageEvent) => { handleFrame(String(raw.data ?? '')) }
+    for (const type of EVENT_TYPES) src.addEventListener(type, handle as EventListener)
+    src.onmessage = handle
+    src.onerror = () => {
+      src.close()
+      if (es === src) es = undefined
+      scheduleReconnect()
+    }
+  }
+
+  const openWs = () => {
     if (closed) return
     opts.onState(lastSeq > 0 ? 'reconnecting' : 'connecting')
-    const url = lastSeq > 0 ? `/api/events/stream?sinceSeq=${lastSeq}` : '/api/events/stream'
-    const src = new EventSource(url)
-    es = src
+    let opened = false
+    let settled = false
+    let socket: WebSocket
+    try {
+      socket = new WebSocket(resolveEventsWsUrl(lastSeq))
+    } catch {
+      if (isSameOriginTarget()) openSseFallback()
+      else scheduleReconnect()
+      return
+    }
+    ws = socket
 
-    src.onopen = () => {
+    socket.onopen = () => {
+      if (closed || ws !== socket) return
+      opened = true
       backoffMs = 800
       opts.onState('open')
     }
 
-    const handle = (raw: MessageEvent) => {
-      try {
-        const parsed = JSON.parse(raw.data) as StreamEvent
-        if (typeof parsed.seq === 'number' && parsed.seq > lastSeq) lastSeq = parsed.seq
-        opts.onEvent(parsed)
-      } catch { /* ignore malformed frame */ }
+    socket.onmessage = ev => {
+      if (typeof ev.data === 'string') handleFrame(ev.data)
     }
 
-    for (const type of EVENT_TYPES) src.addEventListener(type, handle as EventListener)
-    src.onmessage = handle
-
-    src.onerror = () => {
-      src.close()
+    const onDisconnect = (code?: number) => {
+      if (settled || ws !== socket) return
+      settled = true
+      ws = undefined
       if (closed) return
-      opts.onState('reconnecting')
-      retryTimer = setTimeout(open, backoffMs)
-      backoffMs = Math.min(8000, Math.round(backoffMs * 1.6))
+      if (!opened && isSameOriginTarget() && code !== 4401) {
+        openSseFallback()
+        return
+      }
+      scheduleReconnect()
     }
+
+    socket.onerror = () => {
+      try { socket.close() } catch { /* ignore */ }
+      onDisconnect()
+    }
+    socket.onclose = ev => { onDisconnect(ev.code) }
   }
 
-  open()
+  openWs()
   return () => {
     closed = true
     if (retryTimer) clearTimeout(retryTimer)
+    ws?.close()
     es?.close()
   }
 }
