@@ -87,5 +87,8 @@
   background: var(--sage-wash); color: var(--sage); font-size: var(--text-xs); font-weight: 500;
 }
 .conn-mode-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.conn-modal { width: min(500px, 94vw); }
+.conn-field-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.conn-file-btn { position: relative; cursor: pointer; }
+.conn-ssh-grid { display: grid; grid-template-columns: minmax(0, 1.8fr) 84px minmax(0, 1fr); gap: 8px; }
+.conn-modal { width: min(520px, 94vw); }
 .conn-prompt-card { margin-top: 8px; }
