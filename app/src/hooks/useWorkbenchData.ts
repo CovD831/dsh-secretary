@@ -8,7 +8,7 @@ import type {
   ThreadRecord, ThreadTimelineItem, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord,
 } from '../types'
 
-export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: string) => string) => void, flashToast: (msg: string) => void) {
+export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: string) => string) => void, flashToast: (msg: string) => void, enabled = true) {
   const [conn, setConn] = useState<ConnState>('connecting')
   const [settings, setSettings] = useState<AppSettings>({ workspaces: [] })
   const [providers, setProviders] = useState<ProviderSummary[]>([])
@@ -68,13 +68,16 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
     void api.listHarnesses().then(setHarnesses).catch(() => undefined)
   }, [])
 
-  useEffect(() => { void bootstrap() }, [bootstrap])
+  useEffect(() => {
+    if (!enabled) { setSseStartSeq(null); return }
+    void bootstrap()
+  }, [bootstrap, enabled])
 
   useEffect(() => {
     const epoch = ++loadEpochRef.current
     loadingMoreRef.current = false
     setTimeline([]); setHasMore(false); setNextBeforeSeq(undefined)
-    if (activeId === 'secretary') return
+    if (!enabled || activeId === 'secretary') return
     let live = true
     void api.getThread(activeId).then(res => {
       if (!live || loadEpochRef.current !== epoch) return
@@ -93,10 +96,10 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
       setNextBeforeSeq(res.nextBeforeSeq)
     }).catch(err => { if (live && loadEpochRef.current === epoch) flashToast(err instanceof Error ? err.message : String(err)) })
     return () => { live = false }
-  }, [activeId, flashToast])
+  }, [activeId, enabled, flashToast])
 
   useEffect(() => {
-    if (sseStartSeq === null) return
+    if (!enabled || sseStartSeq === null) return
     return connectSse({
       initialSeq: sseStartSeq,
       onState: setConn,
@@ -185,7 +188,7 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
         }
       },
     })
-  }, [sseStartSeq, onSelectActiveId])
+  }, [enabled, sseStartSeq, onSelectActiveId])
 
   const loadMoreTimeline = useCallback(async (threadId: string) => {
     if (!nextBeforeSeq || loadingMoreRef.current) return

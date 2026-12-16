@@ -1,0 +1,16 @@
+{
+  "name": "dsh-secretary 指挥台",
+  "short_name": "DSH 指挥台",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f3ede2",
+  "theme_color": "#f3ede2",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
