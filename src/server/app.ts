@@ -26,11 +26,13 @@ import { createConnectorRoutes } from './connector-routes.ts'
 import { createFocusRoutes } from './focus-routes.ts'
 import { createGitHubRoutes } from './github-routes.ts'
 import { SecretaryHttpServer } from './http-server.ts'
+import { MobileAuthService } from './mobile-auth.ts'
 import { createMemoryRoutes } from './memory-routes.ts'
 import { createNotificationRoutes } from './notification-routes.ts'
 import { createStage4Routes } from './stage4-routes.ts'
 import { createStage6bRoutes } from './stage6b-routes.ts'
 import { createStage7Routes } from './stage7-routes.ts'
+import { createV4MobileRoutes } from './v4-mobile-routes.ts'
 import { createV4PersistentRoutes } from './v4-persistent-routes.ts'
 import { createV4RaceRoutes } from './v4-race-routes.ts'
 import { createV4Routes } from './v4-routes.ts'
@@ -63,6 +65,7 @@ export interface BackendApp {
   readonly modules: ModuleManager
   readonly oracle: RuleDecisionOracle
   readonly patrol: PatrolScheduler
+  readonly mobileAuth: MobileAuthService
   readonly server: SecretaryHttpServer
   start(port?: number): Promise<number>
   close(): Promise<void>
@@ -255,10 +258,14 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     ...(options.now ? { now: options.now } : {}),
   })
   const unsubNotifier = notifier.attachBus(host.bus)
+  const mobileAuth = new MobileAuthService({ store: host.store, ...(options.now ? { now: options.now } : {}) })
 
-  const server = new SecretaryHttpServer({
+  const server: SecretaryHttpServer = new SecretaryHttpServer({
     host,
+    listenHost: mobileAuth.isEnabled() ? '0.0.0.0' : '127.0.0.1',
+    mobileAuth,
     extraRoutes: [
+      createV4MobileRoutes(mobileAuth, () => server, host.appender),
       createMemoryRoutes(host),
       createWorkspaceExtrasRoutes(host, {
         activeWorkDirs: () => (threads ? threads.list({ includeArchived: true }).map(t => t.workDir) : []),
@@ -284,8 +291,11 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   })
 
   return {
-    host, threads, races, swarms, threadBridge, watches, connectors, notifier, workflows, modules, oracle, patrol, server,
-    start: async (port = 0) => { const bound = await server.start(port); patrol.start(); return bound },
+    host, threads, races, swarms, threadBridge, watches, connectors, notifier, workflows, modules, oracle, patrol, mobileAuth, server,
+    start: async (port = 0) => {
+      const bound = await server.start(port, mobileAuth.isEnabled() ? '0.0.0.0' : '127.0.0.1')
+      patrol.start(); return bound
+    },
     close: async () => {
       closed = true; unsubNotifier(); threadBridge?.dispose(); persistent?.close(); swarms?.close()
       await patrol.stop(); await workflows!.shutdown(); await threads!.close(); await server.close(); await host.close()

@@ -30,6 +30,7 @@ export interface ParsedCliFlags {
   readonly modDirs: string[]
   readonly lines?: number
   readonly open: boolean
+  readonly mobile: boolean
   readonly noBuiltinDeposits: boolean
   readonly positionals: string[]
 }
@@ -41,6 +42,7 @@ export function parseCliFlags(rest: readonly string[]): ParsedCliFlags {
   let stateDir: string | undefined
   let lines: number | undefined
   let open = false
+  let mobile = false
   let noBuiltinDeposits = false
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i]!
@@ -54,10 +56,11 @@ export function parseCliFlags(rest: readonly string[]): ParsedCliFlags {
     const vMod = takeVal('--modules-dir'); if (vMod !== undefined) { if (vMod) modDirs.push(vMod); continue }
     const vLines = takeVal('--lines'); if (vLines !== undefined) { lines = Number(vLines); continue }
     if (arg === '--open') { open = true; continue }
+    if (arg === '--mobile') { mobile = true; continue }
     if (arg === '--no-builtin-deposits') { noBuiltinDeposits = true; continue }
     positionals.push(arg)
   }
-  return { port, stateDir, modDirs, lines, open, noBuiltinDeposits, positionals }
+  return { port, stateDir, modDirs, lines, open, mobile, noBuiltinDeposits, positionals }
 }
 
 async function runCli(argv: readonly string[]): Promise<void> {
@@ -70,7 +73,7 @@ async function runCli(argv: readonly string[]): Promise<void> {
 
   if (cmd === 'start') {
     const cliScript = fileURLToPath(import.meta.url)
-    console.log(JSON.stringify(await startDaemon({ cliScript, stateDir, port, modDirs, open: shouldOpen }), null, 2))
+    console.log(JSON.stringify(await startDaemon({ cliScript, stateDir, port, modDirs, open: shouldOpen, mobile: flags.mobile }), null, 2))
     return
   }
   if (cmd === 'stop') { console.log(JSON.stringify(await stopDaemon(stateDir), null, 2)); return }
@@ -82,6 +85,7 @@ async function runCli(argv: readonly string[]): Promise<void> {
   }
   if (cmd === 'serve') {
     const app = await createBackendApp({ stateDir, ...(modDirs.length ? { moduleDirs: modDirs } : {}), includeBuiltinDeposits: !flags.noBuiltinDeposits })
+    if (flags.mobile) app.mobileAuth.setEnabled(true)
     const bound = await app.start(port)
     void runWorkspacesGc(app.host, {
       activeWorkDirs: () => app.threads.list({ includeArchived: true }).map(t => t.workDir),
@@ -143,8 +147,8 @@ async function runCli(argv: readonly string[]): Promise<void> {
 
   console.log([
     'secretary CLI (v3 backend)',
-    '  start | stop | status | logs [--port=4330] [--state-dir=<dir>] [--open]  后台常驻启停、状态与日志',
-    '  serve [--port=4330] [--state-dir=<dir>] [--modules-dir=<dir>] [--open]   前台启动本地回环 HTTP+SSE 与 Web 前端',
+    '  start | stop | status | logs [--port=4330] [--state-dir=<dir>] [--open] [--mobile]  后台常驻启停、状态与日志',
+    '  serve [--port=4330] [--state-dir=<dir>] [--modules-dir=<dir>] [--open] [--mobile]   前台启动本地回环 HTTP+SSE 与 Web 前端',
     '  chat "<text>"                                                  向秘书发消息',
     '  feed | tasks | trace <taskId>                                  查看对话流、任务与无损轨迹',
     '  rulings | approve <id> | reject <id>                           处理挂起审批与决策卡',

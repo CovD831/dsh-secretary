@@ -7,6 +7,7 @@ import type { StoredProviderConfig } from '../runtime/providers.ts'
 import type { StartTaskInput } from '../runtime/workers.ts'
 import { cleanupWorktreeTask, mergeWorktreeTask } from '../runtime/worktree-delivery.ts'
 import { redactValue } from '../spine/redact.ts'
+import { authorizeLoopbackFallback, type MobileAuthService } from './mobile-auth.ts'
 import { formatHttpError, normalizeAndValidateWorkspaces, pickDirectoryDialog } from './workspace-helper.ts'
 
 export type ExtraRouteHandler = (
@@ -19,32 +20,20 @@ export type ExtraRouteHandler = (
 
 export interface SecretaryServerOptions {
   readonly host: SecretaryHost
+  readonly listenHost?: '127.0.0.1' | '0.0.0.0'
+  readonly mobileAuth?: MobileAuthService
   readonly extraRoutes?: readonly ExtraRouteHandler[]
   readonly onError?: (err: unknown) => void
 }
 
 const MAX_BODY_BYTES = 1_048_576
-const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
-const FORBIDDEN_CSRF_CT = ['text/plain', 'application/x-www-form-urlencoded', 'multipart/form-data']
-
-function isLoopbackHost(header?: string): boolean {
-  if (!header) return true
-  const host = header.trim().toLowerCase().replace(/^\[|\]$/g, '').split(':')[0] ?? ''
-  return host === 'localhost' || host === '127.0.0.1' || host === '::1'
-}
-
-function isAllowedOrigin(origin?: string): boolean {
-  if (origin === undefined) return true
-  return /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i.test(origin.trim())
-}
 
 async function readJsonBody<T = Record<string, unknown>>(req: IncomingMessage): Promise<T> {
   const chunks: Buffer[] = []
   let size = 0
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    size += buf.length
-    if (size > MAX_BODY_BYTES) throw new Error('请求体超出 1MB 限制')
+    if ((size += buf.length) > MAX_BODY_BYTES) throw new Error('请求体超出 1MB 限制')
     chunks.push(buf)
   }
   const text = Buffer.concat(chunks).toString('utf8').trim()
@@ -52,103 +41,120 @@ async function readJsonBody<T = Record<string, unknown>>(req: IncomingMessage): 
 }
 
 function writeJson(res: ServerResponse, status: number, body: unknown): void {
-  const payload = JSON.stringify(body)
-  res.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'cache-control': 'no-store',
-    'x-content-type-options': 'nosniff',
-  })
-  res.end(payload)
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' })
+  res.end(JSON.stringify(body))
 }
 
 export class SecretaryHttpServer {
   private server?: Server
   private boundPort = 0
-  private readonly sseClients = new Set<ServerResponse>()
+  private boundHost: '127.0.0.1' | '0.0.0.0' = '127.0.0.1'
+  private readonly sseClients = new Map<ServerResponse, string | undefined>()
+  private readonly drainingServers = new Set<Server>()
+  private rebindChain: Promise<void> = Promise.resolve()
   private heartbeat?: ReturnType<typeof setInterval>
   private unsubBus?: () => void
 
-  constructor(private readonly opts: SecretaryServerOptions) {}
+  constructor(private readonly opts: SecretaryServerOptions) {
+    if (opts.listenHost) this.boundHost = opts.listenHost
+  }
 
   port(): number { return this.boundPort }
+  bindHost(): '127.0.0.1' | '0.0.0.0' { return this.boundHost }
   baseUrl(): string { return `http://127.0.0.1:${this.boundPort}` }
 
-  async start(port = 0): Promise<number> {
-    if (this.server) return this.boundPort
+  private async listenOn(port: number, host: '127.0.0.1' | '0.0.0.0'): Promise<Server> {
     const server = createServer((req, res) => {
       void this.handle(req, res).catch(err => {
         this.opts.onError?.(err)
-        if (!res.headersSent) {
-          const { status, message } = formatHttpError(err)
-          writeJson(res, status, { error: message })
-        }
+        if (!res.headersSent) { const { status, message } = formatHttpError(err); writeJson(res, status, { error: message }) }
       })
     })
     await new Promise<void>((resolveStart, rejectStart) => {
       server.once('error', rejectStart)
-      server.listen(port, '127.0.0.1', () => { server.off('error', rejectStart); resolveStart() })
+      server.listen(port, host, () => { server.off('error', rejectStart); resolveStart() })
     })
-    this.server = server
+    return server
+  }
+
+  private dropSseClients(): void {
+    for (const c of this.sseClients.keys()) { try { c.end(); c.destroy() } catch { /* ignore */ } }
+    this.sseClients.clear()
+  }
+  private broadcastSse(frame: string): void {
+    for (const c of this.sseClients.keys()) { try { c.write(frame) } catch { this.sseClients.delete(c) } }
+  }
+  disconnectDeviceSse(targetId: string): void {
+    for (const [c, devId] of this.sseClients) {
+      if (devId && (targetId === 'all' || devId === targetId)) { this.sseClients.delete(c); try { c.end(); c.destroy() } catch { /* ignore */ } }
+    }
+  }
+
+  async start(port = 0, host?: '127.0.0.1' | '0.0.0.0'): Promise<number> {
+    if (this.server) return this.boundPort
+    const targetHost = host ?? this.opts.listenHost ?? '127.0.0.1'
+    const server = await this.listenOn(port, targetHost)
+    this.server = server; this.boundHost = targetHost
     this.boundPort = (server.address() as AddressInfo).port
     this.unsubBus = this.opts.host.bus.subscribe(ev => {
-      if (this.sseClients.size === 0) return
-      const frame = `id: ${ev.seq}\nevent: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`
-      for (const client of this.sseClients) {
-        try { client.write(frame) } catch { this.sseClients.delete(client) }
-      }
+      if (this.sseClients.size > 0) this.broadcastSse(`id: ${ev.seq}\nevent: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`)
     })
-    this.heartbeat = setInterval(() => {
-      for (const client of this.sseClients) {
-        try { client.write(': heartbeat\n\n') } catch { this.sseClients.delete(client) }
-      }
-    }, 15_000)
+    this.heartbeat = setInterval(() => this.broadcastSse(': heartbeat\n\n'), 15_000)
     this.heartbeat.unref()
     return this.boundPort
   }
 
-  async close(): Promise<void> {
-    this.unsubBus?.()
-    this.unsubBus = undefined
-    if (this.heartbeat) { clearInterval(this.heartbeat); this.heartbeat = undefined }
-    for (const c of this.sseClients) { try { c.end(); c.destroy() } catch { /* ignore */ } }
-    this.sseClients.clear()
-    const srv = this.server
-    this.server = undefined
-    this.boundPort = 0
-    if (!srv) return
-    await new Promise<void>(r => srv.close(() => r()))
+  async rebind(nextHost: '127.0.0.1' | '0.0.0.0'): Promise<void> {
+    const run = this.rebindChain.then(async () => {
+      if (!this.server || this.boundHost === nextHost) return
+      const oldServer = this.server, prevHost = this.boundHost, port = this.boundPort
+      this.dropSseClients(); this.drainingServers.add(oldServer)
+      oldServer.once('close', () => { this.drainingServers.delete(oldServer) })
+      oldServer.close(); oldServer.closeIdleConnections?.()
+      try {
+        const nextServer = await this.listenOn(port, nextHost)
+        this.server = nextServer; this.boundHost = nextHost; this.boundPort = (nextServer.address() as AddressInfo).port
+      } catch (err) {
+        try { this.server = await this.listenOn(port, prevHost); this.boundHost = prevHost } catch { this.server = undefined }
+        throw err
+      }
+    })
+    this.rebindChain = run.catch(() => undefined); return run
   }
 
-  private handleSse(req: IncomingMessage, res: ServerResponse, url: URL): void {
+  async close(): Promise<void> {
+    await this.rebindChain.catch(() => undefined)
+    this.unsubBus?.(); this.unsubBus = undefined
+    if (this.heartbeat) { clearInterval(this.heartbeat); this.heartbeat = undefined }
+    this.dropSseClients()
+    const all = [...this.drainingServers, ...(this.server ? [this.server] : [])]
+    this.server = undefined; this.boundPort = 0; this.drainingServers.clear()
+    await Promise.all(all.map(srv => new Promise<void>(r => { srv.closeAllConnections?.(); srv.close(() => r()) })))
+  }
+
+  private handleSse(req: IncomingMessage, res: ServerResponse, url: URL, deviceId?: string): void {
     const sinceParam = Number(url.searchParams.get('sinceSeq') ?? req.headers['last-event-id'] ?? 0)
-    res.writeHead(200, {
-      'content-type': 'text/event-stream; charset=utf-8',
-      'cache-control': 'no-cache',
-      connection: 'keep-alive',
-    })
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive' })
     const replay = this.opts.host.bus.since(sinceParam)
-      .map(ev => `id: ${ev.seq}\nevent: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`)
-      .join('')
+      .map(ev => `id: ${ev.seq}\nevent: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`).join('')
     res.write(`: connected\n\n${replay}`)
-    this.sseClients.add(res)
+    this.sseClients.set(res, deviceId)
     req.on('close', () => { this.sseClients.delete(res) })
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (!isLoopbackHost(req.headers.host)) { writeJson(res, 403, { error: 'Forbidden host' }); return }
-    if (!isAllowedOrigin(req.headers.origin)) { writeJson(res, 403, { error: 'Forbidden origin' }); return }
-    const method = (req.method ?? 'GET').toUpperCase()
-    if (MUTATING_METHODS.has(method)) {
-      const ct = (req.headers['content-type'] ?? '').toLowerCase().trim()
-      if (FORBIDDEN_CSRF_CT.some(prefix => ct.startsWith(prefix))) { writeJson(res, 415, { error: 'Unsupported Media Type' }); return }
-    }
-    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-    const p = url.pathname
+    const serverAtStart = this.server
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1'), p = url.pathname, method = (req.method ?? 'GET').toUpperCase()
+    const gate = this.opts.mobileAuth ? this.opts.mobileAuth.authorizeRequest(req, method, p) : authorizeLoopbackFallback(req, method)
+    if (!gate.ok) { res.setHeader('connection', 'close'); writeJson(res, gate.status, gate.body); return }
     const host = this.opts.host
     const read = <T = Record<string, unknown>>() => readJsonBody<T>(req)
-    const send = (status: number, body: unknown) => writeJson(res, status, body)
+    const send = (status: number, body: unknown) => {
+      if (this.server !== serverAtStart && !res.headersSent) res.setHeader('connection', 'close')
+      writeJson(res, status, body)
+    }
 
-    if (method === 'GET' && p === '/api/events/stream') { this.handleSse(req, res, url); return }
+    if (method === 'GET' && p === '/api/events/stream') { this.handleSse(req, res, url, gate.device?.id); return }
     if (method === 'GET' && p === '/api/health') { send(200, { ok: true, latestSeq: host.bus.latestSeq(), providers: host.providers.listProviders().length, tasks: host.tasks.list().length, chatInFlight: host.isChatInFlight() }); return }
     if (method === 'POST' && p === '/api/chat/abort') { send(200, { ok: await host.abortChat() }); return }
     if (method === 'POST' && p === '/api/chat/reset') { send(200, await host.resetSecretarySession()); return }

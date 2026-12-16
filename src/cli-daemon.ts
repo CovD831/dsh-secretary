@@ -78,6 +78,7 @@ export async function startDaemon(options: {
   readonly port: number
   readonly modDirs?: readonly string[]
   readonly open?: boolean
+  readonly mobile?: boolean
 }): Promise<{ readonly ok: true; readonly alreadyRunning?: boolean; readonly meta: DaemonMeta; readonly health?: Record<string, unknown> }> {
   const stateDir = resolve(options.stateDir)
   mkdirSync(stateDir, { recursive: true, mode: 0o700 })
@@ -94,6 +95,7 @@ export async function startDaemon(options: {
     options.cliScript, 'serve',
     `--port=${port}`,
     `--state-dir=${stateDir}`,
+    ...(options.mobile ? ['--mobile'] : []),
     ...(options.modDirs ?? []).map(d => `--modules-dir=${d}`),
   ]
   const child = spawn(process.execPath, args, { detached: true, stdio: ['ignore', outFd, outFd] })
