@@ -221,6 +221,24 @@
     overflow-x: hidden;
   }
 
+  .workspace-body,
+  .main-stage,
+  .timeline-wrap,
+  .timeline-viewport,
+  .timeline-inner,
+  .composer-area,
+  .composer-shell,
+  .sidebar,
+  .right-dock,
+  .dock-body {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .dock-body {
+    overflow-x: hidden;
+  }
+
   .app-shell {
     padding-bottom: calc(54px + env(safe-area-inset-bottom));
   }

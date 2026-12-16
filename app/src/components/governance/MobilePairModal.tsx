@@ -176,12 +176,12 @@ export function MobilePairModal({ onClose, onToast }: MobilePairModalProps) {
                   <button
                     type="button"
                     className="btn btn-brass btn-sm"
-                    disabled={busy || !status.enabled}
+                    disabled={busy}
                     onClick={() => void handleStartPairing()}
                   >
                     <QrCode size={14} /> 生成一次性配对二维码
                   </button>
-                  {!status.enabled && <span className="muted mobile-pair-hint">请先开启上方远程接入开关</span>}
+                  {!status.enabled && <span className="muted mobile-pair-hint">生成时将自动开启远程配对监听</span>}
                 </div>
               </div>
 
