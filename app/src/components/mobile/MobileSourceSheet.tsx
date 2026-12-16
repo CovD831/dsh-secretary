@@ -1,5 +1,5 @@
 import { ArrowLeft, ChevronDown, ChevronRight, GitBranch, GitMerge, GitPullRequest, RefreshCw, Send } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import { parseUnifiedPatch } from '../../lib/diff-parser'
 import type { MergePreflight, StructuredDiff, ThreadRecord, WorkspaceGitStatus } from '../../types'
@@ -21,11 +21,14 @@ export function MobileSourceSheet(props: MobileSourceSheetProps) {
   const [armedMerge, setArmedMerge] = useState(false)
   const [expandedPath, setExpandedPath] = useState('')
   const [reworkNote, setReworkNote] = useState('')
+  const initExpandedRef = useRef(false)
 
   const wsId = props.thread.workspaceId
   const isWorktreeLive = Boolean(
     props.thread.editMode === 'worktree' && props.thread.branch && !props.thread.worktreeMergedAt && !props.thread.worktreeCleanedAt,
   )
+
+  useEffect(() => { initExpandedRef.current = false }, [props.thread.id])
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -36,9 +39,12 @@ export function MobileSourceSheet(props: MobileSourceSheetProps) {
         isWorktreeLive ? api.getThreadPreflight(props.thread.id).catch(() => null) : Promise.resolve(null),
       ])
       setDiff(d); setGitStatus(gs); setPreflight(pf)
-      if (d?.files[0] && !expandedPath) setExpandedPath(d.files[0].path)
+      if (d?.files[0] && !initExpandedRef.current) {
+        initExpandedRef.current = true
+        setExpandedPath(d.files[0].path)
+      }
     } finally { setLoading(false) }
-  }, [props.thread.id, wsId, isWorktreeLive, expandedPath])
+  }, [props.thread.id, wsId, isWorktreeLive])
 
   useEffect(() => { void refresh() }, [refresh])
 
@@ -64,7 +70,8 @@ export function MobileSourceSheet(props: MobileSourceSheetProps) {
     try {
       const res = await api.commitWorkspaceGit(wsId, { message: commitMsg.trim(), stageAll: stagedCount === 0, threadId: props.thread.id })
       setCommitMsg('')
-      props.onToast(`已提交 ${res.commit ? res.commit.slice(0, 7) : 'Commit'}`)
+      const hash = res.commitHash ?? res.commit
+      props.onToast(`已提交 ${hash ? hash.slice(0, 7) : 'Commit'}`)
       await refresh()
       props.onThreadUpdated()
     } catch (e) { props.onToast(e instanceof Error ? e.message : String(e)) }

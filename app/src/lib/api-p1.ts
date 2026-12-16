@@ -139,7 +139,7 @@ export const mobileApi = {
   stageWorkspaceGit: (wsId: string, body: { action: 'stage' | 'unstage'; paths?: string[]; all?: boolean; threadId?: string }) =>
     jsonReq<WorkspaceGitStatus & { ok?: boolean }>('POST', `/api/workspaces/${enc(wsId)}/git-stage`, body),
   commitWorkspaceGit: (wsId: string, body: { message: string; stageAll?: boolean; threadId?: string }) =>
-    jsonReq<{ ok: boolean; commit?: string; branch?: string; message?: string }>('POST', `/api/workspaces/${enc(wsId)}/git-commit`, body),
+    jsonReq<{ ok: boolean; commitHash?: string; commit?: string; branch?: string; message?: string; status?: WorkspaceGitStatus }>('POST', `/api/workspaces/${enc(wsId)}/git-commit`, body),
   listQuickCommands: () =>
     jsonReq<{ items?: QuickCommandItem[]; commands?: QuickCommandItem[] }>('GET', '/api/quick-commands').then(r => r.items ?? r.commands ?? []),
   saveQuickCommand: (body: { id?: string; label: string; kind: 'prompt' | 'command'; body: string; workspaceId?: string; autoSend?: boolean }) =>

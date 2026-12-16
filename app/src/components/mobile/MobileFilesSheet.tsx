@@ -53,7 +53,8 @@ export function MobileFilesSheet(props: MobileFilesSheetProps) {
   }, [curDir, query, props.workspaceId, props.threadId, loadTree])
 
   useEffect(() => {
-    if (!preview || !['image', 'video', 'audio'].includes(preview.kind)) { setBlobUrl(''); return }
+    setBlobUrl('')
+    if (!preview || !['image', 'video', 'audio'].includes(preview.kind)) return
     let active = true
     let createdUrl = ''
     void api.fetchWorkspaceRawBlob(props.workspaceId, preview.path, props.threadId)
@@ -77,7 +78,7 @@ export function MobileFilesSheet(props: MobileFilesSheetProps) {
   }
 
   const handleSave = async () => {
-    if (!preview || saving) return
+    if (!preview || preview.truncated || saving) return
     setSaving(true)
     try {
       await api.writeWorkspaceFile(props.workspaceId, { path: preview.path, content: editDraft, threadId: props.threadId })
@@ -179,7 +180,7 @@ export function MobileFilesSheet(props: MobileFilesSheetProps) {
                   <button type="button" className="mob-pill-btn" onClick={() => void handleCopy()}>
                     {copied ? <Check size={13} /> : <Copy size={13} />} {copied ? '已复制' : '复制'}
                   </button>
-                  {!editing ? (
+                  {!preview.truncated && (!editing ? (
                     <button type="button" className="mob-pill-btn" onClick={() => { setEditDraft(preview.content ?? ''); setEditing(true) }}>
                       <Edit3 size={13} /> 编辑
                     </button>
@@ -190,7 +191,7 @@ export function MobileFilesSheet(props: MobileFilesSheetProps) {
                       </button>
                       <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditing(false)}>取消</button>
                     </>
-                  )}
+                  ))}
                 </>
               )}
             </div>
