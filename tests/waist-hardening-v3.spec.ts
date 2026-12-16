@@ -260,17 +260,19 @@ describe('Wave 2 backend hourglass-waist hardening', () => {
       modDirs: ['/m1', '/m2'],
       lines: 80,
       open: true,
+      mobile: false,
       noBuiltinDeposits: false,
       positionals: [],
     })
 
-    const eq = parseCliFlags(['--state-dir=/tmp/x', '--port=1234', '--modules-dir=/m1', '--lines=80', '--no-builtin-deposits'])
+    const eq = parseCliFlags(['--state-dir=/tmp/x', '--port=1234', '--modules-dir=/m1', '--lines=80', '--no-builtin-deposits', '--mobile'])
     expect(eq).toEqual({
       stateDir: '/tmp/x',
       port: 1234,
       modDirs: ['/m1'],
       lines: 80,
       open: false,
+      mobile: true,
       noBuiltinDeposits: true,
       positionals: [],
     })

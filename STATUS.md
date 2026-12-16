@@ -1,34 +1,35 @@
-# STATUS — dsh-secretary v4 (`v3-pi-core` · Step 2 原生内置蜂群收口版)
+# STATUS — dsh-secretary v4 (`v3-pi-core` · Step 3 手机 PWA 与扫码配对收口版)
 
-> 更新日期：2026-12-16 ｜ 当前分支：`v3-pi-core`（@ `8f473bd`；Wave 4 收口基线 `4a1f007`；v2 回滚基线 `v2-superagent` @ `47d0a0b`）
+> 更新日期：2026-12-16 ｜ 当前分支：`v3-pi-core`（合入 `swarm/step3-mobile-backend` @ `6f99c13`、`swarm/step3-mobile-pwa-ui` @ `c942119`；Step 2 基线 `1c52f77`；v2 回滚基线 `v2-superagent` @ `47d0a0b`）
 
 ## 当前基线
 
-- **既有 v3/v4 护城河全量保留**：`@earendil-works/pi-coding-agent@1.8.0` 底座、物理零执行总秘、7 层 Git 记忆（M1–M6 + `git revert`）+ M0 事件脊、14 套 Deposit 与飞轮、唯一前端 `app/`（Vite 6 + React 19 + TS，严格 `style-src 'self'` CSP）、Direction A（Codex `app-server` 直连 + 持久验收）与 Direction B（多模型赛马 + 结构化 `/handoff`）全量保留。
-- **Step 2 原生内置多 Agent 蜂群引擎（`swarm/native-swarm-backend` @ `a7ea763`）**：
-  - 新增 `src/runtime/swarms/`（`types.ts` / `store.ts` / `helpers.ts` / `orchestrator.ts` / `tools.ts` / `index.ts`）与 [v4-swarm-routes.ts](file:///Users/abab/Desktop/dsh-secretary/src/server/v4-swarm-routes.ts)（`/api/swarms`、`POST /api/swarms/:id/{members,posts,status}`、`DELETE /api/swarms/:id/members/:name`）。
-  - 复用 `DirectThreadManager` 异构长会话，提供 `#seq` SQLite 共享看板、`@mention` 门铃自动唤醒（`reviewer`/`integrator` 0 启动 Token）、`<dsh-board>` 通用协议提取 + Pi 原生 `post_message`/`read_board` 工具、总秘 `swarm_{manage,post,read}`、防循环熔断（`maxAutoTurns`）与 0-Token 停滞巡检（`tickStallMonitor`）。
-- **Step 2 原生蜂群工作台 UI（`swarm/native-swarm-ui` @ `3b158dc`）**：
-  - 新增 [SwarmModal.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/sidebar/SwarmModal.tsx)（预设 1/2 快速编队、成员花名册、worktree/in-place 编辑模式）与 [SwarmBoardPanel.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/dock/SwarmBoardPanel.tsx)（花名册实时状态、进工位/撤除/增派、`#seq` 看板流与老板直发指挥台），接入侧栏「蜂群」入口、Topbar、`/swarm` 命令与 `DiffDock` 页签。
-- **实测摩擦修复（`8f473bd`）**：
-  - 在 [process-control.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/process-control.ts) 与 [sandbox-cli.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/cli-adapters/sandbox-cli.ts) 放行 worktree `.git`（`gitdir`、`objects`、受限分支 `refs`/`logs` 与 `packed-refs`），使 Seatbelt 隔离下 `git add`/`git commit` 正常执行且仍阻断写入主仓工作树。
-  - 在 [worker-guard.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/worker-guard.ts) 与 [sandbox.ts](file:///Users/abab/Desktop/dsh-secretary/src/runtime/sandbox.ts) 为内置蜂群工具 `post_message`/`read_board` 放行灰区审批，同时保持未知工具 `rawScore: 0.2` 基线不变。
+- **既有 v3/v4 护城河全量保留**：`@earendil-works/pi-coding-agent@1.8.0` 底座、物理零执行总秘、7 层 Git 记忆（M1–M6 + `git revert`）+ M0 事件脊、14 套 Deposit 与飞轮、唯一前端 `app/`（Vite 6 + React 19 + TS，严格 `style-src 'self'` CSP）、Direction A/B 与 Step 2 原生蜂群全量保留。
+- **Step 3 移动端远程鉴权与动态绑定后端（`swarm/step3-mobile-backend` @ `6f99c13`）**：
+  - 新增 [mobile-auth.ts](file:///Users/abab/Desktop/dsh-secretary/src/server/mobile-auth.ts)、[qr-svg.ts](file:///Users/abab/Desktop/dsh-secretary/src/server/qr-svg.ts)（离线 SVG QR V1–V8）与 [v4-mobile-routes.ts](file:///Users/abab/Desktop/dsh-secretary/src/server/v4-mobile-routes.ts)（7 个 `/api/mobile/*` 接口）。
+  - 在 [http-server.ts](file:///Users/abab/Desktop/dsh-secretary/src/server/http-server.ts) 与 [web-static.ts](file:///Users/abab/Desktop/dsh-secretary/src/server/web-static.ts) 实现默认 `127.0.0.1` 闭门、一次性扫码/PIN 配对、原子 `rebind('0.0.0.0')`（失败回滚）、设备吊销/登出即时断开远程 SSE、`manifest.webmanifest` / `icon.svg` / `sw.js` 静态托管（保留 `leak.json` 404 不变式）及严格 `manifest-src 'self'; worker-src 'self'` CSP。
+  - 修复 [waist-hardening-v3.spec.ts](file:///Users/abab/Desktop/dsh-secretary/tests/waist-hardening-v3.spec.ts) 中 `parseCliFlags` 对 `--mobile` 开关字段的断言。
+- **Step 3 移动端 PWA 与单手拇指工作台 UI（`swarm/step3-mobile-pwa-ui` @ `c942119`）**：
+  - 新增 `app/public/{manifest.webmanifest,icon.svg,sw.js}`、[useMobileAccess.ts](file:///Users/abab/Desktop/dsh-secretary/app/src/hooks/useMobileAccess.ts)（兼容 React 19 StrictMode 双挂载的 `?pair=` 自动认领与 URL 擦除）、[MobileLockScreen.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/MobileLockScreen.tsx)、[MobileTabBar.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/MobileTabBar.tsx)、[MobilePairModal.tsx](file:///Users/abab/Desktop/dsh-secretary/app/src/components/governance/MobilePairModal.tsx) 与 [mobile.css](file:///Users/abab/Desktop/dsh-secretary/app/src/styles/mobile.css)（`< 768px` 五页签单手模式）。
 
 ## 验证真值与未提交状态
 
-- **全仓 X-Ray 审计**：`src/**` + `app/src/**` 共 **287 个**产品 `.ts`/`.tsx` 文件，**100%（287/287）≤ 300 非空行**（最大 300 行：[online-collector.ts](file:///Users/abab/Desktop/dsh-secretary/src/rsi/online-collector.ts)）、**0 个** `src/** -> app/src/**` 反向导入、**0 个** >15% 注释文件、从 `{src/index.ts, src/cli.ts, app/src/main.tsx}` 出发 **287/287 可达（0 孤立文件）**、`app/src/**` **0 内联 `style=` / 0 散落 raw hex**。
-- **构建与全仓单测**：`pnpm typecheck`（exit 0）、`pnpm build:app`（exit 0，1705 modules，801ms）、`pnpm build`（exit 0，6 files / 1.82 MB，2686ms）；`npx vitest run --maxWorkers=2` **74/74 测试文件、403/403 用例全绿**（85.70s）。
-- **Live 异构蜂群 E2E（`127.0.0.1:4330` · `pinhaozhan`）**：`Pi`（`deepseek-v4.1-flash`，worktree）编码 + `node --test`（6 pass）+ `git commit`（`d451e2c`）→ 发 `#3 @reviewer [ready]` 自动唤醒初始 `waiting`（0 启动 Token）的 `Codex`（`glm-5.4`，`in-place`）→ 核验 `git show` 后发 `#4 @coordinator [done] 审查通过`（总耗时 59s）；验证 Boss `#5` 发帖、`complete` + `cleanupWorktrees: true` 清理 worktree 目录，并已清理临时线程/仓库与还原工作区。
-- **无头 Chrome CDP UI 检查（`http://127.0.0.1:4330/`）**：打开左栏 `SwarmModal`（预设 1/2 与 4/8 集成官渲染正常）与右栏 `DiffDock -> SwarmBoardPanel`（花名册与 `#1/#3/#4` 看板帖子渲染正常），**0 `consoleErrors` / CSP 错误、0 `pageErrors`、0 `failedRequests`、无横向溢出（`1440/1440`）**。
+- **全仓 X-Ray 审计**：`src/**`（214）+ `app/src/**`（80）共 **294 个**产品 `.ts`/`.tsx` 文件，**100%（294/294）≤ 300 非空行**（最大 300 行：[online-collector.ts](file:///Users/abab/Desktop/dsh-secretary/src/rsi/online-collector.ts)）、**0 个** `src -> app` 反向导入、**0 个** >15% 注释文件、从入口 `{src/index.ts, src/cli.ts, app/src/main.tsx}` **294/294 可达（0 孤立文件）**、`app/src/**` **0 内联 `style=` / 0 散落 raw hex / 0 `transition: all`**。
+- **构建与全仓单测**：`pnpm typecheck`（exit 0）、`pnpm build:app`（exit 0，1710 modules，822ms）、`pnpm build`（exit 0，6 files / 1.85 MB，2682ms）；`npx vitest run --maxWorkers=2` **75/75 测试文件、407/407 用例全绿**（75.27s）。
+- **Live 手机配对与 iPhone `390×844` CDP E2E（`4330` · `http://192.168.78.71:4330`）**：
+  - PWA 资源：`/manifest.webmanifest`、`icon.svg`、`sw.js` 均 HTTP `200` 且返回合规 MIME 与 CSP。
+  - **M1 锁屏门控**：无 Cookie 访问 LAN IP 渲染 `MobileLockScreen`，`/api/threads` 返回 `401`，0 错误。
+  - **M2 扫码认领**：访问 `activePairing.pairUrl` 自动完成配对、`?pair=` 从地址栏擦除、`dsh_mob_sid` Cookie 生效并进入移动端工作台。
+  - **M3 视口与二维码**：`390×844` 点击全部 5 个底栏页签（`工位`/`对话`/`审码`/`蜂群`/`关注`）均为 `scrollWidth === 390`（0px 横向溢出）；桌面 `1280×800` 打开 `MobilePairModal` 生成二维码 `150×150` 正常渲染，全程 **0 console/CSP/page/request 错误**。
+  - **M4 吊销与复锁**：`DELETE /api/mobile/devices/all` 后原手机 Cookie 立即返回 `401`，`POST /api/mobile/toggle` 恢复 `4330` 默认 `enabled: false, bindHost: '127.0.0.1', devices: []`。
 - **未提交状态**：已合入并提交至本地 `v3-pi-core`（未推送远端；工作树仅保留未追踪 `.DS_Store`）。
 
 ## 已证伪 / 明确不做项
 
-- **不放宽未知工具审批风险基线**（保留 `sandbox.ts` `0.2` 基线与硬红线拦截）；**保留 Pi 直连工位加载项目 `AGENTS.md`**。
-- **不做第 4 套平行返工轨道**：复用 `DirectThreadManager` 与冻结验收引擎，严禁在 Worker 沙箱暴露 `ego-browser`。
-- **禁止休眠轮询耗 Token**：`waiting` 成员与 `resting` 状态仅依赖事件门铃与轻量 timer（`.unref()`），零 LLM 轮询。
+- **不放宽 `.json` 静态托管**：保留 `tests/web-v3.spec.ts` 中 `leak.json -> 404` 安全红线，仅允许 `.webmanifest` 清单静态直出。
+- **默认禁止公网/局域网裸奔**：守护进程启动默认 `enabled: false, bindHost: '127.0.0.1'`，仅显式配对/开启时重绑定并受 `dsh_mob_sid` Cookie 门控。
 
 ## 下一步（≤ 5 条）
 
 1. **Wave 3 进阶提速（按需）**：`AcpDirectDriver` 15 分钟热守护进程、`GET /api/v4/bootstrap` 合并首屏请求与基线分离树并行。
-2. **远程同步与分支清理（待老板确认后）**：推送 `v3-pi-core` 至远端并清理已合入的 `swarm/native-swarm-*` 等本地临时分支。
+2. **远程同步与分支清理（待老板确认后）**：推送 `v3-pi-core` 至远端并清理已合入的 `swarm/step3-mobile-*`、`swarm/native-swarm-*` 等本地临时分支。
