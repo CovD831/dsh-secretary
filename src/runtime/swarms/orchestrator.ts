@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { DirectTurnOutcome, ThreadRecord, ThreadTurnOrigin } from '../direct-threads/types.ts'
 import { cleanupWorktreeTask } from '../worktree-delivery.ts'
 import {
-  buildStallAlertText, buildSwarmTurnPrompt, DEFAULT_STALL_THRESHOLD_MS, evaluateStallCandidate,
+  buildStallAlertText, buildSwarmTurnPrompt, buildWakeTimelineText, DEFAULT_STALL_THRESHOLD_MS, evaluateStallCandidate,
   extractBoardMessages, hasDoneTag, parseCitedSeqs, parseMentions, parseMemberSpec, scrubBoardText,
   threadAsTask, toSwarmMemberRecord, validateSwarmInput, type ParsedMemberSpec,
 } from './helpers.ts'
@@ -183,7 +183,10 @@ export class SwarmOrchestrator {
       return
     }
     if (triggeredBy === 'agent') {
-      if (swarm.autoTurnsSinceHuman >= swarm.maxAutoTurns) { await this.tripCircuitBreaker(swarmId); return }
+      if (swarm.autoTurnsSinceHuman >= swarm.maxAutoTurns) {
+        this.store.upsertMember({ ...member, pendingWake: true, updatedAt: this.now().toISOString() })
+        await this.tripCircuitBreaker(swarmId); return
+      }
       this.store.upsertSwarm({ ...swarm, autoTurnsSinceHuman: swarm.autoTurnsSinceHuman + 1, updatedAt: this.now().toISOString() })
     }
     await this.dispatchWake(swarmId, memberName)
@@ -204,11 +207,12 @@ export class SwarmOrchestrator {
   private async dispatchWake(swarmId: string, memberName: string): Promise<void> {
     const member = this.store.getMember(swarmId, memberName)
     if (!member || member.state !== 'waiting' || this.closed) return
+    const unread = this.store.listPosts(swarmId, { sinceSeq: member.lastReadSeq, limit: 100 })
+    const wakeText = buildWakeTimelineText(member, unread)
     this.store.upsertMember({ ...member, state: 'working', pendingWake: false, updatedAt: this.now().toISOString() })
     this.emitSwarmUpdated(swarmId)
-    try {
-      await this.deps.threads.sendMessage(member.threadId, { text: '__SWARM_WAKE__', delivery: 'auto', origin: 'swarm' })
-    } catch (err) {
+    try { await this.deps.threads.sendMessage(member.threadId, { text: wakeText, delivery: 'queue', origin: 'swarm' }) }
+    catch (err) {
       const fresh = this.store.getMember(swarmId, memberName)
       if (fresh?.state === 'working') { this.store.upsertMember({ ...fresh, state: 'waiting', updatedAt: this.now().toISOString() }); this.emitSwarmUpdated(swarmId) }
       this.deps.appendFeed({ id: `sw-err-${swarmId}-${Date.now()}`, at: this.now().toISOString(), role: 'system', kind: 'delivery', text: `【蜂群异常】@${memberName} 唤醒失败：${err instanceof Error ? err.message : String(err)}`, meta: { swarmId, memberName } })
@@ -271,10 +275,10 @@ export class SwarmOrchestrator {
   }
 
   async updateStatus(swarmId: string, input: UpdateSwarmStatusInput): Promise<SwarmSummaryView> {
-    const cur = this.store.getSwarm(swarmId)
-    if (!cur) throw httpErr(404, `未找到蜂群: ${swarmId}`)
+    const cur = this.store.getSwarm(swarmId); if (!cur) throw httpErr(404, `未找到蜂群: ${swarmId}`)
     const nowIso = this.now().toISOString()
     if (input.action === 'pause' || input.action === 'resume') {
+      if (cur.status === 'completed') throw httpErr(409, '蜂群已结项，无法暂停或恢复')
       const nextStatus = input.action === 'pause' ? 'paused' : 'active'
       this.store.upsertSwarm({ ...cur, status: nextStatus, ...(nextStatus === 'active' ? { autoTurnsSinceHuman: 0 } : {}), updatedAt: nowIso })
       this.appendSpine(swarmId, 'swarm.status_changed', { swarmId, status: nextStatus, ...(nextStatus === 'active' ? { resumed: true } : {}) })
@@ -282,17 +286,15 @@ export class SwarmOrchestrator {
       if (nextStatus === 'active') for (const m of this.store.listMembers(swarmId)) if (m.state === 'waiting' && m.pendingWake) await this.dispatchWake(swarmId, m.name)
       return this.store.getSummaryView(swarmId) ?? summary
     }
-    if (input.action === 'complete') {
-      for (const m of this.store.listMembers(swarmId)) {
-        if (m.state === 'working') await this.deps.threads.abort(m.threadId).catch(() => undefined)
-        if (m.state !== 'killed') this.store.upsertMember({ ...m, state: 'waiting', pendingWake: false, updatedAt: nowIso })
-        if (input.cleanupWorktrees) await this.cleanupMemberWorktree(m, cur.workspaceId)
-      }
-      this.store.upsertSwarm({ ...cur, status: 'completed', ...(input.summary?.trim() ? { completedSummary: input.summary.trim() } : {}), updatedAt: nowIso })
-      this.appendSpine(swarmId, 'swarm.status_changed', { swarmId, status: 'completed', ...(input.summary?.trim() ? { summary: input.summary.trim() } : {}) })
-      return this.emitSwarmUpdated(swarmId)
+    if (input.action !== 'complete') throw httpErr(400, `非法状态操作: ${String(input.action)}`)
+    for (const m of this.store.listMembers(swarmId)) {
+      if (m.state === 'working') await this.deps.threads.abort(m.threadId).catch(() => undefined)
+      if (m.state !== 'killed') this.store.upsertMember({ ...m, state: 'waiting', pendingWake: false, updatedAt: nowIso })
+      if (input.cleanupWorktrees) await this.cleanupMemberWorktree(m, cur.workspaceId)
     }
-    throw httpErr(400, `非法状态操作: ${String(input.action)}`)
+    this.store.upsertSwarm({ ...cur, status: 'completed', ...(input.summary?.trim() ? { completedSummary: input.summary.trim() } : {}), updatedAt: nowIso })
+    this.appendSpine(swarmId, 'swarm.status_changed', { swarmId, status: 'completed', ...(input.summary?.trim() ? { summary: input.summary.trim() } : {}) })
+    return this.emitSwarmUpdated(swarmId)
   }
 
   async tickStallMonitor(nowOverride?: Date): Promise<void> {

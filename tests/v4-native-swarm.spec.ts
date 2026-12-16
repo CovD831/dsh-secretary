@@ -215,12 +215,24 @@ describe('Native Built-in Swarm Engine', () => {
       expect(revDriver.turns[0]!.prompt).toContain('#1 [@coordinator')
       expect(h.drivers.get(intg.threadId)).toBeUndefined()
 
-      const detail = await (await fetch(`${h.baseUrl}/api/swarms/${created.swarm.id}`)).json() as { swarm: { status: string }; posts: Array<{ seq: number; sender: string; isDone?: boolean }> }
+      const detail = await (await fetch(`${h.baseUrl}/api/swarms/${created.swarm.id}`)).json() as { swarm: { status: string; headSeq: number }; posts: Array<{ seq: number; sender: string; isDone?: boolean }> }
       expect(detail.swarm.status).toBe('active')
       expect(detail.posts.at(-1)?.sender).toBe('reviewer')
       expect(detail.posts.at(-1)?.isDone).toBe(true)
       expect(events).toContain('swarm.updated')
       expect(events).toContain('swarm.posted')
+
+      const revTimeline = h.threads.getTimeline(rev.threadId).rows.map(r => r.item)
+      const revUserMsgs = revTimeline.filter(it => it.kind === 'user_message').map(it => (it as { text: string }).text)
+      expect(revUserMsgs.some(t => t.includes('[蜂群看板唤醒]'))).toBe(true)
+      expect(revUserMsgs.join('\n')).not.toContain('__SWARM_WAKE__')
+
+      h.advanceMs(10_000)
+      await h.swarms.tickStallMonitor()
+      const afterStall = h.swarms.getSwarm(created.swarm.id)
+      expect(afterStall.swarm.status).toBe('active')
+      expect(afterStall.swarm.headSeq).toBe(detail.swarm.headSeq)
+      expect(h.drivers.get(intg.threadId)).toBeUndefined()
     } finally {
       await h.close()
     }
@@ -322,12 +334,15 @@ describe('Native Built-in Swarm Engine', () => {
       await waitFor(() => (h.drivers.get(tester.threadId)?.turns.length ?? 0) === 1 && !h.drivers.get(tester.threadId)?.isBusy())
       expect(h.swarms.getSwarm(res.swarm.id).swarm.autoTurnsSinceHuman).toBe(1)
 
+      holdFirst = true
+      await h.threads.sendMessage(tester.threadId, { text: '老板单聊插一句', origin: 'boss', delivery: 'auto' }).catch(() => undefined)
+      const testerDriver = h.drivers.get(tester.threadId)!
       const bossPost = await fetch(`${h.baseUrl}/api/swarms/${res.swarm.id}/posts`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ text: '@all 统一调整接口' }),
       })
       expect(bossPost.status).toBe(201)
-      await waitFor(() => (h.drivers.get(tester.threadId)?.turns.length ?? 0) === 2 && (h.drivers.get(auth.threadId)?.turns.length ?? 0) === 3)
+      await waitFor(() => testerDriver.turns.length >= 2 && (h.drivers.get(auth.threadId)?.turns.length ?? 0) === 3)
       expect(h.swarms.getSwarm(res.swarm.id).swarm.autoTurnsSinceHuman).toBe(0)
     } finally {
       await h.close()
@@ -358,15 +373,19 @@ describe('Native Built-in Swarm Engine', () => {
       const paused = h.swarms.getSwarm(swarm.id)
       expect(paused.swarm.autoTurnsSinceHuman).toBe(4)
       expect(paused.posts.at(-1)?.text).toContain('[paused] 已达连续自动交接上限')
+      expect(paused.swarm.members.some(m => m.pendingWake)).toBe(true)
+      const turnsBeforeResume = paused.swarm.members.reduce((sum, m) => sum + (h.drivers.get(m.threadId)?.turns.length ?? 0), 0)
 
       const resumeRes = await fetch(`${h.baseUrl}/api/swarms/${swarm.id}/status`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ action: 'resume' }),
       })
       expect(resumeRes.status).toBe(200)
-      const resumedBody = await resumeRes.json() as { swarm: { status: string; autoTurnsSinceHuman: number } }
-      expect(resumedBody.swarm.status).toBe('active')
-      expect(resumedBody.swarm.autoTurnsSinceHuman).toBe(0)
+      await waitFor(() => {
+        const curTurns = h.swarms.getSwarm(swarm.id).swarm.members.reduce((sum, m) => sum + (h.drivers.get(m.threadId)?.turns.length ?? 0), 0)
+        return curTurns > turnsBeforeResume
+      })
+      await h.swarms.updateStatus(swarm.id, { action: 'complete', summary: 'breaker test done' })
 
       const stallSwarm = await h.swarms.createSwarm({
         title: '停滞巡检', workspaceId: 'ws-sw',
@@ -393,12 +412,16 @@ describe('Native Built-in Swarm Engine', () => {
 
       const silentSwarm = await h.swarms.createSwarm({
         title: '漏点名停滞', workspaceId: 'ws-sw',
-        members: [{ name: 'forgetful', role: 'worker', harness: 'pi', brief: '不点名', wakeOnStart: false }],
+        members: [
+          { name: 'forgetful', role: 'worker', harness: 'pi', brief: '不点名', wakeOnStart: false },
+          { name: 'observer', role: 'reviewer', harness: 'codex', brief: '零开机', wakeOnStart: false },
+        ],
       })
       await h.swarms.postToBoard(silentSwarm.swarm.id, { sender: 'forgetful', text: '我做完了但忘了点名也忘了写done' })
       h.advanceMs(6000)
       await h.swarms.tickStallMonitor()
       expect(h.swarms.getSwarm(silentSwarm.swarm.id).swarm.status).toBe('paused')
+      expect(h.swarms.getSwarm(silentSwarm.swarm.id).posts.some(p => p.isStall)).toBe(false)
       expect(h.feed.some(f => f.text.includes('未点名交接且未标记 [done]'))).toBe(true)
     } finally {
       await h.close()
@@ -443,6 +466,13 @@ describe('Native Built-in Swarm Engine', () => {
       })
       expect(compRes.status).toBe(200)
       expect(existsSync(th2.workDir)).toBe(false)
+      for (const act of ['pause', 'resume']) {
+        const errRes = await fetch(`${h.baseUrl}/api/swarms/${swarm.id}/status`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: act }),
+        })
+        expect(errRes.status).toBe(409)
+      }
 
       const rows = h.store.db.prepare('SELECT value FROM event_spine').all() as Array<{ value: string }>
       const spineEvents = rows.map(r => JSON.parse(r.value) as SpineEnvelope).filter(e => e.stream === `swarm:${swarm.id}`)
