@@ -108,7 +108,6 @@ export function applyMobileCorsHeaders(req: IncomingMessage, res: ServerResponse
   const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : ''
   if (!origin || isLoopbackOnlyPath(pathname)) return
   res.setHeader('access-control-allow-origin', origin)
-  res.setHeader('access-control-allow-credentials', 'true')
   res.setHeader('access-control-allow-methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
   res.setHeader('access-control-allow-headers', 'Content-Type, Authorization')
   res.setHeader('access-control-max-age', '600')

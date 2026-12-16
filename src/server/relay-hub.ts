@@ -27,6 +27,8 @@ interface NodeRecord {
 }
 
 const HOP_DROP = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'upgrade', 'sec-websocket-key', 'sec-websocket-version', 'sec-websocket-extensions'])
+const NODE_ID_RE = /^[a-zA-Z0-9._-]{1,64}$/
+const MAX_RELAY_WS_FRAME_BYTES = 1024 * 1024
 const sha256 = (s: string): Buffer => createHash('sha256').update(s, 'utf8').digest()
 const safeDecode = (s: string): string => { try { return decodeURIComponent(s) } catch { return s } }
 
@@ -34,7 +36,6 @@ function applyHubCors(req: IncomingMessage, res: ServerResponse): void {
   const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : ''
   if (!origin) return
   res.setHeader('access-control-allow-origin', origin)
-  res.setHeader('access-control-allow-credentials', 'true')
   res.setHeader('access-control-allow-methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
   res.setHeader('access-control-allow-headers', 'Content-Type, Authorization')
   res.setHeader('access-control-max-age', '600')
@@ -90,7 +91,7 @@ export function createRelayHubServer(opts: {
       if (!provided || !timingSafeEqual(sha256(provided), sha256(key))) { socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'); socket.destroy(); return }
     }
     const nodeId = String(req.headers['x-dsh-node-id'] ?? '').trim()
-    if (!nodeId) { socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); socket.destroy(); return }
+    if (!NODE_ID_RE.test(nodeId)) { socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); socket.destroy(); return }
     const ws = upgradeToWebSocket(req, socket, head)
     if (!ws) { socket.destroy(); return }
     const prev = nodes.get(nodeId)
@@ -127,16 +128,26 @@ export function createRelayHubServer(opts: {
   }
 
   function handleClientWsUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL, nodeId: string): void {
+    if (!NODE_ID_RE.test(nodeId)) { socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); socket.destroy(); return }
     const rec = nodes.get(nodeId)
     if (!rec || !rec.online || !rec.ws?.isOpen()) { socket.write('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n'); socket.destroy(); return }
     const cws = upgradeToWebSocket(req, socket, head)
     if (!cws) { socket.destroy(); return }
     const streamId = randomUUID()
     rec.streams.set(streamId, cws)
-    rec.ws.sendText(JSON.stringify({ kind: 'ws_open', streamId, path: `/api/events/ws${url.search}`, headers: sanitizeHeaders(req.headers) }))
-    cws.on('message', (data: string) => { if (rec.online && rec.ws?.isOpen()) rec.ws.sendText(JSON.stringify({ kind: 'ws_frame', streamId, data })) })
+    try {
+      rec.ws.sendText(JSON.stringify({ kind: 'ws_open', streamId, path: `/api/events/ws${url.search}`, headers: sanitizeHeaders(req.headers) }))
+    } catch { rec.streams.delete(streamId); cws.close(1009, 'Open request too large'); return }
+    cws.on('message', (data: string) => {
+      if (Buffer.byteLength(data, 'utf8') > MAX_RELAY_WS_FRAME_BYTES) { cws.close(1009, 'Frame too large'); return }
+      if (rec.online && rec.ws?.isOpen()) {
+        try { rec.ws.sendText(JSON.stringify({ kind: 'ws_frame', streamId, data })) } catch { cws.close(1009, 'Frame too large') }
+      }
+    })
     cws.on('close', (code: number, reason: string) => {
-      if (rec.streams.delete(streamId) && rec.online && rec.ws?.isOpen()) rec.ws.sendText(JSON.stringify({ kind: 'ws_close', streamId, code, reason }))
+      if (rec.streams.delete(streamId) && rec.online && rec.ws?.isOpen()) {
+        try { rec.ws.sendText(JSON.stringify({ kind: 'ws_close', streamId, code, reason })) } catch { /* ignore */ }
+      }
     })
   }
 
@@ -153,6 +164,7 @@ export function createRelayHubServer(opts: {
     const dm = /^\/d\/([^/]+)(\/.*)?$/.exec(p)
     if (dm) {
       const nodeId = safeDecode(dm[1]!), sub = dm[2] || '/'
+      if (!NODE_ID_RE.test(nodeId)) { writeJson(res, 400, { error: 'Invalid nodeId' }); return }
       if (sub === '/api' || sub.startsWith('/api/')) {
         const rec = nodes.get(nodeId)
         if (!rec || !rec.online || !rec.ws?.isOpen()) { writeJson(res, 502, { error: '目标设备当前离线', nodeOffline: true, nodeId }); return }
@@ -160,7 +172,9 @@ export function createRelayHubServer(opts: {
         const fwd = await new Promise<{ status: number; headers: Record<string, string | string[]>; bodyBase64: string }>((resP, rejP) => {
           const timer = setTimeout(() => { rec.pendingHttp.delete(reqId); rejP(Object.assign(new Error('Relay forward timeout'), { status: 504 })) }, 30_000)
           timer.unref(); rec.pendingHttp.set(reqId, { timer, resolve: resP, reject: rejP })
-          rec.ws!.sendText(JSON.stringify({ kind: 'http_req', reqId, method, path: `${sub}${url.search}`, headers: sanitizeHeaders(req.headers), bodyBase64: bodyBuf.toString('base64') }))
+          try {
+            rec.ws!.sendText(JSON.stringify({ kind: 'http_req', reqId, method, path: `${sub}${url.search}`, headers: sanitizeHeaders(req.headers), bodyBase64: bodyBuf.toString('base64') }))
+          } catch { clearTimeout(timer); rec.pendingHttp.delete(reqId); rejP(Object.assign(new Error('Request exceeds relay frame limit'), { status: 413 })) }
         }).catch((err: Error & { status?: number }) => { writeJson(res, err.status ?? 502, { error: err.message, nodeOffline: (err.status ?? 502) === 502, nodeId }); return null })
         if (!fwd) return
         for (const [k, v] of Object.entries(fwd.headers)) {

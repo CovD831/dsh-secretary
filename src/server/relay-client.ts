@@ -152,6 +152,15 @@ export class RelayNodeClient {
     }
   }
 
+  private sendRelayErr(hubWs: WsConnection, reqId: string, msg: string): void {
+    try {
+      hubWs.sendText(JSON.stringify({
+        kind: 'http_res', reqId, status: 502, headers: { 'content-type': 'application/json' },
+        bodyBase64: Buffer.from(JSON.stringify({ error: msg })).toString('base64'),
+      }))
+    } catch { /* ignore */ }
+  }
+
   private async forwardHttp(hubWs: WsConnection, msg: Record<string, unknown>): Promise<void> {
     const reqId = String(msg['reqId'] ?? ''), localPort = this.getLocalPort()
     const headers: Record<string, string> = { ...((msg['headers'] as Record<string, string>) ?? {}), host: `127.0.0.1:${localPort}`, 'x-dsh-relay-hop': '1' }
@@ -165,14 +174,13 @@ export class RelayNodeClient {
         res.on('end', () => {
           const outHeaders: Record<string, string | string[]> = {}
           for (const [k, v] of Object.entries(res.headers)) if (v !== undefined) outHeaders[k] = v
-          hubWs.sendText(JSON.stringify({ kind: 'http_res', reqId, status: res.statusCode ?? 502, headers: outHeaders, bodyBase64: Buffer.concat(chunks).toString('base64') }))
+          try {
+            hubWs.sendText(JSON.stringify({ kind: 'http_res', reqId, status: res.statusCode ?? 502, headers: outHeaders, bodyBase64: Buffer.concat(chunks).toString('base64') }))
+          } catch { this.sendRelayErr(hubWs, reqId, 'Response exceeds relay frame limit') }
           done()
         })
       })
-      req.on('error', err => {
-        hubWs.sendText(JSON.stringify({ kind: 'http_res', reqId, status: 502, headers: { 'content-type': 'application/json' }, bodyBase64: Buffer.from(JSON.stringify({ error: err.message })).toString('base64') }))
-        done()
-      })
+      req.on('error', err => { this.sendRelayErr(hubWs, reqId, err.message); done() })
       if (bodyBuf.length > 0) req.write(bodyBuf)
       req.end()
     })
@@ -186,13 +194,19 @@ export class RelayNodeClient {
       })
       this.localStreams.set(streamId, lws)
       hubWs.sendText(JSON.stringify({ kind: 'ws_opened', streamId }))
-      lws.on('message', (data: string) => { if (hubWs.isOpen()) hubWs.sendText(JSON.stringify({ kind: 'ws_frame', streamId, data })) })
+      lws.on('message', (data: string) => {
+        if (!hubWs.isOpen()) return
+        try { hubWs.sendText(JSON.stringify({ kind: 'ws_frame', streamId, data })) }
+        catch { this.localStreams.delete(streamId); lws.close(1009, 'Frame too large') }
+      })
       lws.on('close', (code: number, reason: string) => {
-        if (this.localStreams.delete(streamId) && hubWs.isOpen()) hubWs.sendText(JSON.stringify({ kind: 'ws_close', streamId, code, reason }))
+        if (this.localStreams.delete(streamId) && hubWs.isOpen()) {
+          try { hubWs.sendText(JSON.stringify({ kind: 'ws_close', streamId, code, reason })) } catch { /* ignore */ }
+        }
       })
     } catch (err) {
       const status = typeof (err as { statusCode?: unknown })?.statusCode === 'number' ? (err as { statusCode: number }).statusCode : 502
-      hubWs.sendText(JSON.stringify({ kind: 'ws_reject', streamId, status, reason: err instanceof Error ? err.message : 'rejected' }))
+      try { hubWs.sendText(JSON.stringify({ kind: 'ws_reject', streamId, status, reason: err instanceof Error ? err.message : 'rejected' })) } catch { /* ignore */ }
     }
   }
 

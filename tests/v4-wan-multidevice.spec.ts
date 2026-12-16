@@ -255,6 +255,7 @@ describe('v4 WAN Tunnel、多设备中继、RFC6455 WebSocket 与双轨门禁', 
       })
       expect(preflight.status).toBe(204)
       expect(preflight.headers['access-control-allow-origin']).toBe(foreignOrigin)
+      expect(preflight.headers['access-control-allow-credentials']).toBeUndefined()
 
       const pair = app.mobileAuth.startPairing(port)
       const claim = await rawReq({
@@ -264,16 +265,23 @@ describe('v4 WAN Tunnel、多设备中继、RFC6455 WebSocket 与双轨门禁', 
       })
       expect(claim.status).toBe(200)
       expect(claim.headers['access-control-allow-origin']).toBe(foreignOrigin)
+      expect(claim.headers['access-control-allow-credentials']).toBeUndefined()
       const token = String(claim.json()['sessionToken'])
       const cookie = String(claim.headers['set-cookie'] ?? '').split(';')[0]!
 
-      // 仅带 Cookie 跨域 POST -> 403
+      // 仅带 Cookie 跨域 POST -> 403；跨域 Cookie logout 也不得吊销设备
       const cookiePost = await rawReq({
         port, method: 'POST', path: '/api/chat/reset',
         headers: { host: remoteHost, origin: foreignOrigin, cookie },
         body: {},
       })
       expect(cookiePost.status).toBe(403)
+      await rawReq({
+        port, method: 'POST', path: '/api/mobile/logout',
+        headers: { host: remoteHost, origin: foreignOrigin, cookie },
+        body: {},
+      })
+      expect(app.mobileAuth.listDevices()).toHaveLength(1)
 
       // 携带 Authorization: Bearer 跨域 POST -> 200
       const bearerPost = await rawReq({
@@ -283,6 +291,7 @@ describe('v4 WAN Tunnel、多设备中继、RFC6455 WebSocket 与双轨门禁', 
       })
       expect(bearerPost.status).toBe(200)
       expect(bearerPost.headers['access-control-allow-origin']).toBe(foreignOrigin)
+      expect(bearerPost.headers['access-control-allow-credentials']).toBeUndefined()
     } finally {
       await app.close()
     }
@@ -389,7 +398,16 @@ describe('v4 WAN Tunnel、多设备中继、RFC6455 WebSocket 与双轨门禁', 
       })
       expect(claimA.status).toBe(200)
       expect(claimB.status).toBe(200)
+      expect(claimA.headers['access-control-allow-credentials']).toBeUndefined()
       expect(String(claimA.headers['set-cookie'])).toContain(`Path=/d/${nodeA.nodeId}/`)
+
+      // 非法 nodeId 拒绝，防 Set-Cookie Path 注入
+      await expect(
+        connectWebSocketClient(`ws://127.0.0.1:${hubPort}/relay/connect`, {
+          headers: { 'x-dsh-relay-key': enrollKey, 'x-dsh-node-id': 'bad;Path=/' },
+        }),
+      ).rejects.toMatchObject({ statusCode: 400 })
+      expect((await rawReq({ port: hubPort, method: 'GET', path: '/d/bad%3BPath%3D/api/threads' })).status).toBe(400)
       const bearerA = String(claimA.json()['sessionToken'])
       const bearerB = String(claimB.json()['sessionToken'])
 
@@ -416,7 +434,12 @@ describe('v4 WAN Tunnel、多设备中继、RFC6455 WebSocket 与双轨门禁', 
       expect(seenA.some(m => m.includes('node-b-evt'))).toBe(false)
       expect(seenB.some(m => m.includes('node-b-evt'))).toBe(true)
       expect(seenB.some(m => m.includes('node-a-evt'))).toBe(false)
-      wsA.close(); wsB.close()
+
+      // Relay Hub 客户端 WS 发送 >1MB 帧应优雅以 1009 关闭且不崩溃 Hub
+      const hubOverClosed = new Promise<number>(res => wsA.once('close', code => res(code)))
+      wsA.sendText('x'.repeat(1024 * 1024 + 32))
+      expect(await hubOverClosed).toBe(1009)
+      wsB.close()
 
       // 关闭 Node B 后，Hub 访问 B 返 502 nodeOffline，而 A 仍在线
       await appB.close()

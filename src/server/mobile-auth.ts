@@ -232,7 +232,8 @@ export class MobileAuthService {
 
   revokeRequestDevice(req: IncomingMessage): string | null {
     const auth = this.authenticateRequest(req)
-    return auth && this.revokeDevice(auth.device.id) > 0 ? auth.device.id : null
+    if (!auth || (auth.authVia === 'cookie' && !hasSameOrigin(req))) return null
+    return this.revokeDevice(auth.device.id) > 0 ? auth.device.id : null
   }
 
   checkAuth(req: IncomingMessage): MobileAuthCheckView {
