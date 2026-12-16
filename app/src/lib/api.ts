@@ -162,7 +162,6 @@ export const api = {
   triggerDream: () => request<{ ok: boolean; reason?: string }>('/api/memory/dream', { method: 'POST', body: JSON.stringify({ force: true }) }),
   getWebSearch: () => request<{ enabled: boolean; provider: string; hasApiKey: boolean; baseUrl?: string }>('/api/web-search'),
   saveWebSearch: (body: Record<string, unknown>) => request<unknown>('/api/web-search', { method: 'PUT', body: JSON.stringify(body) }),
-  getPatrol: () => request<{ paused: boolean; jobs: Array<{ id: string; name: string; enabled: boolean; lastRunAt?: string; lastStatus?: string }> }>('/api/patrol'),
   pickDirectory: () => request<{ path?: string; cancelled?: boolean }>('/api/workspaces/pick', { method: 'POST', body: '{}' }),
 
   // Gateways (Magpie / Custom Relay), Profiles & Multi-step Workflows

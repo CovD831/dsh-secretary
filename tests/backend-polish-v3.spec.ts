@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { getDaemonStatus, readDaemonLogs, startDaemon, stopDaemon } from '../src/cli-daemon.ts'
@@ -278,16 +278,11 @@ describe('Phase A 后端打磨验收', () => {
     }
   }, 20_000)
 
-  it('工作区增强（discover / init-git 安全红线 / 受治理 Worktree GC / BYOK presets）与后台守护 CLI 闭环', async () => {
+  it('受治理 Worktree GC、BYOK presets 与后台守护 CLI 闭环', async () => {
     const dir = mkTmp('v3-ws-daemon-')
     const stateDir = join(dir, 'state')
-    const scanRoot = join(dir, 'projects')
-    const repoA = join(scanRoot, 'repo-a')
-    const plainDir = join(scanRoot, 'plain-app')
+    const repoA = join(dir, 'projects', 'repo-a')
     initTempGitRepo(repoA)
-    mkdirSync(join(scanRoot, 'node_modules', 'fake-git', '.git'), { recursive: true })
-    mkdirSync(plainDir, { recursive: true })
-    writeFileSync(join(plainDir, 'index.js'), 'console.log(1)\n', 'utf8')
 
     const app = await createBackendApp({ stateDir, includeBuiltinDeposits: false })
     await app.start(0)
@@ -303,18 +298,6 @@ describe('Phase A 后端打磨验收', () => {
       // BYOK presets
       const presets = (await api('GET', '/api/providers/presets')).body['items'] as Array<{ id: string }>
       expect(presets.some(p => p.id === 'deepseek')).toBe(true)
-
-      // discover 跳过 node_modules
-      const disc = await api('POST', '/api/workspaces/discover', { path: scanRoot, maxDepth: 3 })
-      expect(disc.status).toBe(200)
-      const discItems = disc.body['items'] as Array<{ path: string }>
-      expect(discItems.map(i => i.path)).toEqual([repoA])
-
-      // init-git 拒绝 homedir，允许普通子目录并可选初始提交
-      expect((await api('POST', '/api/workspaces/init-git', { path: homedir() })).status).toBe(403)
-      const inited = await api('POST', '/api/workspaces/init-git', { path: plainDir, initialCommit: true })
-      expect(inited.status).toBe(200)
-      expect((inited.body['probe'] as { isGitRepo: boolean; hasCommits: boolean; suggestedEditMode: string }).suggestedEditMode).toBe('worktree')
 
       // 注册工作区并测试受治理 Worktree GC：未合并脏树必须保留，已合并干净树安全回收
       await api('PUT', '/api/workspaces', { workspaces: [{ id: 'repo-a', repository: repoA, baseBranch: 'main', editMode: 'worktree' }] })

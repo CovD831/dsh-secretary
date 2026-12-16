@@ -275,13 +275,7 @@ describe('M5.0 极简 Web 后端补口验收', () => {
       expect(items1[0]?.id).toBe('my-plain-folder')
       expect(items1[0]?.repository).toBe(plainDir)
 
-      // 4) 仅含 dev-main（无 main）的 Git 仓自动探测真实当前分支并支持 inspect
-      const inspected = await api('POST', '/api/workspaces/inspect', { path: gitRepo })
-      expect(inspected.status).toBe(200)
-      expect(inspected.body['isGitRepo']).toBe(true)
-      expect(inspected.body['currentBranch']).toBe('dev-main')
-      expect(inspected.body['suggestedId']).toBe('demo-repo')
-
+      // 4) 仅含 dev-main（无 main）的 Git 仓自动探测真实当前分支
       const addGit = await api('PUT', '/api/workspaces', {
         workspaces: [...items1, { id: '', repository: gitRepo, baseBranch: 'main', editMode: 'worktree' }],
       })

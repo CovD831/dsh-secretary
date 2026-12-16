@@ -1,17 +1,9 @@
-/** 工作区增强与常用 BYOK 预设路由：嵌套 Git 仓库探测、安全 git init、受治理 Worktree GC 与只读 Provider 预设清单。 */
-import { execFile } from 'node:child_process'
-import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { isAbsolute, join, resolve, sep } from 'node:path'
-import { promisify } from 'node:util'
+/** 受治理 Worktree GC 与只读 Provider 预设清单路由。 */
+import { existsSync, realpathSync } from 'node:fs'
+import { join, resolve, sep } from 'node:path'
 import type { SecretaryHost } from '../runtime/secretary-host.ts'
 import { isBranchMergedIntoBase, observeWorktrees, runWorkspaceGc, type GcSubject } from '../workspaces/index.ts'
 import type { ExtraRouteHandler } from './http-server.ts'
-import { detectWorkspaceCowPaths, expandLocalPath, inspectDirectory, type DirectoryInspectResult } from './workspace-helper.ts'
-
-const execFileAsync = promisify(execFile)
-const SKIP_SCAN_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', 'target', '.next', '.turbo', 'vendor', 'coverage', '.venv', 'venv', '__pycache__'])
-const MAX_DISCOVER_REPOS = 50
 
 export interface ProviderPreset {
   readonly id: string
@@ -34,68 +26,6 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = Object.freeze([
 
 function safeReal(p: string): string {
   try { return realpathSync(p) } catch { return resolve(p) }
-}
-
-function isProtectedInitTarget(targetPath: string): boolean {
-  const real = safeReal(targetPath)
-  const home = safeReal(homedir())
-  const blocked = new Set([
-    '/', '/tmp', '/private/tmp', '/var', '/etc', '/usr', '/System', '/Applications',
-    home, join(home, 'Desktop'), join(home, 'Documents'), join(home, 'Downloads'),
-  ].map(safeReal))
-  return blocked.has(real)
-}
-
-/** 扫描目录下嵌套的 Git 仓库（跳过 node_modules / target 等重目录，最多返回 50 个）。 */
-export async function discoverNestedGitRepos(rawRoot: string, maxDepth = 3): Promise<{ readonly root: string; readonly items: DirectoryInspectResult[] }> {
-  const root = expandLocalPath(rawRoot)
-  if (!root || !isAbsolute(root) || !existsSync(root) || !statSync(root).isDirectory()) {
-    throw Object.assign(new Error(`扫描目录不存在或不是有效绝对路径：${rawRoot}`), { statusCode: 400 })
-  }
-  const depthLimit = Math.max(1, Math.min(4, Math.floor(maxDepth)))
-  const found: string[] = []
-  const queue: Array<{ dir: string; depth: number }> = [{ dir: root, depth: 0 }]
-
-  while (queue.length > 0 && found.length < MAX_DISCOVER_REPOS) {
-    const cur = queue.shift()!
-    if (existsSync(join(cur.dir, '.git'))) {
-      found.push(cur.dir)
-      continue
-    }
-    if (cur.depth >= depthLimit) continue
-    let entries
-    try { entries = readdirSync(cur.dir, { withFileTypes: true }) } catch { continue }
-    for (const ent of entries) {
-      if (!ent.isDirectory() || ent.isSymbolicLink() || ent.name.startsWith('.') || SKIP_SCAN_DIRS.has(ent.name)) continue
-      queue.push({ dir: join(cur.dir, ent.name), depth: cur.depth + 1 })
-    }
-  }
-  const items = await Promise.all(found.map(d => inspectDirectory(d)))
-  return { root, items }
-}
-
-/** 安全初始化普通文件夹为 Git 仓库（禁止系统/主目录/桌面，支持可选初始提交以启用 worktree）。 */
-export async function initGitWorkspace(rawPath: string, initialCommit = false): Promise<{ readonly ok: true; readonly alreadyGitRepo: boolean; readonly probe: DirectoryInspectResult }> {
-  const dir = expandLocalPath(rawPath)
-  if (!dir || !isAbsolute(dir) || !existsSync(dir) || !statSync(dir).isDirectory()) {
-    throw Object.assign(new Error(`目录不存在或不是有效绝对路径：${rawPath}`), { statusCode: 400 })
-  }
-  if (isProtectedInitTarget(dir)) {
-    throw Object.assign(new Error(`出于安全保护，禁止在系统目录或用户公共目录执行 git init：${dir}`), { statusCode: 403 })
-  }
-  const before = await inspectDirectory(dir)
-  if (before.isGitRepo) return { ok: true, alreadyGitRepo: true, probe: before }
-
-  try {
-    await execFileAsync('git', ['init', '-b', 'main'], { cwd: dir, encoding: 'utf8', timeout: 8000 })
-  } catch {
-    await execFileAsync('git', ['init'], { cwd: dir, encoding: 'utf8', timeout: 8000 })
-  }
-  if (initialCommit) {
-    await execFileAsync('git', ['add', '-A'], { cwd: dir, encoding: 'utf8', timeout: 15_000 })
-    await execFileAsync('git', ['-c', 'user.name=dsh-secretary', '-c', 'user.email=secretary@local', 'commit', '--allow-empty', '-m', 'chore: initial commit'], { cwd: dir, encoding: 'utf8', timeout: 15_000 })
-  }
-  return { ok: true, alreadyGitRepo: false, probe: await inspectDirectory(dir) }
 }
 
 export interface RunWorkspacesGcOptions {
@@ -163,33 +93,12 @@ export async function runWorkspacesGc(host: SecretaryHost, opts?: RunWorkspacesG
 }
 
 export function createWorkspaceExtrasRoutes(host: SecretaryHost, opts?: RunWorkspacesGcOptions): ExtraRouteHandler {
-  return async (req, _res, url, readJson, sendJson) => {
+  return async (req, _res, url, _readJson, sendJson) => {
     const method = (req.method ?? 'GET').toUpperCase()
     const p = url.pathname
 
     if (method === 'GET' && p === '/api/providers/presets') {
       sendJson(200, { items: PROVIDER_PRESETS })
-      return true
-    }
-    if (method === 'POST' && p === '/api/workspaces/discover') {
-      const body = await readJson<{ path?: string; maxDepth?: number }>()
-      sendJson(200, await discoverNestedGitRepos(String(body.path ?? ''), body.maxDepth ?? 3))
-      return true
-    }
-    if (method === 'POST' && p === '/api/workspaces/init-git') {
-      const body = await readJson<{ path?: string; initialCommit?: boolean }>()
-      sendJson(200, await initGitWorkspace(String(body.path ?? ''), Boolean(body.initialCommit)))
-      return true
-    }
-    if (method === 'POST' && p === '/api/workspaces/detect-cow') {
-      const body = await readJson<{ repository?: string; workspaceId?: string }>()
-      let repo = typeof body.repository === 'string' ? body.repository.trim() : ''
-      if (!repo && typeof body.workspaceId === 'string' && body.workspaceId.trim()) {
-        const ws = host.getSettings().workspaces.find(w => w.id === body.workspaceId!.trim())
-        if (!ws) { sendJson(404, { error: `找不到工作区：${body.workspaceId}` }); return true }
-        repo = ws.repository
-      }
-      sendJson(200, { cowPaths: detectWorkspaceCowPaths(repo) })
       return true
     }
     if (method === 'POST' && p === '/api/workspaces/gc') {

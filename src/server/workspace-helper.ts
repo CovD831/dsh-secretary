@@ -1,8 +1,8 @@
 /** 工作区路径规范化、Git 分支探测、macOS 选目录弹窗与 HTTP/Zod 友好中文错误格式化。 */
 import { execFile } from 'node:child_process'
-import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { WORKSPACE_ID_PATTERN } from '../workspaces/registry.ts'
 
@@ -89,32 +89,7 @@ export async function inspectDirectory(rawPath: string): Promise<DirectoryInspec
   }
 }
 
-export const COW_CANDIDATE_DIRS = ['node_modules', '.venv', 'venv', '.pnpm-store', 'target', '.next', 'vendor'] as const
 const VALID_APPROVAL_MODES = new Set(['always-ask', 'smart-auto', 'full-trust'])
-
-export function detectWorkspaceCowPaths(rawRepoDir: string): string[] {
-  const dir = expandLocalPath(rawRepoDir)
-  if (!dir || !isAbsolute(dir) || !existsSync(dir) || !statSync(dir).isDirectory()) {
-    throw badRequest(`工作区目录不存在或不是有效绝对路径：${rawRepoDir}`)
-  }
-  const repoReal = (() => { try { return realpathSync(dir) } catch { return resolve(dir) } })()
-  const found: string[] = []
-  for (const name of COW_CANDIDATE_DIRS) {
-    const full = join(dir, name)
-    if (!existsSync(full)) continue
-    try {
-      const lstat = lstatSync(full)
-      if (!statSync(full).isDirectory()) continue
-      if (lstat.isSymbolicLink()) {
-        const targetReal = realpathSync(full)
-        const rel = relative(repoReal, targetReal)
-        if (rel.startsWith('..') || isAbsolute(rel)) continue
-      }
-      found.push(name)
-    } catch { /* ignore unreadable entry */ }
-  }
-  return found
-}
 
 function validateCowPaths(raw: unknown, wsId: string): string[] | undefined {
   if (raw === undefined || raw === null) return undefined
