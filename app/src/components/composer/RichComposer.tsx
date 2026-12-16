@@ -1,5 +1,5 @@
 /** Orca 悬浮输入台：@文件、贴图/附图、/命令、#执行器、语音听写、吸底裁决条与队列控制。 */
-import { ArrowUp, AtSign, FileCode2, Hash, Image as ImageIcon, Mic, MicOff, Paperclip, Slash, Square, Zap } from 'lucide-react'
+import { ArrowUp, AtSign, ChevronDown, FileCode2, Image as ImageIcon, Mic, MicOff, Paperclip, Slash, Square, Zap } from 'lucide-react'
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
 import { api } from '../../lib/api'
 import type { ApprovalGrantScope, AttachmentRef, QueuedMessage, RulingItem, WorkflowRecipe } from '../../types'
@@ -296,7 +296,7 @@ export function RichComposer(props: RichComposerProps) {
                 <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={e => { const f = e.target.files?.[0]; if (f) void uploadImageFile(f); e.target.value = '' }} />
               </>
             )}
-            <button type="button" className="composer-harness-btn" onClick={toggleHashPopover} title="切换执行器 (#)"><Hash size={12} /><span>{props.harnessLabel}</span></button>
+            <button type="button" className="composer-harness-btn" onClick={toggleHashPopover} title="切换执行器 (#)"><span>{props.harnessLabel}</span><ChevronDown size={12} /></button>
             {props.workspaceId && <button type="button" className="composer-tool-btn" onClick={triggerAtButton} title="引用工作区文件 (@)" aria-label="引用文件"><AtSign size={14} /></button>}
             <button type="button" className="composer-tool-btn" onClick={triggerSlashButton} title="快捷命令 (/)" aria-label="快捷命令"><Slash size={13} /></button>
             {props.workspaceId && <span className="pill pill-slate mono">@{props.workspaceId}</span>}

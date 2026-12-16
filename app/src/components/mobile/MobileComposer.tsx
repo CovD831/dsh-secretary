@@ -112,7 +112,7 @@ export function MobileComposer(props: MobileComposerProps) {
   }
 
   const topRuling = props.pendingRulings[0]
-  const harnessLabel = props.thread ? `${props.thread.harness}${props.thread.model ? ` · ${props.thread.model}` : ''}` : '总秘 (零执行)'
+  const harnessLabel = props.thread ? `${props.thread.harness}${props.thread.model ? ` · ${props.thread.model}` : ''}` : '总秘'
 
   return (
     <footer className="mob-composer">
@@ -186,7 +186,7 @@ export function MobileComposer(props: MobileComposerProps) {
             <button type="button" className="mob-pod-pill" onClick={() => setSheet('quick')}>
               <Zap size={12} /> 快捷
             </button>
-            {props.workspaceId && (
+            {props.mode === 'thread' && props.workspaceId && (
               <button type="button" className="mob-pod-pill" onClick={() => setSheet('at')}>
                 <AtSign size={12} /> 文件
               </button>

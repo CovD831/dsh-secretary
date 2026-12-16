@@ -207,14 +207,14 @@
 .session-view-tab:hover { color: var(--ink); }
 .session-view-tab.is-active {
   background: var(--bg-sheet); color: var(--ink);
-  box-shadow: var(--shadow-pod, 0 1px 3px rgba(24, 18, 15, 0.10));
+  box-shadow: var(--shadow-pod, var(--shadow-pop));
 }
 
 .split-btn { display: inline-flex; align-items: center; flex: 0 0 auto; }
 .split-btn-main { border-top-right-radius: 0; border-bottom-right-radius: 0; padding-right: 7px; }
 .split-btn-caret {
   border-top-left-radius: 0; border-bottom-left-radius: 0; padding: 0 5px;
-  border-left: 1px solid rgba(255, 255, 255, 0.18);
+  border-left: 1px solid color-mix(in srgb, var(--cta-ink) 20%, transparent);
 }
 
 .stage-pane-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 20px 24px 36px; }

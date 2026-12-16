@@ -1,33 +1,36 @@
-# STATUS — dsh-secretary v4 (`v3-pi-core` · Step 5 Orca 级双层移动指挥台与实时工作区探索)
+# STATUS — dsh-secretary v5.0 (`v3-pi-core` · Orca Modern ADE 桌面与移动一体化工作台)
 
-> 更新日期：2026-12-17 ｜ 当前分支：`v3-pi-core`（合入 `swarm/orca-mob-backend` @ `a336251`、`swarm/orca-mob-ui` @ `31a35c3`；前序基线 `0124249`；v2 回滚基线 `v2-superagent` @ `47d0a0b`）
+> 更新日期：2026-12-17 ｜ 当前分支：`v3-pi-core`（合入 `swarm-v5-tokens-chat-f8238544`、`swarm-v5-desktop-ade-a5e3f2e9`、`swarm-v5-mobile-orca-29fb54a3`；前序基线 `419f340`）
 
 ## 当前基线
 
-- **既有 v3/v4 护城河全量保留**：`@earendil-works/pi-coding-agent@1.8.0` 底座、物理零执行总秘、7 层 Git 记忆 + M0 事件脊、14 套 Deposit 与飞轮、四形态安全卡（`http | ssh | token | tls`）、唯一前端 `app/`（Vite 6 + React 19 + TS，严格 `style-src 'self'` CSP）、原生蜂群、应用内扫码与 PWA 全量保留。
-- **Step 5A 后端工作区浏览器 / Git 提交 / 双向快捷指令（`src/runtime/workspace-explorer.ts`、`src/server/v4-mobile-workspace-routes.ts`）**：
-  - `resolveSafeWorkspacePath` 严格 `realpathSync` 根隔离，拦截 `..`/`\0`/前导 `-`/`.git*`/敏感凭据文件及读写符号链接逃逸（`403`）；`?raw=1` 强制 `nosniff` + `Content-Security-Policy: default-src 'none'; media-src 'self'; img-src 'self'; sandbox`。
-  - `/api/workspaces/:wsId/{tree,file,git-status,git-stage,git-commit}`（`threadId` 严格校对 `th.workspaceId === wsId`，写入记录 M0 `workspace.file_saved` / `workspace.git_committed`）。
-  - `/api/quick-commands{,/:id,/:id/run}` 持久化于 `v4-quick-commands`（预置 4 条），直跑严格复用 `isReadonlySshCommand` fail-closed 白名单与 `runSandboxedPrecheck`。
-- **Step 5B Orca 级双层移动 UI（`app/src/components/mobile/`、`app/src/styles/mobile.css`）**：
-  - Level 1 4-Tab（`会话 | 待办 | 蜂群 | 主机`）：`总秘频道` 置顶、3 桶会话分诊（`需我拍板 / 运行中 / 空闲与已完成`）、精简卡片无桌面底部栏泄漏，桌面端 `> 768px` 三栏完整不变。
-  - Level 2 全屏会话（隐藏底部 TabBar）：紧凑顶栏（`←` / `Diff` / `文件` / `⋯`）、`MobileComposer`（`🎛` 模型与推理强度切换、`⚡ 快捷指令`、`@ 选文件`、`[+]` 工具盘、`[🎙]` 端侧语音听写与卸载清理、`[↑]` 发送）、`MobileSourceSheet`（Git 暂存提交 + 单栏手风琴 Diff + 单文件返工）与 `MobileFilesSheet`（目录树、Blob 媒体预览、代码查看与限截断保护编辑）。
+- **Orca Modern Neutral 冻结令牌与合规修补（`app/src/styles/tokens.css`、`DESIGN.md`）**：
+  - Studio Zinc Light / Obsidian Carbon Dark 双主题（`--bg-desk` `#ffffff` / `#0d0f12`、`--cta-bg` `#18181b` / `#f4f4f5`、`--bg-backdrop`），全量通过 WCAG AA（≥ 4.5:1）对比度（`--ink-muted` `#5b6b82` / `#8492a6`、`--sage` `#047857`、`--brass` `#b45309`）。
+  - 彻底清除 `app/` 源码与构建产物中全部旧暖褐/米黄硬编码残留（`grep` 校验 0 命中），全前端严守 `style-src 'self'` CSP（零内联 `style=`）。
+- **桌面端 3-Zone ADE + 会内四视图（`app/src/components/DesktopSessionStage.tsx`、`Topbar.tsx`、`ThreadSidebar.tsx`、`WorkspaceFilesPane.tsx`、`RichComposer.tsx`）**：
+  - 42px 极简顶栏居中分段切换 **`对话 | 变更 | 文件 | 持续验收`**，256px 左侧导轨集成 `[+ 新建 ▾]` 分裂按钮与工作区折叠，按需右侧 Split Dock 支持左侧拖宽（守住中间 ≥ 320px）。
+  - 无边框对话画布、单行静默工具/思考轨迹（Disclosure Hold 防跳变）与统一悬浮输入台（`{harnessLabel} ▾` 执行器快选、`@` 文件、`/` 命令、贴图与语音听写）。
+- **移动端 Orca 单手 PWA（`app/src/components/mobile/*`、`useVisualViewportLock.ts`、`app/src/styles/mobile.css`）**：
+  - `useVisualViewportLock` 锁定 `--vvh`/`--vv-top`，所有底部弹层（`.mob-sheet-backdrop`）随虚拟键盘顶起；`.mob-ta-grow` 修复长 URL 换行不撑破网格，`.mob-file-editor` 保持 `1rem` 防 iOS 自动缩放。
+  - L1 三标签（`会话 | 待办与蜂群 | 主机与设置`）+ 底部快速指令栏；L2 三视图（`对话 | 变更 | 文件`）+ 精简工具栏胶囊（总秘态显示 `'总秘'` 且仅工作区线程显示 `@ 文件`）。
+- **既有 v3/v4 护城河全量保留**：`@earendil-works/pi-coding-agent@1.8.0`、物理零执行总秘、7 层 Git 记忆 + M0 事件脊、四形态安全卡与原生蜂群。
 
 ## 验证真值与交付态
 
-- **全仓 X-Ray 审计**：`src/`（227）+ `app/src/`（102）共 **329 个** `.ts`/`.tsx` 文件，**329/329 ≤ 300 非空行且 ≤ 15% 注释**、**0** `src -> app` TS 导入、**0** `tokens.css` 外 raw `#hex`、**0** JSX 内联 `style=`。
-- **构建与全量单测**：`pnpm build:app`（1732 modules，`index-BR3AUmpb.js` + `style-COS4iWDU.css`）、`pnpm typecheck`、`pnpm build` 全绿；`npx vitest run --maxWorkers=2` **78/78 测试文件、422/422 用例全绿**。
-- **Headless Chrome `390×844` + `1280×860` 实机渲染巡检**：全部 6 视图 `scrollWidth === 390`（桌面 `1280`），0 console errors、0 page exceptions、0 CSP 错误。
-- **Live `hknew` 公网 HTTPS 中继同步（`https://43-248-10-39.sslip.io`）**：
-  - 已运行 `bash scripts/deploy-hk-relay.sh hknew` 更新 `/opt/dsh-relay/`；`en1` 直连校验 `CovDdeMac-mini.local` `online: true`，首页精准引用新构建 `index-BR3AUmpb.js` / `style-COS4iWDU.css`。
-  - 本机 `4330`（`pid=93482`）已重启并保持 `relay.state: "connected"`，**完整保留老板已配对真机设备（`mob_105d68df4d14`），未吊销**。
+- **体量与红线审计**：`src/` + `app/src/` 共 **312 个** `.ts`/`.tsx` 产品文件，**312/312 ≤ 300 非空物理行且 ≤ 15% 注释**；`app/` 源码及 `app/dist/` 零旧暖褐残留。
+- **类型检查、构建与全量单测**：`pnpm typecheck`、`pnpm --dir app exec tsc --noEmit`、`pnpm build:app`（`style-CAwmojI5.css` + `index-QdmeAWKk.js`）、`pnpm build`（含 `lib/relay.js`）全绿；`npx vitest run` **78/78 测试文件、422/422 用例全绿（31.72s）**。
+- **本机与 `hknew` 公网中继同步（`https://43-248-10-39.sslip.io`）**：
+  - 本机 `http://127.0.0.1:4330/` 已实时提供新构建 `index.html`（`theme-color: #ffffff`、`index-QdmeAWKk.js`、`style-CAwmojI5.css`），已配对真机设备 `mob_105d68df4d14` 完整保留未吊销。
+  - 已通过 `bash scripts/deploy-hk-relay.sh hknew` 同步 `lib/relay.js` 与 `app/dist/` 至 `hknew`（`dsh-relay` 与 `nginx` 均 `active`）；直连 `43.248.10.39` 校验 `https://43-248-10-39.sslip.io/` 与 `/api/relay/info` 返回新资源与 `isRelayHub: true`。
+  - 注：当前本机 `dig 43-248-10-39.sslip.io` 被本地 TUN 虚拟网卡（`utun5`）解析为 `198.18.0.21` 且经该代理链路握手断开，故本机 `4330` `relay.state` 暂报 `error`（远端服务本身正常）。
 
 ## 已证伪 / 明确不做项
 
-- **截断文件禁开编辑**：`MobileFilesSheet` 对 >256KB 截断文本隐藏 `编辑` 按钮并拦截保存，杜绝误截断覆盖磁盘大文件。
-- **手风琴折叠防回弹**：`MobileSourceSheet` 仅首次加载自动展开首个 Diff 文件，不因 `expandedPath` 变化重拉接口。
+- **单行文本域网格防撑破**：`.mob-ta-grow` 显式锁定 `grid-template-columns: minmax(0, 1fr)` 并配合 `overflow-wrap: anywhere`，避免超长无空格 URL 撑宽网格裁切输入区。
+- **截断大文件禁开编辑**：`MobileFilesSheet` 对 >256KB 截断文本隐藏 `编辑` 按钮并拦截保存，防止误写覆盖磁盘大文件。
 
 ## 下一步（≤ 5 条）
 
-1. **真机直连验收**：老板手机无需重新扫码，直接刷新或重开桌面 PWA `https://43-248-10-39.sslip.io` 即可体验 Orca 双层移动 UI、语音口述、快捷指令与代码/Diff 浏览。
-2. **远端同步与分支清理（待老板确认后）**：推送 `v3-pi-core` 至远端，并清理已合入的 `swarm/*` 临时分支。
+1. **检查本机代理/TUN 规则**：恢复或直连放行 `43-248-10-39.sslip.io`（避开 `198.18.0.21` 断连节点），确认 `http://127.0.0.1:4330/api/mobile/status` 的 `relay.state` 自动重连回 `connected`。
+2. **真机与桌面端验收**：刷新桌面端与手机 PWA（`https://43-248-10-39.sslip.io`），检验 Light/Dark 对比度、桌面会内四视图、Split Dock 与手机键盘弹层表现。
+3. **分支清理（待老板确认后）**：推送 `v3-pi-core` 并清理已合入的 `swarm-v5-*` / `swarm/*` 临时分支。

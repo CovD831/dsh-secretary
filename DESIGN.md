@@ -54,24 +54,25 @@
   --bg-subtle: #f1f3f7;
   --bg-wash: rgba(15, 23, 42, 0.045);
   --bg-wash-hover: rgba(15, 23, 42, 0.08);
+  --bg-backdrop: rgba(15, 23, 42, 0.45);
   --line-soft: rgba(15, 23, 42, 0.075);
   --line-mid: rgba(15, 23, 42, 0.13);
   --line-strong: rgba(15, 23, 42, 0.24);
   --ink: #0f172a;
   --ink-secondary: #475569;
-  --ink-muted: #64748b;
+  --ink-muted: #5b6b82;
   --cta-bg: #18181b;
   --cta-hover: #27272a;
   --cta-ink: #ffffff;
 
   /* 语义强调与 Diff / 语法高亮 */
-  --sage: #059669;
-  --sage-hover: #047857;
+  --sage: #047857;
+  --sage-hover: #065f46;
   --sage-wash: rgba(16, 185, 129, 0.10);
   --sage-ink: #ffffff;
   --slate-blue: #2563eb;
   --slate-wash: rgba(37, 99, 235, 0.09);
-  --brass: #d97706;
+  --brass: #b45309;
   --brass-bright: #f59e0b;
   --brass-wash: rgba(217, 119, 6, 0.09);
   --brass-line: rgba(217, 119, 6, 0.25);
@@ -83,10 +84,10 @@
   --diff-del-word: rgba(220, 38, 38, 0.22);
   --diff-hunk-bg: rgba(37, 99, 235, 0.07);
   --hl-keyword: #7c3aed;
-  --hl-string: #059669;
-  --hl-number: #d97706;
+  --hl-string: #047857;
+  --hl-number: #b45309;
   --hl-title: #2563eb;
-  --hl-comment: #64748b;
+  --hl-comment: #5b6b82;
 
   /* 排版、圆角、阴影与视口几何 */
   --font-ui: "Inter", "SF Pro Text", "PingFang SC", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
@@ -119,12 +120,13 @@
   --bg-subtle: #1e232d;
   --bg-wash: rgba(255, 255, 255, 0.05);
   --bg-wash-hover: rgba(255, 255, 255, 0.09);
+  --bg-backdrop: rgba(0, 0, 0, 0.62);
   --line-soft: rgba(255, 255, 255, 0.075);
   --line-mid: rgba(255, 255, 255, 0.13);
   --line-strong: rgba(255, 255, 255, 0.24);
   --ink: #f1f5f9;
   --ink-secondary: #94a3b8;
-  --ink-muted: #7c899e;
+  --ink-muted: #8492a6;
   --cta-bg: #f4f4f5;
   --cta-hover: #e4e4e7;
   --cta-ink: #09090b;
@@ -149,7 +151,7 @@
   --hl-string: #34d399;
   --hl-number: #fbbf24;
   --hl-title: #60a5fa;
-  --hl-comment: #7c899e;
+  --hl-comment: #8492a6;
   --shadow-pod: 0 4px 18px rgba(0, 0, 0, 0.36);
   --shadow-pop: 0 16px 40px rgba(0, 0, 0, 0.55);
 }
