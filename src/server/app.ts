@@ -16,6 +16,7 @@ import { NotificationDispatcher } from '../runtime/notifications.ts'
 import { PatrolScheduler, runSandboxedPrecheck } from '../runtime/patrol-scheduler.ts'
 import { isOsSandboxAvailable } from '../runtime/sandbox.ts'
 import { SecretaryHost } from '../runtime/secretary-host.ts'
+import { buildSwarmSecretaryTools, buildSwarmWorkerTools, SwarmOrchestrator } from '../runtime/swarms/index.ts'
 import { WatchManager } from '../runtime/watches.ts'
 import { buildWatchSecretaryTools } from '../runtime/watch-tools.ts'
 import { buildWorkflowSecretaryTools, WorkflowRunner } from '../runtime/workflows/index.ts'
@@ -33,6 +34,7 @@ import { createStage7Routes } from './stage7-routes.ts'
 import { createV4PersistentRoutes } from './v4-persistent-routes.ts'
 import { createV4RaceRoutes } from './v4-race-routes.ts'
 import { createV4Routes } from './v4-routes.ts'
+import { createV4SwarmRoutes } from './v4-swarm-routes.ts'
 import { createWebStaticRoute } from './web-static.ts'
 import { createWorkflowRoutes } from './workflow-routes.ts'
 import { createWorkspaceExtrasRoutes, runWorkspacesGc } from './workspace-extras.ts'
@@ -52,6 +54,7 @@ export interface BackendApp {
   readonly host: SecretaryHost
   readonly threads: DirectThreadManager
   readonly races: ThreadRaceManager
+  readonly swarms: SwarmOrchestrator
   readonly threadBridge: ThreadSupervisorBridge
   readonly watches: WatchManager
   readonly connectors: ConnectorGateway
@@ -89,6 +92,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   let workflows: WorkflowRunner | undefined
   let threads: DirectThreadManager | undefined
   let persistent: PersistentThreadController | undefined
+  let swarms: SwarmOrchestrator | undefined
   let threadBridge: ThreadSupervisorBridge | undefined
   let watches: WatchManager | undefined
   let connectors: ConnectorGateway | undefined
@@ -114,6 +118,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       ...buildModuleSecretaryTools(() => modules),
       ...buildWorkflowSecretaryTools(() => workflows),
       ...buildThreadSecretaryTools(() => threads),
+      ...buildSwarmSecretaryTools(() => swarms),
       ...buildWatchSecretaryTools(() => watches),
       ...buildConnectorSecretaryTools(() => connectors, {
         appendFeed: e => host.appendFeed(e),
@@ -160,7 +165,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     dispatchReadonlyTask: input => host.tasks.start({
       mode: 'readonly', title: input.title, prompt: input.prompt, workspaceId: input.workspaceId,
     }),
-    onTickExtra: async sig => { if (watches) await watches.tickAll(sig); if (persistent) await persistent.tickResting(sig) },
+    onTickExtra: async sig => { if (watches) await watches.tickAll(sig); if (persistent) await persistent.tickResting(sig); if (swarms) await swarms.tickStallMonitor() },
     ...(options.now ? { now: options.now } : {}),
   })
 
@@ -202,14 +207,21 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     stateDir, sessionsDir: host.sessionsDir, store: host.store, appender: host.appender, bus: host.bus,
     providers: host.providers, rulings: host.rulings, attachments, getSettings: () => host.getSettings(),
     getExtraExtensions: ctx => modules ? modules.buildBindings({ mode: ctx.mode, taskId: ctx.taskId, workDir: ctx.workDir }).inlineExtensions : [],
-    getExtraWorkerTools: ctx => [...buildConnectorWorkerTools(() => connectors, ctx), ...buildPersistentWorkerTools(() => persistent, ctx)],
+    getExtraWorkerTools: ctx => [...buildConnectorWorkerTools(() => connectors, ctx), ...buildPersistentWorkerTools(() => persistent, ctx), ...buildSwarmWorkerTools(() => swarms, ctx)],
     getRiskOracle: () => oracle,
     getPreToolPolicy: () => extractPreToolGuardPolicy(modules ? modules.list().flatMap(m => {
       const manifest = modules!.getDepositManifest(m.id); return manifest ? [{ id: m.id, stage: m.stage, manifest }] : []
     }) : []),
-    onPrepareTurn: (rec, text, origin) => persistent ? persistent.prepareTurn(rec, text, origin) : { rec, prompt: text },
+    onPrepareTurn: (rec, text, origin) => {
+      const p = persistent ? persistent.prepareTurn(rec, text, origin) : { rec, prompt: text }
+      return swarms && origin === 'swarm' ? swarms.prepareTurn(p.rec, p.prompt, origin) : p
+    },
     onAbortThread: rec => persistent?.handleAbort(rec),
-    onTurnEnded: (rec, outcome) => { void threadBridge?.recordTurnEnded(rec, outcome); void persistent?.onTurnEnded(rec, outcome) },
+    onTurnEnded: (rec, outcome) => {
+      if (outcome.origin !== 'swarm') void threadBridge?.recordTurnEnded(rec, outcome)
+      void persistent?.onTurnEnded(rec, outcome)
+      void swarms?.onThreadTurnEnded(rec, outcome)
+    },
     ...(options.now ? { now: options.now } : {}),
   })
   persistent = new PersistentThreadController({
@@ -217,6 +229,10 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     getThread: id => threads!.get(id), listThreads: () => threads!.list({ includeArchived: true }),
     emitUpdated: rec => threads!.emitUpdated(rec), appendAndEmit: (tid, item) => threads!.appendAndEmit(tid, item),
     sendMessage: (tid, inp) => threads!.sendMessage(tid, inp), ...(options.now ? { now: options.now } : {}),
+  })
+  swarms = new SwarmOrchestrator({
+    store: host.store, appender: host.appender, bus: host.bus, getSettings: () => host.getSettings(),
+    threads, appendFeed: e => host.appendFeed(e), ...(options.now ? { now: options.now } : {}),
   })
   const races = new ThreadRaceManager({ appender: host.appender, getSettings: () => host.getSettings(), threads, persistent, ...(options.now ? { now: options.now } : {}) })
 
@@ -254,6 +270,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       createStage7Routes(host, modules, patrol),
       createV4PersistentRoutes(persistent),
       createV4RaceRoutes(races),
+      createV4SwarmRoutes(swarms),
       createV4Routes(host, threads, attachments),
       createFocusRoutes(host, watches),
       createConnectorRoutes(connectors),
@@ -267,10 +284,10 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   })
 
   return {
-    host, threads, races, threadBridge, watches, connectors, notifier, workflows, modules, oracle, patrol, server,
+    host, threads, races, swarms, threadBridge, watches, connectors, notifier, workflows, modules, oracle, patrol, server,
     start: async (port = 0) => { const bound = await server.start(port); patrol.start(); return bound },
     close: async () => {
-      closed = true; unsubNotifier(); threadBridge?.dispose(); persistent?.close()
+      closed = true; unsubNotifier(); threadBridge?.dispose(); persistent?.close(); swarms?.close()
       await patrol.stop(); await workflows!.shutdown(); await threads!.close(); await server.close(); await host.close()
     },
   }
