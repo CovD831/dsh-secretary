@@ -104,3 +104,45 @@ export interface FleetDeviceEntry {
   readonly via: 'local' | 'tunnel' | 'relay' | 'lan'
   readonly lastSeenAt: string
 }
+
+export interface WorkspaceTreeEntry {
+  readonly name: string
+  readonly path: string
+  readonly kind: 'dir' | 'file'
+  readonly size: number
+  readonly mtimeMs: number
+}
+
+export interface WorkspaceFileReadResult {
+  readonly path: string
+  readonly name: string
+  readonly size: number
+  readonly kind: 'text' | 'image' | 'video' | 'audio' | 'binary'
+  readonly mimeType: string
+  readonly content?: string
+  readonly truncated?: boolean
+}
+
+export interface WorkspaceGitStatusFile {
+  readonly path: string
+  readonly indexStatus: string
+  readonly worktreeStatus: string
+  readonly staged: boolean
+}
+
+export interface WorkspaceGitStatus {
+  readonly isGit: boolean
+  readonly branch: string | null
+  readonly ahead: number
+  readonly behind: number
+  readonly files: readonly WorkspaceGitStatusFile[]
+}
+
+export interface QuickCommandItem {
+  readonly id: string
+  readonly label: string
+  readonly kind: 'prompt' | 'command'
+  readonly body: string
+  readonly workspaceId?: string
+  readonly autoSend?: boolean
+}
