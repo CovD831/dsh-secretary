@@ -1,7 +1,7 @@
 /** 有界只读 M0 分片内存缓存：校验 inode/dev 与末尾指纹，支持历史分片复用及尾部字节偏移增量解析。 */
 import { lstat, open, readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import type { SpineEnvelope } from '../spine/types.ts'
+import type { SpineEnvelope } from './types.ts'
 
 interface CachedShard {
   readonly ino: number

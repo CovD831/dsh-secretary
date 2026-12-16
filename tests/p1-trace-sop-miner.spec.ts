@@ -1,10 +1,9 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { StateStore as Store } from '../src/storage/state-store.ts'
 import type { TraceEvent } from '../src/trace/types.ts'
-import { validateDepositDraft, writeDepositDraftPackage } from '../src/authoring/index.ts'
 import { compileDeclarativeEntry, compileDeclarativeRuleFn, loadDepositPackage, runDepositCases, validateDeclarativeRule, type CommandCheckConfig } from '../src/judgement/index.ts'
 import { collectOnlineRsiSnapshot, extractSessionStepSequence, joinNativeSessionMetrics, mineWorkflowSopDrafts } from '../src/rsi/index.ts'
 import { createSpineAppender, ensureSpineSchema, type SpineEnvelope } from '../src/spine/index.ts'
@@ -101,8 +100,6 @@ describe('P1 Trace-to-SOP Miner', () => {
       expect(d.origin.kind).toBe('friction-mined')
       expect(d.origin.refs?.some(r => r.startsWith('m0:'))).toBe(true)
       expect(d.rubricBody).toContain('## 操作步骤')
-      const v = validateDepositDraft(d)
-      expect(v.ok && v.gate === 'ready').toBe(true)
 
       const rule = (d as unknown as { rule: CommandCheckConfig }).rule
       expect(validateDeclarativeRule(rule)).toEqual([])
@@ -134,8 +131,19 @@ describe('P1 Trace-to-SOP Miner', () => {
     expect(mined).toHaveLength(1)
     expect(snap.candidateDrafts.some(d => d.id === mined[0]!.id)).toBe(true)
 
-    const written = await writeDepositDraftPackage(join(dir, 'deposits'), mined[0]!)
-    const loaded = await loadDepositPackage(written.packageDir)
+    const d = mined[0]!
+    const pkgDir = join(dir, 'deposits', d.id)
+    mkdirSync(join(pkgDir, 'cases'), { recursive: true })
+    const manifest = {
+      id: d.id, version: d.version, kind: d.kind, point: d.point, scope: d.scope, requires: d.requires,
+      params: d.params, trust: 'collaborator', cases: 'cases/', actionClass: d.actionClass,
+      origin: { kind: d.origin.kind, origin_refs: d.origin.refs },
+      stage: d.stage, enforce: d.enforce, rule: d.rule,
+    }
+    const examplesMd = d.cases.map(c => `- [${c.expected}] \`${c.name}\``).join('\n')
+    writeFileSync(join(pkgDir, 'DEPOSIT.md'), `---\n${JSON.stringify(manifest, null, 2)}\n---\n\n## 意图\n${d.intent}\n\n## 判据\n${d.rubricBody}\n\n## 正例与反例\n${examplesMd}\n\n## 例外\n暂无显式例外。\n\n## 被拦时的话\n${d.repairHint}\n`)
+    writeFileSync(join(pkgDir, 'cases', 'cases.json'), JSON.stringify(d.cases.map(({ name, expected, ctx }) => ({ name, expected, ctx }))))
+    const loaded = await loadDepositPackage(pkgDir)
     expect(loaded.admission.admitted).toBe(true)
     if (!loaded.admission.admitted) throw new Error('expected admitted')
     const entry = compileDeclarativeEntry(loaded.admission.manifest)

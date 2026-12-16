@@ -1,5 +1,5 @@
 /** 因果链回溯 + 1-Hop 代码焦点交集根因聚类与分档特征向量提取。 */
-import type { DepositDraft } from '../authoring/types.ts'
+import type { DepositDraft } from '../core/model.ts'
 import type { SourceRef, SpineEnvelope } from '../spine/types.ts'
 import { buildWorkspaceOneHopGraph, evaluateClusterQuality, toClusterDraft, type ClusterQualityReport } from './clustering-eval.ts'
 import type { FourWayAttribution } from './types.ts'

@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import type { DepositDraft } from '../authoring/types.ts'
+import type { DepositDraft } from '../core/model.ts'
 import { KV } from '../kv.ts'
 import { computeMemoryBelievabilityMetrics } from '../memory/lifecycle.ts'
 import type { MemoryBelievabilityMetrics } from '../memory/types.ts'

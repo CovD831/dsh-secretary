@@ -1,6 +1,6 @@
 /** 原生会话有序工具链提取与 FDE 工作流 SOP 半自动提炼器（Trace-to-SOP Miner）。 */
 import type { TraceEvent } from '../trace/types.ts'
-import type { DepositDraft, DepositFixtureCase } from '../authoring/types.ts'
+import type { DepositDraft, DepositFixtureCase } from '../core/model.ts'
 import type { CommandCheckConfig } from '../judgement/types.ts'
 import { redactValue } from '../spine/redact.ts'
 import type { SpineEnvelope } from '../spine/types.ts'
