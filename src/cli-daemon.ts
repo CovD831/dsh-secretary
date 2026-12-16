@@ -79,6 +79,10 @@ export async function startDaemon(options: {
   readonly modDirs?: readonly string[]
   readonly open?: boolean
   readonly mobile?: boolean
+  readonly relay?: string
+  readonly relayKey?: string
+  readonly nodeName?: string
+  readonly tunnel?: string
 }): Promise<{ readonly ok: true; readonly alreadyRunning?: boolean; readonly meta: DaemonMeta; readonly health?: Record<string, unknown> }> {
   const stateDir = resolve(options.stateDir)
   mkdirSync(stateDir, { recursive: true, mode: 0o700 })
@@ -96,6 +100,10 @@ export async function startDaemon(options: {
     `--port=${port}`,
     `--state-dir=${stateDir}`,
     ...(options.mobile ? ['--mobile'] : []),
+    ...(options.relay ? [`--relay=${options.relay}`] : []),
+    ...(options.relayKey ? [`--relay-key=${options.relayKey}`] : []),
+    ...(options.nodeName ? [`--node-name=${options.nodeName}`] : []),
+    ...(options.tunnel ? [`--tunnel=${options.tunnel}`] : []),
     ...(options.modDirs ?? []).map(d => `--modules-dir=${d}`),
   ]
   const child = spawn(process.execPath, args, { detached: true, stdio: ['ignore', outFd, outFd] })

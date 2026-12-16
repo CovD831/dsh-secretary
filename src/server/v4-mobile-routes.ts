@@ -1,19 +1,16 @@
-/** v4 手机端远程配对与设备管理 HTTP 路由：7 个 /api/mobile/* 端点与 M0 审计事件落脊。 */
+/** v4 手机端远程配对、公网穿透与多设备中继 HTTP 路由（/api/mobile/*）与 M0 审计落脊。 */
 import { randomUUID } from 'node:crypto'
-import type { SpineAppender } from '../spine/types.ts'
+import type { EventType, SpineAppender } from '../spine/types.ts'
 import type { ExtraRouteHandler, SecretaryHttpServer } from './http-server.ts'
 import {
-  buildClearSessionCookie,
-  buildSessionCookie,
-  extractClientIp,
-  isPhysicalLoopback,
-  type MobileAuthService,
+  buildClearSessionCookie, buildSessionCookie, extractClientIp, isPhysicalLoopback,
+  isSecureProxyRequest, type MobileAuthService,
 } from './mobile-auth.ts'
+import type { MobileWanManager } from './mobile-wan.ts'
 
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
 const optStr = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
-
-function safeDecode(raw: string): string {
+const safeDecode = (raw: string): string => {
   try { return decodeURIComponent(raw) } catch { throw httpErr(400, 'URL 参数编码非法') }
 }
 
@@ -28,15 +25,22 @@ export function createV4MobileRoutes(
   mobileAuth: MobileAuthService,
   getServer: () => SecretaryHttpServer,
   appender: SpineAppender,
+  mobileWan?: MobileWanManager,
 ): ExtraRouteHandler {
+  const appendEvent = (prefix: string, type: EventType, ref: string, payload: Record<string, unknown>) => {
+    appender.append({
+      id: `${prefix}-${randomUUID()}`, stream: 'mobile:auth', type,
+      source: { kind: 'human', ref }, evidence: [], taint: 'trusted', payload,
+    })
+  }
+
   return async (req, res, url, readJson, sendJson) => {
     const method = (req.method ?? 'GET').toUpperCase()
     const path = url.pathname
 
     try {
       if (method === 'GET' && path === '/api/mobile/auth-check') {
-        sendJson(200, mobileAuth.checkAuth(req))
-        return true
+        sendJson(200, mobileAuth.checkAuth(req)); return true
       }
 
       if (method === 'POST' && path === '/api/mobile/pair/claim') {
@@ -48,12 +52,9 @@ export function createV4MobileRoutes(
           clientIp: extractClientIp(req),
           userAgent: String(req.headers['user-agent'] ?? ''),
         })
-        if (!outcome.ok) {
-          sendJson(outcome.status, { error: outcome.error })
-          return true
-        }
-        res.setHeader('set-cookie', buildSessionCookie(outcome.cookieValue))
-        sendJson(200, { ok: true, device: outcome.device })
+        if (!outcome.ok) { sendJson(outcome.status, { error: outcome.error }); return true }
+        res.setHeader('set-cookie', buildSessionCookie(outcome.cookieValue, isSecureProxyRequest(req)))
+        sendJson(200, { ok: true, device: outcome.device, sessionToken: outcome.sessionToken, node: outcome.node })
         return true
       }
 
@@ -61,33 +62,19 @@ export function createV4MobileRoutes(
         const revokedId = mobileAuth.revokeRequestDevice(req)
         if (revokedId) {
           getServer().disconnectDeviceSse(revokedId)
-          appender.append({
-            id: `mob-rev-${randomUUID()}`,
-            stream: 'mobile:auth',
-            type: 'mobile.device_revoked',
-            source: { kind: 'human', ref: 'mobile' },
-            evidence: [],
-            taint: 'trusted',
-            payload: { targetId: 'self', revokedCount: 1 },
-          })
+          appendEvent('mob-rev', 'mobile.device_revoked', 'mobile', { targetId: 'self', revokedCount: 1 })
         }
-        res.setHeader('set-cookie', buildClearSessionCookie())
-        sendJson(200, { ok: true })
-        return true
+        res.setHeader('set-cookie', buildClearSessionCookie(isSecureProxyRequest(req)))
+        sendJson(200, { ok: true }); return true
       }
 
       if (!path.startsWith('/api/mobile/')) return false
-
-      if (!isPhysicalLoopback(req)) {
-        sendJson(403, { error: 'Forbidden on non-loopback origin' })
-        return true
-      }
+      if (!isPhysicalLoopback(req)) { sendJson(403, { error: 'Forbidden on non-loopback origin' }); return true }
 
       const srv = getServer()
 
       if (method === 'GET' && path === '/api/mobile/status') {
-        sendJson(200, mobileAuth.getStatus(srv.bindHost(), srv.port()))
-        return true
+        sendJson(200, mobileAuth.getStatus(srv.bindHost(), srv.port())); return true
       }
 
       if (method === 'POST' && path === '/api/mobile/toggle') {
@@ -96,41 +83,69 @@ export function createV4MobileRoutes(
         const nextHost = b.enabled ? '0.0.0.0' : '127.0.0.1'
         await srv.rebind(nextHost)
         mobileAuth.setEnabled(b.enabled)
-        appender.append({
-          id: `mob-tog-${randomUUID()}`,
-          stream: 'mobile:auth',
-          type: 'mobile.toggled',
-          source: { kind: 'human', ref: 'boss' },
-          evidence: [],
-          taint: 'trusted',
-          payload: { enabled: b.enabled, bindHost: nextHost },
-        })
-        sendJson(200, mobileAuth.getStatus(srv.bindHost(), srv.port()))
-        return true
+        appendEvent('mob-tog', 'mobile.toggled', 'boss', { enabled: b.enabled, bindHost: nextHost })
+        sendJson(200, mobileAuth.getStatus(srv.bindHost(), srv.port())); return true
       }
 
       if (method === 'POST' && path === '/api/mobile/pair/start') {
         const b = await readJson<{ targetOrigin?: unknown }>()
         const validOrigin = mobileAuth.resolvePairOrigin(srv.port(), optStr(b.targetOrigin))
+        const eps = mobileAuth.detectEndpoints(srv.port())
+        const ep = eps.find(e => e.origin === validOrigin)
+        const isWan = ep?.kind === 'tunnel' || ep?.kind === 'relay' || validOrigin.startsWith('https://')
         const wasEnabled = mobileAuth.isEnabled()
-        if (!wasEnabled || srv.bindHost() !== '0.0.0.0') {
+        if (!isWan && (!wasEnabled || srv.bindHost() !== '0.0.0.0')) {
           await srv.rebind('0.0.0.0')
           mobileAuth.setEnabled(true)
-          if (!wasEnabled) {
-            appender.append({
-              id: `mob-tog-${randomUUID()}`,
-              stream: 'mobile:auth',
-              type: 'mobile.toggled',
-              source: { kind: 'human', ref: 'boss' },
-              evidence: [],
-              taint: 'trusted',
-              payload: { enabled: true, bindHost: '0.0.0.0', autoEnabled: true },
-            })
-          }
+          if (!wasEnabled) appendEvent('mob-tog', 'mobile.toggled', 'boss', { enabled: true, bindHost: '0.0.0.0', autoEnabled: true })
+        } else if (isWan && !wasEnabled) {
+          mobileAuth.setEnabled(true)
+          appendEvent('mob-tog', 'mobile.toggled', 'boss', { enabled: true, bindHost: srv.bindHost(), autoEnabled: true })
         }
         mobileAuth.startPairing(srv.port(), validOrigin)
-        sendJson(200, mobileAuth.getStatus(srv.bindHost(), srv.port()))
-        return true
+        sendJson(200, mobileAuth.getStatus(srv.bindHost(), srv.port())); return true
+      }
+
+      if (method === 'POST' && path === '/api/mobile/tunnel') {
+        if (!mobileWan) throw httpErr(501, 'Tunnel manager unavailable')
+        const b = await readJson<{ mode?: unknown; token?: unknown; clearToken?: unknown; publicOrigin?: unknown; autoPair?: unknown }>()
+        if (b.mode !== 'off' && b.mode !== 'quick' && b.mode !== 'named') throw httpErr(400, 'mode 必须为 off / quick / named')
+        const st = await mobileWan.configureTunnel(srv.port(), {
+          mode: b.mode,
+          ...(optStr(b.token) ? { token: optStr(b.token)! } : {}),
+          ...(b.clearToken === true ? { clearToken: true } : {}),
+          ...(optStr(b.publicOrigin) ? { publicOrigin: optStr(b.publicOrigin)! } : {}),
+          ...(b.autoPair === true ? { autoPair: true } : {}),
+        })
+        appendEvent('mob-tun', 'mobile.tunnel_configured', 'boss', {
+          mode: b.mode, state: st.state, ...(st.publicOrigin ? { publicOrigin: st.publicOrigin } : {}),
+        })
+        sendJson(200, mobileAuth.getStatus(srv.bindHost(), srv.port())); return true
+      }
+
+      if (method === 'POST' && path === '/api/mobile/relay') {
+        if (!mobileWan) throw httpErr(501, 'Relay client unavailable')
+        const b = await readJson<{ enabled?: unknown; relayUrl?: unknown; relayKey?: unknown; clearRelayKey?: unknown; nodeName?: unknown; autoPair?: unknown }>()
+        if (typeof b.enabled !== 'boolean') throw httpErr(400, 'enabled 必须为布尔值')
+        const st = await mobileWan.configureRelay(srv.port(), {
+          enabled: b.enabled,
+          ...(optStr(b.relayUrl) ? { relayUrl: optStr(b.relayUrl)! } : {}),
+          ...(optStr(b.relayKey) ? { relayKey: optStr(b.relayKey)! } : {}),
+          ...(b.clearRelayKey === true ? { clearRelayKey: true } : {}),
+          ...(optStr(b.nodeName) ? { nodeName: optStr(b.nodeName)! } : {}),
+          ...(b.autoPair === true ? { autoPair: true } : {}),
+        })
+        appendEvent('mob-rel', 'mobile.relay_configured', 'boss', {
+          enabled: b.enabled, state: st.state, ...(st.relayUrl ? { relayUrl: st.relayUrl } : {}),
+        })
+        sendJson(200, mobileAuth.getStatus(srv.bindHost(), srv.port())); return true
+      }
+
+      if (method === 'PATCH' && path === '/api/mobile/node') {
+        const b = await readJson<{ nodeName?: unknown }>()
+        if (typeof b.nodeName !== 'string') throw httpErr(400, 'nodeName 必须为字符串')
+        mobileAuth.setNodeName(b.nodeName)
+        sendJson(200, mobileAuth.getStatus(srv.bindHost(), srv.port())); return true
       }
 
       const devMatch = /^\/api\/mobile\/devices\/([^/]+)$/.exec(path)
@@ -138,23 +153,13 @@ export function createV4MobileRoutes(
         const id = safeDecode(devMatch[1]!)
         const revokedCount = mobileAuth.revokeDevice(id)
         srv.disconnectDeviceSse(id)
-        appender.append({
-          id: `mob-rev-${randomUUID()}`,
-          stream: 'mobile:auth',
-          type: 'mobile.device_revoked',
-          source: { kind: 'human', ref: 'boss' },
-          evidence: [],
-          taint: 'trusted',
-          payload: { targetId: id, revokedCount },
-        })
-        sendJson(200, mobileAuth.getStatus(srv.bindHost(), srv.port()))
-        return true
+        appendEvent('mob-rev', 'mobile.device_revoked', 'boss', { targetId: id, revokedCount })
+        sendJson(200, mobileAuth.getStatus(srv.bindHost(), srv.port())); return true
       }
 
       return false
     } catch (err) {
-      sendCaught(sendJson, err)
-      return true
+      sendCaught(sendJson, err); return true
     }
   }
 }

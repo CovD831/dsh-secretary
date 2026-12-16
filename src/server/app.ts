@@ -27,6 +27,7 @@ import { createFocusRoutes } from './focus-routes.ts'
 import { createGitHubRoutes } from './github-routes.ts'
 import { SecretaryHttpServer } from './http-server.ts'
 import { MobileAuthService } from './mobile-auth.ts'
+import { MobileWanManager, type MobileWanTunnelOptions } from './mobile-wan.ts'
 import { createMemoryRoutes } from './memory-routes.ts'
 import { createNotificationRoutes } from './notification-routes.ts'
 import { createStage4Routes } from './stage4-routes.ts'
@@ -48,6 +49,7 @@ export interface BackendAppOptions {
   readonly includeBuiltinDeposits?: boolean
   readonly webDir?: string
   readonly initialSettings?: Partial<Settings>
+  readonly tunnelOptions?: MobileWanTunnelOptions
   readonly now?: () => Date
   readonly onError?: (err: unknown) => void
 }
@@ -66,6 +68,7 @@ export interface BackendApp {
   readonly oracle: RuleDecisionOracle
   readonly patrol: PatrolScheduler
   readonly mobileAuth: MobileAuthService
+  readonly mobileWan: MobileWanManager
   readonly server: SecretaryHttpServer
   start(port?: number): Promise<number>
   close(): Promise<void>
@@ -173,26 +176,14 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   })
 
   watches = new WatchManager({
-    store: host.store,
-    appender: host.appender,
-    bus: host.bus,
-    getSettings: () => host.getSettings(),
-    getThread: id => threads?.get(id),
-    runCheckCommand: input => runSandboxedPrecheck({ ...input, stateDir, checkSandbox: isOsSandboxAvailable }),
-    complete: host.providers.createTextCompletionFn(() => host.getSettings(), 'fastWorker'),
-    appendFeed: e => host.appendFeed(e),
-    ...(host.webFetchImpl ? { fetchImpl: host.webFetchImpl } : {}),
-    ...(options.now ? { now: options.now } : {}),
+    store: host.store, appender: host.appender, bus: host.bus, getSettings: () => host.getSettings(),
+    getThread: id => threads?.get(id), runCheckCommand: input => runSandboxedPrecheck({ ...input, stateDir, checkSandbox: isOsSandboxAvailable }),
+    complete: host.providers.createTextCompletionFn(() => host.getSettings(), 'fastWorker'), appendFeed: e => host.appendFeed(e),
+    ...(host.webFetchImpl ? { fetchImpl: host.webFetchImpl } : {}), ...(options.now ? { now: options.now } : {}),
   })
-
   connectors = new ConnectorGateway({
-    stateDir,
-    store: host.store,
-    appender: host.appender,
-    bus: host.bus,
-    rulings: host.rulings,
-    ...(host.webFetchImpl ? { fetchImpl: host.webFetchImpl } : {}),
-    ...(options.now ? { now: options.now } : {}),
+    stateDir, store: host.store, appender: host.appender, bus: host.bus, rulings: host.rulings,
+    ...(host.webFetchImpl ? { fetchImpl: host.webFetchImpl } : {}), ...(options.now ? { now: options.now } : {}),
   })
 
   const attachments = new AttachmentStore(stateDir)
@@ -259,31 +250,26 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   })
   const unsubNotifier = notifier.attachBus(host.bus)
   const mobileAuth = new MobileAuthService({ store: host.store, ...(options.now ? { now: options.now } : {}) })
+  let server!: SecretaryHttpServer
+  const mobileWan = new MobileWanManager({
+    store: host.store, vault: connectors.vault, mobileAuth, getLocalPort: () => server.port(),
+    ...(options.tunnelOptions ? { tunnelOptions: options.tunnelOptions } : {}),
+  })
 
-  const server: SecretaryHttpServer = new SecretaryHttpServer({
+  server = new SecretaryHttpServer({
     host,
     listenHost: mobileAuth.isEnabled() ? '0.0.0.0' : '127.0.0.1',
     mobileAuth,
     extraRoutes: [
-      createV4MobileRoutes(mobileAuth, () => server, host.appender),
+      createV4MobileRoutes(mobileAuth, () => server, host.appender, mobileWan),
       createMemoryRoutes(host),
-      createWorkspaceExtrasRoutes(host, {
-        activeWorkDirs: () => (threads ? threads.list({ includeArchived: true }).map(t => t.workDir) : []),
-      }),
-      createModuleRoutes(modules),
-      createEvalRoutes(host, modules),
-      createStage4Routes(host),
-      createStage6bRoutes(host, { modules }),
-      createStage7Routes(host, modules, patrol),
-      createV4PersistentRoutes(persistent),
-      createV4RaceRoutes(races),
-      createV4SwarmRoutes(swarms),
-      createV4Routes(host, threads, attachments),
-      createFocusRoutes(host, watches),
-      createConnectorRoutes(connectors),
-      createBrowserCheckRoutes(host),
-      createGitHubRoutes(host, threads, connectors),
-      createNotificationRoutes(notifier),
+      createWorkspaceExtrasRoutes(host, { activeWorkDirs: () => (threads ? threads.list({ includeArchived: true }).map(t => t.workDir) : []) }),
+      createModuleRoutes(modules), createEvalRoutes(host, modules), createStage4Routes(host),
+      createStage6bRoutes(host, { modules }), createStage7Routes(host, modules, patrol),
+      createV4PersistentRoutes(persistent), createV4RaceRoutes(races), createV4SwarmRoutes(swarms),
+      createV4Routes(host, threads, attachments), createFocusRoutes(host, watches),
+      createConnectorRoutes(connectors), createBrowserCheckRoutes(host),
+      createGitHubRoutes(host, threads, connectors), createNotificationRoutes(notifier),
       createWorkflowRoutes(host, workflows, threads),
       createWebStaticRoute(options.webDir ? { webDir: options.webDir } : undefined),
     ],
@@ -291,14 +277,16 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   })
 
   return {
-    host, threads, races, swarms, threadBridge, watches, connectors, notifier, workflows, modules, oracle, patrol, mobileAuth, server,
+    host, threads, races, swarms, threadBridge, watches, connectors, notifier, workflows, modules, oracle, patrol, mobileAuth, mobileWan, server,
     start: async (port = 0) => {
       const bound = await server.start(port, mobileAuth.isEnabled() ? '0.0.0.0' : '127.0.0.1')
-      patrol.start(); return bound
+      patrol.start()
+      await mobileWan.resumeOnStart(bound)
+      return bound
     },
     close: async () => {
       closed = true; unsubNotifier(); threadBridge?.dispose(); persistent?.close(); swarms?.close()
-      await patrol.stop(); await workflows!.shutdown(); await threads!.close(); await server.close(); await host.close()
+      await mobileWan.close(); await patrol.stop(); await workflows!.shutdown(); await threads!.close(); await server.close(); await host.close()
     },
   }
 }

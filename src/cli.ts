@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getDaemonStatus, openBrowserUrl, readDaemonLogs, startDaemon, stopDaemon } from './cli-daemon.ts'
 import { createBackendApp } from './server/app.ts'
+import { createRelayHubServer } from './server/relay-hub.ts'
 import { runWorkspacesGc } from './server/workspace-extras.ts'
 
 const DEFAULT_PORT = Number(process.env['SECRETARY_PORT'] ?? 4330)
@@ -32,18 +33,20 @@ export interface ParsedCliFlags {
   readonly open: boolean
   readonly mobile: boolean
   readonly noBuiltinDeposits: boolean
+  readonly host?: string
+  readonly relay?: string
+  readonly relayKey?: string
+  readonly nodeName?: string
+  readonly tunnel?: string
   readonly positionals: string[]
 }
 
 export function parseCliFlags(rest: readonly string[]): ParsedCliFlags {
   const modDirs: string[] = []
   const positionals: string[] = []
-  let port: number | undefined
-  let stateDir: string | undefined
-  let lines: number | undefined
-  let open = false
-  let mobile = false
-  let noBuiltinDeposits = false
+  let port: number | undefined, stateDir: string | undefined, lines: number | undefined
+  let host: string | undefined, relay: string | undefined, relayKey: string | undefined, nodeName: string | undefined, tunnel: string | undefined
+  let open = false, mobile = false, noBuiltinDeposits = false
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i]!
     const takeVal = (flag: string): string | undefined => {
@@ -55,12 +58,24 @@ export function parseCliFlags(rest: readonly string[]): ParsedCliFlags {
     const vDir = takeVal('--state-dir'); if (vDir !== undefined) { stateDir = vDir; continue }
     const vMod = takeVal('--modules-dir'); if (vMod !== undefined) { if (vMod) modDirs.push(vMod); continue }
     const vLines = takeVal('--lines'); if (vLines !== undefined) { lines = Number(vLines); continue }
+    const vHost = takeVal('--host'); if (vHost !== undefined) { host = vHost; continue }
+    const vRelay = takeVal('--relay'); if (vRelay !== undefined) { relay = vRelay; continue }
+    const vRelayKey = takeVal('--relay-key'); if (vRelayKey !== undefined) { relayKey = vRelayKey; continue }
+    const vNode = takeVal('--node-name'); if (vNode !== undefined) { nodeName = vNode; continue }
+    const vTunnel = takeVal('--tunnel'); if (vTunnel !== undefined) { tunnel = vTunnel; continue }
     if (arg === '--open') { open = true; continue }
     if (arg === '--mobile') { mobile = true; continue }
     if (arg === '--no-builtin-deposits') { noBuiltinDeposits = true; continue }
     positionals.push(arg)
   }
-  return { port, stateDir, modDirs, lines, open, mobile, noBuiltinDeposits, positionals }
+  return {
+    port, stateDir, modDirs, lines, open, mobile, noBuiltinDeposits, positionals,
+    ...(host !== undefined ? { host } : {}),
+    ...(relay !== undefined ? { relay } : {}),
+    ...(relayKey !== undefined ? { relayKey } : {}),
+    ...(nodeName !== undefined ? { nodeName } : {}),
+    ...(tunnel !== undefined ? { tunnel } : {}),
+  }
 }
 
 async function runCli(argv: readonly string[]): Promise<void> {
@@ -73,7 +88,13 @@ async function runCli(argv: readonly string[]): Promise<void> {
 
   if (cmd === 'start') {
     const cliScript = fileURLToPath(import.meta.url)
-    console.log(JSON.stringify(await startDaemon({ cliScript, stateDir, port, modDirs, open: shouldOpen, mobile: flags.mobile }), null, 2))
+    console.log(JSON.stringify(await startDaemon({
+      cliScript, stateDir, port, modDirs, open: shouldOpen, mobile: flags.mobile,
+      ...(flags.relay ? { relay: flags.relay } : {}),
+      ...(flags.relayKey ? { relayKey: flags.relayKey } : {}),
+      ...(flags.nodeName ? { nodeName: flags.nodeName } : {}),
+      ...(flags.tunnel ? { tunnel: flags.tunnel } : {}),
+    }), null, 2))
     return
   }
   if (cmd === 'stop') { console.log(JSON.stringify(await stopDaemon(stateDir), null, 2)); return }
@@ -83,15 +104,38 @@ async function runCli(argv: readonly string[]): Promise<void> {
     console.log(readDaemonLogs(stateDir, Number.isFinite(n) ? n : 40))
     return
   }
+  if (cmd === 'relay') {
+    const relayPort = flags.port !== undefined && Number.isFinite(flags.port) ? flags.port : 8780
+    const relayHost = flags.host?.trim() || '0.0.0.0'
+    const hub = createRelayHubServer({ ...(flags.relayKey ? { enrollKey: flags.relayKey } : {}) })
+    const bound = await hub.start(relayPort, relayHost)
+    const url = `http://${relayHost === '0.0.0.0' ? '127.0.0.1' : relayHost}:${bound}`
+    console.log(JSON.stringify({ ok: true, isRelayHub: true, host: relayHost, port: bound, url }))
+    console.error(`dsh-secretary relay hub 已启动: ${relayHost}:${bound}`)
+    const stop = async () => { await hub.close(); process.exit(0) }
+    process.once('SIGINT', () => { void stop() })
+    process.once('SIGTERM', () => { void stop() })
+    return
+  }
   if (cmd === 'serve') {
     const app = await createBackendApp({ stateDir, ...(modDirs.length ? { moduleDirs: modDirs } : {}), includeBuiltinDeposits: !flags.noBuiltinDeposits })
     if (flags.mobile) app.mobileAuth.setEnabled(true)
+    if (flags.nodeName?.trim()) app.mobileAuth.setNodeName(flags.nodeName)
     const bound = await app.start(port)
+    if (flags.relay?.trim()) {
+      await app.mobileWan.configureRelay(bound, {
+        enabled: true, relayUrl: flags.relay,
+        ...(flags.relayKey ? { relayKey: flags.relayKey } : {}),
+      })
+    }
+    if (flags.tunnel === 'quick') {
+      await app.mobileWan.configureTunnel(bound, { mode: 'quick' })
+    }
     void runWorkspacesGc(app.host, {
       activeWorkDirs: () => app.threads.list({ includeArchived: true }).map(t => t.workDir),
     }).catch(() => undefined)
     const url = `http://127.0.0.1:${bound}`
-    console.log(JSON.stringify({ ok: true, url, stateDir, modules: app.modules.list().length }))
+    console.log(JSON.stringify({ ok: true, url, stateDir, modules: app.modules.list().length, node: app.mobileAuth.getNodeIdentity() }))
     console.error(`dsh-secretary v3 已启动: ${url}`)
     if (shouldOpen) openBrowserUrl(url)
     const stop = async () => { await app.close(); process.exit(0) }
@@ -147,8 +191,9 @@ async function runCli(argv: readonly string[]): Promise<void> {
 
   console.log([
     'secretary CLI (v3 backend)',
-    '  start | stop | status | logs [--port=4330] [--state-dir=<dir>] [--open] [--mobile]  后台常驻启停、状态与日志',
-    '  serve [--port=4330] [--state-dir=<dir>] [--modules-dir=<dir>] [--open] [--mobile]   前台启动本地回环 HTTP+SSE 与 Web 前端',
+    '  start | stop | status | logs [--port=4330] [--state-dir=<dir>] [--open] [--mobile] [--relay=<url>] [--tunnel=quick]  后台常驻启停与日志',
+    '  serve [--port=4330] [--state-dir=<dir>] [--open] [--mobile] [--relay=<url>] [--relay-key=<k>] [--node-name=<n>] [--tunnel=quick]  前台启动',
+    '  relay [--port=8780] [--host=0.0.0.0] [--relay-key=<secret>]     启动多设备公网中继中心 (Relay Hub)',
     '  chat "<text>"                                                  向秘书发消息',
     '  feed | tasks | trace <taskId>                                  查看对话流、任务与无损轨迹',
     '  rulings | approve <id> | reject <id>                           处理挂起审批与决策卡',

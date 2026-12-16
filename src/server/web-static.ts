@@ -23,7 +23,7 @@ const CSP_HEADER = [
   "script-src 'self'",
   "style-src 'self'",
   "img-src 'self' data:",
-  "connect-src 'self'",
+  "connect-src 'self' https: http: wss: ws:",
   "manifest-src 'self'",
   "worker-src 'self'",
   "frame-ancestors 'none'",
