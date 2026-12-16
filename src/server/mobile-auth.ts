@@ -61,12 +61,7 @@ export function isLoopbackIp(addr?: string): boolean {
   return clean === '127.0.0.1' || clean === '::1' || clean === '::ffff:127.0.0.1'
 }
 export function isLoopbackHost(header?: string): boolean {
-  if (!header) return false
-  const h = header.trim().toLowerCase()
-  const host = h.startsWith('[')
-    ? (h.indexOf(']') > 0 ? h.slice(1, h.indexOf(']')) : '')
-    : (h.includes(':') ? h.slice(0, h.indexOf(':')) : h)
-  return host === 'localhost' || host === '127.0.0.1' || host === '::1'
+  return Boolean(header && /^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$/i.test(header.trim()))
 }
 export function isLoopbackOrigin(origin?: string): boolean {
   if (origin === undefined) return true
@@ -164,15 +159,19 @@ export class MobileAuthService {
     }
   }
 
-  startPairing(port: number, targetOrigin?: string): ActivePairingView {
+  resolvePairOrigin(port: number, targetOrigin?: string): string {
     const endpoints = detectReachableEndpoints(port)
-    let origin = endpoints.find(e => e.recommended)?.origin ?? endpoints[0]?.origin ?? `http://127.0.0.1:${port}`
-    if (targetOrigin?.trim()) {
-      const normalized = targetOrigin.trim().replace(/\/+$/, '')
-      const allowed = endpoints.some(e => e.origin === normalized) || (endpoints.length === 0 && normalized === `http://127.0.0.1:${port}`)
-      if (!allowed) throw Object.assign(new Error('目标配对地址不在本机可达网卡列表中'), { statusCode: 400 })
-      origin = normalized
+    if (!targetOrigin?.trim()) {
+      return endpoints.find(e => e.recommended)?.origin ?? endpoints[0]?.origin ?? `http://127.0.0.1:${port}`
     }
+    const normalized = targetOrigin.trim().replace(/\/+$/, '')
+    const allowed = endpoints.some(e => e.origin === normalized) || (endpoints.length === 0 && normalized === `http://127.0.0.1:${port}`)
+    if (!allowed) throw Object.assign(new Error('目标配对地址不在本机可达网卡列表中'), { statusCode: 400 })
+    return normalized
+  }
+
+  startPairing(port: number, targetOrigin?: string): ActivePairingView {
+    const origin = this.resolvePairOrigin(port, targetOrigin)
     const token = randomBytes(24).toString('base64url')
     const pin = randomInt(0, 1_000_000).toString().padStart(6, '0')
     const pairUrl = `${origin}/?pair=${token}`
@@ -242,9 +241,9 @@ export class MobileAuthService {
     return devices.length - next.length
   }
 
-  revokeRequestDevice(req: IncomingMessage): number {
+  revokeRequestDevice(req: IncomingMessage): string | null {
     const dev = this.authenticateRequest(req)
-    return dev ? this.revokeDevice(dev.id) : 0
+    return dev && this.revokeDevice(dev.id) > 0 ? dev.id : null
   }
 
   checkAuth(req: IncomingMessage): MobileAuthCheckView {

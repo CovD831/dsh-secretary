@@ -4,7 +4,7 @@ import { request as httpRequest } from 'node:http'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseCliFlags } from '../src/cli.ts'
 import { createBackendApp } from '../src/server/app.ts'
 import { encodeQrMatrix, renderQrSvg, toQrSvgDataUrl } from '../src/server/qr-svg.ts'
@@ -146,11 +146,16 @@ describe('Step 3 手机端 PWA 托管、离线 QR 与 Fail-Closed 配对门禁',
       })
 
       expect((await rawReq({ port, method: 'GET', path: '/api/health', headers: { host: remoteHost } })).status).toBe(403)
+      expect((await rawReq({ port, method: 'GET', path: '/api/health', headers: { host: `[::1]evil.com:${port}` } })).status).toBe(403)
+      expect((await rawReq({ port, method: 'GET', path: '/api/health', headers: { host: `[::1]:${port}` } })).status).toBe(200)
       expect((await rawReq({ port, method: 'GET', path: '/api/health', headers: { origin: 'http://evil.com' } })).status).toBe(403)
 
-      // 2) 非法 targetOrigin 返回 400；正常 pair/start 自动开启并重绑 0.0.0.0
+      // 2) 非法 targetOrigin 返回 400 且绝不静默开启 0.0.0.0；正常 pair/start 自动开启并重绑 0.0.0.0
       const badStart = await rawReq({ port, method: 'POST', path: '/api/mobile/pair/start', body: { targetOrigin: 'https://evil.com' } })
       expect(badStart.status).toBe(400)
+      expect((await rawReq({ port, method: 'GET', path: '/api/mobile/status' })).json()).toMatchObject({
+        enabled: false, bindHost: '127.0.0.1', activePairing: null,
+      })
 
       const startRes = await rawReq({ port, method: 'POST', path: '/api/mobile/pair/start', body: {} })
       expect(startRes.status).toBe(200)
@@ -292,10 +297,42 @@ describe('Step 3 手机端 PWA 托管、离线 QR 与 Fail-Closed 配对门禁',
       expect((await rawReq({ port, method: 'GET', path: '/api/threads', headers: { host: remoteHost, cookie: tokCookie } })).status).toBe(401)
 
       const devId = storedDevices[0]!.id
+      // 打开活跃远端 SSE 与本机桌面 SSE：吊销远端设备必须立即踢断远端 SSE，同时保留本机桌面 SSE
+      const watchSseClose = (headers: Record<string, string>) => new Promise<{ closePromise: Promise<boolean>; abort: () => void }>((resOpen, rejOpen) => {
+        const req = httpRequest({ host: '127.0.0.1', port, method: 'GET', path: '/api/events/stream', headers }, res => {
+          let closed = false
+          const closePromise = new Promise<boolean>(r => {
+            res.on('close', () => { closed = true; r(true) })
+            res.on('end', () => { closed = true; r(true) })
+          })
+          res.once('data', () => resOpen({ closePromise, abort: () => req.destroy() }))
+          setTimeout(() => { if (!closed) res.emit('data', Buffer.from('')) }, 50)
+        })
+        req.on('error', rejOpen)
+        req.end()
+      })
+      const remoteLiveSse = await watchSseClose({ host: remoteHost, cookie })
+      const desktopLiveSse = await watchSseClose({ host: `127.0.0.1:${port}` })
+      let desktopClosed = false
+      void desktopLiveSse.closePromise.then(() => { desktopClosed = true })
+
       const revRes = await rawReq({ port, method: 'DELETE', path: `/api/mobile/devices/${devId}` })
       expect(revRes.status).toBe(200)
       expect((revRes.json()['devices'] as unknown[])).toHaveLength(0)
+      await expect(Promise.race([
+        remoteLiveSse.closePromise,
+        new Promise<boolean>(r => setTimeout(() => r(false), 1500)),
+      ])).resolves.toBe(true)
+      expect(desktopClosed).toBe(false)
+      desktopLiveSse.abort()
       expect((await rawReq({ port, method: 'GET', path: '/api/threads', headers: { host: remoteHost, cookie } })).status).toBe(401)
+
+      // rebind 失败原子性：rebind 抛错时绝不把 enabled 写入 SQLite
+      const rebindSpy = vi.spyOn(app.server, 'rebind').mockRejectedValueOnce(new Error('mock bind error'))
+      const failToggle = await rawReq({ port, method: 'POST', path: '/api/mobile/toggle', body: { enabled: false } })
+      expect(failToggle.status).toBe(500)
+      expect(app.mobileAuth.isEnabled()).toBe(true)
+      rebindSpy.mockRestore()
 
       const toggleOff = await rawReq({ port, method: 'POST', path: '/api/mobile/toggle', body: { enabled: false } })
       expect(toggleOff.status).toBe(200)

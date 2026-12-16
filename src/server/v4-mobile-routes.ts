@@ -58,8 +58,9 @@ export function createV4MobileRoutes(
       }
 
       if (method === 'POST' && path === '/api/mobile/logout') {
-        const revokedCount = mobileAuth.revokeRequestDevice(req)
-        if (revokedCount > 0) {
+        const revokedId = mobileAuth.revokeRequestDevice(req)
+        if (revokedId) {
+          getServer().disconnectDeviceSse(revokedId)
           appender.append({
             id: `mob-rev-${randomUUID()}`,
             stream: 'mobile:auth',
@@ -67,7 +68,7 @@ export function createV4MobileRoutes(
             source: { kind: 'human', ref: 'mobile' },
             evidence: [],
             taint: 'trusted',
-            payload: { targetId: 'self', revokedCount },
+            payload: { targetId: 'self', revokedCount: 1 },
           })
         }
         res.setHeader('set-cookie', buildClearSessionCookie())
@@ -93,8 +94,8 @@ export function createV4MobileRoutes(
         const b = await readJson<{ enabled?: unknown }>()
         if (typeof b.enabled !== 'boolean') throw httpErr(400, 'enabled 必须为布尔值')
         const nextHost = b.enabled ? '0.0.0.0' : '127.0.0.1'
-        mobileAuth.setEnabled(b.enabled)
         await srv.rebind(nextHost)
+        mobileAuth.setEnabled(b.enabled)
         appender.append({
           id: `mob-tog-${randomUUID()}`,
           stream: 'mobile:auth',
@@ -110,10 +111,11 @@ export function createV4MobileRoutes(
 
       if (method === 'POST' && path === '/api/mobile/pair/start') {
         const b = await readJson<{ targetOrigin?: unknown }>()
+        const validOrigin = mobileAuth.resolvePairOrigin(srv.port(), optStr(b.targetOrigin))
         const wasEnabled = mobileAuth.isEnabled()
         if (!wasEnabled || srv.bindHost() !== '0.0.0.0') {
-          mobileAuth.setEnabled(true)
           await srv.rebind('0.0.0.0')
+          mobileAuth.setEnabled(true)
           if (!wasEnabled) {
             appender.append({
               id: `mob-tog-${randomUUID()}`,
@@ -126,7 +128,7 @@ export function createV4MobileRoutes(
             })
           }
         }
-        mobileAuth.startPairing(srv.port(), optStr(b.targetOrigin))
+        mobileAuth.startPairing(srv.port(), validOrigin)
         sendJson(200, mobileAuth.getStatus(srv.bindHost(), srv.port()))
         return true
       }
@@ -135,6 +137,7 @@ export function createV4MobileRoutes(
       if (method === 'DELETE' && devMatch) {
         const id = safeDecode(devMatch[1]!)
         const revokedCount = mobileAuth.revokeDevice(id)
+        srv.disconnectDeviceSse(id)
         appender.append({
           id: `mob-rev-${randomUUID()}`,
           stream: 'mobile:auth',
