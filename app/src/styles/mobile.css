@@ -394,6 +394,141 @@
   display: none;
 }
 
+.mobile-qr-modal {
+  width: min(440px, 94vw);
+}
+
+.qr-viewfinder {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  max-height: 280px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line-mid);
+  background: var(--bg-panel);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.qr-scan-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.qr-scan-reticle {
+  position: absolute;
+  width: min(196px, 62%);
+  aspect-ratio: 1;
+  border: 2px solid var(--brass-bright);
+  border-radius: var(--r-md);
+  box-shadow: 0 0 0 999px rgba(24, 18, 15, 0.28);
+  pointer-events: none;
+}
+
+.qr-scan-status {
+  position: absolute;
+  padding: 6px 12px;
+  border-radius: var(--r-sm);
+  background: var(--bg-sheet);
+  color: var(--ink);
+  font-size: var(--text-xs);
+  border: 1px solid var(--line-mid);
+}
+
+.qr-live-caption,
+.qr-fallback-hint {
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.qr-live-caption {
+  text-align: center;
+}
+
+.qr-photo-trigger,
+.fleet-scan-btn,
+.mobile-install-btn {
+  width: 100%;
+  min-height: 44px;
+}
+
+.qr-photo-trigger {
+  position: relative;
+  cursor: pointer;
+  white-space: normal;
+  text-align: center;
+  padding: 8px 12px;
+  height: auto;
+}
+
+.qr-photo-trigger.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.sr-only-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.sr-only-canvas {
+  display: none;
+}
+
+.mobile-install-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mobile-install-bar.is-ios {
+  flex-direction: row;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--brass-line);
+  border-radius: var(--r-md);
+  background: var(--brass-wash);
+  font-size: var(--text-xs);
+  color: var(--ink);
+  line-height: 1.5;
+}
+
+.mobile-install-ios-copy {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+}
+
+.mobile-install-ios-ico {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: var(--brass);
+}
+
+.mobile-install-close {
+  flex: 0 0 auto;
+  min-width: 32px;
+  min-height: 32px;
+}
+
+.fleet-install-bar {
+  display: none;
+}
+
 @media (max-width: 768px) {
   html,
   body,
@@ -586,11 +721,16 @@
   .modal-card.is-wide,
   .conn-modal,
   .mobile-pair-modal,
-  .mobile-fleet-modal {
+  .mobile-fleet-modal,
+  .mobile-qr-modal {
     width: 100%;
     max-width: 100%;
     height: auto;
     max-height: 92dvh;
+  }
+
+  .fleet-install-bar {
+    display: flex;
   }
 
   .field-row,

@@ -1,7 +1,9 @@
-/** 远程手机未鉴权锁屏页：支持 6 位 PIN、Relay Hub 在线电脑选择、配对链接直连与多设备切换。 */
+/** 远程手机未鉴权锁屏页：支持扫码配对、6 位 PIN、Relay Hub 在线电脑选择、配对链接直连与多设备切换。 */
 import { Laptop, Link2, Lock, Smartphone } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import type { MobileNodeIdentityView, RelayNodeSummaryView } from '../types'
+import { MobileInstallBar } from './MobileInstallBar'
+import { MobileQrScannerModal } from './MobileQrScannerModal'
 
 interface MobileLockScreenProps {
   readonly claiming: boolean
@@ -21,6 +23,7 @@ export function MobileLockScreen(props: MobileLockScreenProps) {
   const [pin, setPin] = useState('')
   const [pairUrl, setPairUrl] = useState('')
   const [deviceName, setDeviceName] = useState('')
+  const [showScanner, setShowScanner] = useState(false)
   const { claiming, claimError, node, isRelayHub, relayNodes = [], fleetCount } = props
 
   const handleSubmit = (e: FormEvent) => {
@@ -50,13 +53,22 @@ export function MobileLockScreen(props: MobileLockScreenProps) {
             <p className="mobile-lock-sub">
               <Lock size={12} />
               {needsNodePick
-                ? '请选择一台在线电脑并输入 6 位配对码'
+                ? '可直接扫码连接，或先选择一台在线电脑并输入 6 位配对码'
                 : '在电脑端左下角点击「手机」生成配对二维码或输入 6 位配对码'}
             </p>
           </div>
         </div>
 
         {claimError && <div className="banner-err" role="alert">{claimError}</div>}
+
+        <button
+          type="button"
+          className="btn btn-primary mobile-lock-cta"
+          disabled={claiming}
+          onClick={() => setShowScanner(true)}
+        >
+          📷 扫一扫电脑二维码配对
+        </button>
 
         {relayNodes.length > 0 && (
           <div className="mobile-relay-pick">
@@ -112,7 +124,6 @@ export function MobileLockScreen(props: MobileLockScreenProps) {
               value={pin}
               onChange={e => setPin(e.target.value.replace(/\D+/g, '').slice(0, 6))}
               disabled={claiming}
-              autoFocus={!needsNodePick}
             />
           </label>
         ) : (
@@ -145,7 +156,7 @@ export function MobileLockScreen(props: MobileLockScreenProps) {
 
         <button
           type="submit"
-          className="btn btn-primary mobile-lock-cta"
+          className="btn mobile-lock-cta"
           disabled={claiming || (mode === 'pin' ? (pin.length !== 6 || needsNodePick) : !pairUrl.trim())}
         >
           {claiming ? '正在验证配对…' : '配对连接'}
@@ -154,7 +165,20 @@ export function MobileLockScreen(props: MobileLockScreenProps) {
         <button type="button" className="btn btn-ghost btn-sm mobile-lock-switch" onClick={props.onOpenFleetDrawer}>
           <Laptop size={13} /> 切换 / 添加其他设备{fleetCount > 0 ? ` (${fleetCount})` : ''}
         </button>
+
+        <MobileInstallBar />
       </form>
+
+      {showScanner && (
+        <MobileQrScannerModal
+          onClose={() => setShowScanner(false)}
+          onDecoded={async rawUrl => {
+            setShowScanner(false)
+            await props.onClaimPairUrl(rawUrl, deviceName)
+          }}
+          busy={claiming}
+        />
+      )}
     </div>
   )
 }
