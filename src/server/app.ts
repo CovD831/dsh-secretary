@@ -34,6 +34,7 @@ import { createStage4Routes } from './stage4-routes.ts'
 import { createStage6bRoutes } from './stage6b-routes.ts'
 import { createStage7Routes } from './stage7-routes.ts'
 import { createV4MobileRoutes } from './v4-mobile-routes.ts'
+import { createV4MobileWorkspaceRoutes } from './v4-mobile-workspace-routes.ts'
 import { createV4PersistentRoutes } from './v4-persistent-routes.ts'
 import { createV4RaceRoutes } from './v4-race-routes.ts'
 import { createV4Routes } from './v4-routes.ts'
@@ -267,7 +268,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       createModuleRoutes(modules), createEvalRoutes(host, modules), createStage4Routes(host),
       createStage6bRoutes(host, { modules }), createStage7Routes(host, modules, patrol),
       createV4PersistentRoutes(persistent), createV4RaceRoutes(races), createV4SwarmRoutes(swarms),
-      createV4Routes(host, threads, attachments), createFocusRoutes(host, watches),
+      createV4Routes(host, threads, attachments), createV4MobileWorkspaceRoutes(host, threads), createFocusRoutes(host, watches),
       createConnectorRoutes(connectors), createBrowserCheckRoutes(host),
       createGitHubRoutes(host, threads, connectors), createNotificationRoutes(notifier),
       createWorkflowRoutes(host, workflows, threads),
