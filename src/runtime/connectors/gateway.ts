@@ -9,11 +9,14 @@ import type { RuntimeEventBus } from '../event-bus.ts'
 import type { RulingManager } from '../rulings.ts'
 import { isBlockedIp, readStreamWithCap, type LookupFn } from '../web-ssrf.ts'
 import {
-  CONNECTOR_PRESETS, type ConnectorAuthKind, type ConnectorCallInput, type ConnectorCallResult,
-  type ConnectorHttpMethod, type ConnectorPresetId, type PublicConnectorView,
-  type StoredConnectorConfig, type UpsertConnectorInput,
+  buildStoredConnector, type ConnectorCallInput, type ConnectorCallResult, type ConnectorHttpMethod,
+  type ConnectorKind, type PublicConnectorView, type StoredConnectorConfig, type UpsertConnectorInput,
 } from './presets.ts'
-import { ConnectorVault, maskSecret, scrubSecretsFromText } from './vault.ts'
+import {
+  formatSecretMask, runEnvConnectorCall, runSshConnectorCall,
+  testNonHttpConnector, wrapUntrusted, type ExecOutputResult, type ExecToolContext, type SpawnLike,
+} from './ssh-exec.ts'
+import { ConnectorVault, scrubSecretsFromText } from './vault.ts'
 
 export interface ConnectorCallContext {
   readonly readOnlyOnly?: boolean
@@ -30,6 +33,7 @@ export interface ConnectorGatewayDeps {
   readonly rulings: RulingManager
   readonly fetchImpl?: typeof fetch
   readonly lookupFn?: LookupFn
+  readonly spawnImpl?: SpawnLike
   readonly envVaultKey?: string
   readonly now?: () => Date
 }
@@ -43,14 +47,6 @@ const MAX_BODY_READ_BYTES = 32 * 1024
 const MAX_RETURN_CHARS = 12_000
 const DEFAULT_TIMEOUT_MS = 12_000
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
-
-function normalizeBaseUrl(raw: string): string {
-  let u: URL
-  try { u = new URL(raw.trim()) } catch { throw httpErr(400, `无效的 Base URL: ${raw}`) }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw httpErr(400, 'Base URL 仅支持 http/https')
-  if (u.username || u.password) throw httpErr(400, 'Base URL 严禁内嵌账号密码')
-  return `${u.origin}${u.pathname.replace(/\/+$/, '')}`
-}
 
 function resolveLockedUrl(baseUrl: string, rawPath: string, query?: Readonly<Record<string, string | number | boolean>>): { url: URL; normalizedPath: string } {
   const path = rawPath.trim()
@@ -90,12 +86,6 @@ async function assertHostAllowed(url: URL, allowPrivateHost: boolean, lookupFn: 
   }
 }
 
-function wrapUntrusted(connectorId: string, body: string): string {
-  const nonce = randomBytes(6).toString('hex')
-  const safe = body.replace(/\[(\/?UNTRUSTED_CONNECTOR_DATA\b)/gi, '[$1_ESCAPED')
-  return `[UNTRUSTED_CONNECTOR_DATA connector=${connectorId} nonce=${nonce}]\n${safe}\n[/UNTRUSTED_CONNECTOR_DATA nonce=${nonce}]`
-}
-
 function deriveConnectorGrantPrefix(normalizedPath: string): string {
   const segs = normalizedPath.split('/').filter(Boolean).slice(0, 2)
   return `/${segs.join('/')}`
@@ -118,12 +108,14 @@ export class ConnectorGateway {
   private save(list: readonly StoredConnectorConfig[]): void { this.deps.store.setRaw(KV_CONNECTORS, [...list]) }
 
   private toPublic(c: StoredConnectorConfig): PublicConnectorView {
-    const sec = this.vault.get(c.id), masked = maskSecret(sec)
+    const kind: ConnectorKind = c.kind ?? 'http'
+    const sec = this.vault.get(c.id), masked = formatSecretMask(sec, kind, { sshAuthType: c.sshAuthType })
     const keySec = this.vault.get(`${c.id}:key`)
-    const hasDual = c.authKind === 'basic' || c.authKind === 'key_secret_headers' || Boolean(keySec)
-    const keyMasked = hasDual ? maskSecret(keySec) : undefined
+    const hasDual = kind === 'tls' || c.authKind === 'basic' || c.authKind === 'key_secret_headers' || Boolean(keySec)
+    const keyMasked = hasDual ? formatSecretMask(keySec, kind, { isSecondary: true }) : undefined
     return {
       ...c,
+      kind,
       secretConfigured: Boolean(sec),
       ...(masked ? { secretMasked: masked } : {}),
       ...(hasDual ? { secondaryConfigured: Boolean(keySec), ...(keyMasked ? { secondaryMasked: keyMasked } : {}) } : {}),
@@ -141,34 +133,8 @@ export class ConnectorGateway {
     if (!ID_RE.test(id)) throw httpErr(400, '连接器 ID 须为 2–32 位小写字母、数字、- 或 _ 且以字母开头')
     const list = this.load()
     const existing = list.find(c => c.id === id)
-    const presetId: ConnectorPresetId = input.preset ?? existing?.preset ?? 'custom'
-    const preset = CONNECTOR_PRESETS.find(p => p.id === presetId)
-    const rawBase = input.baseUrl?.trim() || existing?.baseUrl || preset?.baseUrl || ''
-    if (!rawBase) throw httpErr(400, '必须填写有效的 Base URL')
-    const baseUrl = normalizeBaseUrl(rawBase)
-    const authKind: ConnectorAuthKind = input.authKind ?? existing?.authKind ?? preset?.authKind ?? 'bearer'
     const nowIso = this.now().toISOString()
-
-    const next: StoredConnectorConfig = {
-      id,
-      name: (input.name?.trim() || existing?.name || preset?.name || id).slice(0, 64),
-      preset: presetId,
-      baseUrl,
-      authKind,
-      ...(authKind === 'header' ? { authHeaderName: input.authHeaderName?.trim() || existing?.authHeaderName || 'X-API-Key' } : {}),
-      ...(authKind === 'key_secret_headers' ? {
-        authKeyHeaderName: input.authKeyHeaderName?.trim() || existing?.authKeyHeaderName || 'X-API-Key',
-        authSecretHeaderName: input.authSecretHeaderName?.trim() || existing?.authSecretHeaderName || 'X-API-Secret',
-      } : {}),
-      ...(authKind === 'query' ? { authQueryParam: input.authQueryParam?.trim() || existing?.authQueryParam || 'token' } : {}),
-      ...(input.defaultHeaders ?? existing?.defaultHeaders ?? preset?.defaultHeaders ? { defaultHeaders: input.defaultHeaders ?? existing?.defaultHeaders ?? preset?.defaultHeaders } : {}),
-      probePath: input.probePath?.trim() || existing?.probePath || preset?.probePath || '/',
-      allowPrivateHost: input.allowPrivateHost ?? existing?.allowPrivateHost ?? false,
-      readOnly: input.readOnly ?? existing?.readOnly ?? false,
-      enabled: input.enabled ?? existing?.enabled ?? true,
-      createdAt: existing?.createdAt ?? nowIso,
-      updatedAt: nowIso,
-    }
+    const next = buildStoredConnector(id, input, existing, nowIso)
 
     if (input.clearSecret) this.vault.delete(id)
     else if (typeof input.secret === 'string' && input.secret.trim()) this.vault.set(id, input.secret.trim())
@@ -192,9 +158,17 @@ export class ConnectorGateway {
     return true
   }
 
+  private requireEnabled(id: string): StoredConnectorConfig {
+    const cfg = this.load().find(c => c.id === id.trim())
+    if (!cfg) throw httpErr(404, `未找到连接器: ${id}`)
+    if (!cfg.enabled) throw httpErr(403, `连接器「${cfg.name}」已停用`)
+    return cfg
+  }
+
   async testConnection(id: string): Promise<{ readonly ok: boolean; readonly status?: number; readonly latencyMs: number; readonly preview?: string; readonly error?: string }> {
     const cfg = this.load().find(c => c.id === id)
     if (!cfg) throw httpErr(404, `未找到连接器: ${id}`)
+    if ((cfg.kind ?? 'http') !== 'http') return testNonHttpConnector(cfg, this.vault, this.now().getTime(), this.deps.spawnImpl)
     const res = await this.call({ connectorId: id, method: 'GET', path: cfg.probePath || '/' }, { readOnlyOnly: true })
     return {
       ok: res.ok,
@@ -205,12 +179,20 @@ export class ConnectorGateway {
     }
   }
 
+  async execSsh(input: { readonly connectorId: string; readonly command: string; readonly timeoutMs?: number; readonly reason?: string }, ctx: ExecToolContext = {}): Promise<ExecOutputResult> {
+    return runSshConnectorCall(this.requireEnabled(input.connectorId), input, ctx, { vault: this.vault, rulings: this.deps.rulings, appender: this.deps.appender, now: this.now, spawnImpl: this.deps.spawnImpl })
+  }
+
+  async execEnv(input: { readonly connectorId: string; readonly command: string; readonly args?: readonly string[]; readonly envVarName?: string; readonly reason?: string }, ctx: ExecToolContext = {}): Promise<ExecOutputResult> {
+    return runEnvConnectorCall(this.requireEnabled(input.connectorId), input, ctx, { vault: this.vault, rulings: this.deps.rulings, appender: this.deps.appender, now: this.now, spawnImpl: this.deps.spawnImpl })
+  }
+
   async call(input: ConnectorCallInput, ctx: ConnectorCallContext = {}): Promise<ConnectorCallResult> {
     const t0 = Date.now()
     const method = input.method.toUpperCase() as ConnectorHttpMethod
-    const cfg = this.load().find(c => c.id === input.connectorId.trim())
-    if (!cfg) throw httpErr(404, `未找到连接器: ${input.connectorId}`)
-    if (!cfg.enabled) throw httpErr(403, `连接器「${cfg.name}」已停用`)
+    const cfg = this.requireEnabled(input.connectorId)
+    if ((cfg.kind ?? 'http') !== 'http' && (cfg.kind ?? 'http') !== 'token') throw httpErr(400, `连接器「${cfg.name}」为 ${cfg.kind} 安全卡，不支持 HTTP 请求`)
+    if (cfg.baseUrl.startsWith('vault://')) throw httpErr(400, `连接器「${cfg.name}」未绑定 HTTP Base URL，请改用环境变量注入工具执行`)
 
     const isRead = READ_METHODS.has(method)
     if (ctx.readOnlyOnly && !isRead) throw httpErr(403, '主会话连接器工具严格限定只读（GET/HEAD）')

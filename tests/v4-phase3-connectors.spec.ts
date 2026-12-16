@@ -157,7 +157,7 @@ describe('Phase 3: Zero-Plaintext Connectors, L2 CLI Capabilities & Vault Sandbo
     expect(secTools.map(t => t.name)).toEqual(['connector_list', 'connector_read'])
     expect(detectHallucinatedDispatch('已为您查询连接器状态', new Set(['connector_read']))).toBe(false)
     const workerTools = buildConnectorWorkerTools(() => gw, { taskId: 'th-1', workspaceId: 'demo' })
-    expect(workerTools.map(t => t.name)).toEqual(['connector_list', 'connector_call'])
+    expect(workerTools.map(t => t.name)).toEqual(['connector_list', 'connector_call', 'connector_ssh', 'connector_exec_env'])
   })
 
   it('classifies L2 gh/wrangler commands, hardens Seatbelt profiles against vault reads, and exempts connector API paths from local FS guard', () => {

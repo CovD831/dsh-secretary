@@ -8,6 +8,7 @@ import type { RuntimeEventBus } from './event-bus.ts'
 import type { RulingManager } from './rulings.ts'
 import { isProtectedPath } from './work-item-acceptance.ts'
 import { checkReadonlyToolGuard, classifyToolRisk, isHardRedline, SAFE_READ_TOOLS } from './sandbox.ts'
+import { isReadonlySshCommand } from './connectors/ssh-exec.ts'
 import {
   DEFAULT_READ_NUDGE_TURNS, DEFAULT_READONLY_WRAPUP_TURN,
   type TaskRecord, type TaskStatus, type ToolRiskOracle, type VerifyCommandOutcome,
@@ -69,6 +70,15 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
               return { block: true, reason: `只读模式禁止通过 connector_call 执行写操作（${method}）` }
             }
           }
+          if (ev.toolName === 'connector_exec_env') {
+            return { block: true, reason: '只读模式禁止通过 connector_exec_env 注入本地子进程环境变量' }
+          }
+          if (ev.toolName === 'connector_ssh') {
+            const cmd = typeof (ev.input as { command?: unknown })?.command === 'string' ? (ev.input as { command: string }).command : ''
+            if (!isReadonlySshCommand(cmd, input.task.workDir)) {
+              return { block: true, reason: `只读模式拒绝执行高风险 SSH 命令：${cmd.slice(0, 120)}` }
+            }
+          }
           if (ev.toolName === 'bash' || ev.toolName === 'powershell') {
             const cmd = typeof (ev.input as { command?: unknown })?.command === 'string' ? (ev.input as { command: string }).command : ''
             const cap = classifyCapabilityCommand(cmd)
@@ -87,8 +97,8 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
           if (blocked) return { block: true, reason: blocked }
           return undefined
         }
-        // connector_call / thread_rest / post_message / read_board 内置校验，此处不重复弹审批
-        if (ev.toolName === 'connector_call' || ev.toolName === 'thread_rest' || ev.toolName === 'post_message' || ev.toolName === 'read_board') return undefined
+        // connector_* / thread_rest / post_message / read_board 内置校验，此处不重复弹审批
+        if (ev.toolName === 'connector_call' || ev.toolName === 'connector_ssh' || ev.toolName === 'connector_exec_env' || ev.toolName === 'thread_rest' || ev.toolName === 'post_message' || ev.toolName === 'read_board') return undefined
         const risk = classifyToolRisk(ev.toolName, ev.input, input.task.workDir)
         const hard = isHardRedline(ev.toolName, ev.input, input.task.workDir)
         const capSpend = ev.toolName === 'bash' || ev.toolName === 'powershell'

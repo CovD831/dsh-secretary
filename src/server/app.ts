@@ -131,7 +131,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
         ...(options.now ? { now: options.now } : {}),
       }),
     ],
-    getExtraWorkerTools: ctx => buildConnectorWorkerTools(() => connectors, ctx),
+    getExtraWorkerTools: ctx => buildConnectorWorkerTools(() => connectors, { ...ctx, ...(ctx?.taskId ? { workDir: host.tasks.get(ctx.taskId)?.workDir } : {}) }),
     consumeExtraTurnContext: async maxWaitMs => {
       const [thCtx, watchCtx] = await Promise.all([
         threadBridge ? threadBridge.consumePendingPrompt(maxWaitMs) : Promise.resolve(''),
@@ -201,7 +201,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     stateDir, sessionsDir: host.sessionsDir, store: host.store, appender: host.appender, bus: host.bus,
     providers: host.providers, rulings: host.rulings, attachments, getSettings: () => host.getSettings(),
     getExtraExtensions: ctx => modules ? modules.buildBindings({ mode: ctx.mode, taskId: ctx.taskId, workDir: ctx.workDir }).inlineExtensions : [],
-    getExtraWorkerTools: ctx => [...buildConnectorWorkerTools(() => connectors, ctx), ...buildPersistentWorkerTools(() => persistent, ctx), ...buildSwarmWorkerTools(() => swarms, ctx)],
+    getExtraWorkerTools: ctx => [...buildConnectorWorkerTools(() => connectors, { ...ctx, ...(ctx?.taskId ? { workDir: threads?.get(ctx.taskId)?.workDir } : {}) }), ...buildPersistentWorkerTools(() => persistent, ctx), ...buildSwarmWorkerTools(() => swarms, ctx)],
     getRiskOracle: () => oracle,
     getPreToolPolicy: () => extractPreToolGuardPolicy(modules ? modules.list().flatMap(m => {
       const manifest = modules!.getDepositManifest(m.id); return manifest ? [{ id: m.id, stage: m.stage, manifest }] : []
