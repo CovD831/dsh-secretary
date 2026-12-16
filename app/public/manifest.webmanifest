@@ -4,8 +4,8 @@
   "description": "多设备 AI 工程远程指挥台",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f3ede2",
-  "theme_color": "#f3ede2",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
   "icons": [
     {
       "src": "/icon-192.png",
