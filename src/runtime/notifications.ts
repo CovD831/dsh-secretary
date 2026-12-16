@@ -5,7 +5,7 @@ import { isIP } from 'node:net'
 import type {
   NotificationChannelKind, NotificationDeliveryLog, NotificationEventKind,
   PublicNotificationChannel, UpsertNotificationPayload,
-} from '../../app/src/types-p1.ts'
+} from './notification-types.ts'
 import type { StateStore } from '../storage/state-store.ts'
 import { ConnectorVault, scrubSecretsFromText } from './connectors/vault.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
@@ -14,7 +14,7 @@ import { isBlockedIp, type LookupFn } from './web-ssrf.ts'
 export type {
   NotificationChannelKind, NotificationDeliveryLog, NotificationEventKind,
   PublicNotificationChannel, UpsertNotificationPayload,
-} from '../../app/src/types-p1.ts'
+} from './notification-types.ts'
 
 interface StoredNotificationChannel {
   readonly id: string; readonly name: string; readonly kind: NotificationChannelKind

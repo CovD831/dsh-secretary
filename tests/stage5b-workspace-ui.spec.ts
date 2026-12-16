@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { createBackendApp } from '../src/server/app.ts'
-import { detectWorkspaceCowPaths, normalizeAndValidateWorkspaces } from '../src/server/workspace-helper.ts'
+import { normalizeAndValidateWorkspaces } from '../src/server/workspace-helper.ts'
 
 const ROOT = resolve(import.meta.dirname, '..')
 const tempRoots: string[] = []
@@ -29,19 +29,7 @@ afterAll(() => {
   for (const d of tempRoots) rmSync(d, { recursive: true, force: true })
 })
 
-describe('Stage 5B P1-2: Workspace cowPaths auto-detect & settings round-trip', () => {
-  it('detectWorkspaceCowPaths 仅返回存在的候选重型依赖目录，且忽略普通文件与无关目录', () => {
-    const repoDir = makeTempDir('s5b-cow-')
-    mkdirSync(join(repoDir, 'node_modules'), { recursive: true })
-    mkdirSync(join(repoDir, '.venv'), { recursive: true })
-    mkdirSync(join(repoDir, 'target'), { recursive: true })
-    mkdirSync(join(repoDir, '.next'), { recursive: true })
-    mkdirSync(join(repoDir, 'src'), { recursive: true })
-    writeFileSync(join(repoDir, 'vendor'), 'not-a-dir', 'utf8')
-
-    expect(detectWorkspaceCowPaths(repoDir)).toEqual(['node_modules', '.venv', 'target', '.next'])
-    expect(() => detectWorkspaceCowPaths(join(repoDir, 'missing'))).toThrow()
-  })
+describe('Stage 5B P1-2: Workspace settings validation & round-trip', () => {
 
   it('normalizeAndValidateWorkspaces 拒绝绝对路径、.. 越界、换行/空字节与非法字段值', async () => {
     const repoDir = makeTempDir('s5b-val-')
@@ -73,7 +61,7 @@ describe('Stage 5B P1-2: Workspace cowPaths auto-detect & settings round-trip', 
     await expect(normalizeAndValidateWorkspaces([{ ...base, prepare: 'echo ok\0' }])).rejects.toThrow()
   })
 
-  it('HTTP POST /api/workspaces/detect-cow 与 PUT/GET /api/workspaces 四字段持久化往返', async () => {
+  it('HTTP PUT/GET /api/workspaces 四字段持久化往返', async () => {
     const root = makeTempDir('s5b-http-')
     const repoDir = join(root, 'repo')
     const stateDir = join(root, 'state')
@@ -87,14 +75,6 @@ describe('Stage 5B P1-2: Workspace cowPaths auto-detect & settings round-trip', 
     const baseUrl = `http://127.0.0.1:${port}`
 
     try {
-      const detectByRepo = await fetch(`${baseUrl}/api/workspaces/detect-cow`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ repository: repoDir }),
-      })
-      expect(detectByRepo.status).toBe(200)
-      expect(await detectByRepo.json()).toEqual({ cowPaths: ['node_modules', '.pnpm-store'] })
-
       const badPut = await fetch(`${baseUrl}/api/workspaces`, {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
@@ -121,14 +101,6 @@ describe('Stage 5B P1-2: Workspace cowPaths auto-detect & settings round-trip', 
         }),
       })
       expect(putRes.status).toBe(200)
-
-      const detectById = await fetch(`${baseUrl}/api/workspaces/detect-cow`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ workspaceId: 'demo' }),
-      })
-      expect(detectById.status).toBe(200)
-      expect(await detectById.json()).toEqual({ cowPaths: ['node_modules', '.pnpm-store'] })
 
       const getRes = await fetch(`${baseUrl}/api/workspaces`)
       expect(getRes.status).toBe(200)

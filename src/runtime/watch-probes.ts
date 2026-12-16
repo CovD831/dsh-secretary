@@ -32,13 +32,24 @@ export function validateSafeWatchUrl(raw: string): string {
   return u.href
 }
 
-export function validateReadonlyWatchCommand(cmd: string, repoDir: string): void {
+export function assertReadonlySafeCommand(
+  cmd: string,
+  repoDir: string,
+  opts?: { readonly label?: string; readonly statusCode?: number },
+): string {
   const clean = cmd.trim()
-  if (!clean) throw httpErr(400, 'checkCommand 不能为空')
+  const label = opts?.label ?? '追踪命令'
+  const status = opts?.statusCode ?? 400
+  if (!clean) throw httpErr(400, `${label}不能为空`)
   const hard = isHardRedline('bash', { command: clean }, repoDir)
-  if (hard) throw httpErr(400, `追踪命令触碰安全红线：${hard}`)
+  if (hard) throw httpErr(status, `${label}触碰不可豁免硬红线：${hard}`)
   const risk = classifyToolRisk('bash', { command: clean }, repoDir)
-  if (risk.risk !== 'safe') throw httpErr(400, `追踪命令仅允许只读检查：${risk.reason ?? '高风险命令'}`)
+  if (risk.risk !== 'safe') throw httpErr(status, `${label}仅允许只读安全命令：${risk.reason ?? '高风险命令'}`)
+  return clean
+}
+
+export function validateReadonlyWatchCommand(cmd: string, repoDir: string): void {
+  assertReadonlySafeCommand(cmd, repoDir, { label: '追踪命令', statusCode: 400 })
 }
 
 export async function probeWatchItem(

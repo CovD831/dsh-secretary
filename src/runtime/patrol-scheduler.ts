@@ -13,8 +13,9 @@ import type { StateStore } from '../storage/state-store.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import { buildSeatbeltDenyEgoRules, canonicalPath, escapeSbpl, IS_POSIX, killProcessGroup, SEATBELT_DENY_ENV_RULES } from './process-control.ts'
 import type { RulingRecord } from './rulings.ts'
-import { classifyToolRisk, isHardRedline, isOsSandboxAvailable } from './sandbox.ts'
+import { isOsSandboxAvailable } from './sandbox.ts'
 import type { FeedEntry } from './secretary-host.ts'
+import { assertReadonlySafeCommand } from './watch-probes.ts'
 import type { TaskRecord } from './worker-guard.ts'
 
 export type PatrolPrecheckOutcome = 'idle' | 'triggered' | 'skipped_paused' | 'error'
@@ -114,10 +115,6 @@ export class PatrolScheduler {
   }
   private loadCustomJobs(): CustomPatrolJob[] { return this.deps.store.getRaw<CustomPatrolJob[]>(KV_PATROL_JOBS) ?? [] }
   private defaultStateOf(c: CustomPatrolJob): PatrolJobState { return { jobId: c.id, kind: 'custom', name: c.name, enabled: c.enabled, intervalMs: c.intervalMs, cooldownMs: c.cooldownMs, runCount: 0, triggerCount: 0 } }
-  private validateCommandSafety(command: string, repoDir: string): void {
-    const redline = isHardRedline('bash', { command }, repoDir); if (redline) throw httpErr(403, `巡检命令触碰不可豁免硬红线：${redline}`)
-    const risk = classifyToolRisk('bash', { command }, repoDir); if (risk.risk !== 'safe') throw httpErr(403, `常驻巡检仅允许只读安全命令：${risk.reason ?? risk.risk}`)
-  }
   private getStaleSopEntry(): RegistryEntry {
     if (this.staleSopEntry) return this.staleSopEntry
     const admitted = admitDeposit(readFileSync(join(this.defaultDepositDir, 'DEPOSIT.md'), 'utf8'))
@@ -151,7 +148,7 @@ export class PatrolScheduler {
     if (!ws) throw httpErr(400, `找不到已注册工作区: ${input.workspaceId}`)
     const cmd = typeof input.precheckCommand === 'string' ? input.precheckCommand.trim() : ''
     if (!cmd) throw httpErr(400, '预检命令 precheckCommand 不能为空')
-    this.validateCommandSafety(cmd, ws.repository)
+    assertReadonlySafeCommand(cmd, ws.repository, { label: '巡检命令', statusCode: 403 })
     const intervalMs = input.intervalMs ?? 5 * 60_000, cooldownMs = input.cooldownMs ?? 10 * 60_000
     if (!Number.isFinite(intervalMs) || intervalMs < MIN_INTERVAL_MS) throw httpErr(400, `intervalMs 不能小于 ${MIN_INTERVAL_MS}ms`)
     if (!Number.isFinite(cooldownMs) || cooldownMs < MIN_INTERVAL_MS) throw httpErr(400, `cooldownMs 不能小于 ${MIN_INTERVAL_MS}ms`)
@@ -275,7 +272,7 @@ export class PatrolScheduler {
   private async runCustomJob(job: CustomPatrolJob, state: PatrolJobState, settings: Settings, signal: AbortSignal, nowMs: number, nowIso: string, ignoreCooldown: boolean): Promise<{ outcome: PatrolPrecheckOutcome; detail?: string; dispatchedOrAlerted?: boolean }> {
     const ws = settings.workspaces.find(w => w.id === job.workspaceId)
     if (!ws) return { outcome: 'error', detail: `工作区不存在: ${job.workspaceId}` }
-    try { this.validateCommandSafety(job.precheckCommand, ws.repository) } catch (err) { return { outcome: 'error', detail: err instanceof Error ? err.message : String(err) } }
+    try { assertReadonlySafeCommand(job.precheckCommand, ws.repository, { label: '巡检命令', statusCode: 403 }) } catch (err) { return { outcome: 'error', detail: err instanceof Error ? err.message : String(err) } }
     const res = this.deps.runPrecheckCommand
       ? await this.deps.runPrecheckCommand({ command: job.precheckCommand, cwd: ws.repository, signal, timeoutMs: PRECHECK_TIMEOUT_MS })
       : await runSandboxedPrecheck({ command: job.precheckCommand, cwd: ws.repository, stateDir: this.deps.stateDir, signal, timeoutMs: PRECHECK_TIMEOUT_MS, checkSandbox: this.deps.isSandboxAvailable ?? isOsSandboxAvailable })

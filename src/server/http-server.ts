@@ -7,7 +7,7 @@ import type { StoredProviderConfig } from '../runtime/providers.ts'
 import type { StartTaskInput } from '../runtime/workers.ts'
 import { cleanupWorktreeTask, mergeWorktreeTask } from '../runtime/worktree-delivery.ts'
 import { redactValue } from '../spine/redact.ts'
-import { formatHttpError, inspectDirectory, normalizeAndValidateWorkspaces, pickDirectoryDialog } from './workspace-helper.ts'
+import { formatHttpError, normalizeAndValidateWorkspaces, pickDirectoryDialog } from './workspace-helper.ts'
 
 export type ExtraRouteHandler = (
   req: IncomingMessage,
@@ -250,11 +250,6 @@ export class SecretaryHttpServer {
     if (method === 'PATCH' && p === '/api/settings') { send(200, host.updateSettings(await read())); return }
     if (method === 'GET' && p === '/api/workspaces') { send(200, { items: host.getSettings().workspaces }); return }
     if (method === 'POST' && p === '/api/workspaces/pick') { send(200, await pickDirectoryDialog()); return }
-    if (method === 'POST' && p === '/api/workspaces/inspect') {
-      const body = await read<{ path?: string }>()
-      send(200, await inspectDirectory(String(body.path ?? '')))
-      return
-    }
     if (method === 'PUT' && p === '/api/workspaces') {
       const body = await read<{ workspaces?: unknown[] }>()
       const normalized = await normalizeAndValidateWorkspaces(body.workspaces ?? [])
