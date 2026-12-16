@@ -1,5 +1,5 @@
-import { Archive, ArrowLeft, Folder, GitCompare, Infinity as InfinityIcon, MoreHorizontal, RefreshCw, RotateCcw, SlidersHorizontal, X, Zap } from 'lucide-react'
-import { useState } from 'react'
+import { Archive, ArrowLeft, Infinity as InfinityIcon, MoreHorizontal, RefreshCw, RotateCcw, SlidersHorizontal, X, Zap } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import type {
   ApprovalGrantScope, ConnectorPromptMeta, FeedEntry, HarnessProbe, ProviderSummary, PublicConnectorView,
@@ -50,9 +50,11 @@ interface MobileSessionScreenProps {
 
 export function MobileSessionScreen(props: MobileSessionScreenProps) {
   const [attachedFiles, setAttachedFiles] = useState<string[]>([])
-  const [sheet, setSheet] = useState<'source' | 'files' | 'menu' | 'model' | 'persist' | null>(null)
+  const [sessionTab, setSessionTab] = useState<'chat' | 'changes' | 'files'>('chat')
+  const [sheet, setSheet] = useState<'menu' | 'model' | 'persist' | null>(null)
   const [armedReset, setArmedReset] = useState(false)
   const [showHandoff, setShowHandoff] = useState(false)
+  const timelineWrapRef = useRef<HTMLDivElement | null>(null)
 
   const th = props.activeThread
   const wsId = th?.workspaceId ?? props.defaultWorkspaceId
@@ -60,8 +62,26 @@ export function MobileSessionScreen(props: MobileSessionScreenProps) {
   const diffDel = th?.diffStat?.deletions ?? 0
   const busy = th ? (th.status === 'running' || th.status === 'waiting_approval') : props.secBusy
 
+  useEffect(() => {
+    setSessionTab('chat')
+  }, [th?.id])
+
+  useEffect(() => {
+    if (th && sessionTab !== 'chat') return
+    const scrollLatest = () => {
+      const vp = timelineWrapRef.current?.querySelector('.timeline-viewport')
+      if (vp instanceof HTMLElement) vp.scrollTop = vp.scrollHeight
+    }
+    const raf = requestAnimationFrame(scrollLatest)
+    const timer = window.setTimeout(scrollLatest, 80)
+    return () => {
+      cancelAnimationFrame(raf)
+      window.clearTimeout(timer)
+    }
+  }, [th?.id, sessionTab])
+
   const handleSlash = async (cmd: string, arg: string): Promise<boolean> => {
-    if (cmd === '/diff' && th) { setSheet('source'); return true }
+    if (cmd === '/diff' && th) { setSessionTab('changes'); return true }
     if (cmd === '/persist' && th) { setSheet('persist'); return true }
     return props.onSlashAction(cmd, arg)
   }
@@ -107,26 +127,9 @@ export function MobileSessionScreen(props: MobileSessionScreenProps) {
 
         <div className="mob-head-actions">
           {th ? (
-            <>
-              <button type="button" className="mob-header-diff-btn" onClick={() => setSheet('source')}>
-                <GitCompare size={13} />
-                <span>Diff</span>
-                {(diffAdd > 0 || diffDel > 0) && (
-                  <span className="diff-stat-chip mono tabular">
-                    <span className="diff-stat-add">+{diffAdd}</span>
-                    <span className="diff-stat-del">-{diffDel}</span>
-                  </span>
-                )}
-              </button>
-              {wsId && (
-                <button type="button" className="btn btn-ghost mob-head-icon-btn" aria-label="工作区文件" onClick={() => setSheet('files')}>
-                  <Folder size={17} />
-                </button>
-              )}
-              <button type="button" className="btn btn-ghost mob-head-icon-btn" aria-label="更多操作" onClick={() => { setShowHandoff(false); setSheet('menu') }}>
-                <MoreHorizontal size={18} />
-              </button>
-            </>
+            <button type="button" className="btn btn-ghost mob-head-icon-btn" aria-label="更多操作" onClick={() => { setShowHandoff(false); setSheet('menu') }}>
+              <MoreHorizontal size={18} />
+            </button>
           ) : (
             <button
               type="button" className={`btn btn-sm ${armedReset ? 'btn-danger' : 'btn-ghost'}`}
@@ -138,46 +141,81 @@ export function MobileSessionScreen(props: MobileSessionScreenProps) {
         </div>
       </header>
 
-      <div className="mob-session-timeline">
-        <TimelineList
-          mode={th ? 'thread' : 'secretary'} items={props.timeline} feed={props.feed} tasks={props.tasks}
-          secretaryStreamText={props.secStream} secretaryTools={props.secTools} hasMore={props.hasMore}
-          onLoadMore={props.onLoadMore} onStarterPick={props.onDraftChange}
-          onOpenTask={props.onOpenTask} onOpenThread={props.onOpenThread} onOpenFocus={props.onOpenFocus}
-          onSendPlanFeedback={text => props.onSend({ text, delivery: 'auto', files: [], attachmentIds: [] })}
-          connectors={props.connectors} onConnectPrompt={props.onConnectPrompt}
-        />
-      </div>
-
-      {th?.status === 'error' && (
-        <div className="mob-error-rescue">
-          <span>当前模型或渠道异常</span>
-          <div className="topbar-group">
-            <button type="button" className="btn btn-xs" onClick={() => setSheet('model')}><SlidersHorizontal size={12} /> 换个模型</button>
-            <button type="button" className="btn btn-primary btn-xs" onClick={() => void handleRetryError()}><RefreshCw size={12} /> 重试上一轮</button>
+      {th && (
+        <div className="mob-session-seg-wrap">
+          <div className="mob-seg" role="tablist" aria-label="会话视图">
+            <button type="button" role="tab" aria-selected={sessionTab === 'chat'} className={`mob-seg-btn${sessionTab === 'chat' ? ' is-active' : ''}`} onClick={() => setSessionTab('chat')}>
+              对话
+            </button>
+            <button type="button" role="tab" aria-selected={sessionTab === 'changes'} className={`mob-seg-btn tabular${sessionTab === 'changes' ? ' is-active' : ''}`} onClick={() => setSessionTab('changes')}>
+              <span>变更</span>
+              {(diffAdd > 0 || diffDel > 0) && (
+                <span className="diff-stat-chip mono tabular">
+                  <span className="diff-stat-add">+{diffAdd}</span>
+                  <span className="diff-stat-del">-{diffDel}</span>
+                </span>
+              )}
+            </button>
+            <button type="button" role="tab" aria-selected={sessionTab === 'files'} className={`mob-seg-btn${sessionTab === 'files' ? ' is-active' : ''}`} onClick={() => setSessionTab('files')}>
+              文件
+            </button>
           </div>
         </div>
       )}
 
-      <MobileComposer
-        mode={th ? 'thread' : 'secretary'} thread={th} workspaceId={wsId}
-        harnesses={props.harnesses} providers={props.providers} workflows={props.workflows}
-        busy={busy} canSteer={th ? th.canSteer : true}
-        queuedMessages={th?.queuedMessages ?? []} pendingRulings={props.pendingRulings}
-        draftValue={props.draftValue} attachedFiles={attachedFiles}
-        onAttachedFilesChange={setAttachedFiles} onDraftChange={props.onDraftChange}
-        onSend={props.onSend} onAbort={props.onAbort}
-        onPromoteQueue={qid => (th ? api.promoteQueued(th.id, qid).then(() => undefined) : Promise.resolve())}
-        onRemoveQueue={qid => (th ? api.removeQueued(th.id, qid).then(() => undefined) : Promise.resolve())}
-        onSlashAction={handleSlash} onResolveRuling={props.onResolveRuling}
-        onThreadUpdated={updated => props.onThreadUpdated(updated)} onToast={props.onToast}
-      />
+      {(!th || sessionTab === 'chat') && (
+        <>
+          <div ref={timelineWrapRef} className="mob-session-timeline">
+            <TimelineList
+              mode={th ? 'thread' : 'secretary'} items={props.timeline} feed={props.feed} tasks={props.tasks}
+              secretaryStreamText={props.secStream} secretaryTools={props.secTools} hasMore={props.hasMore}
+              onLoadMore={props.onLoadMore} onStarterPick={props.onDraftChange}
+              onOpenTask={props.onOpenTask} onOpenThread={props.onOpenThread} onOpenFocus={props.onOpenFocus}
+              onSendPlanFeedback={text => props.onSend({ text, delivery: 'auto', files: [], attachmentIds: [] })}
+              connectors={props.connectors} onConnectPrompt={props.onConnectPrompt}
+            />
+          </div>
 
-      {sheet === 'source' && th && (
-        <MobileSourceSheet thread={th} onClose={() => setSheet(null)} onThreadUpdated={() => props.onThreadUpdated()} onToast={props.onToast} />
+          {th?.status === 'error' && (
+            <div className="mob-error-rescue">
+              <span>当前模型或渠道异常</span>
+              <div className="topbar-group">
+                <button type="button" className="btn btn-xs" onClick={() => setSheet('model')}><SlidersHorizontal size={12} /> 换个模型</button>
+                <button type="button" className="btn btn-primary btn-xs" onClick={() => void handleRetryError()}><RefreshCw size={12} /> 重试上一轮</button>
+              </div>
+            </div>
+          )}
+
+          <MobileComposer
+            mode={th ? 'thread' : 'secretary'} thread={th} workspaceId={wsId}
+            harnesses={props.harnesses} providers={props.providers} workflows={props.workflows}
+            busy={busy} canSteer={th ? th.canSteer : true}
+            queuedMessages={th?.queuedMessages ?? []} pendingRulings={props.pendingRulings}
+            draftValue={props.draftValue} attachedFiles={attachedFiles}
+            onAttachedFilesChange={setAttachedFiles} onDraftChange={props.onDraftChange}
+            onSend={props.onSend} onAbort={props.onAbort}
+            onPromoteQueue={qid => (th ? api.promoteQueued(th.id, qid).then(() => undefined) : Promise.resolve())}
+            onRemoveQueue={qid => (th ? api.removeQueued(th.id, qid).then(() => undefined) : Promise.resolve())}
+            onSlashAction={handleSlash} onResolveRuling={props.onResolveRuling}
+            onThreadUpdated={updated => props.onThreadUpdated(updated)} onToast={props.onToast}
+          />
+        </>
       )}
-      {sheet === 'files' && wsId && (
-        <MobileFilesSheet workspaceId={wsId} threadId={th?.id} onClose={() => setSheet(null)} onInsertFileRef={f => setAttachedFiles(p => (p.includes(f) ? p : [...p, f]))} onToast={props.onToast} />
+
+      {th && sessionTab === 'changes' && (
+        <MobileSourceSheet inline={true} thread={th} onClose={() => setSessionTab('chat')} onThreadUpdated={() => props.onThreadUpdated()} onToast={props.onToast} />
+      )}
+
+      {th && sessionTab === 'files' && (
+        wsId ? (
+          <MobileFilesSheet
+            inline={true} workspaceId={wsId} threadId={th.id} onClose={() => setSessionTab('chat')}
+            onInsertFileRef={f => { setAttachedFiles(p => (p.includes(f) ? p : [...p, f])); setSessionTab('chat') }}
+            onToast={props.onToast}
+          />
+        ) : (
+          <div className="mob-scroll"><div className="mob-empty-card">当前工位未绑定工作区目录</div></div>
+        )
       )}
       {sheet === 'model' && th && (
         <MobileModelSheet thread={th} harnesses={props.harnesses} providers={props.providers} onClose={() => setSheet(null)} onApplied={u => props.onThreadUpdated(u)} onToast={props.onToast} />

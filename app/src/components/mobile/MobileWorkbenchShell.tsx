@@ -1,4 +1,6 @@
-import { Bell, Laptop, MessageSquare, Plus, Users } from 'lucide-react'
+import { Bell, Laptop, MessageSquare, Plus } from 'lucide-react'
+import { useCallback, useEffect, useRef } from 'react'
+import { useVisualViewportLock } from '../../hooks/useVisualViewportLock'
 import type { ConnState } from '../../lib/sse'
 import type {
   ApprovalGrant, ApprovalGrantScope, ConnectorPromptMeta, FeedEntry, FleetDeviceEntry, HarnessProbe, MobileNodeIdentityView,
@@ -92,11 +94,58 @@ interface MobileWorkbenchShellProps {
 }
 
 export function MobileWorkbenchShell(props: MobileWorkbenchShellProps) {
-  const tabs: Array<{ readonly id: MobileL1Tab; readonly label: string; readonly icon: typeof MessageSquare; readonly badge?: number; readonly tone?: 'rust' | 'brass' }> = [
-    { id: 'agents', label: '会话', icon: MessageSquare },
-    { id: 'focus', label: '待办', icon: Bell, badge: props.focusBadgeCount, tone: 'rust' },
-    { id: 'swarms', label: '蜂群', icon: Users, badge: props.activeSwarmsCount, tone: 'brass' },
-    { id: 'hosts', label: '主机', icon: Laptop },
+  useVisualViewportLock()
+
+  const lastWorkTabRef = useRef<'focus' | 'swarms'>('focus')
+  if (props.l1Tab === 'focus' || props.l1Tab === 'swarms') {
+    lastWorkTabRef.current = props.l1Tab
+  }
+
+  const pendingQuickRef = useRef<{ text: string; resolve: () => void; reject: (err: unknown) => void } | null>(null)
+  const onSendRef = useRef(props.onSend)
+  onSendRef.current = props.onSend
+
+  useEffect(() => {
+    const pending = pendingQuickRef.current
+    if (!pending || !props.sessionOpen || props.activeThread) return
+    pendingQuickRef.current = null
+    void onSendRef.current({ text: pending.text, delivery: 'auto', files: [], attachmentIds: [] })
+      .then(pending.resolve, pending.reject)
+  }, [props.sessionOpen, props.activeThread])
+
+  const handleQuickSendSecretary = useCallback((text: string) => {
+    props.onOpenSession('secretary')
+    if (!props.activeThread && props.sessionOpen) {
+      return onSendRef.current({ text, delivery: 'auto', files: [], attachmentIds: [] })
+    }
+    return new Promise<void>((resolve, reject) => {
+      pendingQuickRef.current = { text, resolve, reject }
+    })
+  }, [props.onOpenSession, props.activeThread, props.sessionOpen])
+
+  const isWorkTab = props.l1Tab === 'focus' || props.l1Tab === 'swarms'
+  const workBadge = props.focusBadgeCount + props.activeSwarmsCount
+
+  const tabs: Array<{
+    readonly key: 'agents' | 'work' | 'hosts'
+    readonly label: string
+    readonly icon: typeof MessageSquare
+    readonly active: boolean
+    readonly badge?: number
+    readonly tone?: 'rust' | 'brass'
+    readonly onClick: () => void
+  }> = [
+    { key: 'agents', label: '会话', icon: MessageSquare, active: props.l1Tab === 'agents', onClick: () => props.onSelectL1Tab('agents') },
+    {
+      key: 'work',
+      label: '待办与蜂群',
+      icon: Bell,
+      active: isWorkTab,
+      badge: workBadge,
+      tone: props.focusBadgeCount > 0 ? 'rust' : 'brass',
+      onClick: () => props.onSelectL1Tab(isWorkTab ? props.l1Tab : lastWorkTabRef.current),
+    },
+    { key: 'hosts', label: '主机与设置', icon: Laptop, active: props.l1Tab === 'hosts', onClick: () => props.onSelectL1Tab('hosts') },
   ]
 
   return (
@@ -128,7 +177,8 @@ export function MobileWorkbenchShell(props: MobileWorkbenchShellProps) {
                 activeFleetKey={props.activeFleetKey} fleetEntries={props.fleetEntries} relayNodes={props.relayNodes}
                 threads={props.threads} workspaces={props.workspaces} rulingsCount={props.rulings.length}
                 secretaryBusy={props.secBusy} latestFeed={props.feed[props.feed.length - 1]}
-                onOpenSession={props.onOpenSession} onGoFocus={() => props.onSelectL1Tab('focus')}
+                onOpenSession={props.onOpenSession} onQuickSendSecretary={handleQuickSendSecretary}
+                onGoFocus={() => props.onSelectL1Tab('focus')}
                 onSelectFleetKey={props.onSelectFleetKey} onOpenFleet={props.onOpenFleet}
                 onOpenNew={props.onOpenNew} onOpenRace={props.onOpenRace} onOpenSwarm={props.onOpenSwarm}
                 onOpenImport={props.onOpenImport} onOpenCmdK={props.onOpenCmdK}
@@ -136,35 +186,60 @@ export function MobileWorkbenchShell(props: MobileWorkbenchShellProps) {
               />
             )}
 
-            {props.l1Tab === 'focus' && (
-              <MobileFocusScreen
-                rulings={props.rulings} grants={props.grants} watches={props.watches}
-                threads={props.threads} tasks={props.tasks} workItems={props.workItems}
-                workflowRuns={props.workflowRuns} workspaces={props.workspaces} selectedTaskId={props.selectedTaskId}
-                onSelectTask={props.onSelectTask} onResolveRuling={props.onResolveRuling} onRevokeGrant={props.onRevokeGrant}
-                onOpenThread={props.onOpenSession} onTaskUpdated={props.onTaskUpdated}
-                onFocusRefresh={props.onFocusRefresh} onWorkflowRefresh={props.onWorkflowRefresh}
-                onPrecipitateDraft={props.onPrecipitateDraft} onToast={props.onToast}
-              />
-            )}
-
-            {props.l1Tab === 'swarms' && (
+            {isWorkTab && (
               <div className="mob-screen">
-                <header className="mob-head">
-                  <div className="mob-head-left"><h1 className="mob-head-title">蜂群协作</h1></div>
-                  <div className="mob-head-actions">
-                    <button type="button" className="btn btn-primary btn-sm mob-new-btn" onClick={props.onOpenSwarm}>
-                      <Plus size={14} /> 建蜂群
+                <div className="mob-tab2-bar">
+                  <div className="mob-tab2-seg" role="tablist" aria-label="待办与蜂群切换">
+                    <button
+                      type="button" role="tab" aria-selected={props.l1Tab === 'focus'}
+                      className={`mob-seg-btn tabular${props.l1Tab === 'focus' ? ' is-active' : ''}`}
+                      onClick={() => props.onSelectL1Tab('focus')}
+                    >
+                      待办审批 {props.focusBadgeCount > 0 ? `(${props.focusBadgeCount})` : ''}
+                    </button>
+                    <button
+                      type="button" role="tab" aria-selected={props.l1Tab === 'swarms'}
+                      className={`mob-seg-btn tabular${props.l1Tab === 'swarms' ? ' is-active' : ''}`}
+                      onClick={() => props.onSelectL1Tab('swarms')}
+                    >
+                      蜂群协作 {props.activeSwarmsCount > 0 ? `(${props.activeSwarmsCount})` : ''}
                     </button>
                   </div>
-                </header>
-                <div className="mob-scroll mob-swarm-wrap">
-                  <SwarmBoardPanel
-                    swarms={props.swarms} recentPosts={props.recentSwarmPosts} selectedSwarmId={props.selectedSwarmId}
-                    harnesses={props.harnesses} providers={props.providers} isMobileView={true}
-                    onSelectSwarm={props.onSelectSwarm} onSwarmUpdated={props.onSwarmUpdated}
-                    onOpenThread={props.onOpenSession} onOpenNewSwarm={props.onOpenSwarm} onToast={props.onToast}
-                  />
+                </div>
+
+                <div className="mob-tab2-body">
+                  {props.l1Tab === 'focus' && (
+                    <MobileFocusScreen
+                      rulings={props.rulings} grants={props.grants} watches={props.watches}
+                      threads={props.threads} tasks={props.tasks} workItems={props.workItems}
+                      workflowRuns={props.workflowRuns} workspaces={props.workspaces} selectedTaskId={props.selectedTaskId}
+                      onSelectTask={props.onSelectTask} onResolveRuling={props.onResolveRuling} onRevokeGrant={props.onRevokeGrant}
+                      onOpenThread={props.onOpenSession} onTaskUpdated={props.onTaskUpdated}
+                      onFocusRefresh={props.onFocusRefresh} onWorkflowRefresh={props.onWorkflowRefresh}
+                      onPrecipitateDraft={props.onPrecipitateDraft} onToast={props.onToast}
+                    />
+                  )}
+
+                  {props.l1Tab === 'swarms' && (
+                    <div className="mob-screen">
+                      <header className="mob-head">
+                        <div className="mob-head-left"><h1 className="mob-head-title">蜂群协作</h1></div>
+                        <div className="mob-head-actions">
+                          <button type="button" className="btn btn-primary btn-sm mob-new-btn" onClick={props.onOpenSwarm}>
+                            <Plus size={14} /> 建蜂群
+                          </button>
+                        </div>
+                      </header>
+                      <div className="mob-scroll mob-swarm-wrap">
+                        <SwarmBoardPanel
+                          swarms={props.swarms} recentPosts={props.recentSwarmPosts} selectedSwarmId={props.selectedSwarmId}
+                          harnesses={props.harnesses} providers={props.providers} isMobileView={true}
+                          onSelectSwarm={props.onSelectSwarm} onSwarmUpdated={props.onSwarmUpdated}
+                          onOpenThread={props.onOpenSession} onOpenNewSwarm={props.onOpenSwarm} onToast={props.onToast}
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -185,12 +260,11 @@ export function MobileWorkbenchShell(props: MobileWorkbenchShellProps) {
           <nav className="mob-tabbar" aria-label="移动端主导航">
             {tabs.map(tab => {
               const Icon = tab.icon
-              const active = props.l1Tab === tab.id
               const count = tab.badge ?? 0
               return (
                 <button
-                  key={tab.id} type="button" className={`mob-tab-btn${active ? ' is-active' : ''}`}
-                  aria-current={active ? 'page' : undefined} onClick={() => props.onSelectL1Tab(tab.id)}
+                  key={tab.key} type="button" className={`mob-tab-btn${tab.active ? ' is-active' : ''}`}
+                  aria-current={tab.active ? 'page' : undefined} onClick={tab.onClick}
                 >
                   <span className="mobile-tab-icon-wrap">
                     <Icon size={19} />

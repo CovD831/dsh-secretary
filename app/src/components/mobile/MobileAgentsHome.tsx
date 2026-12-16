@@ -1,4 +1,7 @@
-import { Archive, Bot, ChevronRight, Edit3, GitBranch, History, Laptop, MoreHorizontal, Plus, Search, Trash2, Users, X, Zap } from 'lucide-react'
+import {
+  Archive, ArrowUp, Bot, ChevronRight, Edit3, GitBranch, History, Laptop,
+  MoreHorizontal, Plus, Search, Trash2, Users, X, Zap,
+} from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api'
 import { LOCAL_FLEET_KEY } from '../../lib/fleet-store'
@@ -21,6 +24,7 @@ interface MobileAgentsHomeProps {
   readonly secretaryBusy: boolean
   readonly latestFeed?: FeedEntry
   readonly onOpenSession: (id: string) => void
+  readonly onQuickSendSecretary: (text: string) => Promise<void>
   readonly onGoFocus: () => void
   readonly onSelectFleetKey: (key: string) => void
   readonly onOpenFleet: () => void
@@ -49,6 +53,9 @@ export function MobileAgentsHome(props: MobileAgentsHomeProps) {
   const [renaming, setRenaming] = useState(false)
   const [renameVal, setRenameVal] = useState('')
   const [armedDelete, setArmedDelete] = useState(false)
+  const [quickText, setQuickText] = useState('')
+  const [sendingQuick, setSendingQuick] = useState(false)
+  const [showLaunchSheet, setShowLaunchSheet] = useState(false)
 
   const showFleetStrip = props.fleetEntries.length > 0 || props.relayNodes.length > 1
 
@@ -78,9 +85,7 @@ export function MobileAgentsHome(props: MobileAgentsHomeProps) {
   ), [props.threads, wsFilter])
 
   const buckets = useMemo(() => {
-    const needsYou: ThreadRecord[] = []
-    const working: ThreadRecord[] = []
-    const idle: ThreadRecord[] = []
+    const needsYou: ThreadRecord[] = [], working: ThreadRecord[] = [], idle: ThreadRecord[] = []
     for (const th of filteredThreads) {
       if (th.status === 'waiting_approval' || th.status === 'error' || Boolean(th.lastReport?.needsBoss)) needsYou.push(th)
       else if (th.status === 'running') working.push(th)
@@ -91,29 +96,43 @@ export function MobileAgentsHome(props: MobileAgentsHomeProps) {
   }, [filteredThreads])
 
   const connDot = props.conn === 'open' ? 'conn-dot is-open' : props.conn === 'reconnecting' ? 'conn-dot is-err' : 'conn-dot is-warn'
-  const secPreview = props.latestFeed?.text ? stripInlineMarkdown(props.latestFeed.text) : '统筹拆单、跨仓协调与规则沉淀'
+  const secPreview = props.latestFeed?.text ? stripInlineMarkdown(props.latestFeed.text) : '总秘频道 · 统筹拆单与跨仓协调'
+  const activeWsFilter = wsFilter && wsFilter !== '__other__' ? wsFilter : undefined
 
-  const renderCard = (th: ThreadRecord) => {
-    const brief = th.lastError || (th.lastReport?.brief ? stripInlineMarkdown(th.lastReport.brief) : '')
+  const submitQuick = async () => {
+    const text = quickText.trim()
+    if (!text || sendingQuick) return
+    setSendingQuick(true); setQuickText('')
+    try { await props.onQuickSendSecretary(text) }
+    catch { setQuickText(text) }
+    finally { setSendingQuick(false) }
+  }
+
+  const renderRow = (th: ThreadRecord) => {
+    const branchLabel = th.branch ? th.branch.replace(/^sec\//, '') : th.workspaceId || th.editMode
+    const hasDiff = Boolean(th.diffStat && (th.diffStat.additions > 0 || th.diffStat.deletions > 0))
     return (
-      <div key={th.id} className="mob-thread-card" role="button" tabIndex={0} onClick={() => props.onOpenSession(th.id)} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); props.onOpenSession(th.id) } }}>
-        <div className="mob-thread-main">
-          <div className="mob-thread-top">
+      <div
+        key={th.id} className="mob-session-row" role="button" tabIndex={0}
+        onClick={() => props.onOpenSession(th.id)}
+        onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); props.onOpenSession(th.id) } }}
+      >
+        <div className="mob-row-main">
+          <div className="mob-row-top">
             <span className={threadDotClass(th.status)} />
-            <span className="mob-thread-title">{th.title}</span>
+            <span className="mob-row-title">{th.title}</span>
           </div>
-          <div className="mob-thread-meta">
-            <span className="mono">{th.harness}{th.model ? ` · ${th.model}` : ''}</span>
-            {th.workspaceId && <span className="mono">{th.workspaceId}</span>}
-            {th.branch && <span className="mono"><GitBranch size={10} /> {th.branch.replace(/^sec\//, '')}</span>}
-            {th.diffStat && (th.diffStat.additions > 0 || th.diffStat.deletions > 0) && (
+          <div className="mob-row-sub">
+            <span className="mono mob-row-meta-txt">
+              {th.harness}{branchLabel ? <><span aria-hidden="true"> · </span><GitBranch size={11} /> {branchLabel}</> : null}
+            </span>
+            {hasDiff && th.diffStat && (
               <span className="diff-stat-chip mono tabular">
                 <span className="diff-stat-add">+{th.diffStat.additions}</span>
                 <span className="diff-stat-del">-{th.diffStat.deletions}</span>
               </span>
             )}
           </div>
-          {brief && <div className="mob-thread-brief">{brief}</div>}
         </div>
         <button
           type="button" className="mob-thread-more" aria-label={`管理工位 ${th.title}`}
@@ -129,17 +148,16 @@ export function MobileAgentsHome(props: MobileAgentsHomeProps) {
     <div className="mob-screen">
       <header className="mob-head">
         <div className="mob-head-left">
-          <span className={connDot} />
-          <h1 className="mob-head-title">指挥台</h1>
           <button type="button" className="mob-host-chip" onClick={props.onOpenFleet}>
-            <Laptop size={12} /> <span className="mob-host-name">{props.fleetLabel}</span> <span>▾</span>
+            <span className={connDot} />
+            <Laptop size={12} />
+            <span className="mob-host-name">{props.fleetLabel}</span>
+            <span aria-hidden="true">▾</span>
           </button>
         </div>
         <div className="mob-head-actions">
           <button type="button" className="btn btn-ghost mob-head-icon-btn" aria-label="快速搜索" onClick={props.onOpenCmdK}><Search size={18} /></button>
-          <button type="button" className="btn btn-primary btn-sm mob-new-btn" onClick={() => props.onOpenNew(wsFilter && wsFilter !== '__other__' ? wsFilter : undefined)}>
-            <Plus size={14} /> 新建
-          </button>
+          <button type="button" className="btn btn-primary btn-sm mob-new-btn" onClick={() => props.onOpenNew(activeWsFilter)}><Plus size={14} /> 新建</button>
         </div>
       </header>
 
@@ -156,91 +174,108 @@ export function MobileAgentsHome(props: MobileAgentsHomeProps) {
               const dotCls = !pr ? 'is-running' : !pr.online ? 'is-error' : !pr.authenticated ? 'is-approval' : 'is-idle'
               return (
                 <button key={entry.key} type="button" className={`mob-chip${props.activeFleetKey === entry.key ? ' is-active' : ''}`} onClick={() => props.onSelectFleetKey(entry.key)}>
-                  <span className={`pulse-dot ${dotCls}`} />
-                  <span>{pr?.nodeName || entry.nodeName}</span>
+                  <span className={`pulse-dot ${dotCls}`} /><span>{pr?.nodeName || entry.nodeName}</span>
                   {pr && pr.pendingRulings > 0 && <span className="pill pill-rust tabular">待裁 {pr.pendingRulings}</span>}
                 </button>
               )
             })}
-            <button type="button" className="mob-chip" onClick={props.onOpenFleet}>📷 +扫码加机</button>
+            <button type="button" className="mob-chip" onClick={props.onOpenFleet}>+ 扫码加机</button>
           </div>
         )}
 
-        <div className="mob-hstrip">
-          <button type="button" className="mob-pill-btn" onClick={props.onOpenRace}><Zap size={13} /> 多路赛马</button>
-          <button type="button" className="mob-pill-btn" onClick={props.onOpenSwarm}><Users size={13} /> 建蜂群</button>
-          <button type="button" className="mob-pill-btn" onClick={props.onOpenImport}><History size={13} /> 导入历史会话</button>
-        </div>
-
-        <button type="button" className="mob-sec-card" onClick={() => props.onOpenSession('secretary')}>
-          <div className="mob-sec-top">
-            <span className="mob-sec-title">
-              <span className={`pulse-dot ${props.secretaryBusy ? 'is-running' : 'is-idle'}`} />
-              <Bot size={16} /> 总秘频道
-            </span>
-            <span className="topbar-group">
-              {props.rulingsCount > 0 && <span className="pill pill-rust tabular">待裁 {props.rulingsCount}</span>}
-              <ChevronRight size={16} className="muted" />
-            </span>
-          </div>
-          <div className="mob-sec-preview">{secPreview}</div>
-        </button>
-
         {props.rulingsCount > 0 && (
           <button type="button" className="mob-attention-banner" onClick={props.onGoFocus}>
-            <span>有 <strong className="tabular">{props.rulingsCount}</strong> 项待拍板审批，点击立即处理</span>
+            <span>有 <strong className="tabular">{props.rulingsCount}</strong> 项待拍板审批，点击处理</span>
             <ChevronRight size={15} />
           </button>
         )}
 
         {wsChips.length > 0 && (
           <div className="mob-hstrip" role="tablist" aria-label="按工作区筛选">
-            <button type="button" className={`mob-chip tabular${wsFilter === '' ? ' is-active' : ''}`} onClick={() => setWsFilter('')}>
-              全部 ({props.threads.length})
-            </button>
+            <button type="button" className={`mob-chip tabular${wsFilter === '' ? ' is-active' : ''}`} onClick={() => setWsFilter('')}>全部 ({props.threads.length})</button>
             {wsChips.map(ws => (
-              <button key={ws.id} type="button" className={`mob-chip tabular${wsFilter === ws.id ? ' is-active' : ''}`} onClick={() => setWsFilter(ws.id)}>
-                {ws.label} ({ws.count})
-              </button>
+              <button key={ws.id} type="button" className={`mob-chip tabular${wsFilter === ws.id ? ' is-active' : ''}`} onClick={() => setWsFilter(ws.id)}>{ws.label} ({ws.count})</button>
             ))}
           </div>
         )}
 
         {buckets.needsYou.length > 0 && (
           <section className="mob-bucket">
-            <div className="mob-bucket-head"><span className="pulse-dot is-approval" /> 需你处理 <span className="tabular muted">{buckets.needsYou.length}</span></div>
-            {buckets.needsYou.map(renderCard)}
+            <div className="mob-bucket-head"><span className="pulse-dot is-approval" /> 需你拍板 <span className="tabular muted">{buckets.needsYou.length}</span></div>
+            <div className="mob-list-group">{buckets.needsYou.map(renderRow)}</div>
           </section>
         )}
 
         {buckets.working.length > 0 && (
           <section className="mob-bucket">
             <div className="mob-bucket-head"><span className="pulse-dot is-running" /> 运行中 <span className="tabular muted">{buckets.working.length}</span></div>
-            {buckets.working.map(renderCard)}
+            <div className="mob-list-group">{buckets.working.map(renderRow)}</div>
           </section>
         )}
 
-        {buckets.idle.length > 0 && (
-          <section className="mob-bucket">
-            <div className="mob-bucket-head"><span className="pulse-dot is-idle" /> 空闲与已完成 <span className="tabular muted">{buckets.idle.length}</span></div>
-            {buckets.idle.map(renderCard)}
-          </section>
-        )}
+        <section className="mob-bucket">
+          <div className="mob-bucket-head"><span className="pulse-dot is-idle" /> 总秘与最近工位</div>
+          <div className="mob-list-group">
+            <button type="button" className="mob-session-row mob-sec-row" onClick={() => props.onOpenSession('secretary')}>
+              <div className="mob-row-main">
+                <div className="mob-row-top">
+                  <span className={`pulse-dot ${props.secretaryBusy ? 'is-running' : 'is-idle'}`} /><Bot size={15} />
+                  <span className="mob-row-title">总秘频道</span>
+                  {props.rulingsCount > 0 && <span className="pill pill-rust tabular">待裁 {props.rulingsCount}</span>}
+                </div>
+                <div className="mob-row-sub"><span className="mob-row-meta-txt">{secPreview}</span></div>
+              </div>
+              <span className="mob-row-chevron"><ChevronRight size={16} className="muted" /></span>
+            </button>
+            {buckets.idle.map(renderRow)}
+          </div>
+        </section>
 
         {filteredThreads.length === 0 && (
           <div className="mob-empty-card">
-            <p>暂无直连工位</p>
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => props.onOpenNew()}><Plus size={14} /> 新建第一个工位</button>
+            <p>暂无直连工位，可直接在下方发给总秘或新建工位</p>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => props.onOpenNew(activeWsFilter)}><Plus size={14} /> 新建第一个工位</button>
           </div>
         )}
       </div>
+
+      <div className="mob-home-quickbar">
+        <div className="mob-home-quick-pod">
+          <button type="button" className="mob-quick-plus" aria-label="快捷启动菜单" onClick={() => setShowLaunchSheet(true)}><Plus size={18} /></button>
+          <input
+            type="text" className="mob-quick-input" value={quickText} onChange={e => setQuickText(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); void submitQuick() } }}
+            placeholder="向总秘快速发指令…"
+          />
+          <button type="button" className="mob-quick-send" aria-label="发送给总秘" disabled={!quickText.trim() || sendingQuick} onClick={() => void submitQuick()}>
+            <ArrowUp size={17} />
+          </button>
+        </div>
+      </div>
+
+      {showLaunchSheet && (
+        <div className="mob-sheet-backdrop" onClick={() => setShowLaunchSheet(false)}>
+          <div className="mob-sheet" role="dialog" aria-modal="true" aria-label="新建与启动" onClick={e => e.stopPropagation()}>
+            <div className="mob-sheet-head">
+              <strong className="mob-sheet-title">快速启动</strong>
+              <button type="button" className="btn btn-ghost mob-head-icon-btn" aria-label="关闭" onClick={() => setShowLaunchSheet(false)}><X size={16} /></button>
+            </div>
+            <div className="mob-sheet-body">
+              <button type="button" className="mob-action-row" onClick={() => { setShowLaunchSheet(false); props.onOpenNew(activeWsFilter) }}><Plus size={16} /> 新建直连工位</button>
+              <button type="button" className="mob-action-row" onClick={() => { setShowLaunchSheet(false); props.onOpenRace() }}><Zap size={16} /> 多路赛马</button>
+              <button type="button" className="mob-action-row" onClick={() => { setShowLaunchSheet(false); props.onOpenSwarm() }}><Users size={16} /> 组建蜂群</button>
+              <button type="button" className="mob-action-row" onClick={() => { setShowLaunchSheet(false); props.onOpenImport() }}><History size={16} /> 导入历史会话</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {menuThread && (
         <div className="mob-sheet-backdrop" onClick={() => setMenuThread(null)}>
           <div className="mob-sheet" role="dialog" aria-modal="true" aria-label="工位操作" onClick={e => e.stopPropagation()}>
             <div className="mob-sheet-head">
               <strong className="mob-sheet-title">{menuThread.title}</strong>
-              <button type="button" className="btn btn-ghost mob-head-icon-btn" onClick={() => setMenuThread(null)}><X size={16} /></button>
+              <button type="button" className="btn btn-ghost mob-head-icon-btn" aria-label="关闭" onClick={() => setMenuThread(null)}><X size={16} /></button>
             </div>
             {renaming ? (
               <div className="mob-sheet-body">

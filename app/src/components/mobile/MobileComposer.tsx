@@ -1,4 +1,4 @@
-import { ArrowUp, AtSign, Camera, FileCode2, Mic, MicOff, Plus, SlidersHorizontal, Square, X, Zap } from 'lucide-react'
+import { ArrowUp, AtSign, Camera, ChevronDown, FileCode2, Mic, MicOff, Plus, SlidersHorizontal, Square, X, Zap } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import type { ApprovalGrantScope, AttachmentRef, HarnessProbe, ProviderSummary, QueuedMessage, RulingItem, ThreadRecord, WorkflowRecipe } from '../../types'
@@ -147,63 +147,67 @@ export function MobileComposer(props: MobileComposerProps) {
         </div>
       )}
 
-      {(props.attachedFiles.length > 0 || attachments.length > 0) && (
-        <div className="mob-hstrip">
-          {props.attachedFiles.map(f => (
-            <span key={f} className="chip-pill mono">
-              <FileCode2 size={12} /> {f.split('/').pop()}
-              <button type="button" className="chip-x" onClick={() => props.onAttachedFilesChange(p => p.filter(x => x !== f))}>×</button>
-            </span>
-          ))}
-          {attachments.map(a => (
-            <span key={a.id} className="chip-pill">
-              <img className="chip-thumb" src={a.url} alt={a.name} /> {a.name}
-              <button type="button" className="chip-x" onClick={() => setAttachments(p => p.filter(x => x.id !== a.id))}>×</button>
-            </span>
-          ))}
-        </div>
-      )}
-
-      <div className="mob-pill-strip">
-        <button type="button" className="mob-ctx-pill" onClick={() => { if (props.thread) setSheet('model'); else props.onToast('总秘由系统路由托管，请进入直连工位切换模型') }}>
-          <SlidersHorizontal size={12} /> <span className="mono">{harnessLabel}</span>
-        </button>
-        <button type="button" className="mob-ctx-pill" onClick={() => setSheet('quick')}>
-          <Zap size={12} /> 快捷指令
-        </button>
-        {props.workspaceId && (
-          <button type="button" className="mob-ctx-pill" onClick={() => setSheet('at')}>
-            <AtSign size={12} /> 选文件
-          </button>
+      <div className="mob-composer-pod">
+        {(props.attachedFiles.length > 0 || attachments.length > 0) && (
+          <div className="mob-pod-chips">
+            {props.attachedFiles.map(f => (
+              <span key={f} className="chip-pill mono">
+                <FileCode2 size={12} /> {f.split('/').pop()}
+                <button type="button" className="chip-x" aria-label={`移除 ${f}`} onClick={() => props.onAttachedFilesChange(p => p.filter(x => x !== f))}>×</button>
+              </span>
+            ))}
+            {attachments.map(a => (
+              <span key={a.id} className="chip-pill">
+                <img className="chip-thumb" src={a.url} alt={a.name} /> {a.name}
+                <button type="button" className="chip-x" aria-label={`移除 ${a.name}`} onClick={() => setAttachments(p => p.filter(x => x.id !== a.id))}>×</button>
+              </span>
+            ))}
+          </div>
         )}
-      </div>
-
-      <div className="mob-input-row">
-        <button type="button" className="mob-icon-btn" aria-label="更多输入选项" onClick={() => setSheet('plus')}>
-          <Plus size={19} />
-        </button>
 
         <div className="mob-ta-grow" data-replicated-value={props.draftValue}>
           <textarea
             className="mob-ta" rows={1} value={props.draftValue}
             onChange={e => props.onDraftChange(e.target.value)}
-            placeholder={props.busy ? '输入以实时插队或排队…' : '发指令，或点右侧语音口述…'}
+            placeholder={props.busy ? '输入以实时插队或排队…' : '发指令，或点右下角语音口述…'}
           />
         </div>
 
-        <button type="button" className={`mob-icon-btn mob-mic-btn${recording ? ' is-recording' : ''}`} aria-label={recording ? '停止语音听写' : '语音听写'} onClick={toggleVoice}>
-          {recording ? <MicOff size={18} /> : <Mic size={18} />}
-        </button>
+        <div className="mob-pod-toolbar">
+          <div className="mob-pod-tools">
+            <button type="button" className="mob-pod-plus" aria-label="更多输入选项" onClick={() => setSheet('plus')}>
+              <Plus size={18} />
+            </button>
+            <button type="button" className="mob-pod-pill" onClick={() => { if (props.thread) setSheet('model'); else props.onToast('总秘由系统路由托管，请进入直连工位切换模型') }}>
+              <SlidersHorizontal size={12} />
+              <span className="mono mob-pod-pill-txt">{harnessLabel}</span>
+              <ChevronDown size={12} />
+            </button>
+            <button type="button" className="mob-pod-pill" onClick={() => setSheet('quick')}>
+              <Zap size={12} /> 快捷
+            </button>
+            {props.workspaceId && (
+              <button type="button" className="mob-pod-pill" onClick={() => setSheet('at')}>
+                <AtSign size={12} /> 文件
+              </button>
+            )}
+          </div>
 
-        {props.busy && !props.draftValue.trim() ? (
-          <button type="button" className="mob-send-btn is-stop" aria-label="停止" onClick={() => void props.onAbort()}>
-            <Square size={16} />
-          </button>
-        ) : (
-          <button type="button" className="mob-send-btn" aria-label="发送" disabled={!props.draftValue.trim() || uploading} onClick={() => void submit()}>
-            <ArrowUp size={18} />
-          </button>
-        )}
+          <div className="mob-pod-actions">
+            <button type="button" className={`mob-pod-mic${recording ? ' is-recording' : ''}`} aria-label={recording ? '停止语音听写' : '语音听写'} onClick={toggleVoice}>
+              {recording ? <MicOff size={17} /> : <Mic size={17} />}
+            </button>
+            {props.busy && !props.draftValue.trim() ? (
+              <button type="button" className="mob-pod-send is-stop" aria-label="停止" onClick={() => void props.onAbort()}>
+                <Square size={14} />
+              </button>
+            ) : (
+              <button type="button" className="mob-pod-send" aria-label="发送" disabled={!props.draftValue.trim() || uploading} onClick={() => void submit()}>
+                <ArrowUp size={17} />
+              </button>
+            )}
+          </div>
+        </div>
       </div>
 
       <input ref={fileInputRef} type="file" accept="image/*" hidden onChange={e => { const f = e.target.files?.[0]; if (f) void uploadImage(f); e.target.value = '' }} />
