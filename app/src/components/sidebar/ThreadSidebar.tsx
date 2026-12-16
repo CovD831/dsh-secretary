@@ -1,5 +1,5 @@
 /** 成熟桌面工作台风格左栏（Linear / Codex / Paseo 一脉相承）：无框降噪行、置顶主频道与后台工作入口、按工作区聚合直连工位、固定底部治理坞。 */
-import { Archive, Bell, BookOpen, Bot, Command, FolderGit2, GitBranch, History, Inbox, Moon, Plus, Settings as SettingsIcon, Shield, Sun, Trash2 } from 'lucide-react'
+import { Archive, Bell, BookOpen, Bot, Command, FolderGit2, GitBranch, History, Inbox, Moon, Plus, Settings as SettingsIcon, Shield, Sun, Trash2, Users } from 'lucide-react'
 import { memo, useState } from 'react'
 import { stripInlineMarkdown } from '../../lib/summary-cleaner'
 import type { ThreadRecord, WorkspaceDef } from '../../types'
@@ -27,6 +27,7 @@ interface ThreadSidebarProps {
   readonly onOpenTasks: () => void
   readonly onOpenNew: (workspaceId?: string) => void
   readonly onOpenRace: () => void
+  readonly onOpenSwarm: () => void
   readonly onOpenImport: () => void
   readonly onOpenGov: (tab: GovTabId) => void
   readonly onOpenCmdK: () => void
@@ -75,6 +76,9 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
         </button>
         <button type="button" className="btn btn-ghost btn-sm" onClick={props.onOpenRace} title="发起多执行器平行赛马">
           ⚡ 赛马
+        </button>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={props.onOpenSwarm} title="组建原生多 Agent 蜂群">
+          <Users size={13} /> 蜂群
         </button>
         <button type="button" className="btn btn-ghost btn-sm" onClick={props.onOpenImport} title="导入本机 Claude / Codex 历史会话">
           <History size={14} /> 导入
@@ -215,6 +219,11 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
                     </div>
                     <div className="nav-row-meta" onClick={() => props.onSelect(th.id)}>
                       <span className="mono">{th.harness}</span>
+                      {th.swarm && (
+                        <span className="pill pill-brass" title={`蜂群角色: ${th.swarm.role}`}>
+                          蜂群 @{th.swarm.memberName}
+                        </span>
+                      )}
                       {th.race && (
                         <span className={`pill ${th.race.outcome === 'winner' ? 'pill-sage' : th.race.outcome === 'discarded' ? 'pill-rust' : 'pill-brass'}`}>
                           {th.race.outcome === 'winner' ? '胜出' : th.race.outcome === 'discarded' ? '已淘汰' : '赛马'}

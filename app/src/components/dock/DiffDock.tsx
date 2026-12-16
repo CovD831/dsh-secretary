@@ -2,15 +2,16 @@
 import { RefreshCw, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { api } from '../../lib/api'
-import type { ApprovalGrant, ApprovalGrantScope, MergePreflight, RulingItem, StructuredDiff, TaskRecord, ThreadRecord, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef } from '../../types'
+import type { ApprovalGrant, ApprovalGrantScope, HarnessProbe, MergePreflight, ProviderSummary, RulingItem, StructuredDiff, SwarmPostView, SwarmSummaryView, TaskRecord, ThreadRecord, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef } from '../../types'
 import { DiffDockThreadPane } from './DiffDockThreadPane'
 import { FocusInboxPanel } from './FocusInboxPanel'
 import { GitHubTrackerPanel } from './GitHubTrackerPanel'
+import { SwarmBoardPanel } from './SwarmBoardPanel'
 import { TaskDetailPanel } from './TaskDetailPanel'
 import { TaskListPanel } from './TaskListPanel'
 import { WorkflowRunPanel } from './WorkflowRunPanel'
 
-export type DockTabId = 'focus' | 'diff' | 'tasks' | 'workflows' | 'github'
+export type DockTabId = 'focus' | 'diff' | 'swarms' | 'tasks' | 'workflows' | 'github'
 
 interface DiffDockProps {
   readonly open: boolean
@@ -25,8 +26,16 @@ interface DiffDockProps {
   readonly focusBadgeCount: number
   readonly workflowRuns: readonly WorkflowRunRecord[]
   readonly workItems: readonly WorkItemRecord[]
+  readonly swarms: readonly SwarmSummaryView[]
+  readonly recentSwarmPosts: readonly SwarmPostView[]
+  readonly selectedSwarmId: string | null
+  readonly harnesses: readonly HarnessProbe[]
+  readonly providers: readonly ProviderSummary[]
   readonly selectedTaskId: string | null
   readonly onSelectTask: (id: string | null) => void
+  readonly onSelectSwarm: (id: string) => void
+  readonly onSwarmUpdated: (swarm: SwarmSummaryView) => void
+  readonly onOpenNewSwarm?: () => void
   readonly onOpenThread: (id: string) => void
   readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
   readonly onRevokeGrant: (id: string) => Promise<void>
@@ -145,6 +154,9 @@ export function DiffDock(props: DiffDockProps) {
               Diff 审查 {diff ? `(${diff.files.length})` : ''}
             </button>
           )}
+          <button type="button" className={`btn btn-ghost btn-xs${props.activeTab === 'swarms' ? ' is-active' : ''}`} onClick={() => props.onTabChange('swarms')}>
+            蜂群 {props.swarms.length > 0 ? `(${props.swarms.length})` : ''}
+          </button>
           <button type="button" className={`btn btn-ghost btn-xs${props.activeTab === 'tasks' ? ' is-active' : ''}`} onClick={() => props.onTabChange('tasks')}>
             后台工作 ({props.tasks.length})
           </button>
@@ -216,6 +228,19 @@ export function DiffDock(props: DiffDockProps) {
             onRefresh={loadDiff}
             onBanner={setBanner}
             onThreadUpdated={props.onThreadUpdated}
+            onToast={props.onToast}
+          />
+        ) : props.activeTab === 'swarms' ? (
+          <SwarmBoardPanel
+            swarms={props.swarms}
+            recentPosts={props.recentSwarmPosts}
+            selectedSwarmId={props.selectedSwarmId}
+            harnesses={props.harnesses}
+            providers={props.providers}
+            onSelectSwarm={props.onSelectSwarm}
+            onSwarmUpdated={props.onSwarmUpdated}
+            onOpenThread={props.onOpenThread}
+            onOpenNewSwarm={props.onOpenNewSwarm}
             onToast={props.onToast}
           />
         ) : props.activeTab === 'github' ? (

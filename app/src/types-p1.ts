@@ -147,3 +147,80 @@ export interface PickRaceOutcome {
   readonly merged?: { readonly branch: string; readonly baseBranch: string; readonly mergedCommit: string }
   readonly discardedThreadIds: readonly string[]
 }
+
+export type SwarmMemberRole = 'author' | 'reviewer' | 'integrator' | 'worker'
+export type SwarmStatus = 'active' | 'paused' | 'completed'
+export type SwarmMemberState = 'waiting' | 'working' | 'killed'
+
+export interface ThreadSwarmMeta {
+  readonly swarmId: string
+  readonly memberName: string
+  readonly role: SwarmMemberRole
+}
+
+export interface SwarmMemberView {
+  readonly swarmId: string
+  readonly name: string
+  readonly role: SwarmMemberRole
+  readonly threadId: string
+  readonly harness: WorkerHarnessId
+  readonly provider?: string
+  readonly model?: string
+  readonly editMode: 'worktree' | 'in-place'
+  readonly branch?: string
+  readonly state: SwarmMemberState
+  readonly lastReadSeq: number
+  readonly lastPostSeq?: number
+  readonly brief: string
+  readonly createdAt: string
+  readonly updatedAt: string
+  readonly killedAt?: string
+}
+
+export interface SwarmPostView {
+  readonly seq: number
+  readonly swarmId: string
+  readonly channel: string
+  readonly sender: string
+  readonly text: string
+  readonly mentions: readonly string[]
+  readonly isDone?: boolean
+  readonly isStall?: boolean
+  readonly createdAt: string
+}
+
+export interface SwarmSummaryView {
+  readonly id: string
+  readonly title: string
+  readonly workspaceId: string
+  readonly goal?: string
+  readonly status: SwarmStatus
+  readonly headSeq: number
+  readonly autoTurnsSinceHuman: number
+  readonly maxAutoTurns: number
+  readonly completedSummary?: string
+  readonly createdAt: string
+  readonly updatedAt: string
+  readonly members: readonly SwarmMemberView[]
+  readonly workingCount: number
+  readonly waitingCount: number
+}
+
+export interface CreateSwarmMemberInput {
+  readonly name: string
+  readonly role?: SwarmMemberRole
+  readonly harness: WorkerHarnessId
+  readonly provider?: string
+  readonly model?: string
+  readonly editMode?: 'worktree' | 'in-place'
+  readonly brief: string
+  readonly wakeOnStart?: boolean
+}
+
+export interface CreateSwarmInput {
+  readonly title: string
+  readonly workspaceId: string
+  readonly goal?: string
+  readonly maxAutoTurns?: number
+  readonly members: readonly CreateSwarmMemberInput[]
+}

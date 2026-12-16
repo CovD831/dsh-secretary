@@ -1,5 +1,5 @@
 /** 极简上下文顶栏（44px）：只保留左栏开关、实时连接点、当前上下文标题与当前视图所需操作，全局入口沉入左栏底坞。 */
-import { Bell, BookmarkPlus, GitCompare, Inbox, PanelLeft, Workflow } from 'lucide-react'
+import { Bell, BookmarkPlus, GitCompare, Inbox, PanelLeft, Users, Workflow } from 'lucide-react'
 import type { ConnState } from '../lib/sse'
 import type { ThreadRecord } from '../types'
 import type { DockTabId } from './dock/DiffDock'
@@ -17,6 +17,7 @@ export function Topbar(props: {
   readonly totalTasksCount: number
   readonly focusBadgeCount: number
   readonly activeWorkflowsCount: number
+  readonly activeSwarmsCount: number
   readonly onToggleSidebar: () => void
   readonly onOpenDock: (tab: DockTabId) => void
   readonly onPrecipitateThread?: () => void
@@ -108,6 +109,15 @@ export function Topbar(props: {
         >
           <Bell size={14} /> 需我关注
           {props.focusBadgeCount > 0 && <span className="pill pill-rust tabular">{props.focusBadgeCount}</span>}
+        </button>
+        <button
+          type="button"
+          className={`btn btn-ghost btn-sm${props.dockOpen && props.dockTab === 'swarms' ? ' is-active' : ''}`}
+          onClick={() => props.onOpenDock('swarms')}
+          title="查看原生蜂群共享看板与成员花名册"
+        >
+          <Users size={14} /> 蜂群
+          {props.activeSwarmsCount > 0 && <span className="pill pill-brass tabular">{props.activeSwarmsCount}</span>}
         </button>
         <button
           type="button"

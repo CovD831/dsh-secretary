@@ -1,4 +1,5 @@
 /** 强类型 REST API 客户端：与后端所有路由路径和 JSON 字段（items / entries）100% 对齐。 */
+import { swarmApi } from './api-p1'
 import type {
   AcceptanceItem, AcceptanceReport, AgentProfile, AppSettings, ApprovalGrant, ApprovalGrantScope, AttachmentRef, CapabilityId, ConnectorPreset, ConnectorTestResult, ExternalAppTarget, FeedEntry, GatewayDiscovery,
   HarnessProbe, ImportableSession, MergePreflight, PickRaceOutcome, ProviderSummary, PublicConnectorView, RaceCompareResponse, RulingItem, StartRaceInput, StructuredDiff,
@@ -25,6 +26,7 @@ export interface MemoryEntryView {
 }
 
 export const api = {
+  ...swarmApi,
   health: () => request<{ ok: boolean; latestSeq: number; chatInFlight: boolean }>('/api/health'),
   getSettings: () => request<AppSettings>('/api/settings'),
   patchSettings: (patch: Record<string, unknown>) => request<AppSettings>('/api/settings', { method: 'PATCH', body: JSON.stringify(patch) }),
