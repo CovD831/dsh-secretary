@@ -90,6 +90,7 @@ if as_root test -e /etc/nginx/sites-enabled/dsh-relay || as_root test -e /etc/ng
   as_root rm -f /etc/nginx/sites-enabled/dsh-relay /etc/nginx/sites-available/dsh-relay
   NGINX_CHANGED=1
 fi
+as_root rm -rf /var/www/dsh-relay-acme
 if [ "$NGINX_CHANGED" -eq 1 ] && command -v nginx >/dev/null 2>&1; then
   if pgrep -x nginx >/dev/null 2>&1 || (command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet nginx 2>/dev/null); then
     as_root nginx -t
@@ -168,9 +169,9 @@ echo "⚙️  正在远端配置 Node / systemd / HTTPS ..." >&2
 cat <<'REMOTE_EOF' > "$TMP_STAGE/remote.sh"
 set -euo pipefail
 
-PORT="$1"
-DOMAIN="$2"
-NO_HTTPS="$3"
+PORT="${1:?}"
+NO_HTTPS="${2:?}"
+DOMAIN="${3:-}"
 
 as_root() {
   if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi
@@ -376,21 +377,28 @@ if [ "$NO_HTTPS" -eq 0 ] && [ -n "$TLS_DOMAIN" ]; then
   if nginx_active && [ -n "$CERTBOT_BIN" ] && [ -d /etc/nginx/sites-available ] && [ -d /etc/nginx/sites-enabled ]; then
     NGINX_AVAIL="/etc/nginx/sites-available/dsh-relay"
     NGINX_EN="/etc/nginx/sites-enabled/dsh-relay"
+    ACME_WEBROOT="/var/www/dsh-relay-acme"
     CERT_LIVE="/etc/letsencrypt/live/${TLS_DOMAIN}/fullchain.pem"
-    if as_root test -f "$CERT_LIVE" && as_root test -f "$NGINX_AVAIL" && as_root grep -q 'ssl_certificate' "$NGINX_AVAIL" && as_root grep -q "127.0.0.1:${PORT}" "$NGINX_AVAIL"; then
-      as_root ln -sf "$NGINX_AVAIL" "$NGINX_EN"
-      reload_nginx
-      FINAL_URL="https://${TLS_DOMAIN}"
-      HTTPS_STATUS="nginx"
-    else
-      LISTEN_V6=""
-      if [ -f /proc/net/if_inet6 ]; then
-        LISTEN_V6=$'\n    listen [::]:80;'
-      fi
+    CERT_KEY="/etc/letsencrypt/live/${TLS_DOMAIN}/privkey.pem"
+    LISTEN_V6_80=""
+    LISTEN_V6_443=""
+    if [ -f /proc/net/if_inet6 ]; then
+      LISTEN_V6_80=$'\n    listen [::]:80;'
+      LISTEN_V6_443=$'\n    listen [::]:443 ssl http2;'
+    fi
+    as_root mkdir -p "$ACME_WEBROOT"
+
+    if ! as_root test -f "$CERT_LIVE" || ! as_root test -f "$CERT_KEY"; then
       as_root tee "$NGINX_AVAIL" >/dev/null <<EOF
 server {
-    listen 80;${LISTEN_V6}
+    listen 80;${LISTEN_V6_80}
     server_name ${TLS_DOMAIN};
+
+    location ^~ /.well-known/acme-challenge/ {
+        root ${ACME_WEBROOT};
+        default_type "text/plain";
+        try_files \$uri =404;
+    }
 
     location / {
         proxy_pass http://127.0.0.1:${PORT};
@@ -411,23 +419,66 @@ EOF
         echo "❌ Nginx 预检或重载失败，已回滚 dsh-relay 站点配置" >&2
         exit 1
       fi
-      CERT_OK=0
-      if as_root test -f "$CERT_LIVE"; then
-        if as_root "$CERTBOT_BIN" install --nginx -d "${TLS_DOMAIN}" --cert-name "${TLS_DOMAIN}" --redirect --non-interactive >/dev/null 2>&1; then
-          CERT_OK=1
-        fi
-      elif as_root "$CERTBOT_BIN" --nginx -d "${TLS_DOMAIN}" --non-interactive --agree-tos --register-unsafely-without-email --redirect >/dev/null 2>&1; then
-        CERT_OK=1
-      fi
-      if [ "$CERT_OK" -eq 1 ] && reload_nginx; then
+      as_root "$CERTBOT_BIN" certonly --webroot -w "$ACME_WEBROOT" -d "${TLS_DOMAIN}" --non-interactive --agree-tos --register-unsafely-without-email >/dev/null 2>&1 || true
+    fi
+
+    if as_root test -f "$CERT_LIVE" && as_root test -f "$CERT_KEY"; then
+      as_root tee "$NGINX_AVAIL" >/dev/null <<EOF
+server {
+    listen 80;${LISTEN_V6_80}
+    server_name ${TLS_DOMAIN};
+
+    location ^~ /.well-known/acme-challenge/ {
+        root ${ACME_WEBROOT};
+        default_type "text/plain";
+        try_files \$uri =404;
+    }
+
+    location / {
+        return 301 https://\$host\$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl http2;${LISTEN_V6_443}
+    server_name ${TLS_DOMAIN};
+
+    ssl_certificate ${CERT_LIVE};
+    ssl_certificate_key ${CERT_KEY};
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_cache shared:DSH_RELAY_SSL:10m;
+    ssl_session_timeout 1d;
+
+    location / {
+        proxy_pass http://127.0.0.1:${PORT};
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+}
+EOF
+      as_root ln -sf "$NGINX_AVAIL" "$NGINX_EN"
+      if reload_nginx; then
         FINAL_URL="https://${TLS_DOMAIN}"
         HTTPS_STATUS="nginx"
       else
         as_root rm -f "$NGINX_EN" "$NGINX_AVAIL"
         reload_nginx || true
         HTTPS_STATUS="fallback"
-        FALLBACK_NOTE="Certbot 签发或安装证书失败，已回退 HTTP（其余 Nginx 站点未受影响）。"
+        FALLBACK_NOTE="Nginx HTTPS 配置校验失败，已回退 HTTP（其余 Nginx 站点未受影响）。"
       fi
+    else
+      as_root rm -f "$NGINX_EN" "$NGINX_AVAIL"
+      reload_nginx || true
+      HTTPS_STATUS="fallback"
+      FALLBACK_NOTE="Certbot 签发或安装证书失败，已回退 HTTP（其余 Nginx 站点未受影响）。"
     fi
   elif port_busy_other; then
     HTTPS_STATUS="fallback"
@@ -486,7 +537,7 @@ if [ -n "$FALLBACK_NOTE" ]; then
   printf 'DSH_RESULT_NOTE_B64=%s\n' "$(printf '%s' "$FALLBACK_NOTE" | base64 | tr -d '\n')"
 fi
 REMOTE_EOF
-REMOTE_OUT="$(ssh "${SSH_OPTS[@]}" -- "$SSH_TARGET" bash -s -- "$PORT" "$DOMAIN" "$NO_HTTPS" < "$TMP_STAGE/remote.sh")"
+REMOTE_OUT="$(ssh "${SSH_OPTS[@]}" -- "$SSH_TARGET" bash -s -- "$PORT" "$NO_HTTPS" "$DOMAIN" < "$TMP_STAGE/remote.sh")"
 
 FINAL_URL="$(printf '%s\n' "$REMOTE_OUT" | sed -n 's/^DSH_RESULT_URL=//p' | head -n 1)"
 RELAY_KEY="$(printf '%s\n' "$REMOTE_OUT" | sed -n 's/^DSH_RESULT_KEY=//p' | head -n 1)"
