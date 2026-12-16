@@ -7,7 +7,9 @@ import type { TaskTokenUsage } from '../worker-guard.ts'
 export type ThreadStatus = 'idle' | 'running' | 'waiting_approval' | 'resting' | 'error'
 export type ThreadEditMode = 'worktree' | 'in-place'
 export type ThreadDeliveryMode = 'auto' | 'steer' | 'queue' | 'interrupt'
-export type ThreadTurnOrigin = 'boss' | 'secretary' | 'handoff' | 'persistent'
+export type ThreadTurnOrigin = 'boss' | 'secretary' | 'handoff' | 'persistent' | 'swarm'
+export type SwarmMemberRole = 'author' | 'reviewer' | 'integrator' | 'worker'
+export interface ThreadSwarmMeta { readonly swarmId: string; readonly memberName: string; readonly role: SwarmMemberRole }
 export type ThreadPersistentHaltedReason =
   | 'passed' | '2-strike' | 'max_rounds' | 'budget_exhausted'
   | 'deadline' | 'tampered' | 'unmeasured' | 'needs_boss' | 'manual_stop'
@@ -123,6 +125,7 @@ export interface ThreadRecord {
   readonly lastReport?: ThreadSupervisorReport
   readonly persistent?: ThreadPersistentConfig
   readonly race?: ThreadRaceMeta
+  readonly swarm?: ThreadSwarmMeta
   readonly worktreeMergedAt?: string
   readonly worktreeCleanedAt?: string
   readonly createdAt: string
@@ -274,7 +277,7 @@ export interface CreateThreadInput {
   readonly title?: string; readonly workspaceId?: string; readonly profileId?: string; readonly harness?: WorkerHarnessId
   readonly provider?: string; readonly model?: string; readonly effort?: string
   readonly capabilities?: readonly CapabilityId[]; readonly strictIsolation?: boolean
-  readonly editMode?: ThreadEditMode; readonly cwd?: string; readonly race?: ThreadRaceMeta
+  readonly editMode?: ThreadEditMode; readonly cwd?: string; readonly race?: ThreadRaceMeta; readonly swarm?: ThreadSwarmMeta
 }
 
 export interface SendMessageInput {
