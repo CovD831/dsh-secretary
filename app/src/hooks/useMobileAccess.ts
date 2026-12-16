@@ -15,6 +15,7 @@ interface MobileAccessState {
 }
 
 const inflightTokenClaims = new Map<string, Promise<MobileAuthCheckView>>()
+let pendingInitialToken: string | null = typeof window !== 'undefined' ? stripPairParam() : null
 
 function stripPairParam(): string | null {
   const params = new URLSearchParams(window.location.search)
@@ -45,12 +46,13 @@ function claimPairTokenOnce(token: string): Promise<MobileAuthCheckView> {
         }
       }
     })
+    .finally(() => {
+      if (pendingInitialToken === token) pendingInitialToken = null
+      inflightTokenClaims.delete(token)
+    })
   inflightTokenClaims.set(token, promise)
   return promise
 }
-
-const initialToken = typeof window !== 'undefined' ? stripPairParam() : null
-let consumedInitialToken = false
 
 export function useMobileAccess() {
   const [state, setState] = useState<MobileAccessState>({
@@ -105,8 +107,8 @@ export function useMobileAccess() {
 
   useEffect(() => {
     let active = true
-    const token = !consumedInitialToken ? (initialToken ?? stripPairParam()) : stripPairParam()
-    consumedInitialToken = true
+    const token = pendingInitialToken ?? stripPairParam()
+    if (token) pendingInitialToken = token
 
     if (token) {
       void claimPairTokenOnce(token)
@@ -161,6 +163,7 @@ export function useMobileAccess() {
   }, [applyAuthView])
 
   const logout = useCallback(async () => {
+    pendingInitialToken = null
     try { await api.logoutMobile() } catch { /* ignore */ }
     setState(prev => ({
       ...prev,
