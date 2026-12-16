@@ -1,5 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect width="128" height="128" rx="28" fill="#241d18" />
-  <rect x="8" y="8" width="112" height="112" rx="22" fill="none" stroke="#a86b1a" stroke-width="4" />
-  <text x="64" y="82" text-anchor="middle" font-size="64" font-family="serif" font-weight="600" fill="#f3ede2">秘</text>
+  <rect width="128" height="128" rx="28" fill="#0d0f12" />
+  <rect x="10" y="10" width="108" height="108" rx="20" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="2" />
+  <path d="M36 46L58 64L36 82" fill="none" stroke="#ffffff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" />
+  <line x1="66" y1="82" x2="94" y2="82" stroke="#ffffff" stroke-width="9" stroke-linecap="round" />
 </svg>

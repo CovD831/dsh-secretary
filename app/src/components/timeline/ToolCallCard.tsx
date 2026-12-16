@@ -1,18 +1,18 @@
-/** 结构化工具调用卡片与思考块（接入 Disclosure Hold 防止展开/折叠跳动滚动条）。 */
-import { ChevronDown, ChevronRight, FileCode2, FileText, Globe, Plug, Search, Terminal, Wrench, Brain } from 'lucide-react'
+/** 结构化工具调用与思考块（1-line 无边框折叠，接入 Disclosure Hold 零滚动跳变）。 */
+import { Brain, ChevronDown, ChevronRight, FileCode2, FileText, Globe, Plug, Search, Terminal, Wrench } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useDisclosure } from '../../hooks/useDisclosureHold'
 import type { ToolCallCategory, ToolCallStatus } from '../../types'
 
 function categoryIcon(cat: ToolCallCategory) {
   switch (cat) {
-    case 'read': return <FileText size={14} />
-    case 'edit': return <FileCode2 size={14} />
-    case 'bash': return <Terminal size={14} />
-    case 'search': return <Search size={14} />
-    case 'web': return <Globe size={14} />
-    case 'mcp': return <Plug size={14} />
-    default: return <Wrench size={14} />
+    case 'read': return <FileText size={13} />
+    case 'edit': return <FileCode2 size={13} />
+    case 'bash': return <Terminal size={13} />
+    case 'search': return <Search size={13} />
+    case 'web': return <Globe size={13} />
+    case 'mcp': return <Plug size={13} />
+    default: return <Wrench size={13} />
   }
 }
 
@@ -39,6 +39,7 @@ export function ToolCallCard(props: {
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const { holdTrigger } = useDisclosure()
   const st = statusPill(props.status)
+  const showStatus = props.status === 'running' || props.status === 'failed'
   const hasDetails = Boolean(props.inputPreview || props.outputPreview || props.diffPreview)
 
   const toggle = () => {
@@ -47,17 +48,17 @@ export function ToolCallCard(props: {
   }
 
   return (
-    <div className="disclosure-card">
+    <div className={`disclosure-card${open ? ' is-open' : ''}`}>
       <button ref={triggerRef} type="button" className="disclosure-trigger" onClick={toggle} aria-expanded={open}>
         <span className="disclosure-left">
-          {hasDetails ? (open ? <ChevronDown size={14} /> : <ChevronRight size={14} />) : null}
+          {hasDetails ? (open ? <ChevronDown size={13} /> : <ChevronRight size={13} />) : null}
           {categoryIcon(props.category)}
           <strong className="mono">{props.name}</strong>
           {props.summary && <span className="disclosure-summary mono">{props.summary}</span>}
         </span>
         <span className="topbar-group">
           {props.durationMs !== undefined && <span className="muted mono">{props.durationMs}ms</span>}
-          <span className={`pill ${st.cls}`}>{st.label}</span>
+          {showStatus && <span className={`pill ${st.cls}`}>{st.label}</span>}
         </span>
       </button>
       {open && hasDetails && (
@@ -93,7 +94,7 @@ export function ReasoningBlock({ text, streaming }: { readonly text: string; rea
   const firstLine = text.split('\n').find(l => l.trim())?.trim().slice(0, 80) ?? ''
 
   return (
-    <div className="disclosure-card">
+    <div className={`disclosure-card${open ? ' is-open' : ''}`}>
       <button
         ref={triggerRef}
         type="button"
@@ -102,8 +103,8 @@ export function ReasoningBlock({ text, streaming }: { readonly text: string; rea
         aria-expanded={open}
       >
         <span className="disclosure-left">
-          {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-          <Brain size={14} />
+          {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          <Brain size={13} />
           <span>{streaming ? '思考中…' : '思考过程'}</span>
           {!open && firstLine && <span className="disclosure-summary">{firstLine}</span>}
         </span>

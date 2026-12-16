@@ -1,94 +1,119 @@
-/* Calm Atelier v4.0 冻结设计令牌（暖宣纸 / 胡桃夜灯双主题，严格遵守 style-src 'self' CSP） */
+/* Orca Modern Neutral v5.0 冻结设计令牌（Studio Zinc Light / Obsidian Carbon Dark，严格遵守 style-src 'self' CSP） */
 :root {
-  --bg-desk: #f3ede2;
-  --bg-panel: #ece4d5;
-  --bg-sheet: #faf6ee;
-  --bg-wash: rgba(74, 52, 40, 0.06);
-  --bg-wash-hover: rgba(74, 52, 40, 0.11);
+  --bg-desk: #ffffff;
+  --bg-panel: #f6f7f9;
+  --bg-sheet: #ffffff;
+  --bg-subtle: #f1f3f7;
+  --bg-wash: rgba(15, 23, 42, 0.045);
+  --bg-wash-hover: rgba(15, 23, 42, 0.08);
 
-  --line-soft: rgba(74, 52, 40, 0.11);
-  --line-mid: rgba(74, 52, 40, 0.20);
-  --line-strong: rgba(74, 52, 40, 0.34);
+  --line-soft: rgba(15, 23, 42, 0.075);
+  --line-mid: rgba(15, 23, 42, 0.13);
+  --line-strong: rgba(15, 23, 42, 0.24);
 
-  --ink: #241d18;
-  --ink-secondary: #574a3f;
-  --ink-muted: #847566;
+  --ink: #0f172a;
+  --ink-secondary: #475569;
+  --ink-muted: #64748b;
 
-  --brass: #a86b1a;
-  --brass-bright: #df9e36;
-  --brass-wash: rgba(184, 116, 30, 0.10);
-  --brass-line: rgba(184, 116, 30, 0.28);
-  --sage: #2e6653;
-  --sage-hover: #245343;
-  --sage-wash: rgba(46, 102, 83, 0.10);
-  --sage-ink: #faf6ee;
-  --slate-blue: #34628a;
-  --slate-wash: rgba(52, 98, 138, 0.10);
-  --rust: #a63a2e;
-  --rust-wash: rgba(166, 58, 46, 0.10);
+  --cta-bg: #18181b;
+  --cta-hover: #27272a;
+  --cta-ink: #ffffff;
 
-  --diff-add-bg: rgba(46, 102, 83, 0.11);
-  --diff-add-word: rgba(46, 102, 83, 0.24);
-  --diff-del-bg: rgba(166, 58, 46, 0.10);
-  --diff-del-word: rgba(166, 58, 46, 0.24);
-  --diff-hunk-bg: rgba(52, 98, 138, 0.08);
-  --hl-keyword: #8d4332;
-  --hl-string: #2e6653;
-  --hl-number: #a86b1a;
-  --hl-title: #34628a;
-  --hl-comment: #847566;
+  --sage: #059669;
+  --sage-hover: #047857;
+  --sage-wash: rgba(16, 185, 129, 0.10);
+  --sage-ink: #ffffff;
+  --slate-blue: #2563eb;
+  --slate-wash: rgba(37, 99, 235, 0.09);
+  --brass: #d97706;
+  --brass-bright: #f59e0b;
+  --brass-wash: rgba(217, 119, 6, 0.09);
+  --brass-line: rgba(217, 119, 6, 0.25);
+  --rust: #dc2626;
+  --rust-wash: rgba(220, 38, 38, 0.09);
 
-  --font-ui: "PingFang SC", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Hiragino Sans GB", system-ui, sans-serif;
-  --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --diff-add-bg: rgba(16, 185, 129, 0.10);
+  --diff-add-word: rgba(16, 185, 129, 0.24);
+  --diff-del-bg: rgba(220, 38, 38, 0.09);
+  --diff-del-word: rgba(220, 38, 38, 0.22);
+  --diff-hunk-bg: rgba(37, 99, 235, 0.07);
+  --hl-keyword: #7c3aed;
+  --hl-string: #059669;
+  --hl-number: #d97706;
+  --hl-title: #2563eb;
+  --hl-comment: #64748b;
+
+  --font-ui: "Inter", "SF Pro Text", "PingFang SC", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
   --text-heading: 0.9375rem;
   --text-body: 0.9375rem;
   --text-sm: 0.8125rem;
   --text-xs: 0.75rem;
 
-  --sidebar-w: 264px;
-  --dock-w: clamp(420px, 42vw, 680px);
-  --composer-h: 44px;
-  --r-sm: 4px;
-  --r-md: 6px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-pill: 999px;
+
+  --shadow-pod: 0 2px 10px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-pop: 0 12px 32px rgba(15, 23, 42, 0.12);
+
+  --sidebar-w: 256px;
+  --dock-w: clamp(420px, 40vw, 680px);
+  --composer-h: 40px;
+  --vvh: 100dvh;
+  --vv-top: 0px;
   --ctrl-md: 34px;
   --ctrl-sm: 28px;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 [data-theme="dark"] {
-  --bg-desk: #181412;
-  --bg-panel: #1f1a17;
-  --bg-sheet: #251f1b;
-  --bg-wash: rgba(240, 224, 200, 0.055);
-  --bg-wash-hover: rgba(240, 224, 200, 0.10);
-  --line-soft: rgba(240, 224, 200, 0.09);
-  --line-mid: rgba(240, 224, 200, 0.16);
-  --line-strong: rgba(240, 224, 200, 0.28);
-  --ink: #ece0ce;
-  --ink-secondary: #bcae9c;
-  --ink-muted: #8a7b6c;
-  --brass: #e4a644;
-  --brass-bright: #f2bc61;
-  --brass-wash: rgba(228, 166, 68, 0.12);
-  --brass-line: rgba(228, 166, 68, 0.28);
-  --sage: #55a388;
-  --sage-hover: #65b398;
-  --sage-wash: rgba(85, 163, 136, 0.14);
-  --sage-ink: #131916;
-  --slate-blue: #7eb3df;
-  --slate-wash: rgba(126, 179, 223, 0.13);
-  --rust: #de6e62;
-  --rust-wash: rgba(222, 110, 98, 0.14);
-  --diff-add-bg: rgba(85, 163, 136, 0.14);
-  --diff-add-word: rgba(85, 163, 136, 0.30);
-  --diff-del-bg: rgba(222, 110, 98, 0.14);
-  --diff-del-word: rgba(222, 110, 98, 0.30);
-  --diff-hunk-bg: rgba(126, 179, 223, 0.11);
-  --hl-keyword: #de8a78;
-  --hl-string: #6ec0a3;
-  --hl-number: #f2bc61;
-  --hl-title: #8ec0ea;
-  --hl-comment: #8a7b6c;
+  --bg-desk: #0d0f12;
+  --bg-panel: #12151a;
+  --bg-sheet: #171b22;
+  --bg-subtle: #1e232d;
+  --bg-wash: rgba(255, 255, 255, 0.05);
+  --bg-wash-hover: rgba(255, 255, 255, 0.09);
+
+  --line-soft: rgba(255, 255, 255, 0.075);
+  --line-mid: rgba(255, 255, 255, 0.13);
+  --line-strong: rgba(255, 255, 255, 0.24);
+
+  --ink: #f1f5f9;
+  --ink-secondary: #94a3b8;
+  --ink-muted: #7c899e;
+
+  --cta-bg: #f4f4f5;
+  --cta-hover: #e4e4e7;
+  --cta-ink: #09090b;
+
+  --sage: #34d399;
+  --sage-hover: #10b981;
+  --sage-wash: rgba(52, 211, 153, 0.14);
+  --sage-ink: #06281e;
+  --slate-blue: #60a5fa;
+  --slate-wash: rgba(96, 165, 250, 0.14);
+  --brass: #fbbf24;
+  --brass-bright: #fcd34d;
+  --brass-wash: rgba(251, 191, 36, 0.13);
+  --brass-line: rgba(251, 191, 36, 0.26);
+  --rust: #f87171;
+  --rust-wash: rgba(248, 113, 113, 0.14);
+
+  --diff-add-bg: rgba(52, 211, 153, 0.13);
+  --diff-add-word: rgba(52, 211, 153, 0.28);
+  --diff-del-bg: rgba(248, 113, 113, 0.13);
+  --diff-del-word: rgba(248, 113, 113, 0.28);
+  --diff-hunk-bg: rgba(96, 165, 250, 0.11);
+  --hl-keyword: #c084fc;
+  --hl-string: #34d399;
+  --hl-number: #fbbf24;
+  --hl-title: #60a5fa;
+  --hl-comment: #7c899e;
+
+  --shadow-pod: 0 4px 18px rgba(0, 0, 0, 0.36);
+  --shadow-pop: 0 16px 40px rgba(0, 0, 0, 0.55);
   color-scheme: dark;
 }
 
@@ -104,7 +129,7 @@ body {
 }
 button, input, select, textarea { font-family: inherit; color: inherit; }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
-  outline: 2px solid var(--brass);
+  outline: 2px solid var(--slate-blue);
   outline-offset: 1px;
 }
 .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
