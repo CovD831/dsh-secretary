@@ -344,6 +344,72 @@ describe('v4 WAN Tunnel、多设备中继、RFC6455 WebSocket 与双轨门禁', 
     }
   })
 
+  it('Test 4b: Quick Tunnel 遇瞬时 429 自动退避重试并在第 2 次恢复，连续失败透出脱敏诊断', async () => {
+    const dir = mkTmp('wan-tunnel-retry-')
+    let attempt = 0
+    const spawnRetry = (() => {
+      attempt += 1
+      const cur = attempt
+      const proc = new EventEmitter() as EventEmitter & {
+        stdout: PassThrough; stderr: PassThrough; exitCode: number | null; killed: boolean; kill: () => boolean
+      }
+      proc.stdout = new PassThrough(); proc.stderr = new PassThrough(); proc.exitCode = null; proc.killed = false
+      proc.kill = () => { proc.killed = true; proc.exitCode = 0; queueMicrotask(() => proc.emit('exit', 0, 'SIGTERM')); return true }
+      setTimeout(() => {
+        if (cur === 1) {
+          proc.stderr.write('2026-12-16T07:00:00Z quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed\n')
+          proc.exitCode = 1; proc.emit('exit', 1, null)
+        } else {
+          proc.stderr.write('2026-12-16 INF | https://retry-ok-42.trycloudflare.com |\n')
+        }
+      }, 15)
+      return proc as never
+    }) as never
+    const app = await createBackendApp({
+      stateDir: join(dir, 'state-ok'),
+      tunnelOptions: { binaryPath: '/mock/cloudflared', spawnImpl: spawnRetry, quickRetryDelayMs: 20 },
+    })
+    const port = await app.start(0)
+    try {
+      const res = await rawReq({ port, method: 'POST', path: '/api/mobile/tunnel', body: { mode: 'quick', autoPair: true } })
+      expect(res.status).toBe(200)
+      expect(attempt).toBe(2)
+      expect(res.json()['tunnel']).toMatchObject({ mode: 'quick', state: 'running', publicOrigin: 'https://retry-ok-42.trycloudflare.com' })
+    } finally {
+      await app.close()
+    }
+
+    let failAttempt = 0
+    const spawnFail = (() => {
+      failAttempt += 1
+      const proc = new EventEmitter() as EventEmitter & {
+        stdout: PassThrough; stderr: PassThrough; exitCode: number | null; killed: boolean; kill: () => boolean
+      }
+      proc.stdout = new PassThrough(); proc.stderr = new PassThrough(); proc.exitCode = null; proc.killed = false
+      proc.kill = () => true
+      setTimeout(() => {
+        proc.stderr.write('2026-12-16T07:00:00Z ERR quick tunnel provisioning failed with status 429 --token secret123\n')
+        proc.exitCode = 1; proc.emit('exit', 1, null)
+      }, 10)
+      return proc as never
+    }) as never
+    const appFail = await createBackendApp({
+      stateDir: join(dir, 'state-fail'),
+      tunnelOptions: { binaryPath: '/mock/cloudflared', spawnImpl: spawnFail, quickRetryDelayMs: 15 },
+    })
+    const portFail = await appFail.start(0)
+    try {
+      const resFail = await rawReq({ port: portFail, method: 'POST', path: '/api/mobile/tunnel', body: { mode: 'quick' } })
+      expect(resFail.status).toBe(200)
+      expect(failAttempt).toBe(3)
+      const errMsg = String((resFail.json()['tunnel'] as { error?: string }).error ?? '')
+      expect(errMsg).toContain('429')
+      expect(errMsg).not.toContain('secret123')
+    } finally {
+      await appFail.close()
+    }
+  })
+
   it('Test 5: Multi-Device RelayHubServer + 2 台真实 BackendApp 出站接入、独立配对、WS 隔离与掉线 502', async () => {
     expect(parseCliFlags(['serve', '--relay=https://hub.example.com', '--relay-key=k1', '--node-name=Mac', '--tunnel=quick'])).toMatchObject({
       relay: 'https://hub.example.com', relayKey: 'k1', nodeName: 'Mac', tunnel: 'quick',

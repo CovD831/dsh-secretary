@@ -10,6 +10,7 @@ export interface MobileWanTunnelOptions {
   readonly binaryPath?: string
   readonly spawnImpl?: typeof spawn
   readonly namedWarmupMs?: number
+  readonly quickRetryDelayMs?: number
 }
 
 export class MobileWanManager {

@@ -20,6 +20,17 @@ const KV_MOBILE_TUNNEL = 'v4-mobile-tunnel'
 const VAULT_CF_TOKEN_KEY = 'mobile:cf-tunnel-token'
 const QUICK_URL_RE = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i
 const NAMED_READY_RE = /Registered tunnel connection|Connection [a-z0-9-]+ registered/i
+const ANSI_RE = /\x1b\[[0-9;]*[a-zA-Z]/g
+
+function sanitizeTunnelErrLine(raw: string): string {
+  const clean = raw
+    .replace(ANSI_RE, '')
+    .replace(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\s+/, '')
+    .replace(/(--token(?:=|\s+))\S+/gi, '$1[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return clean.length > 160 ? `${clean.slice(0, 157)}...` : clean
+}
 
 function resolveBinary(explicit?: string): string | undefined {
   const envBin = explicit?.trim() || process.env['CLOUDFLARED_BIN']?.trim()
@@ -47,6 +58,7 @@ export class CloudflaredTunnelManager {
   private readonly spawnFn: typeof spawn
   private readonly explicitBin?: string
   private readonly namedWarmupMs: number
+  private readonly quickRetryDelayMs: number
   private child: ChildProcess | null = null
   private restartTimer?: ReturnType<typeof setTimeout>
   private mode: 'off' | 'quick' | 'named' = 'off'
@@ -58,13 +70,15 @@ export class CloudflaredTunnelManager {
   private lastLocalPort = 0
   private closed = false
   private stoppingChild = false
+  private configGen = 0
 
   constructor(opts: {
     readonly store: StateStore; readonly vault: ConnectorVault
-    readonly binaryPath?: string; readonly spawnImpl?: typeof spawn; readonly namedWarmupMs?: number
+    readonly binaryPath?: string; readonly spawnImpl?: typeof spawn; readonly namedWarmupMs?: number; readonly quickRetryDelayMs?: number
   }) {
     this.store = opts.store; this.vault = opts.vault
-    this.spawnFn = opts.spawnImpl ?? spawn; this.explicitBin = opts.binaryPath; this.namedWarmupMs = opts.namedWarmupMs ?? 1200
+    this.spawnFn = opts.spawnImpl ?? spawn; this.explicitBin = opts.binaryPath
+    this.namedWarmupMs = opts.namedWarmupMs ?? 1200; this.quickRetryDelayMs = opts.quickRetryDelayMs ?? 1500
     const saved = this.store.getRaw<{ mode?: string; namedPublicOrigin?: string }>(KV_MOBILE_TUNNEL)
     if (saved?.namedPublicOrigin) this.namedPublicOrigin = saved.namedPublicOrigin
     if (saved?.mode === 'named') this.mode = 'named'
@@ -110,6 +124,7 @@ export class CloudflaredTunnelManager {
   }
 
   async configure(input: TunnelConfigureInput): Promise<MobileTunnelStatusView> {
+    const gen = ++this.configGen
     if (input.clearToken) this.vault.delete(VAULT_CF_TOKEN_KEY)
     if (input.token?.trim()) this.vault.set(VAULT_CF_TOKEN_KEY, input.token.trim())
     if (input.publicOrigin?.trim()) this.namedPublicOrigin = normalizeHttpsOrigin(input.publicOrigin)
@@ -134,7 +149,13 @@ export class CloudflaredTunnelManager {
     }
     if (!this.lastLocalPort) throw Object.assign(new Error('缺少本地服务端口'), { statusCode: 400 })
     this.mode = 'quick'; this.persist()
-    await this.launch(bin.path, ['tunnel', '--protocol', 'http2', '--no-autoupdate', '--url', `http://127.0.0.1:${this.lastLocalPort}`], 'quick')
+    const quickArgs = ['tunnel', '--protocol', 'http2', '--no-autoupdate', '--url', `http://127.0.0.1:${this.lastLocalPort}`]
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await this.launch(bin.path, quickArgs, 'quick')
+      if (this.state !== 'error' || this.closed || this.mode !== 'quick' || this.configGen !== gen || attempt === 2) break
+      await new Promise<void>(r => { const t = setTimeout(r, (attempt + 1) * this.quickRetryDelayMs); t.unref() })
+      if (this.closed || this.mode !== 'quick' || this.configGen !== gen) break
+    }
     return this.getStatus()
   }
 
@@ -145,6 +166,7 @@ export class CloudflaredTunnelManager {
     this.child = proc
     await new Promise<void>(resolveStart => {
       let settled = false
+      let lastErrLine = ''
       const markRunning = (origin: string) => {
         if (settled || this.child !== proc) return
         settled = true; clearTimeout(timer)
@@ -153,6 +175,10 @@ export class CloudflaredTunnelManager {
       }
       const onChunk = (raw: unknown) => {
         const text = String(raw)
+        for (const line of text.split(/\r?\n/)) {
+          const clean = sanitizeTunnelErrLine(line)
+          if (clean && (/\bERR\b|error|failed|429/i.test(clean) || !lastErrLine)) lastErrLine = clean
+        }
         if (kind === 'quick') { const m = QUICK_URL_RE.exec(text); if (m) markRunning(m[0].toLowerCase()) }
         else if (fixedOrigin && NAMED_READY_RE.test(text)) markRunning(fixedOrigin)
       }
@@ -164,7 +190,8 @@ export class CloudflaredTunnelManager {
         if (this.child === proc) this.child = null
         if (!settled) {
           settled = true; clearTimeout(timer); this.state = 'error'
-          this.error = `${kind === 'named' ? 'Named Tunnel' : 'cloudflared'} 退出 (${code ?? sig ?? 'unknown'})`; resolveStart()
+          const base = `${kind === 'named' ? 'Named Tunnel' : 'cloudflared'} 退出 (${code ?? sig ?? 'unknown'})`
+          this.error = lastErrLine ? `${base}: ${lastErrLine}` : base; resolveStart()
         } else if (!this.closed && !this.stoppingChild && this.mode === kind) {
           this.state = 'starting'; if (kind === 'quick') this.publicOrigin = undefined
           this.restartTimer = setTimeout(() => {

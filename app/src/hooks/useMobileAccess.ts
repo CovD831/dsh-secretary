@@ -168,6 +168,19 @@ export function useMobileAccess() {
     return () => { active = false }
   }, [applyAuthView, fleet.activeBaseUrl, fleet.activeKey, recheck])
 
+  useEffect(() => {
+    const onHash = () => {
+      const token = stripPairParam()
+      if (!token) return
+      pendingInitialToken = token
+      void claimPairTokenOnce(token, getFleetSnapshot().activeBaseUrl)
+        .then(res => { pendingInitialToken = null; appliedKeyRef.current = res.fleetKey; applyAuthView(res.auth) })
+        .catch(err => { pendingInitialToken = null; void recheck(err instanceof Error ? err.message : '配对链接已失效或已过期', getFleetSnapshot().activeKey) })
+    }
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [applyAuthView, recheck])
+
   const claimWithPin = useCallback(async (pin: string, deviceName?: string) => {
     const cleanPin = pin.replace(/\D+/g, '').slice(0, 6)
     if (cleanPin.length !== 6) { setState(prev => ({ ...prev, claimError: '请输入 6 位数字配对码' })); return }
