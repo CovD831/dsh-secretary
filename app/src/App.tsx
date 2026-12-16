@@ -1,22 +1,19 @@
 /** dsh-secretary v4 主指挥台组合根：双轨频道状态机（总秘 + 直连工位）、快捷键、弹窗与按需右栏。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { CmdKModal } from './components/CmdKModal'
 import { RichComposer } from './components/composer/RichComposer'
 import { DiffDock, type DockTabId } from './components/dock/DiffDock'
-import { ConnectorConnectModal } from './components/governance/ConnectorConnectModal'
-import { GovernanceModal, type GovTabId } from './components/governance/GovernanceModal'
-import { ImportSessionModal, NewThreadModal } from './components/sidebar/NewThreadModal'
-import { RaceModal } from './components/sidebar/RaceModal'
+import { type GovTabId } from './components/governance/GovernanceModal'
 import { ThreadSidebar } from './components/sidebar/ThreadSidebar'
 import { TimelineList } from './components/timeline/TimelineList'
 import { Topbar } from './components/Topbar'
+import { WorkbenchModals } from './components/WorkbenchModals'
 import { useWorkbenchData } from './hooks/useWorkbenchData'
 import { useWorkbenchHotkeys } from './hooks/useWorkbenchHotkeys'
 import { api } from './lib/api'
 import { computeFocusBadge } from './lib/focus-count'
 import { runSlashCommand } from './lib/slash-actions'
 import { classifyTaskGroups } from './lib/summary-cleaner'
-import type { ConnectorPromptMeta, WorkerHarnessId, WorkflowRecipe } from './types'
+import type { ConnectorPromptMeta, SwarmSummaryView, WorkerHarnessId, WorkflowRecipe } from './types'
 
 export function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => (localStorage.getItem('dsh_theme') === 'dark' ? 'dark' : 'light'))
@@ -32,6 +29,9 @@ export function App() {
   const [showImport, setShowImport] = useState(false)
   const [showRace, setShowRace] = useState(false)
   const [racePrefillPrompt, setRacePrefillPrompt] = useState('')
+  const [showSwarm, setShowSwarm] = useState(false)
+  const [swarmPrefillGoal, setSwarmPrefillGoal] = useState('')
+  const [selectedSwarmId, setSelectedSwarmId] = useState<string | null>(null)
   const [showCmdK, setShowCmdK] = useState(false)
   const [govTab, setGovTab] = useState<GovTabId | null>(null)
   const [draftRecipe, setDraftRecipe] = useState<WorkflowRecipe | null>(null)
@@ -69,6 +69,7 @@ export function App() {
   const queuedTasks = useMemo(() => wb.tasks.filter(t => t.status === 'queued').length, [wb.tasks])
   const runningTasks = Math.max(0, taskGroups.running.length - queuedTasks)
   const activeWorkflowsCount = useMemo(() => wb.workflowRuns.filter(r => r.status === 'running' || r.status === 'waiting_gate').length, [wb.workflowRuns])
+  const activeSwarmsCount = useMemo(() => wb.swarms.filter(s => s.status === 'active').length, [wb.swarms])
   const focusBadgeCount = useMemo(
     () => computeFocusBadge({ rulings: wb.rulings, watches: wb.watches, threads: wb.threads, runs: wb.workflowRuns, attentionTasks }),
     [wb.rulings, wb.watches, wb.threads, wb.workflowRuns, attentionTasks],
@@ -76,6 +77,9 @@ export function App() {
 
   const toggleDockTab = useCallback((tab: DockTabId) => { setDockOpen(open => (open && dockTab === tab ? false : true)); setDockTab(tab) }, [dockTab])
   const openTaskInspector = useCallback((taskId?: string) => { setSelectedTaskId(taskId ?? null); setDockTab('tasks'); setDockOpen(true) }, [])
+  const handleSwarmUpdated = useCallback((sw: SwarmSummaryView) => {
+    wb.setSwarms(prev => [sw, ...prev.filter(x => x.id !== sw.id)])
+  }, [wb.setSwarms])
 
   useEffect(() => {
     const prefix = wb.rulings.length > 0 ? `[待裁 ${wb.rulings.length}] ` : ''
@@ -104,6 +108,7 @@ export function App() {
     setDockOpen,
     setWorkflowRuns: wb.setWorkflowRuns,
     openRaceModal: prefill => { setRacePrefillPrompt(prefill); setShowRace(true) },
+    openSwarmModal: prefill => { setSwarmPrefillGoal(prefill); setShowSwarm(true) },
     flashToast,
   })
 
@@ -136,6 +141,7 @@ export function App() {
         totalTasksCount={wb.tasks.length}
         focusBadgeCount={focusBadgeCount}
         activeWorkflowsCount={activeWorkflowsCount}
+        activeSwarmsCount={activeSwarmsCount}
         onToggleSidebar={() => setSidebarCollapsed(v => !v)}
         onOpenDock={toggleDockTab}
         onPrecipitateThread={activeThread ? () => void handlePrecipitateActiveThread() : undefined}
@@ -163,6 +169,7 @@ export function App() {
           onOpenTasks={() => toggleDockTab('tasks')}
           onOpenNew={wsId => { setNewWsId(wsId); setShowNew(true) }}
           onOpenRace={() => { setRacePrefillPrompt(''); setShowRace(true) }}
+          onOpenSwarm={() => { setSwarmPrefillGoal(''); setShowSwarm(true) }}
           onOpenImport={() => setShowImport(true)}
           onOpenGov={setGovTab}
           onOpenCmdK={() => setShowCmdK(true)}
@@ -226,8 +233,16 @@ export function App() {
           focusBadgeCount={focusBadgeCount}
           workflowRuns={wb.workflowRuns}
           workItems={wb.workItems}
+          swarms={wb.swarms}
+          recentSwarmPosts={wb.recentSwarmPosts}
+          selectedSwarmId={selectedSwarmId}
+          harnesses={wb.harnesses}
+          providers={wb.providers}
           selectedTaskId={selectedTaskId}
           onSelectTask={setSelectedTaskId}
+          onSelectSwarm={setSelectedSwarmId}
+          onSwarmUpdated={handleSwarmUpdated}
+          onOpenNewSwarm={() => { setSwarmPrefillGoal(''); setShowSwarm(true) }}
           onOpenThread={setActiveId}
           onResolveRuling={wb.resolveRuling}
           onRevokeGrant={wb.revokeGrant}
@@ -245,72 +260,48 @@ export function App() {
         />
       </div>
 
-      {showNew && (
-        <NewThreadModal
-          workspaces={wb.settings.workspaces}
-          harnesses={wb.harnesses}
-          providers={wb.providers}
-          profiles={wb.settings.profiles}
-          defaultHarness={wb.settings.harnesses?.defaults?.coding ?? 'pi'}
-          initialWorkspaceId={newWsId}
-          onClose={() => setShowNew(false)}
-          onCreated={th => { wb.setThreads(prev => [th, ...prev.filter(x => x.id !== th.id)]); setActiveId(th.id) }}
-        />
-      )}
-      {showImport && (
-        <ImportSessionModal
-          onClose={() => setShowImport(false)}
-          onImported={th => { wb.setThreads(prev => [th, ...prev.filter(x => x.id !== th.id)]); setActiveId(th.id); flashToast('已接管本机历史会话') }}
-        />
-      )}
-      {showRace && (
-        <RaceModal
-          workspaces={wb.settings.workspaces}
-          harnesses={wb.harnesses}
-          providers={wb.providers}
-          initialWorkspaceId={activeThread?.workspaceId}
-          initialPrompt={racePrefillPrompt}
-          onClose={() => setShowRace(false)}
-          onStarted={threads => {
-            wb.setThreads(prev => [...threads, ...prev.filter(x => !threads.some(t => t.id === x.id))])
-            if (threads[0]) setActiveId(threads[0].id)
-            setDockTab('diff'); setDockOpen(true); setShowRace(false)
-          }}
-        />
-      )}
-      {govTab && (
-        <GovernanceModal
-          initialTab={govTab}
-          settings={wb.settings}
-          providers={wb.providers}
-          harnesses={wb.harnesses}
-          workflows={wb.workflows}
-          draftRecipe={draftRecipe}
-          onConsumeDraft={() => setDraftRecipe(null)}
-          onStartedWorkflow={() => { setDockTab('workflows'); setDockOpen(true) }}
-          onClose={() => setGovTab(null)}
-          onRefresh={() => void wb.bootstrap()}
-        />
-      )}
-      {showCmdK && (
-        <CmdKModal
-          threads={wb.threads}
-          onClose={() => setShowCmdK(false)}
-          onSelectChannel={setActiveId}
-          onNewThread={() => { setNewWsId(undefined); setShowNew(true) }}
-          onImportSession={() => setShowImport(true)}
-          onToggleDiff={() => toggleDockTab(activeThread ? 'diff' : 'tasks')}
-          onToggleTheme={() => setTheme(t => (t === 'dark' ? 'light' : 'dark'))}
-          onOpenGov={setGovTab}
-        />
-      )}
-      {connectPrompt && (
-        <ConnectorConnectModal
-          initial={{ mode: 'prompt', prompt: connectPrompt, existing: wb.connectors.find(c => c.id === connectPrompt.id || (connectPrompt.preset !== 'custom' && c.preset === connectPrompt.preset)) }}
-          presets={wb.connectorPresets} onClose={() => setConnectPrompt(null)}
-          onConnected={(_c, items, msg) => { wb.setConnectors(items); setConnectPrompt(null); flashToast(msg) }}
-        />
-      )}
+      <WorkbenchModals
+        activeThread={activeThread}
+        threads={wb.threads}
+        settings={wb.settings}
+        harnesses={wb.harnesses}
+        providers={wb.providers}
+        workflows={wb.workflows}
+        connectors={wb.connectors}
+        connectorPresets={wb.connectorPresets}
+        showNew={showNew}
+        newWsId={newWsId}
+        showImport={showImport}
+        showRace={showRace}
+        racePrefillPrompt={racePrefillPrompt}
+        showSwarm={showSwarm}
+        swarmPrefillGoal={swarmPrefillGoal}
+        showCmdK={showCmdK}
+        govTab={govTab}
+        draftRecipe={draftRecipe}
+        connectPrompt={connectPrompt}
+        onCloseNew={() => setShowNew(false)}
+        onCloseImport={() => setShowImport(false)}
+        onCloseRace={() => setShowRace(false)}
+        onCloseSwarm={() => setShowSwarm(false)}
+        onCloseCmdK={() => setShowCmdK(false)}
+        onCloseGov={() => setGovTab(null)}
+        onCloseConnect={() => setConnectPrompt(null)}
+        onConsumeDraft={() => setDraftRecipe(null)}
+        onSetThreads={wb.setThreads}
+        onSetSwarms={wb.setSwarms}
+        onSetConnectors={wb.setConnectors}
+        onSelectActiveId={setActiveId}
+        onOpenDockTab={tab => { setDockTab(tab); setDockOpen(true) }}
+        onToggleDockTab={toggleDockTab}
+        onToggleTheme={() => setTheme(t => (t === 'dark' ? 'light' : 'dark'))}
+        onOpenNew={() => { setNewWsId(undefined); setShowNew(true) }}
+        onOpenImport={() => setShowImport(true)}
+        onOpenGov={setGovTab}
+        onSelectSwarm={setSelectedSwarmId}
+        onRefreshBootstrap={() => void wb.bootstrap()}
+        flashToast={flashToast}
+      />
     </div>
   )
 }

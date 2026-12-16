@@ -4,8 +4,8 @@ import { api } from '../lib/api'
 import { connectSse, type ConnState, type StreamEvent } from '../lib/sse'
 import type {
   AppSettings, ApprovalGrant, ApprovalGrantScope, ConnectorPreset, FeedEntry, HarnessProbe, ProviderSummary,
-  PublicConnectorView, RulingItem, TaskRecord, ThreadRecord, ThreadTimelineItem, WatchItem, WorkItemRecord,
-  WorkflowRecipe, WorkflowRunRecord,
+  PublicConnectorView, RulingItem, SwarmPostView, SwarmSummaryView, TaskRecord,
+  ThreadRecord, ThreadTimelineItem, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord,
 } from '../types'
 
 export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: string) => string) => void, flashToast: (msg: string) => void) {
@@ -33,6 +33,8 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
   const [workItems, setWorkItems] = useState<WorkItemRecord[]>([])
   const [connectors, setConnectors] = useState<PublicConnectorView[]>([])
   const [connectorPresets, setConnectorPresets] = useState<ConnectorPreset[]>([])
+  const [swarms, setSwarms] = useState<SwarmSummaryView[]>([])
+  const [recentSwarmPosts, setRecentSwarmPosts] = useState<SwarmPostView[]>([])
 
   const activeIdRef = useRef(activeId)
   activeIdRef.current = activeId
@@ -40,7 +42,7 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
   const loadingMoreRef = useRef(false)
 
   const bootstrap = useCallback(async () => {
-    const [st, prov, ths, fd, tks, rls, grs, wts, hl, wfs, wfr, wis, conns, cPresets] = await Promise.all([
+    const [st, prov, ths, fd, tks, rls, grs, wts, hl, wfs, wfr, wis, conns, cPresets, swRes] = await Promise.all([
       api.getSettings().catch(() => ({ workspaces: [] } as AppSettings)),
       api.listProviders().catch(() => []),
       api.listThreads().catch(() => []),
@@ -55,10 +57,11 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
       api.listWorkItems().catch(() => []),
       api.listConnectors().catch(() => []),
       api.listConnectorPresets().catch(() => []),
+      api.listSwarms().catch(() => ({ swarms: [] as SwarmSummaryView[] })),
     ])
     setSettings(st); setProviders(prov); setThreads(ths); setFeed(fd.items); setTasks(tks); setRulings(rls)
     setGrants(grs); setWatches(wts); setWorkflows(wfs); setWorkflowRuns(wfr); setWorkItems(wis)
-    setConnectors(conns); setConnectorPresets(cPresets)
+    setConnectors(conns); setConnectorPresets(cPresets); setSwarms(swRes.swarms ?? [])
     secBusyRef.current = Boolean(hl.chatInFlight)
     setSecBusy(Boolean(hl.chatInFlight))
     setSseStartSeq(prev => (prev === null ? Math.max(fd.latestSeq, hl.latestSeq) : prev))
@@ -169,6 +172,17 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
           if (Array.isArray(items)) setConnectors(items)
           else void api.listConnectors().then(setConnectors).catch(() => undefined)
         }
+        else if (ev.type === 'swarm.updated') {
+          const sw = (d.swarm ?? ev.data) as SwarmSummaryView | undefined
+          if (sw?.id) setSwarms(prev => [sw, ...prev.filter(x => x.id !== sw.id)])
+        }
+        else if (ev.type === 'swarm.posted') {
+          const post = (d.post ?? ev.data) as SwarmPostView | undefined
+          const sw = d.swarm as SwarmSummaryView | undefined
+          if (sw?.id) setSwarms(prev => [sw, ...prev.filter(x => x.id !== sw.id)])
+          else if (post?.swarmId) setSwarms(prev => prev.map(x => x.id === post.swarmId ? { ...x, headSeq: Math.max(x.headSeq, post.seq) } : x))
+          if (post?.swarmId && typeof post.seq === 'number') setRecentSwarmPosts(prev => [...prev.slice(-39), post])
+        }
       },
     })
   }, [sseStartSeq, onSelectActiveId])
@@ -217,6 +231,7 @@ export function useWorkbenchData(activeId: string, onSelectActiveId: (fn: (cur: 
     feed, secBusy, setSecBusy, secBusyRef, secStream, setSecStream, secTools, setSecTools,
     tasks, setTasks, rulings, setRulings, grants, setGrants, watches, setWatches,
     workflows, setWorkflows, workflowRuns, setWorkflowRuns, workItems, connectors, setConnectors, connectorPresets,
+    swarms, setSwarms, recentSwarmPosts,
     refreshTasks, resolveRuling, revokeGrant, refreshFocus, bootstrap, loadMoreTimeline,
   }
 }

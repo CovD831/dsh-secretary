@@ -1,6 +1,6 @@
 /** 前端共享 DTO 契约（与后端 HTTP + SSE 真源保持只读投影一致）。 */
 import type { AcceptanceContract, AcceptanceReport, ApprovalGrantScope, DiffLineComment, ReworkCheckpoint } from './types-focus.ts'
-import type { HandoffPackMeta, ThreadRaceMeta } from './types-p1.ts'
+import type { HandoffPackMeta, ThreadRaceMeta, ThreadSwarmMeta } from './types-p1.ts'
 export * from './types-focus.ts'
 export * from './types-gov.ts'
 export * from './types-p1.ts'
@@ -39,7 +39,7 @@ export interface QueuedMessage {
 export interface ThreadSupervisorReport {
   readonly turnId: string
   readonly at: string
-  readonly origin: 'boss' | 'secretary' | 'handoff' | 'persistent'
+  readonly origin: 'boss' | 'secretary' | 'handoff' | 'persistent' | 'swarm'
   readonly status: 'completed' | 'error' | 'aborted'
   readonly brief: string
   readonly needsBoss?: boolean
@@ -109,6 +109,7 @@ export interface ThreadRecord {
   readonly lastReport?: ThreadSupervisorReport
   readonly persistent?: ThreadPersistentConfig
   readonly race?: ThreadRaceMeta
+  readonly swarm?: ThreadSwarmMeta
   readonly diffStat?: { readonly additions: number; readonly deletions: number; readonly files: number }
   readonly worktreeMergedAt?: string
   readonly worktreeCleanedAt?: string
@@ -118,7 +119,7 @@ export interface ThreadRecord {
 }
 
 export type ThreadTimelineItem =
-  | { readonly id: string; readonly kind: 'user_message'; readonly createdAt: string; readonly text: string; readonly origin?: 'boss' | 'secretary' | 'handoff' | 'persistent'; readonly delivery?: 'direct' | 'steer' | 'queue' | 'interrupt'; readonly files?: readonly string[]; readonly attachments?: readonly AttachmentRef[] }
+  | { readonly id: string; readonly kind: 'user_message'; readonly createdAt: string; readonly text: string; readonly origin?: 'boss' | 'secretary' | 'handoff' | 'persistent' | 'swarm'; readonly delivery?: 'direct' | 'steer' | 'queue' | 'interrupt'; readonly files?: readonly string[]; readonly attachments?: readonly AttachmentRef[] }
   | { readonly id: string; readonly kind: 'assistant_message'; readonly createdAt: string; readonly updatedAt?: string; readonly text: string; readonly streaming?: boolean; readonly harness?: WorkerHarnessId; readonly model?: string }
   | { readonly id: string; readonly kind: 'reasoning'; readonly createdAt: string; readonly text: string; readonly streaming?: boolean; readonly durationMs?: number }
   | { readonly id: string; readonly kind: 'tool_call'; readonly createdAt: string; readonly updatedAt?: string; readonly callId?: string; readonly name: string; readonly category: ToolCallCategory; readonly status: ToolCallStatus; readonly summary?: string; readonly inputPreview?: string; readonly outputPreview?: string; readonly diffPreview?: string; readonly durationMs?: number }

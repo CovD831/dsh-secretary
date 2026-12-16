@@ -11,12 +11,17 @@ export interface SlashActionContext {
   readonly setDockOpen: (open: boolean) => void
   readonly setWorkflowRuns: (updater: (prev: WorkflowRunRecord[]) => WorkflowRunRecord[]) => void
   readonly openRaceModal: (prefillPrompt: string) => void
+  readonly openSwarmModal: (prefillGoal: string) => void
   readonly flashToast: (msg: string) => void
 }
 
 export async function runSlashCommand(cmd: string, arg: string, ctx: SlashActionContext): Promise<boolean> {
   if (cmd === '/race') {
     ctx.openRaceModal(arg.trim())
+    return true
+  }
+  if (cmd === '/swarm') {
+    ctx.openSwarmModal(arg.trim())
     return true
   }
   if (cmd === '/diff' || cmd === '/persist') {

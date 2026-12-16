@@ -101,10 +101,11 @@ export const TimelineList = memo(function TimelineList(props: TimelineListProps)
                       ))}
                     </div>
                   )}
-                  {(item.origin === 'secretary' || item.origin === 'persistent' || (item.delivery && item.delivery !== 'direct')) && (
+                  {(item.origin === 'secretary' || item.origin === 'persistent' || item.origin === 'swarm' || (item.delivery && item.delivery !== 'direct')) && (
                     <div className="msg-meta">
                       {item.origin === 'secretary' && <span className="pill pill-sage">总秘派发</span>}
                       {item.origin === 'persistent' && <span className="pill pill-slate">持续自驱</span>}
+                      {item.origin === 'swarm' && <span className="pill pill-brass">蜂群看板</span>}
                       {item.delivery && item.delivery !== 'direct' && (
                         <span className="pill pill-brass">{item.delivery === 'steer' ? '实时插队' : item.delivery === 'interrupt' ? '打断切入' : '队列发送'}</span>
                       )}
