@@ -11,6 +11,9 @@ import {
 import { RuntimeEventBus } from '../src/runtime/event-bus.ts'
 import { ProviderManager } from '../src/runtime/providers.ts'
 import { RulingManager } from '../src/runtime/rulings.ts'
+import { classifyToolRisk, createSandboxedBashOperations, isOsSandboxAvailable } from '../src/runtime/sandbox.ts'
+import { buildCliSandboxProfile } from '../src/runtime/cli-adapters/sandbox-cli.ts'
+import { createWorkerGuardExtension } from '../src/runtime/worker-guard.ts'
 import {
   buildSwarmSecretaryTools, buildSwarmWorkerTools, SwarmOrchestrator, type SwarmFeedInput,
 } from '../src/runtime/swarms/index.ts'
@@ -494,6 +497,58 @@ describe('Native Built-in Swarm Engine', () => {
       expect(app.swarms).toBeDefined()
     } finally {
       await app.close()
+    }
+  })
+
+  it('allows post_message/read_board without approval while preserving unknown-tool baseline, and allows git commit in worktree Seatbelt', async () => {
+    const repo = makeTempDir('sw-wt-sb-')
+    initGitRepo(repo)
+    const wt = join(makeTempDir('sw-wt-dir-'), 'wt1')
+    execFileSync('git', ['-C', repo, 'worktree', 'add', '-b', 'sec/th-wt1', wt, 'main'], { stdio: 'ignore' })
+
+    expect(classifyToolRisk('read_board', {}, wt).rawScore).toBe(0.05)
+    expect(classifyToolRisk('unknown_custom_tool', {}, wt).rawScore).toBe(0.2)
+
+    const store = new StateStore(':memory:')
+    const bus = new RuntimeEventBus()
+    const rulings = new RulingManager(store, { append: () => undefined } as never, bus)
+    let toolHandler: ((ev: { toolName: string; toolCallId: string; input: unknown }) => Promise<unknown>) | undefined
+    const ext = createWorkerGuardExtension({
+      task: { id: 'th-wt1', title: 'wt', mode: 'coding', status: 'running', harness: 'pi', workspaceId: 'ws', workDir: wt, editMode: 'worktree', prompt: '', createdAt: new Date().toISOString() },
+      approvalMode: 'smart-auto', verifyCommands: [], signal: AbortSignal.abort(), bus, rulings,
+      setStatus: () => undefined, patches: [], verifyResults: [],
+      getRiskOracle: () => ({
+        async routeIntake() { return { choice: 'coding' as const, confidence: 0.8, rawScore: 0.8, source: 'rule' } },
+        async scoreToolCall({ ruleScore }) { return { score: ruleScore, source: 'rule', decision: ruleScore >= 0.15 ? 'ask' as const : 'allow' as const } },
+        async filterMemoryRecall({ candidates }: { readonly candidates: readonly { readonly id: string; readonly baseScore: number }[] }) {
+          return candidates.map(c => ({ id: c.id, score: c.baseScore, keep: true }))
+        },
+      }),
+    })
+    const initExt = typeof ext === 'function' ? ext : ext.factory
+    initExt({ on: (ev: string, fn: typeof toolHandler) => { if (ev === 'tool_call') toolHandler = fn } } as never)
+    expect(await toolHandler!({ toolName: 'post_message', toolCallId: 'c1', input: { text: '@reviewer hi' } })).toBeUndefined()
+    expect(await toolHandler!({ toolName: 'read_board', toolCallId: 'c2', input: {} })).toBeUndefined()
+    expect(rulings.list({ status: 'pending' })).toHaveLength(0)
+    store.close()
+
+    if (isOsSandboxAvailable()) {
+      const sb = createSandboxedBashOperations(wt, { tempDir: makeTempDir('sw-wt-tmp-') })
+      expect(sb.mode).toBe('macos-seatbelt')
+      writeFileSync(join(wt, 'README.md'), 'hello\nupdated\n')
+      let out = ''
+      const res = await sb.operations.exec(
+        'git add README.md && git commit -m "wt commit" && git rev-parse --short HEAD',
+        wt,
+        { onData: d => { out += d.toString('utf8') } },
+      )
+      expect(res.exitCode).toBe(0)
+      expect(out).toContain('wt commit')
+      const escapeRes = await sb.operations.exec(`touch "${join(repo, 'escaped.txt')}"`, wt, { onData: () => undefined })
+      expect(escapeRes.exitCode).not.toBe(0)
+      expect(existsSync(join(repo, 'escaped.txt'))).toBe(false)
+      expect(buildCliSandboxProfile('codex', wt)).toContain('/objects')
+      expect(buildCliSandboxProfile('codex', wt, [], { readonly: true })).not.toContain('/objects')
     }
   })
 })

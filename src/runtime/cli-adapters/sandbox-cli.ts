@@ -4,7 +4,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   buildSeatbeltDenyEgoRules, canonicalPath, createInactivityWatchdog, DEFAULT_IDLE_TIMEOUT_MS, escapeSbpl, IS_POSIX,
-  killProcessGroup, SEATBELT_DENY_ENV_RULES,
+  killProcessGroup, resolveWorktreeGitWriteRules, SEATBELT_DENY_ENV_RULES,
 } from '../process-control.ts'
 import { buildSandboxChildEnv, isOsSandboxAvailable } from '../sandbox.ts'
 import type { ExternalHarnessId, ExternalQuotaError, ExternalTokenUsage } from './types.ts'
@@ -78,12 +78,15 @@ export function buildCliSandboxProfile(
     '(deny file-read* (regex #"/models/(byok-providers|web-search|auth)\\.json$"))',
   ]
 
+  const gitRules = opts?.readonly ? { subpaths: [], literals: [] } : resolveWorktreeGitWriteRules(workDir)
   const writeDirs = new Set<string>([
     ...(opts?.readonly ? [] : [canonicalPath(workDir)]),
+    ...gitRules.subpaths,
     ...harnessStateDirs(harness, home).map(canonicalPath),
     ...extraWriteDirs.filter(Boolean).map(canonicalPath),
   ])
   const writeRules = [...writeDirs].map(p => `(subpath "${escapeSbpl(p)}")`).join(' ')
+  const gitLitRules = gitRules.literals.map(p => ` (literal "${escapeSbpl(p)}")`).join('')
   const claudeCfgRule = harness === 'claude' ? ` (literal "${escapeSbpl(join(home, '.claude.json'))}")` : ''
   const roDeny = opts?.readonly ? [`(deny file-write* (subpath "${escapeSbpl(canonicalPath(workDir))}"))`] : []
 
@@ -91,7 +94,7 @@ export function buildCliSandboxProfile(
     '(version 1)',
     '(allow default)',
     '(deny file-write*)',
-    `(allow file-write* ${writeRules}${claudeCfgRule} (literal "/dev/null") (literal "/dev/tty"))`,
+    `(allow file-write* ${writeRules}${gitLitRules}${claudeCfgRule} (literal "/dev/null") (literal "/dev/tty"))`,
     ...denyLines,
     ...roDeny,
     buildSeatbeltDenyEgoRules(home),

@@ -87,8 +87,8 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
           if (blocked) return { block: true, reason: blocked }
           return undefined
         }
-        // connector_call / thread_rest 内置只读与安全校验，此处不重复弹审批
-        if (ev.toolName === 'connector_call' || ev.toolName === 'thread_rest') return undefined
+        // connector_call / thread_rest / post_message / read_board 内置校验，此处不重复弹审批
+        if (ev.toolName === 'connector_call' || ev.toolName === 'thread_rest' || ev.toolName === 'post_message' || ev.toolName === 'read_board') return undefined
         const risk = classifyToolRisk(ev.toolName, ev.input, input.task.workDir)
         const hard = isHardRedline(ev.toolName, ev.input, input.task.workDir)
         const capSpend = ev.toolName === 'bash' || ev.toolName === 'powershell'

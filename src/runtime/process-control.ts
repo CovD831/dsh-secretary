@@ -1,5 +1,5 @@
 /** 共享进程组控制、不活跃看门狗与 macOS Seatbelt `.env*` 核级阻断原语。 */
-import { realpathSync } from 'node:fs'
+import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 
@@ -100,19 +100,50 @@ export function buildSeatbeltDenyEgoRules(home: string): string {
   ].join('\n')
 }
 
+export function resolveWorktreeGitWriteRules(workDir: string): { readonly subpaths: readonly string[]; readonly literals: readonly string[] } {
+  try {
+    const realWork = canonicalPath(workDir), dotGit = join(realWork, '.git')
+    if (!statSync(dotGit).isFile()) return { subpaths: [], literals: [] }
+    const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, 'utf8'))
+    if (!m?.[1]) return { subpaths: [], literals: [] }
+    const gitDir = canonicalPath(resolve(realWork, m[1].trim()))
+    const subpaths: string[] = [gitDir], literals: string[] = []
+    try {
+      const commonDir = canonicalPath(resolve(gitDir, readFileSync(join(gitDir, 'commondir'), 'utf8').trim()))
+      subpaths.push(join(commonDir, 'objects'))
+      literals.push(join(commonDir, 'packed-refs'), join(commonDir, 'packed-refs.lock'))
+      try {
+        const hm = /^ref:\s*(refs\/heads\/.+)$/m.exec(readFileSync(join(gitDir, 'HEAD'), 'utf8'))
+        const ref = hm?.[1]?.trim()
+        if (ref) {
+          const rest = ref.slice('refs/heads/'.length)
+          if (rest.includes('/')) {
+            subpaths.push(dirname(join(commonDir, ref)), dirname(join(commonDir, 'logs', ref)))
+          } else {
+            literals.push(join(commonDir, ref), `${join(commonDir, ref)}.lock`, join(commonDir, 'logs', ref), `${join(commonDir, 'logs', ref)}.lock`)
+          }
+        }
+      } catch { /* HEAD missing */ }
+    } catch { /* commondir missing */ }
+    return { subpaths, literals }
+  } catch { return { subpaths: [], literals: [] } }
+}
+
 export function buildMacOsSandboxProfile(
   workDir: string,
   extraWriteDirs: readonly string[] = [],
   extraDenyReadDirs: readonly string[] = [],
 ): string {
   const realWork = canonicalPath(workDir), home = canonicalPath(homedir())
+  const gitRules = resolveWorktreeGitWriteRules(workDir)
   const denyDirs = [...['.dsh', '.ssh', '.aws'].map(d => join(home, d)), ...extraDenyReadDirs.map(canonicalPath)]
   const denyLines = [
     ...denyDirs.map(d => `(deny file-read* (subpath "${escapeSbpl(d)}"))`),
     '(deny file-read* (regex #"/connectors/vault\\.(key|enc)$"))',
   ].join('\n')
-  const writeRules = [realWork, ...extraWriteDirs.map(canonicalPath)].map(p => `(subpath "${escapeSbpl(p)}")`).join(' ')
-  return ['(version 1)', '(allow default)', '(deny file-write*)', `(allow file-write* ${writeRules} (literal "/dev/null") (literal "/dev/tty"))`, denyLines, buildSeatbeltDenyEgoRules(home), SEATBELT_DENY_ENV_RULES].join('\n')
+  const writeRules = [realWork, ...gitRules.subpaths, ...extraWriteDirs.map(canonicalPath)].map(p => `(subpath "${escapeSbpl(p)}")`).join(' ')
+  const litRules = gitRules.literals.map(p => ` (literal "${escapeSbpl(p)}")`).join('')
+  return ['(version 1)', '(allow default)', '(deny file-write*)', `(allow file-write* ${writeRules}${litRules} (literal "/dev/null") (literal "/dev/tty"))`, denyLines, buildSeatbeltDenyEgoRules(home), SEATBELT_DENY_ENV_RULES].join('\n')
 }
 
 export function buildSandboxChildEnv(
