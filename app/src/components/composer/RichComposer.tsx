@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type 
 import { api } from '../../lib/api'
 import type { ApprovalGrantScope, AttachmentRef, QueuedMessage, RulingItem, WorkflowRecipe } from '../../types'
 import { HASH_HARNESSES, matchSlashCommands, type PopoverOption } from './composer-commands'
+import { RulingDock } from './RulingDock'
 
 interface SpeechRecLike {
   lang: string; interimResults: boolean; continuous: boolean
@@ -183,14 +184,11 @@ export function RichComposer(props: RichComposerProps) {
   }
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    for (const item of Array.from(e.clipboardData.items)) {
-      if (item.type.startsWith('image/')) { const f = item.getAsFile(); if (f) { e.preventDefault(); void uploadImageFile(f) } }
-    }
+    for (const item of Array.from(e.clipboardData.items)) { if (item.type.startsWith('image/')) { const f = item.getAsFile(); if (f) { e.preventDefault(); void uploadImageFile(f) } } }
   }
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
-    if (!e.dataTransfer.files.length) return
-    e.preventDefault()
+    if (!e.dataTransfer.files.length) return; e.preventDefault()
     for (const f of Array.from(e.dataTransfer.files)) { if (f.type.startsWith('image/')) void uploadImageFile(f) }
   }
 
@@ -208,8 +206,7 @@ export function RichComposer(props: RichComposerProps) {
     }
     const sendFiles = [...files], sendAtts = attachments.map(a => a.id)
     props.onDraftChange(''); setFiles([]); setAttachments([])
-    try { await props.onSend({ text, delivery, files: sendFiles, attachmentIds: sendAtts }) }
-    catch (err) { props.onDraftChange(text); setNote(err instanceof Error ? err.message : String(err)) }
+    try { await props.onSend({ text, delivery, files: sendFiles, attachmentIds: sendAtts }) } catch (err) { props.onDraftChange(text); setNote(err instanceof Error ? err.message : String(err)) }
   }
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -226,38 +223,9 @@ export function RichComposer(props: RichComposerProps) {
     }
   }
 
-  const topRuling = props.pendingRulings[0]
   return (
     <footer className="composer-area" onDragOver={e => e.preventDefault()} onDrop={handleDrop}>
-      {topRuling && (
-        <div className="ruling-dock">
-          <div className="ruling-dock-top">
-            <span>待拍板 ({props.pendingRulings.length}) · {topRuling.question}</span>
-            {topRuling.toolName && <span className="pill mono">{topRuling.toolName}</span>}
-          </div>
-          {topRuling.inputSummary && <pre className="tool-pre">{topRuling.inputSummary}</pre>}
-          <div className="ruling-dock-actions">
-            <button type="button" className="btn btn-primary btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', false, 'once')}>允许本次</button>
-            {(topRuling.maxGrantScope === 'thread' || topRuling.maxGrantScope === 'persistent') && <button type="button" className="btn btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', false, 'thread')}>本会话允许</button>}
-            {topRuling.maxGrantScope === 'persistent' && <button type="button" className="btn btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', false, 'persistent')}>本工作区永久</button>}
-            <button type="button" className="btn btn-danger btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'reject')}>拒绝</button>
-            <button type="button" className="btn btn-ghost btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', true, 'once')}>记误拦</button>
-          </div>
-        </div>
-      )}
-      {props.queuedMessages.length > 0 && (
-        <div className="queue-strip">
-          {props.queuedMessages.map(q => (
-            <div key={q.id} className="queue-row">
-              <span className="queue-text"><span className={`pill ${props.queueHeld ? 'pill-rust' : 'pill-brass'}`}>{props.queueHeld ? '已挂起' : '排队中'}</span> {q.text}</span>
-              <span className="topbar-group">
-                <button type="button" className="btn btn-ghost btn-xs" onClick={() => void props.onPromoteQueue?.(q.id)}>立即切入</button>
-                <button type="button" className="btn btn-ghost btn-xs" onClick={() => void props.onRemoveQueue?.(q.id)}>撤回</button>
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
+      <RulingDock pendingRulings={props.pendingRulings} queuedMessages={props.queuedMessages} queueHeld={props.queueHeld} onResolveRuling={props.onResolveRuling} onPromoteQueue={props.onPromoteQueue} onRemoveQueue={props.onRemoveQueue} />
       <div className="composer-shell">
         {popKind && popItems.length > 0 && (
           <div className="mention-popover" role="listbox">

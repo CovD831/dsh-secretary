@@ -1,0 +1,49 @@
+/** 吸底拍板裁决条与排队消息条。 */
+import type { ApprovalGrantScope, QueuedMessage, RulingItem } from '../../types'
+
+export interface RulingDockProps {
+  readonly pendingRulings: readonly RulingItem[]
+  readonly queuedMessages: readonly QueuedMessage[]
+  readonly queueHeld?: boolean
+  readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
+  readonly onPromoteQueue?: (qid: string) => Promise<void>
+  readonly onRemoveQueue?: (qid: string) => Promise<void>
+}
+
+export function RulingDock(props: RulingDockProps) {
+  const topRuling = props.pendingRulings[0]
+  if (!topRuling && props.queuedMessages.length === 0) return null
+  return (
+    <>
+      {topRuling && (
+        <div className="ruling-dock">
+          <div className="ruling-dock-top">
+            <span>待拍板 ({props.pendingRulings.length}) · {topRuling.question}</span>
+            {topRuling.toolName && <span className="pill mono">{topRuling.toolName}</span>}
+          </div>
+          {topRuling.inputSummary && <pre className="tool-pre">{topRuling.inputSummary}</pre>}
+          <div className="ruling-dock-actions">
+            <button type="button" className="btn btn-primary btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', false, 'once')}>允许本次</button>
+            {(topRuling.maxGrantScope === 'thread' || topRuling.maxGrantScope === 'persistent') && <button type="button" className="btn btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', false, 'thread')}>本会话允许</button>}
+            {topRuling.maxGrantScope === 'persistent' && <button type="button" className="btn btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', false, 'persistent')}>本工作区永久</button>}
+            <button type="button" className="btn btn-danger btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'reject')}>拒绝</button>
+            <button type="button" className="btn btn-ghost btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', true, 'once')}>记误拦</button>
+          </div>
+        </div>
+      )}
+      {props.queuedMessages.length > 0 && (
+        <div className="queue-strip">
+          {props.queuedMessages.map(q => (
+            <div key={q.id} className="queue-row">
+              <span className="queue-text"><span className={`pill ${props.queueHeld ? 'pill-rust' : 'pill-brass'}`}>{props.queueHeld ? '已挂起' : '排队中'}</span> {q.text}</span>
+              <span className="topbar-group">
+                <button type="button" className="btn btn-ghost btn-xs" onClick={() => void props.onPromoteQueue?.(q.id)}>立即切入</button>
+                <button type="button" className="btn btn-ghost btn-xs" onClick={() => void props.onRemoveQueue?.(q.id)}>撤回</button>
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </>
+  )
+}
