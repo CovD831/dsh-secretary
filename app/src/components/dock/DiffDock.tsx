@@ -1,5 +1,5 @@
 /** 右侧按需 Dock：直连工位 Live Diff 审查 + GitHub Issues/PR + 后台工作 L1/L2/L3 无损分诊与详情审阅。 */
-import { RefreshCw, X } from 'lucide-react'
+import { Bell, RefreshCw, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { api } from '../../lib/api'
 import type { ApprovalGrant, ApprovalGrantScope, HarnessProbe, MergePreflight, ProviderSummary, RulingItem, StructuredDiff, SwarmPostView, SwarmSummaryView, TaskRecord, ThreadRecord, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef } from '../../types'
@@ -12,6 +12,14 @@ import { TaskListPanel } from './TaskListPanel'
 import { WorkflowRunPanel } from './WorkflowRunPanel'
 
 export type DockTabId = 'focus' | 'diff' | 'swarms' | 'tasks' | 'workflows' | 'github'
+type BgTabId = 'swarms' | 'tasks' | 'workflows' | 'github'
+const BG_TABS: ReadonlyArray<{ readonly id: BgTabId; readonly label: string }> = [
+  { id: 'swarms', label: '蜂群' },
+  { id: 'tasks', label: '任务' },
+  { id: 'workflows', label: '流水线' },
+  { id: 'github', label: 'GitHub' },
+]
+const isBgTab = (t: DockTabId): t is BgTabId => t === 'swarms' || t === 'tasks' || t === 'workflows' || t === 'github'
 
 interface DiffDockProps {
   readonly open: boolean
@@ -61,6 +69,11 @@ export function DiffDock(props: DiffDockProps) {
   const [loading, setLoading] = useState(false)
   const [banner, setBanner] = useState('')
   const [dragging, setDragging] = useState(false)
+  const [rememberedBgTab, setRememberedBgTab] = useState<BgTabId | null>(null)
+
+  useEffect(() => {
+    if (isBgTab(props.activeTab)) setRememberedBgTab(props.activeTab)
+  }, [props.activeTab])
 
   const threadRef = useRef(props.thread)
   threadRef.current = props.thread
@@ -140,134 +153,100 @@ export function DiffDock(props: DiffDockProps) {
     () => (props.selectedTaskId ? props.tasks.find(t => t.id === props.selectedTaskId) : undefined),
     [props.tasks, props.selectedTaskId],
   )
+  const activeSwarmsCount = useMemo(() => props.swarms.filter(s => s.status === 'active').length, [props.swarms])
+  const isDiffMode = props.activeTab === 'diff' && Boolean(props.thread)
+  const bgActive = isBgTab(props.activeTab)
+  const focusActive = !isDiffMode && !bgActive
+  const openBgPanel = () => props.onTabChange(rememberedBgTab ?? (activeSwarmsCount > 0 ? 'swarms' : 'tasks'))
+  const refreshInfo: { readonly title: string; readonly onClick: () => void } | null = isDiffMode
+    ? { title: '刷新 Diff', onClick: () => void loadDiff() }
+    : focusActive ? { title: '刷新待你处理', onClick: props.onFocusRefresh }
+    : props.activeTab === 'tasks' ? { title: '刷新后台任务', onClick: props.onTaskUpdated }
+    : props.activeTab === 'workflows' ? { title: '刷新流水线', onClick: props.onWorkflowRefresh }
+    : null
 
   return (
     <aside className={`right-dock${props.open ? '' : ' is-closed'}`} aria-label="Diff 审阅与后台工作">
       <button type="button" className={`dock-resizer${dragging ? ' is-dragging' : ''}`} aria-label="拖拽调整右侧栏宽度" onPointerDown={startResize} />
       <div className="dock-head">
         <div className="dock-tabs">
-          <button type="button" className={`dock-tab${props.activeTab === 'focus' ? ' is-active' : ''}`} onClick={() => props.onTabChange('focus')}>
-            需我关注{props.focusBadgeCount > 0 ? ` (${props.focusBadgeCount})` : ''}
-          </button>
-          {props.thread && (
-            <button type="button" className={`dock-tab${props.activeTab === 'diff' ? ' is-active' : ''}`} onClick={() => props.onTabChange('diff')}>
-              Diff{diff ? ` (${diff.files.length})` : ''}
-            </button>
+          {isDiffMode ? (
+            <span className="dock-diff-title">变更审阅{diff ? ` (${diff.files.length} 文件)` : ''}</span>
+          ) : (
+            <>
+              <button type="button" className={`dock-tab${focusActive ? ' is-active' : ''}`} onClick={() => props.onTabChange('focus')}>
+                待你处理{props.focusBadgeCount > 0 && <span className="pill pill-rust tabular">{props.focusBadgeCount}</span>}
+              </button>
+              <button type="button" className={`dock-tab${bgActive ? ' is-active' : ''}`} onClick={openBgPanel}>后台动态</button>
+            </>
           )}
-          <button type="button" className={`dock-tab${props.activeTab === 'swarms' ? ' is-active' : ''}`} onClick={() => props.onTabChange('swarms')}>
-            蜂群{props.swarms.length > 0 ? ` (${props.swarms.length})` : ''}
-          </button>
-          <button type="button" className={`dock-tab${props.activeTab === 'tasks' ? ' is-active' : ''}`} onClick={() => props.onTabChange('tasks')}>
-            后台 ({props.tasks.length})
-          </button>
-          <button type="button" className={`dock-tab${props.activeTab === 'workflows' ? ' is-active' : ''}`} onClick={() => props.onTabChange('workflows')}>
-            流水线 ({props.workflowRuns.length})
-          </button>
-          <button type="button" className={`dock-tab${props.activeTab === 'github' ? ' is-active' : ''}`} onClick={() => props.onTabChange('github')}>
-            GitHub
-          </button>
         </div>
         <div className="topbar-group">
-          {props.activeTab === 'focus' && (
-            <button type="button" className="btn btn-ghost btn-xs" onClick={props.onFocusRefresh} title="刷新焦点收件箱">
+          {refreshInfo && (
+            <button type="button" className="btn btn-ghost btn-xs" onClick={refreshInfo.onClick} disabled={isDiffMode && loading} title={refreshInfo.title}>
               <RefreshCw size={13} />
             </button>
           )}
-          {props.activeTab === 'diff' && props.thread && (
-            <button type="button" className="btn btn-ghost btn-xs" onClick={() => void loadDiff()} disabled={loading} title="刷新 Diff">
-              <RefreshCw size={13} />
+          {isDiffMode && (
+            <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onTabChange('focus')} title="切换到待你处理">
+              <Bell size={13} />{props.focusBadgeCount > 0 && <span className="pill pill-rust tabular">{props.focusBadgeCount}</span>}
             </button>
           )}
-          {props.activeTab === 'tasks' && (
-            <button type="button" className="btn btn-ghost btn-xs" onClick={props.onTaskUpdated} title="刷新后台任务">
-              <RefreshCw size={13} />
-            </button>
-          )}
-          {props.activeTab === 'workflows' && (
-            <button type="button" className="btn btn-ghost btn-xs" onClick={props.onWorkflowRefresh} title="刷新流水线">
-              <RefreshCw size={13} />
-            </button>
-          )}
-          <button type="button" className="btn btn-ghost btn-xs" onClick={props.onClose} title="收起右侧栏">
-            <X size={14} />
-          </button>
+          <button type="button" className="btn btn-ghost btn-xs" onClick={props.onClose} title="收起右侧栏"><X size={14} /></button>
         </div>
       </div>
+      {bgActive && (
+        <div className="dock-subpills" role="tablist" aria-label="后台动态分类">
+          {BG_TABS.map(t => {
+            const count = t.id === 'swarms' ? activeSwarmsCount : t.id === 'tasks' ? props.tasks.length : t.id === 'workflows' ? props.workflowRuns.length : 0
+            return (
+              <button key={t.id} type="button" role="tab" aria-selected={props.activeTab === t.id} className={`dock-subpill${props.activeTab === t.id ? ' is-active' : ''}`} onClick={() => props.onTabChange(t.id)}>
+                {t.label}{count > 0 ? ` ${count}` : ''}
+              </button>
+            )
+          })}
+        </div>
+      )}
 
       <div className="dock-body">
         {banner && <div className="banner-info">{banner}</div>}
 
-        {props.activeTab === 'focus' ? (
+        {focusActive ? (
           <FocusInboxPanel
-            rulings={props.rulings}
-            grants={props.grants}
-            watches={props.watches}
-            threads={props.threads}
-            tasks={props.tasks}
-            workflowRuns={props.workflowRuns}
-            workspaces={props.workspaces}
-            onResolveRuling={props.onResolveRuling}
-            onRevokeGrant={props.onRevokeGrant}
-            onOpenThread={props.onOpenThread}
-            onOpenTask={tid => { props.onSelectTask(tid); props.onTabChange('tasks') }}
-            onOpenWorkflows={() => props.onTabChange('workflows')}
-            onRefreshFocus={props.onFocusRefresh}
-            onRefreshWorkflows={props.onWorkflowRefresh}
-            onToast={props.onToast}
+            rulings={props.rulings} grants={props.grants} watches={props.watches} threads={props.threads}
+            tasks={props.tasks} workflowRuns={props.workflowRuns} workspaces={props.workspaces}
+            onResolveRuling={props.onResolveRuling} onRevokeGrant={props.onRevokeGrant} onOpenThread={props.onOpenThread}
+            onOpenTask={tid => { props.onSelectTask(tid); props.onTabChange('tasks') }} onOpenWorkflows={() => props.onTabChange('workflows')}
+            onRefreshFocus={props.onFocusRefresh} onRefreshWorkflows={props.onWorkflowRefresh} onToast={props.onToast}
           />
         ) : props.activeTab === 'diff' && props.thread ? (
           <DiffDockThreadPane
-            thread={props.thread}
-            threads={props.threads}
-            diff={diff}
-            preflight={preflight}
-            loading={loading}
-            selectedPath={selectedPath}
-            onSelectPath={setSelectedPath}
-            onOpenThread={props.onOpenThread}
-            onRefresh={loadDiff}
-            onBanner={setBanner}
-            onThreadUpdated={props.onThreadUpdated}
-            onToast={props.onToast}
+            thread={props.thread} threads={props.threads} diff={diff} preflight={preflight} loading={loading}
+            selectedPath={selectedPath} onSelectPath={setSelectedPath} onOpenThread={props.onOpenThread}
+            onRefresh={loadDiff} onBanner={setBanner} onThreadUpdated={props.onThreadUpdated} onToast={props.onToast}
           />
         ) : props.activeTab === 'swarms' ? (
           <SwarmBoardPanel
-            swarms={props.swarms}
-            recentPosts={props.recentSwarmPosts}
-            selectedSwarmId={props.selectedSwarmId}
-            harnesses={props.harnesses}
-            providers={props.providers}
-            onSelectSwarm={props.onSelectSwarm}
-            onSwarmUpdated={props.onSwarmUpdated}
-            onOpenThread={props.onOpenThread}
-            onOpenNewSwarm={props.onOpenNewSwarm}
-            onToast={props.onToast}
+            swarms={props.swarms} recentPosts={props.recentSwarmPosts} selectedSwarmId={props.selectedSwarmId}
+            harnesses={props.harnesses} providers={props.providers} onSelectSwarm={props.onSelectSwarm}
+            onSwarmUpdated={props.onSwarmUpdated} onOpenThread={props.onOpenThread}
+            onOpenNewSwarm={props.onOpenNewSwarm} onToast={props.onToast}
           />
         ) : props.activeTab === 'github' ? (
           <GitHubTrackerPanel
-            workspaces={props.workspaces}
-            activeWorkspaceId={props.thread?.workspaceId}
-            activeThread={props.thread}
-            onSpawnedThread={props.onSpawnedThread}
-            onPrefillPrompt={props.onPrefillPrompt}
-            onOpenConnectors={props.onOpenConnectors}
-            onToast={props.onToast}
+            workspaces={props.workspaces} activeWorkspaceId={props.thread?.workspaceId} activeThread={props.thread}
+            onSpawnedThread={props.onSpawnedThread} onPrefillPrompt={props.onPrefillPrompt}
+            onOpenConnectors={props.onOpenConnectors} onToast={props.onToast}
           />
         ) : props.activeTab === 'workflows' ? (
           <WorkflowRunPanel
-            runs={props.workflowRuns}
-            onOpenTask={tid => { props.onSelectTask(tid); props.onTabChange('tasks') }}
-            onPrecipitate={props.onPrecipitateDraft}
-            onRefresh={props.onWorkflowRefresh}
-            onToast={props.onToast}
+            runs={props.workflowRuns} onOpenTask={tid => { props.onSelectTask(tid); props.onTabChange('tasks') }}
+            onPrecipitate={props.onPrecipitateDraft} onRefresh={props.onWorkflowRefresh} onToast={props.onToast}
           />
         ) : selectedTask ? (
           <TaskDetailPanel
-            task={selectedTask}
-            workItems={props.workItems}
-            onBack={() => props.onSelectTask(null)}
-            onTaskUpdated={props.onTaskUpdated}
-            onToast={props.onToast}
+            task={selectedTask} workItems={props.workItems} onBack={() => props.onSelectTask(null)}
+            onTaskUpdated={props.onTaskUpdated} onToast={props.onToast}
           />
         ) : (
           <TaskListPanel tasks={props.tasks} onSelectTask={props.onSelectTask} />

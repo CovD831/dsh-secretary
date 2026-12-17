@@ -3,6 +3,7 @@ import { History, Plus, Search, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import type { AgentProfile, HarnessProbe, ImportableSession, ProviderSummary, ThreadRecord, WorkerHarnessId, WorkspaceDef } from '../../types'
+import { harnessDisplayName } from '../HarnessIcon'
 
 export function NewThreadModal(props: {
   readonly workspaces: readonly WorkspaceDef[]
@@ -85,56 +86,63 @@ export function NewThreadModal(props: {
               <span className="gov-row-sub mono">{props.workspaces.find(w => w.id === workspaceId)?.repository}</span>
             )}
           </div>
-          {profileEntries.length > 0 && (
-            <div className="field">
-              <label className="field-label">快捷工位预设（Profile，可选）</label>
-              <select className="select" value={profileId} onChange={e => applyProfile(e.target.value)}>
-                <option value="">自定义执行器与模型</option>
-                {profileEntries.map(([id, p]) => (
-                  <option key={id} value={id}>{p.label ?? id} ({p.harness}{p.model ? ` · ${p.model}` : ''})</option>
-                ))}
-              </select>
-            </div>
-          )}
-          <div className="field-row">
-            <div className="field">
-              <label className="field-label">执行器 (Harness)</label>
-              <select className="select" value={harness} onChange={e => setHarness(e.target.value as WorkerHarnessId)}>
-                {(['pi', 'claude', 'codex', 'omp', 'opencode', 'gemini', 'agy', 'dsh'] as WorkerHarnessId[]).map(id => {
-                  const p = props.harnesses.find(h => h.id === id)
-                  const ok = id === 'pi' || !p || p.available
-                  return <option key={id} value={id} disabled={!ok}>{id}{ok ? '' : ' (未检出)'}</option>
-                })}
-              </select>
-            </div>
-            <div className="field">
-              <label className="field-label">隔离模式</label>
-              <select className="select" value={editMode} onChange={e => setEditMode(e.target.value as 'worktree' | 'in-place')}>
-                <option value="in-place">原地工作目录 (极速直连)</option>
-                <option value="worktree">独立 Git Worktree (并行隔离)</option>
-              </select>
-            </div>
-          </div>
-          <div className="field-row">
-            <div className="field">
-              <label className="field-label">模型源（留空继承本机 Magpie）</label>
-              <select className="select" value={provider} onChange={e => setProvider(e.target.value)}>
-                <option value="">继承本机 CLI / 默认</option>
-                {(props.providers ?? []).map(p => <option key={p.id} value={p.id}>{p.name ?? p.id} ({p.models.length})</option>)}
-              </select>
-            </div>
-            <div className="field">
-              <label className="field-label">指定模型（可选）</label>
-              <input className="input mono" list="dsh-newthread-models" value={model} onChange={e => setModel(e.target.value)} placeholder="留空按默认模型" />
-              <datalist id="dsh-newthread-models">
-                {modelOptions.slice(0, 120).map(m => <option key={m} value={m} />)}
-              </datalist>
-            </div>
-          </div>
           <div className="field">
             <label className="field-label">工位标题（可选，默认取首句）</label>
             <input className="input" value={title} onChange={e => setTitle(e.target.value)} placeholder="如：优化登录态刷新逻辑" />
           </div>
+          <details className="new-thread-advanced">
+            <summary>
+              引擎与隔离设置 · {harnessDisplayName(harness)} · {editMode === 'worktree' ? '独立分支副本' : '直接改当前目录'}
+            </summary>
+            <div className="new-thread-advanced-body">
+              {profileEntries.length > 0 && (
+                <div className="field">
+                  <label className="field-label">快捷工位预设（Profile，可选）</label>
+                  <select className="select" value={profileId} onChange={e => applyProfile(e.target.value)}>
+                    <option value="">自定义执行器与模型</option>
+                    {profileEntries.map(([id, p]) => (
+                      <option key={id} value={id}>{p.label ?? id} ({p.harness}{p.model ? ` · ${p.model}` : ''})</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <div className="field-row">
+                <div className="field">
+                  <label className="field-label">执行器 (Harness)</label>
+                  <select className="select" value={harness} onChange={e => setHarness(e.target.value as WorkerHarnessId)}>
+                    {(['pi', 'claude', 'codex', 'omp', 'opencode', 'gemini', 'agy', 'dsh'] as WorkerHarnessId[]).map(id => {
+                      const p = props.harnesses.find(h => h.id === id)
+                      const ok = id === 'pi' || !p || p.available
+                      return <option key={id} value={id} disabled={!ok}>{id}{ok ? '' : ' (未检出)'}</option>
+                    })}
+                  </select>
+                </div>
+                <div className="field">
+                  <label className="field-label">隔离模式</label>
+                  <select className="select" value={editMode} onChange={e => setEditMode(e.target.value as 'worktree' | 'in-place')}>
+                    <option value="in-place">直接改当前目录</option>
+                    <option value="worktree">独立分支副本（并行隔离）</option>
+                  </select>
+                </div>
+              </div>
+              <div className="field-row">
+                <div className="field">
+                  <label className="field-label">模型源（留空继承本机 Magpie）</label>
+                  <select className="select" value={provider} onChange={e => setProvider(e.target.value)}>
+                    <option value="">继承本机 CLI / 默认</option>
+                    {(props.providers ?? []).map(p => <option key={p.id} value={p.id}>{p.name ?? p.id} ({p.models.length})</option>)}
+                  </select>
+                </div>
+                <div className="field">
+                  <label className="field-label">指定模型（可选）</label>
+                  <input className="input mono" list="dsh-newthread-models" value={model} onChange={e => setModel(e.target.value)} placeholder="留空按默认模型" />
+                  <datalist id="dsh-newthread-models">
+                    {modelOptions.slice(0, 120).map(m => <option key={m} value={m} />)}
+                  </datalist>
+                </div>
+              </div>
+            </div>
+          </details>
         </div>
         <div className="modal-foot">
           <button type="button" className="btn btn-ghost" onClick={props.onClose}>取消</button>

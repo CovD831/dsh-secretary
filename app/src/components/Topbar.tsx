@@ -1,10 +1,11 @@
 /** 极简 Orca 42px 会话顶栏：左栏开关与标题分支、居中四段式工位视图切换、右侧分屏对比/外部打开/更多菜单。 */
-import { BookmarkPlus, Columns2, GitBranch, MoreHorizontal, PanelLeft, Users, Zap } from 'lucide-react'
+import { BookmarkPlus, Building2, Columns2, GitBranch, MoreHorizontal, PanelLeft, Repeat, Users, Zap } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { ThreadRecord } from '../types'
 import type { DesktopSessionView } from './DesktopSessionStage'
 import type { DockTabId } from './dock/DiffDock'
 import { ExternalOpenMenu } from './dock/ExternalOpenMenu'
+import { HarnessIcon } from './HarnessIcon'
 
 interface TopbarProps {
   readonly activeThread?: ThreadRecord
@@ -12,11 +13,14 @@ interface TopbarProps {
   readonly desktopView: DesktopSessionView
   readonly dockOpen: boolean
   readonly dockTab: DockTabId
+  readonly studioOpen?: boolean
+  readonly onToggleStudio?: () => void
   readonly onToggleSidebar: () => void
   readonly onChangeDesktopView: (view: DesktopSessionView) => void
   readonly onToggleInspector: () => void
   readonly onOpenSwarms: () => void
   readonly onOpenRace: () => void
+  readonly onOpenPersist?: () => void
   readonly onPrecipitateThread?: () => void
   readonly onToast: (msg: string) => void
 }
@@ -55,6 +59,7 @@ export function Topbar(props: TopbarProps) {
 
   const shortBranch = th?.branch ? th.branch.replace(/^sec\//, '') : ''
   const hasDiff = Boolean(th?.diffStat && (th.diffStat.additions > 0 || th.diffStat.deletions > 0))
+  const showPersistTab = Boolean(th && (th.persistent?.enabled || th.status === 'resting' || props.desktopView === 'persist'))
   const inspectorActive = props.dockOpen && (th ? props.dockTab === 'diff' : props.dockTab === 'focus')
 
   return (
@@ -63,8 +68,9 @@ export function Topbar(props: TopbarProps) {
         <button type="button" className="btn btn-ghost btn-sm" onClick={props.onToggleSidebar} title="展开/收起左栏 (⌘B)">
           <PanelLeft size={15} />
         </button>
-        <span className="topbar-title" title={th ? th.title : '总秘统筹'}>
-          {th ? th.title : '总秘统筹'}
+        {th && <HarnessIcon harness={th.harness} size={13} />}
+        <span className="topbar-title" title={th ? th.title : '总秘'}>
+          {th ? th.title : '总秘'}
         </span>
         {shortBranch && (
           <span className="pill pill-slate mono topbar-branch" title={th?.branch}>
@@ -104,30 +110,43 @@ export function Topbar(props: TopbarProps) {
             >
               文件
             </button>
-            <button
-              type="button"
-              className={`session-view-tab${props.desktopView === 'persist' ? ' is-active' : ''}`}
-              onClick={() => props.onChangeDesktopView('persist')}
-            >
-              持续验收
-              {th.status === 'resting' ? (
-                <span className="pill pill-slate">休眠</span>
-              ) : th.persistent?.enabled ? (
-                <span className="pill pill-brass mono tabular">
-                  ∞ {th.persistent.round}/{th.persistent.maxRounds}
-                </span>
-              ) : null}
-            </button>
+            {showPersistTab && (
+              <button
+                type="button"
+                className={`session-view-tab${props.desktopView === 'persist' ? ' is-active' : ''}`}
+                onClick={() => props.onChangeDesktopView('persist')}
+              >
+                持续验收
+                {th.status === 'resting' ? (
+                  <span className="pill pill-slate">休眠</span>
+                ) : th.persistent?.enabled ? (
+                  <span className="pill pill-brass mono tabular">
+                    ∞ {th.persistent.round}/{th.persistent.maxRounds}
+                  </span>
+                ) : null}
+              </button>
+            )}
           </nav>
-        ) : (
+        ) : props.toast ? (
           <div className="topbar-sec-center">
-            <span className="muted topbar-subtitle">跨仓统筹 · 零执行护栏</span>
-            {props.toast && <span className="pill pill-brass topbar-toast">{props.toast}</span>}
+            <span className="pill pill-brass topbar-toast">{props.toast}</span>
           </div>
-        )}
+        ) : null}
       </div>
 
       <div className="topbar-right">
+        {!th && props.onToggleStudio && (
+          <button
+            type="button"
+            className={`btn btn-ghost btn-sm${props.studioOpen ? ' is-active' : ''}`}
+            onClick={props.onToggleStudio}
+            aria-pressed={Boolean(props.studioOpen)}
+            title="展开/收起像素工作室"
+            aria-label="展开/收起像素工作室"
+          >
+            <Building2 size={15} />
+          </button>
+        )}
         <button
           type="button"
           className={`btn btn-ghost btn-sm${inspectorActive ? ' is-active' : ''}`}
@@ -182,6 +201,16 @@ export function Topbar(props: TopbarProps) {
                   <span>查看蜂群看板</span>
                   <Users size={13} />
                 </button>
+                {props.onOpenPersist && (
+                  <button
+                    type="button"
+                    className="dropdown-item"
+                    onClick={() => { setMoreOpen(false); props.onOpenPersist?.() }}
+                  >
+                    <span>配置持续验收</span>
+                    <Repeat size={13} />
+                  </button>
+                )}
                 <div className="dropdown-divider" />
                 <div className="dropdown-meta mono tabular" title="当前工位累计用量">
                   <span>累计用量</span>

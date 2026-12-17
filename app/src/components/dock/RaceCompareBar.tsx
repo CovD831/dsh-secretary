@@ -3,6 +3,7 @@ import { ArrowRightLeft, CheckCircle2, RefreshCw, Trophy, Zap } from 'lucide-rea
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import type { RaceCompareResponse, RaceContenderComparison, ThreadRecord } from '../../types'
+import { HarnessIcon } from '../HarnessIcon'
 
 function dotClass(status: ThreadRecord['status']): string {
   if (status === 'running') return 'pulse-dot is-running'
@@ -152,6 +153,7 @@ export function RaceCompareBar(props: {
                 <div className="race-compare-row-top">
                   <span className="topbar-group race-compare-id">
                     <span className={dotClass(c.thread.status)} />
+                    <HarnessIcon harness={c.thread.harness} size={13} />
                     <strong>{label}</strong>
                     <span className="mono muted">{c.thread.harness}</span>
                     {outcome === 'winner' && <span className="pill pill-sage">胜出</span>}

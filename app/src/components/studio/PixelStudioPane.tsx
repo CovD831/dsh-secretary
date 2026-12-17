@@ -2,6 +2,7 @@ import { Maximize2, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import '../../styles/studio.css'
 import type { RulingItem, ThreadRecord } from '../../types.ts'
+import { HarnessIcon } from '../HarnessIcon.tsx'
 import { DioramaEngine } from './engine.ts'
 import type { DioramaBackdrop, HitBox } from './plans.ts'
 import { projectThreadsToStudio } from './project-threads.ts'
@@ -25,6 +26,7 @@ function StudioHoverBar({ hit }: { readonly hit: HitBox | null }) {
   return (
     <div className="studio-hover-bar" role="status">
       <div className="studio-hover-main">
+        {hit.harness && <HarnessIcon harness={hit.harness} size={13} />}
         <span className="studio-hover-title">{hit.title}</span>
         {hit.harness && <span className="pill studio-hover-tag">{hit.harness}</span>}
         {hit.status && <span className="studio-hover-status">{STATUS_LABEL[hit.status] ?? hit.status}</span>}
