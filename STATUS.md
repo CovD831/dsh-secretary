@@ -1,36 +1,36 @@
-# STATUS — dsh-secretary v5.0 (`v3-pi-core` · Orca Modern ADE 桌面与移动一体化工作台)
+# STATUS — dsh-secretary v6.1 (`v3-pi-core` · 静默总秘焦点 + 暖石令牌 + 单色 Harness 图标 + 桃木像素工作室)
 
-> 更新日期：2026-12-17 ｜ 当前分支：`v3-pi-core`（合入 `swarm-v5-tokens-chat-f8238544`、`swarm-v5-desktop-ade-a5e3f2e9`、`swarm-v5-mobile-orca-29fb54a3`；前序基线 `419f340`）
+> 更新日期：2026-12-17 ｜ 当前分支：`v3-pi-core`（HEAD 基线 `b0b9ed3`，已完成 Phase 1 + Phase 2 + Opus 5.5 终审 P1/P2 收口；前序 v5 基线 `0b499ec`）
 
 ## 当前基线
 
-- **Orca Modern Neutral 冻结令牌与合规修补（`app/src/styles/tokens.css`、`DESIGN.md`）**：
-  - Studio Zinc Light / Obsidian Carbon Dark 双主题（`--bg-desk` `#ffffff` / `#0d0f12`、`--cta-bg` `#18181b` / `#f4f4f5`、`--bg-backdrop`），全量通过 WCAG AA（≥ 4.5:1）对比度（`--ink-muted` `#5b6b82` / `#8492a6`、`--sage` `#047857`、`--brass` `#b45309`）。
-  - 彻底清除 `app/` 源码与构建产物中全部旧暖褐/米黄硬编码残留（`grep` 校验 0 命中），全前端严守 `style-src 'self'` CSP（零内联 `style=`）。
-- **桌面端 3-Zone ADE + 会内四视图（`app/src/components/DesktopSessionStage.tsx`、`Topbar.tsx`、`ThreadSidebar.tsx`、`WorkspaceFilesPane.tsx`、`RichComposer.tsx`）**：
-  - 42px 极简顶栏居中分段切换 **`对话 | 变更 | 文件 | 持续验收`**，256px 左侧导轨集成 `[+ 新建 ▾]` 分裂按钮与工作区折叠，按需右侧 Split Dock 支持左侧拖宽（守住中间 ≥ 320px）。
-  - 无边框对话画布、单行静默工具/思考轨迹（Disclosure Hold 防跳变）与统一悬浮输入台（`{harnessLabel} ▾` 执行器快选、`@` 文件、`/` 命令、贴图与语音听写）。
-- **移动端 Orca 单手 PWA（`app/src/components/mobile/*`、`useVisualViewportLock.ts`、`app/src/styles/mobile.css`）**：
-  - `useVisualViewportLock` 锁定 `--vvh`/`--vv-top`，所有底部弹层（`.mob-sheet-backdrop`）随虚拟键盘顶起；`.mob-ta-grow` 修复长 URL 换行不撑破网格，`.mob-file-editor` 保持 `1rem` 防 iOS 自动缩放。
-  - L1 三标签（`会话 | 待办与蜂群 | 主机与设置`）+ 底部快速指令栏；L2 三视图（`对话 | 变更 | 文件`）+ 精简工具栏胶囊（总秘态显示 `'总秘'` 且仅工作区线程显示 `@ 文件`）。
-- **既有 v3/v4 护城河全量保留**：`@earendil-works/pi-coding-agent@1.8.0`、物理零执行总秘、7 层 Git 记忆 + M0 事件脊、四形态安全卡与原生蜂群。
+- **暖石中性令牌与单色 Harness 图标（`app/src/styles/tokens.css`、`app/src/components/HarnessIcon.tsx`、`DESIGN.md`）**：
+  - 亮色模式从冷蓝 Slate 调和为 **Warm-Neutral Stone**（`--bg-panel: #f7f6f4`、`--bg-subtle: #f1f0ed`、`--ink: #18181b`、`--ink-secondary: #4b4b53`、`--ink-muted: #616169`、`--rust: #b91c1c`、`--brass: #a3470a`），覆盖 6 种叠加底（含 wash/hover/胶囊 wash）全量实算 WCAG AA ≥ 4.5:1，彻底清除冷蓝阴影与注释色残留；暗色保留 Obsidian Carbon Dark。
+  - 新增 `HarnessIcon` 单色 `currentColor` 矢量图标体系，接入左栏工位、顶栏、输入台、时间线、赛马、蜂群与像素工作室底部悬停条。
+- **总秘优先减噪壳层与对话流净化（`ThreadSidebar`、`Topbar`、`RichComposer`、`DiffDock`、`NewThreadModal`、`feed-digest.ts`、`SecretaryFeed.tsx`）**：
+  - 左栏单机隐藏机群胶囊、弱化 `[+ 新建 ▾]`、工位压成单行（急迫态 `异常/待审批/待拍板` 优先于 diff 徽标）、默认「最近活跃」并支持切换「按仓库分组」（空仓库不占位）、底栏直达「记忆与规则」与「设置」。
+  - 修复总秘输入台漏水与静默丢图：总秘态彻底隐藏 `#`/`@`/`@ws` 且禁粘贴/拖拽图片；顶栏去空洞副标、工位默认 3-Tab（`持续验收` 按需浮现）；右侧 Dock 收敛为 2 语境抽屉（工位分屏 Diff / 全局 `待你处理` + `后台动态` 子胶囊）；新建工位 1 步直达并折叠高级引擎/隔离选项。
+  - 总秘对话流通过 `feed-digest.ts` 将连续报错聚合为稳定首 `id` 键的可展开摘要条（混合原因自动标「多种原因」），清洗系统播报 SHA 并禁止系统/交付项误挂「逐段批注」。
+- **可开关桃木像素工作室（`app/src/components/studio/*` + `app/public/studio/` 30 张 PNG 共 43.5KB）**：
+  - 8 模块 Canvas2D 12fps 闲时零耗电引擎（`React.lazy` 独立分包 `34.78 kB`，移动端不加载），支持亮色 `transparent` 透明浮雕于 `--bg-panel` / 暗色 `#201a18` 桃木暗场、224px 紧凑内嵌 + 居中 zoom-2 全景弹窗、前 3 工位实时投影、`dreamerRunning` 巩固动效、与侧栏一致的 `focusBadgeCount` 计数及 CSP 固定底栏悬停提示。
+- **Phase 2 护城河对话内自然浮现与治理去黑话（`epoch-injector.ts`、`secretary-context.ts`、`secretary-host.ts`、`FocusMemoryProposalCards.tsx`、`governance/*`）**：
+  - 后端只增不改扩展 `TurnDeltaResult.includedEntries`（仅 `triggered`/`retrieved`，上限 5 条 × 80 字，不动真源 M0/M1–M6），由 `replyEntry.meta.recalledMemories` 透传；总秘回复末尾默认折叠 1 行诚实「本轮参考了 N 条记忆」（带二次确认忘掉与错误反馈）。
+  - M6（按 `conflict`/`ruling`/`verification`/`deposit-proposal` 分文案，仅 `conflict`/`ruling` 计入侧栏红点）与护栏建议卡（`evidenceCount ≥ 3`、同时 ≤1 张、7 天静默、点 CTA 直达展开试跑预填）统一收敛进「待你处理」；治理弹窗全面去黑话并修复 `MemoryTab` 过滤 `'open'` 漏掉 `'asked'` 的既有 Bug。
 
-## 验证真值与交付态
+## 验证真值与运行态
 
-- **体量与红线审计**：`src/` + `app/src/` 共 **312 个** `.ts`/`.tsx` 产品文件，**312/312 ≤ 300 非空物理行且 ≤ 15% 注释**；`app/` 源码及 `app/dist/` 零旧暖褐残留。
-- **类型检查、构建与全量单测**：`pnpm typecheck`、`pnpm --dir app exec tsc --noEmit`、`pnpm build:app`（`style-CAwmojI5.css` + `index-QdmeAWKk.js`）、`pnpm build`（含 `lib/relay.js`）全绿；`npx vitest run` **78/78 测试文件、422/422 用例全绿（31.72s）**。
-- **本机与 `hknew` 公网中继同步（`https://43-248-10-39.sslip.io`）**：
-  - 本机 `http://127.0.0.1:4330/` 已实时提供新构建 `index.html`（`theme-color: #ffffff`、`index-QdmeAWKk.js`、`style-CAwmojI5.css`），已配对真机设备 `mob_105d68df4d14` 完整保留未吊销。
-  - 已通过 `bash scripts/deploy-hk-relay.sh hknew` 同步 `lib/relay.js` 与 `app/dist/` 至 `hknew`（`dsh-relay` 与 `nginx` 均 `active`）；直连 `43.248.10.39` 校验 `https://43-248-10-39.sslip.io/` 与 `/api/relay/info` 返回新资源与 `isRelayHub: true`。
-  - 注：当前本机 `dig 43-248-10-39.sslip.io` 被本地 TUN 虚拟网卡（`utun5`）解析为 `198.18.0.21` 且经该代理链路握手断开，故本机 `4330` `relay.state` 暂报 `error`（远端服务本身正常）。
+- **静态红线门**：`src/`（227 文件）+ `app/src/`（119 文件）共 **346/346 产品文件 ≤ 300 非空物理行且 ≤ 15% 注释**；零内联 `style=`/`style={{`/`cssText`；零冷蓝残留；`app/dist/studio/` 30 PNG（43,523 B）。
+- **构建与全量回归**：`pnpm typecheck`、`pnpm --dir app exec tsc --noEmit`、`pnpm build:app`（`PixelStudioPane-MY2xZt7M.js` 34.78 kB、`index-DthWXKI2.js` 936.07 kB、`style-hZe8pqbu.css` 89.92 kB）、`pnpm build`（`lib/cli.js` + `lib/relay.js`）全绿；`DSH_HOME=$(mktemp -d) npx vitest run` **83/83 测试文件、446/446 用例全绿（35.86s）**。
+- **本机与浏览器实测**：已重启 `node lib/cli.js start`（PID `19393`，`http://127.0.0.1:4330`）；Ego Browser 实测验证亮色透明浮雕（`topLeftCornerAlpha === 0`、`224px` 高、暖石侧栏 `rgb(247, 246, 244)`）、暗色桃木底（`#201a18`）、4 条 503 折叠为 1 条摘要、单行工位与零漏水输入台。注：本次尚未重新同步 `hknew` 公网中继。
 
 ## 已证伪 / 明确不做项
 
-- **单行文本域网格防撑破**：`.mob-ta-grow` 显式锁定 `grid-template-columns: minmax(0, 1fr)` 并配合 `overflow-wrap: anywhere`，避免超长无空格 URL 撑宽网格裁切输入区。
-- **截断大文件禁开编辑**：`MobileFilesSheet` 对 >256KB 截断文本隐藏 `编辑` 按钮并拦截保存，防止误写覆盖磁盘大文件。
+- **总秘不设「范围：全部仓库」隐形前缀下拉**：`/api/chat` 仅接收 `{text}`，拼隐形前缀会引入伪协议；总秘态直接隐藏 `#`/`@`/`@ws` 并禁贴图/拖拽。
+- **紧凑态不做 196px 或 320px 内嵌展开**：12×8 菱形 + 64px 后墙最小需 224px，320px 内嵌会压垮 720p 对话区；定型为 224px 紧凑条 + 居中弹窗 zoom-2 全景。
+- **记忆轻语不写「已沿用」、M6/建议卡不弹进主对话流**：注入不等于模型采用，统一写「本轮参考了 N 条记忆」且默认折叠 1 行；M6 与护栏建议只进「待你处理」收件箱。
 
 ## 下一步（≤ 5 条）
 
-1. **检查本机代理/TUN 规则**：恢复或直连放行 `43-248-10-39.sslip.io`（避开 `198.18.0.21` 断连节点），确认 `http://127.0.0.1:4330/api/mobile/status` 的 `relay.state` 自动重连回 `connected`。
-2. **真机与桌面端验收**：刷新桌面端与手机 PWA（`https://43-248-10-39.sslip.io`），检验 Light/Dark 对比度、桌面会内四视图、Split Dock 与手机键盘弹层表现。
-3. **分支清理（待老板确认后）**：推送 `v3-pi-core` 并清理已合入的 `swarm-v5-*` / `swarm/*` 临时分支。
+1. **本机肉眼体验与微调**：刷新已保留的 `http://127.0.0.1:4330` 标签页，实测亮/暗主题、像素工作室展开弹窗、点击工位小人跳转、单行左栏与「记忆与规则」弹窗。
+2. **同步 `hknew` 公网中继（待确认后）**：运行 `bash scripts/deploy-hk-relay.sh hknew` 推送新 `app/dist/`（含 `studio/` 30 PNG）与 `lib/relay.js` 并验证真机 PWA。
+3. **清理历史临时分支（待确认后）**：推送 `v3-pi-core` 并清理已合入的 `swarm-*` 临时本地分支。
