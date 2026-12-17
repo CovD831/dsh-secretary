@@ -1,3 +1,4 @@
+import { createServer, type Server } from 'node:http'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,11 +11,18 @@ import {
   createSecretaryMemoryPolicy, EpochMemoryInjector, MemoryFtsIndex, MemoryWriter, type RecalledMemorySummary,
 } from '../src/memory/index.ts'
 import { createSecretaryMemoryExtension } from '../src/runtime/secretary-context.ts'
+import { SecretaryHost } from '../src/runtime/secretary-host.ts'
 import { createGitShardSink, createSpineAppender, ensureSpineSchema } from '../src/spine/index.ts'
 import { StateStore } from '../src/storage/state-store.ts'
 
 const tempDirs: string[] = []
-afterEach(() => {
+const servers: Server[] = []
+afterEach(async () => {
+  while (servers.length) {
+    const s = servers.pop()!
+    s.closeAllConnections?.()
+    await new Promise<void>(r => s.close(() => r()))
+  }
   while (tempDirs.length) {
     try { rmSync(tempDirs.pop()!, { recursive: true, force: true }) } catch { /* ignore */ }
   }
@@ -130,7 +138,7 @@ describe('v6 Phase 2: honest memory recall whisper, M6 triage & guardrail propos
     expect(feedSrc).toMatch(/entry\.role === 'secretary' && entry\.kind === 'message'.*extractRecalledMemories/)
 
     const cardSrc = readFileSync(join(process.cwd(), 'app/src/components/dock/FocusMemoryProposalCards.tsx'), 'utf8')
-    expect(cardSrc).toContain('两条记忆有冲突，以哪条为准？')
+    expect(cardSrc).toContain('检测到记忆冲突，是否采纳新记录？')
     expect(cardSrc).toContain('需要你确认一条规则判断')
     expect(cardSrc).toContain('待核实一条记忆是否仍然准确')
     expect(cardSrc).toContain('我注意到一条可记作长期习惯的规律')
@@ -168,6 +176,47 @@ describe('v6 Phase 2: honest memory recall whisper, M6 triage & guardrail propos
       expect(recalledLog).toHaveLength(1)
     } finally {
       store.close()
+    }
+  })
+
+  it('SecretaryHost.chat writes meta.recalledMemories for triggered memory and clears it on next turn', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-v6-host-recall-'))
+    tempDirs.push(dir)
+    const srv = createServer((req, res) => {
+      let raw = ''
+      req.on('data', c => { raw += c })
+      req.on('end', () => {
+        const body = JSON.parse(raw || '{}') as { model?: string }
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        const emit = (delta: Record<string, unknown>, finish: string | null = null) => {
+          res.write(`data: ${JSON.stringify({ id: 'm', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`)
+        }
+        emit({ role: 'assistant', content: '收到，已确认。' })
+        emit({}, 'stop')
+        res.write('data: [DONE]\n\n')
+        res.end()
+      })
+    })
+    servers.push(srv)
+    const port = await new Promise<number>(r => srv.listen(0, '127.0.0.1', () => r((srv.address() as { port: number }).port)))
+
+    const host = await SecretaryHost.create({ stateDir: join(dir, 'state') })
+    try {
+      host.providers.upsertProvider({ id: 'local', name: 'Local', api: 'openai-completions', baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'sk-test-1234', models: [{ id: 'sec-m', name: 'Sec' }] })
+      host.updateSettings({ models: { secretary: { provider: 'local', model: 'sec-m' } }, workspaces: [] })
+      const ref = host.appender.append({ id: 'ev-host-1', stream: 'session:sec', type: 'trigger.received', source: { kind: 'human', ref: 'boss' }, evidence: [], taint: 'trusted', payload: {} })
+      await host.memory.propose({ layer: 'm1', slug: 'deploy-smoke', scope: 'global', sourceType: 'user_direct', sourceRef: ref, author: 'user', statement: 'Deploy requires smoke check', triggerKeys: { primary: ['deploy'] } })
+      await host.ftsIndex.rebuild()
+
+      const r1 = await host.chat('check deploy pipeline')
+      expect(r1.replyEntry.meta?.recalledMemories).toEqual([
+        expect.objectContaining({ layer: 'm1', statement: 'Deploy requires smoke check', source: 'triggered' }),
+      ])
+
+      const r2 = await host.chat('hello world')
+      expect(r2.replyEntry.meta?.recalledMemories).toBeUndefined()
+    } finally {
+      await host.close()
     }
   })
 })

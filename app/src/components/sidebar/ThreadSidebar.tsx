@@ -64,6 +64,8 @@ function dotClass(status: ThreadRecord['status']): string {
 }
 
 function renderStatusPill(th: ThreadRecord) {
+  if (th.status === 'error') return <span className="pill pill-rust">异常</span>
+  if (th.status === 'waiting_approval') return <span className="pill pill-rust">待审批</span>
   if (th.lastReport?.needsBoss) return <span className="pill pill-rust">待拍板</span>
   if (th.status === 'resting') return <span className="pill pill-slate">休眠</span>
   if (th.persistent?.enabled) return <span className="pill pill-brass mono tabular">∞ {th.persistent.round}/{th.persistent.maxRounds}</span>
@@ -115,8 +117,9 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
 
   const renderThreadRow = (th: ThreadRecord) => {
     const isArmed = armedDelete === th.id
+    const isUrgent = Boolean(th.lastReport?.needsBoss || th.status === 'error' || th.status === 'waiting_approval')
     const hasDiff = Boolean(th.diffStat && (th.diffStat.additions > 0 || th.diffStat.deletions > 0))
-    const statusPill = !hasDiff ? renderStatusPill(th) : null
+    const statusPill = isUrgent || !hasDiff ? renderStatusPill(th) : null
     const tip = `${th.title} · ${th.harness}${th.branch ? ` · ${th.branch}` : ''}`
     return (
       <div key={th.id} className={`nav-row nav-row-compact${props.activeId === th.id ? ' is-active' : ''}`}>
@@ -135,11 +138,13 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
               <span className={dotClass(th.status)} /><HarnessIcon harness={th.harness} size={13} /><span className="nav-row-title-text">{th.title}</span>
             </button>
           )}
-          {hasDiff && th.diffStat && !isArmed ? (
+          {!isArmed && (isUrgent && statusPill ? (
+            <span className="nav-row-diff">{statusPill}</span>
+          ) : hasDiff && th.diffStat ? (
             <span className="diff-stat-chip mono nav-row-diff">
               <span className="diff-stat-add">+{th.diffStat.additions}</span><span className="diff-stat-del">-{th.diffStat.deletions}</span>
             </span>
-          ) : !isArmed && statusPill ? <span className="nav-row-diff">{statusPill}</span> : null}
+          ) : statusPill ? <span className="nav-row-diff">{statusPill}</span> : null)}
           <span className={`nav-row-actions${isArmed ? ' is-visible' : ''}`}>
             <button type="button" className="btn btn-ghost btn-xs" title="归档" onClick={() => props.onArchive(th.id)}><Archive size={12} /></button>
             <button

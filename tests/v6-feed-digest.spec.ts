@@ -89,6 +89,20 @@ describe('v6 feed digest & secretary feed purification', () => {
     expect(cleaned.summary).toBe('已合入修复 (commit 1234567)')
   })
 
+  it('labels group reason as "多种原因" when consecutive error deliveries have distinct normalized reasons', () => {
+    const entries: FeedEntry[] = [
+      errDelivery('e-1', 'th-1', raw503),
+      errDelivery('e-2', 'th-2', 'POST https://api.example.com/v1/messages failed (429) rate limit exceeded'),
+    ]
+    const segs = digestSecretaryFeed(entries)
+    expect(segs).toHaveLength(1)
+    expect(segs[0]?.kind).toBe('error_group')
+    if (segs[0]?.kind === 'error_group') {
+      expect(segs[0].reason).toBe('多种原因')
+      expect(segs[0].entries).toHaveLength(2)
+    }
+  })
+
   it('guards SecretaryFeed.tsx so PlanAnnotator is restricted to secretary message entries only', () => {
     const src = readFileSync(join(process.cwd(), 'app/src/components/timeline/SecretaryFeed.tsx'), 'utf8')
     expect(src).toMatch(/entry\.role\s*===\s*'secretary'\s*&&\s*entry\.kind\s*===\s*'message'/)

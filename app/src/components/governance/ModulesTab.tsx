@@ -21,7 +21,18 @@ const HOOK_LABELS: Record<string, string> = {
   turn_end: '回合结束',
 }
 
-export function ModulesTab(props: { readonly onMessage: (msg: string) => void }) {
+function consumeExpandAdopt(): { readonly open: boolean; readonly prefill: CreatePrefill | null } {
+  try {
+    const raw = sessionStorage.getItem('dsh.modules.expand')
+    if (!raw) return { open: false, prefill: null }
+    sessionStorage.removeItem('dsh.modules.expand')
+    const parsed = JSON.parse(raw) as GuardDraftPrefill | boolean
+    if (parsed && typeof parsed === 'object') return { open: true, prefill: { kind: 'guard', draft: parsed, sourceLabel: '经验沉淀建议' } }
+    return { open: Boolean(parsed), prefill: null }
+  } catch { return { open: false, prefill: null } }
+}
+
+export function ModulesTab(props: { readonly defaultExpandAdvanced?: boolean; readonly onMessage: (msg: string) => void }) {
   const [modules, setModules] = useState<LoadedModuleInfo[]>([])
   const [ledger, setLedger] = useState<ModuleLedgerReport | null>(null)
   const [proposals, setProposals] = useState<EvalProposalsResponse | null>(null)
@@ -34,8 +45,12 @@ export function ModulesTab(props: { readonly onMessage: (msg: string) => void })
   const [confirmDelId, setConfirmDelId] = useState<string | null>(null)
   const [replayReport, setReplayReport] = useState<PairedReplayReport | null>(null)
   const [replayBusyId, setReplayBusyId] = useState<string | null>(null)
-  const [prefill, setPrefill] = useState<CreatePrefill | null>(null)
+  const [initialAdopt] = useState(consumeExpandAdopt)
+  const [detailsOpen, setDetailsOpen] = useState(() => Boolean(props.defaultExpandAdvanced) || initialAdopt.open)
+  const [prefill, setPrefill] = useState<CreatePrefill | null>(() => initialAdopt.prefill)
   const [busyReload, setBusyReload] = useState(false)
+
+  useEffect(() => { if (props.defaultExpandAdvanced) setDetailsOpen(true) }, [props.defaultExpandAdvanced])
 
   const refreshEval = useCallback(async () => {
     const [l, c, p, s] = await Promise.all([
@@ -224,7 +239,7 @@ export function ModulesTab(props: { readonly onMessage: (msg: string) => void })
         </div>
       )}
 
-      <details className="gov-details">
+      <details className="gov-details" open={detailsOpen} onToggle={e => setDetailsOpen(e.currentTarget.open)}>
         <summary>高级规则、新建与回放验证</summary>
         <div className="gov-details-body">
           <div className="topbar-group">

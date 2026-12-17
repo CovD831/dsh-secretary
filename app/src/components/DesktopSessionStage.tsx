@@ -30,6 +30,8 @@ interface DesktopSessionStageProps {
   readonly secStream: string
   readonly secTools: ReadonlyArray<{ readonly toolName: string; readonly phase: string }>
   readonly hasMore: boolean
+  readonly focusBadgeCount: number
+  readonly dreamerRunning?: boolean
   readonly rulings: readonly RulingItem[]
   readonly workflows: readonly WorkflowRecipe[]
   readonly connectors: readonly PublicConnectorView[]
@@ -129,6 +131,8 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
                 threads={props.threads}
                 rulings={props.rulings}
                 secBusy={props.secBusy}
+                focusBadgeCount={props.focusBadgeCount}
+                dreamerRunning={props.dreamerRunning}
                 onOpenThread={props.onOpenThread}
                 onOpenFocus={props.onOpenFocus}
                 onClose={props.onCloseStudio}

@@ -36,6 +36,7 @@ interface DiffDockProps {
   readonly evalProposals?: readonly EvalProposalItem[]
   readonly secBusy?: boolean
   readonly onResolveMemoryAttention?: (id: string, action: 'approve' | 'dismiss') => Promise<void>
+  readonly onAdoptProposal?: (item: EvalProposalItem) => Promise<void>
   readonly onOpenModules?: () => void
   readonly workflowRuns: readonly WorkflowRunRecord[]
   readonly workItems: readonly WorkItemRecord[]
@@ -221,7 +222,7 @@ export function DiffDock(props: DiffDockProps) {
             rulings={props.rulings} grants={props.grants} watches={props.watches} threads={props.threads}
             tasks={props.tasks} workflowRuns={props.workflowRuns} workspaces={props.workspaces}
             memoryAttention={props.memoryAttention} evalProposals={props.evalProposals} secBusy={props.secBusy}
-            onResolveMemoryAttention={props.onResolveMemoryAttention} onOpenModules={props.onOpenModules}
+            onResolveMemoryAttention={props.onResolveMemoryAttention} onAdoptProposal={props.onAdoptProposal} onOpenModules={props.onOpenModules}
             onResolveRuling={props.onResolveRuling} onRevokeGrant={props.onRevokeGrant} onOpenThread={props.onOpenThread}
             onOpenTask={tid => { props.onSelectTask(tid); props.onTabChange('tasks') }} onOpenWorkflows={() => props.onTabChange('workflows')}
             onRefreshFocus={props.onFocusRefresh} onRefreshWorkflows={props.onWorkflowRefresh} onToast={props.onToast}

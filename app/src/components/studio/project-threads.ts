@@ -5,6 +5,7 @@ export interface StudioProjectionInput {
   readonly threads: readonly ThreadRecord[]
   readonly rulings: readonly RulingItem[]
   readonly secBusy: boolean
+  readonly dreamer?: boolean
 }
 
 export interface StudioProjectionResult {
@@ -67,7 +68,7 @@ export function projectThreadsToStudio(input: StudioProjectionInput): StudioProj
   })
 
   return {
-    snapshot: { secretary, dreamer: false, workers: ranked.slice(0, 3).map(item => item.worker) },
+    snapshot: { secretary, dreamer: Boolean(input.dreamer), workers: ranked.slice(0, 3).map(item => item.worker) },
     overflowCount: Math.max(0, visible.length - 3),
     activeCount: visible.filter(t => t.status === 'running' || t.status === 'waiting_approval').length,
     attentionCount: ranked.filter(item => item.priority === 0).length,

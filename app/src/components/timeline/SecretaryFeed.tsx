@@ -26,6 +26,8 @@ export interface SecretaryFeedProps {
   readonly onTombstoneMemory?: (id: string) => Promise<void>
 }
 
+const WHISPER_LAYER_LABELS: Record<string, string> = { m1: '事实与背景', m2: '习惯偏好', m3: '项目档案', m4: '经验规律' }
+
 function extractRecalledMemories(meta?: Record<string, unknown>): readonly RecalledMemorySummary[] {
   const raw = meta?.recalledMemories
   if (!Array.isArray(raw)) return []
@@ -53,6 +55,7 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
   const [confirmForgetKey, setConfirmForgetKey] = useState<string | null>(null)
   const [forgottenIds, setForgottenIds] = useState<Record<string, boolean>>({})
   const [forgettingKey, setForgettingKey] = useState<string | null>(null)
+  const [forgetErr, setForgetErr] = useState<{ readonly key: string; readonly msg: string } | null>(null)
 
   return (
     <>
@@ -218,7 +221,7 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
                       const isConfirm = confirmForgetKey === fKey
                       return (
                         <div key={m.id} className="memory-whisper-row">
-                          <span className="pill mono">{m.layer.toUpperCase()}</span>
+                          <span className="pill" title={m.layer}>{WHISPER_LAYER_LABELS[m.layer] ?? m.layer.toUpperCase()}</span>
                           <span className={`memory-whisper-stmt${isForgotten ? ' is-forgotten' : ''}`}>{m.statement}</span>
                           {isForgotten ? (
                             <span className="muted">已忘掉</span>
@@ -227,17 +230,19 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
                               <button
                                 type="button" className="btn btn-danger btn-xs" disabled={forgettingKey === fKey}
                                 onClick={async () => {
-                                  setForgettingKey(fKey)
+                                  setForgettingKey(fKey); setForgetErr(null)
                                   try { await props.onTombstoneMemory?.(m.id); setForgottenIds(prev => ({ ...prev, [m.id]: true })); setConfirmForgetKey(null) }
+                                  catch (err) { setForgetErr({ key: fKey, msg: err instanceof Error ? err.message : String(err) }) }
                                   finally { setForgettingKey(null) }
                                 }}
                               >
                                 确认忘掉
                               </button>
-                              <button type="button" className="btn btn-ghost btn-xs" onClick={() => setConfirmForgetKey(null)}>取消</button>
+                              <button type="button" className="btn btn-ghost btn-xs" onClick={() => { setConfirmForgetKey(null); setForgetErr(null) }}>取消</button>
+                              {forgetErr?.key === fKey && <span className="pill pill-rust">忘掉失败：{forgetErr.msg}</span>}
                             </span>
                           ) : props.onTombstoneMemory ? (
-                            <button type="button" className="btn btn-ghost btn-xs" onClick={() => setConfirmForgetKey(fKey)}>忘掉</button>
+                            <button type="button" className="btn btn-ghost btn-xs" onClick={() => { setForgetErr(null); setConfirmForgetKey(fKey) }}>忘掉</button>
                           ) : null}
                         </div>
                       )

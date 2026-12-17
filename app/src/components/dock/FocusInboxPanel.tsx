@@ -20,6 +20,7 @@ interface FocusInboxPanelProps {
   readonly evalProposals?: readonly EvalProposalItem[]
   readonly secBusy?: boolean
   readonly onResolveMemoryAttention?: (id: string, action: 'approve' | 'dismiss') => Promise<void>
+  readonly onAdoptProposal?: (item: EvalProposalItem) => Promise<void>
   readonly onOpenModules?: () => void
   readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
   readonly onRevokeGrant: (id: string) => Promise<void>
@@ -133,6 +134,7 @@ export function FocusInboxPanel(props: FocusInboxPanelProps) {
         evalProposals={props.evalProposals ?? []}
         secBusy={Boolean(props.secBusy)}
         onResolveMemoryAttention={props.onResolveMemoryAttention}
+        onAdoptProposal={props.onAdoptProposal}
         onOpenModules={props.onOpenModules}
         onToast={props.onToast}
       />

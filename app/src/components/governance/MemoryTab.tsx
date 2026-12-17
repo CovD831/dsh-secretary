@@ -6,7 +6,7 @@ import type {
   MemoryBelievabilityMetrics, MemoryCommitInfo, MemoryListResponse, MemoryRecallResponse,
 } from '../../types'
 
-const LAYER_LABELS: Record<string, string> = { m1: '关于你', m2: '习惯偏好', m3: '项目档案', m4: '经验规律' }
+const LAYER_LABELS: Record<string, string> = { m1: '事实与背景', m2: '习惯偏好', m3: '项目档案', m4: '经验规律' }
 const ATTENTION_KIND_LABELS: Record<string, string> = {
   conflict: '记忆冲突',
   ruling: '待确认判断',
@@ -150,7 +150,7 @@ export function MemoryTab(props: { readonly onMessage: (msg: string) => void }) 
         <div className="gov-section-head">
           <h3 className="gov-section-title">已记住的内容（{filteredEntries.length}）</h3>
           <div className="topbar-group">
-            {([['all', `全部 ${allEntries.length}`], ['m2', '习惯偏好'], ['m1', '关于你'], ['m3', '项目档案'], ['m4', '经验规律']] as const).map(([k, label]) => (
+            {([['all', `全部 ${allEntries.length}`], ['m2', '习惯偏好'], ['m1', '事实与背景'], ['m3', '项目档案'], ['m4', '经验规律']] as const).map(([k, label]) => (
               <button key={k} type="button" className={`btn btn-xs${layerFilter === k ? ' btn-primary' : ' btn-ghost'}`} title={k === 'all' ? undefined : k} onClick={() => setLayerFilter(k)}>
                 {label}
               </button>

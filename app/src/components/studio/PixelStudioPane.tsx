@@ -12,6 +12,8 @@ export interface PixelStudioPaneProps {
   readonly threads: readonly ThreadRecord[]
   readonly rulings: readonly RulingItem[]
   readonly secBusy: boolean
+  readonly focusBadgeCount: number
+  readonly dreamerRunning?: boolean
   readonly onOpenThread: (id: string) => void
   readonly onOpenFocus: () => void
   readonly onClose: () => void
@@ -48,10 +50,10 @@ export function PixelStudioPane(props: PixelStudioPaneProps) {
 
   const backdrop: DioramaBackdrop = props.theme === 'dark' ? 'walnut' : 'transparent'
   const projection = useMemo(
-    () => projectThreadsToStudio({ threads: props.threads, rulings: props.rulings, secBusy: props.secBusy }),
-    [props.threads, props.rulings, props.secBusy],
+    () => projectThreadsToStudio({ threads: props.threads, rulings: props.rulings, secBusy: props.secBusy, dreamer: props.dreamerRunning }),
+    [props.threads, props.rulings, props.secBusy, props.dreamerRunning],
   )
-  const pendingTotal = props.rulings.length + projection.attentionCount
+  const pendingTotal = props.focusBadgeCount
 
   const handlePick = useCallback((hit: HitBox) => {
     if (hit.actionType === 'open-thread') props.onOpenThread(hit.threadId ?? hit.id)
@@ -99,7 +101,7 @@ export function PixelStudioPane(props: PixelStudioPaneProps) {
   }, [expanded])
 
   return (
-    <section className={props.theme === 'dark' ? 'studio-pane is-dark' : 'studio-pane'} aria-label="工作室实景">
+    <section className="studio-pane" aria-label="工作室实景">
       <header className="studio-head">
         <div className="studio-head-left">
           <span className="studio-title">工作室实景</span>

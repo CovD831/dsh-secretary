@@ -47,11 +47,12 @@ export function digestSecretaryFeed(entries: readonly FeedEntry[]): FeedSegment[
     if (errRun.length === 0) return
     if (errRun.length >= 2) {
       const first = errRun[0]!
-      const { lead } = summarizeErrorBrief(getDeliveryRawText(first))
+      const reasons = new Set(errRun.map(e => summarizeErrorBrief(getDeliveryRawText(e)).lead))
+      const reason = reasons.size > 1 ? '多种原因' : [...reasons][0]!
       out.push({
         kind: 'error_group',
         groupKey: first.id,
-        reason: lead,
+        reason,
         entries: errRun,
       })
     } else {

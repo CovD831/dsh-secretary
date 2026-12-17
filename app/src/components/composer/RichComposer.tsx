@@ -188,11 +188,12 @@ export function RichComposer(props: RichComposerProps) {
   }
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (props.mode !== 'thread') return
     for (const item of Array.from(e.clipboardData.items)) { if (item.type.startsWith('image/')) { const f = item.getAsFile(); if (f) { e.preventDefault(); void uploadImageFile(f) } } }
   }
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
-    if (!e.dataTransfer.files.length) return; e.preventDefault()
+    if (props.mode !== 'thread' || !e.dataTransfer.files.length) return; e.preventDefault()
     for (const f of Array.from(e.dataTransfer.files)) { if (f.type.startsWith('image/')) void uploadImageFile(f) }
   }
 
@@ -228,7 +229,7 @@ export function RichComposer(props: RichComposerProps) {
   }
 
   return (
-    <footer className="composer-area" onDragOver={e => e.preventDefault()} onDrop={handleDrop}>
+    <footer className="composer-area" onDragOver={e => { if (props.mode === 'thread') e.preventDefault() }} onDrop={handleDrop}>
       <RulingDock pendingRulings={props.pendingRulings} queuedMessages={props.queuedMessages} queueHeld={props.queueHeld} onResolveRuling={props.onResolveRuling} onPromoteQueue={props.onPromoteQueue} onRemoveQueue={props.onRemoveQueue} />
       <div className="composer-shell">
         {popKind && popItems.length > 0 && (

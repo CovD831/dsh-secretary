@@ -12,6 +12,7 @@ export type GovTabId = 'recipes' | 'modules' | 'connectors' | 'memory' | 'settin
 
 export function GovernanceModal(props: {
   readonly initialTab: GovTabId
+  readonly defaultExpandAdvanced?: boolean
   readonly settings: AppSettings
   readonly providers: readonly ProviderSummary[]
   readonly harnesses: readonly HarnessProbe[]
@@ -66,7 +67,7 @@ export function GovernanceModal(props: {
             />
           )}
 
-          {tab === 'modules' && <ModulesTab onMessage={setMsg} />}
+          {tab === 'modules' && <ModulesTab defaultExpandAdvanced={props.defaultExpandAdvanced} onMessage={setMsg} />}
 
           {tab === 'connectors' && <ConnectorsTab onMessage={setMsg} />}
 

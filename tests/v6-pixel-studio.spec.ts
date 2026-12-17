@@ -162,8 +162,10 @@ describe('v6-pixel-studio: assets, thread projection, and Canvas2D diorama engin
       ['t-run', 'working', 'claude'],
     ])
 
-    const doneProj = projectThreadsToStudio({ threads: [threads[1]!, threads[0]!], rulings: [], secBusy: true })
+    const doneProj = projectThreadsToStudio({ threads: [threads[1]!, threads[0]!], rulings: [], secBusy: true, dreamer: true })
     expect(doneProj.snapshot.secretary).toBe('working')
+    expect(doneProj.snapshot.dreamer).toBe(true)
+    expect(hasActiveDioramaMotion({ secretary: 'idle', dreamer: true, workers: [] })).toBe(true)
     expect(doneProj.snapshot.workers[0]).toMatchObject({ id: 't-done', status: 'done', tag: 'codex' })
     expect(doneProj.snapshot.workers[1]).toMatchObject({ id: 't-idle', status: 'idle', tag: 'pi' })
   })

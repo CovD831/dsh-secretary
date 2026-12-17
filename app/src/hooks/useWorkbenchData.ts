@@ -4,7 +4,7 @@ import { api } from '../lib/api'
 import { govApi } from '../lib/api-gov'
 import { connectSse, type ConnState, type StreamEvent } from '../lib/sse'
 import type {
-  AppSettings, ApprovalGrant, ApprovalGrantScope, ConnectorPreset, EvalProposalItem, FeedEntry, HarnessProbe,
+  AppSettings, ApprovalGrant, ApprovalGrantScope, ConnectorPreset, EvalProposalItem, FeedEntry, GuardDraftPrefill, HarnessProbe,
   MemoryAttentionView, ProviderSummary, PublicConnectorView, RulingItem, SwarmPostView, SwarmSummaryView,
   TaskRecord, ThreadRecord, ThreadTimelineItem, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord,
 } from '../types'
@@ -41,6 +41,7 @@ export function useWorkbenchData(
   const [recentSwarmPosts, setRecentSwarmPosts] = useState<SwarmPostView[]>([])
   const [memoryAttention, setMemoryAttention] = useState<MemoryAttentionView[]>([])
   const [evalProposals, setEvalProposals] = useState<EvalProposalItem[]>([])
+  const [dreamerRunning, setDreamerRunning] = useState(false)
 
   const activeIdRef = useRef(activeId)
   activeIdRef.current = activeId
@@ -54,7 +55,7 @@ export function useWorkbenchData(
     setFeed([]); setSecBusy(false); secBusyRef.current = false; setSecStream(''); setSecTools([])
     setSseStartSeq(null); setTasks([]); setRulings([]); setGrants([]); setWatches([])
     setWorkflows([]); setWorkflowRuns([]); setWorkItems([]); setConnectors([]); setConnectorPresets([])
-    setSwarms([]); setRecentSwarmPosts([]); setMemoryAttention([]); setEvalProposals([])
+    setSwarms([]); setRecentSwarmPosts([]); setMemoryAttention([]); setEvalProposals([]); setDreamerRunning(false)
   }, [])
 
   const bootstrap = useCallback(async () => {
@@ -82,7 +83,7 @@ export function useWorkbenchData(
     setSettings(st); setProviders(prov); setThreads(ths); setFeed(fd.items); setTasks(tks); setRulings(rls)
     setGrants(grs); setWatches(wts); setWorkflows(wfs); setWorkflowRuns(wfr); setWorkItems(wis)
     setConnectors(conns); setConnectorPresets(cPresets); setSwarms(swRes.swarms ?? [])
-    if (memRes) setMemoryAttention((memRes.attention ?? []).filter(a => a.status === 'pending' || a.status === 'asked'))
+    if (memRes) { setMemoryAttention((memRes.attention ?? []).filter(a => a.status === 'pending' || a.status === 'asked')); setDreamerRunning(Boolean(memRes.dreamer?.running)) }
     if (propRes) setEvalProposals([...(propRes.proposals ?? [])])
     secBusyRef.current = Boolean(hl.chatInFlight)
     setSecBusy(Boolean(hl.chatInFlight))
@@ -245,7 +246,7 @@ export function useWorkbenchData(
       govApi.listMemory(false).catch(() => null),
       govApi.evalProposals(1).catch(() => null),
     ])
-    if (memRes) setMemoryAttention((memRes.attention ?? []).filter(a => a.status === 'pending' || a.status === 'asked'))
+    if (memRes) { setMemoryAttention((memRes.attention ?? []).filter(a => a.status === 'pending' || a.status === 'asked')); setDreamerRunning(Boolean(memRes.dreamer?.running)) }
     if (propRes) setEvalProposals([...(propRes.proposals ?? [])])
   }, [])
 
@@ -260,19 +261,22 @@ export function useWorkbenchData(
     flashToast('已忘掉该记忆，可随时在「记忆历史」中回滚恢复')
   }, [flashToast])
 
-  const adoptProposal = useCallback(async (item: EvalProposalItem) => {
+  const adoptProposal = useCallback(async (item: EvalProposalItem): Promise<GuardDraftPrefill | undefined> => {
+    let draft: GuardDraftPrefill | undefined
     if (item.kind === 'promote_module' && item.moduleId && item.suggestedStage) {
       await govApi.setModuleStage(item.moduleId, item.suggestedStage)
       flashToast(`已将护栏 ${item.moduleId} 调整为 ${item.suggestedStage}`)
     } else {
-      await govApi.draftGuardFromProposal({
+      const res = await govApi.draftGuardFromProposal({
         key: item.key, rootKind: item.rootKind, category: item.category,
         loci: item.loci, sharedLoci: item.sharedLoci, summary: item.summary,
       })
+      draft = res.draft
       flashToast('已生成护栏试跑草案')
     }
     const propRes = await govApi.evalProposals(1).catch(() => null)
     if (propRes) setEvalProposals([...(propRes.proposals ?? [])])
+    return draft
   }, [flashToast])
 
   const refreshTasks = useCallback(() => { void Promise.all([api.listTasks().then(setTasks), api.listWorkItems().then(setWorkItems)]).catch(() => undefined) }, [])
@@ -285,7 +289,7 @@ export function useWorkbenchData(
     feed, secBusy, setSecBusy, secBusyRef, secStream, setSecStream, secTools, setSecTools,
     tasks, setTasks, rulings, setRulings, grants, setGrants, watches, setWatches,
     workflows, setWorkflows, workflowRuns, setWorkflowRuns, workItems, connectors, setConnectors, connectorPresets,
-    swarms, setSwarms, recentSwarmPosts, memoryAttention, evalProposals,
+    swarms, setSwarms, recentSwarmPosts, memoryAttention, evalProposals, dreamerRunning,
     refreshTasks, resolveRuling, revokeGrant, refreshFocus, refreshMemoryInbox, resolveMemoryAttention, tombstoneMemory, adoptProposal, bootstrap, loadMoreTimeline,
   }
 }

@@ -19,7 +19,7 @@ import { isLoopbackHostname, removeFleetKey, selectFleetKey, upsertFleetEntry } 
 import { computeFocusBadge } from './lib/focus-count'
 import { runSlashCommand } from './lib/slash-actions'
 import { classifyTaskGroups } from './lib/summary-cleaner'
-import type { ConnectorPromptMeta, SwarmSummaryView, WorkerHarnessId, WorkflowRecipe } from './types'
+import type { ConnectorPromptMeta, EvalProposalItem, SwarmSummaryView, WorkerHarnessId, WorkflowRecipe } from './types'
 
 function resolveInitialTheme(): 'light' | 'dark' {
   const saved = localStorage.getItem('dsh_theme')
@@ -139,6 +139,11 @@ export function App() {
     openSwarmModal: prefill => { setSwarmPrefillGoal(prefill); setShowSwarm(true) }, flashToast,
   })
   const openPrecipitatedDraft = (draft: WorkflowRecipe) => { setDraftRecipe(draft); setGovTab('recipes') }
+  const handleAdoptProposal = async (item: EvalProposalItem) => {
+    const draft = await wb.adoptProposal(item)
+    try { sessionStorage.setItem('dsh.modules.expand', JSON.stringify(draft ?? true)) } catch { /* ignore */ }
+    setGovTab('modules')
+  }
   const handlePrecipitateActiveThread = async () => {
     if (!activeThread) return
     try { openPrecipitatedDraft((await api.precipitateWorkflow({ threadId: activeThread.id })).draft) }
@@ -258,7 +263,8 @@ export function App() {
               theme={theme} studioOpen={studioOpen} onCloseStudio={() => setStudioOpen(false)}
               timeline={wb.timeline} feed={wb.feed} tasks={wb.tasks}
               secBusy={wb.secBusy} secStream={wb.secStream} secTools={wb.secTools}
-              hasMore={wb.hasMore} rulings={wb.rulings} workflows={wb.workflows} connectors={wb.connectors}
+              hasMore={wb.hasMore} focusBadgeCount={focusBadgeCount} dreamerRunning={wb.dreamerRunning}
+              rulings={wb.rulings} workflows={wb.workflows} connectors={wb.connectors}
               draftValue={drafts[activeId] ?? ''} onDraftChange={setActiveDraft} onLoadMore={loadMore}
               onSend={handleSend} onAbort={handleAbort}
               onPromoteQueue={async qid => { if (activeThread) await api.promoteQueued(activeThread.id, qid) }}
@@ -273,7 +279,7 @@ export function App() {
               open={dockOpen} activeTab={dockTab} thread={activeThread} threads={wb.threads} tasks={wb.tasks}
               rulings={wb.rulings} grants={wb.grants} watches={wb.watches} workspaces={wb.settings.workspaces}
               focusBadgeCount={focusBadgeCount} memoryAttention={wb.memoryAttention} evalProposals={wb.evalProposals}
-              secBusy={wb.secBusy} onResolveMemoryAttention={wb.resolveMemoryAttention} onOpenModules={() => setGovTab('modules')}
+              secBusy={wb.secBusy} onResolveMemoryAttention={wb.resolveMemoryAttention} onAdoptProposal={handleAdoptProposal} onOpenModules={() => setGovTab('modules')}
               workflowRuns={wb.workflowRuns} workItems={wb.workItems}
               swarms={wb.swarms} recentSwarmPosts={wb.recentSwarmPosts} selectedSwarmId={selectedSwarmId}
               harnesses={wb.harnesses} providers={wb.providers} selectedTaskId={selectedTaskId}

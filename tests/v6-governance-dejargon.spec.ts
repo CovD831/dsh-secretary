@@ -23,7 +23,8 @@ describe('Phase 2 W6: Governance modal & memory/guardrails de-jargonization', ()
     const positions = order.map(label => src.indexOf(label))
     for (let i = 0; i < positions.length; i++) {
       expect(positions[i]).toBeGreaterThan(-1)
-      if (i > 0) expect(positions[i]).toBeGreaterThan(positions[i - 1])
+      const prev = positions[i - 1]
+      if (i > 0 && prev !== undefined) expect(positions[i]).toBeGreaterThan(prev)
     }
   })
 
@@ -31,7 +32,7 @@ describe('Phase 2 W6: Governance modal & memory/guardrails de-jargonization', ()
     const src = readGov('MemoryTab.tsx')
     expect(src).toContain("a.status === 'pending' || a.status === 'asked'")
     expect(src).not.toContain("a.status === 'open'")
-    for (const label of ['关于你', '习惯偏好', '项目档案', '经验规律']) {
+    for (const label of ['事实与背景', '习惯偏好', '项目档案', '经验规律']) {
       expect(src).toContain(label)
     }
     for (const badge of ['记忆冲突', '待确认判断', '待核实', '新习惯建议']) {
@@ -51,7 +52,7 @@ describe('Phase 2 W6: Governance modal & memory/guardrails de-jargonization', ()
     }
     expect(src).toContain('生效中')
     expect(src).toContain('自建')
-    const detailsStart = src.indexOf('<details className="gov-details">')
+    const detailsStart = src.indexOf('<details className="gov-details"')
     expect(detailsStart).toBeGreaterThan(-1)
     expect(src.indexOf('<summary>高级规则、新建与回放验证</summary>', detailsStart)).toBeGreaterThan(detailsStart)
     expect(src.indexOf('<ModuleCreateForm', detailsStart)).toBeGreaterThan(detailsStart)
