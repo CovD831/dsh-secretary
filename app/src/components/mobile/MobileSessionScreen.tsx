@@ -16,6 +16,7 @@ const HANDOFF_HARNESSES: readonly WorkerHarnessId[] = ['pi', 'claude', 'codex', 
 
 interface MobileSessionScreenProps {
   readonly activeThread?: ThreadRecord
+  readonly threads?: readonly ThreadRecord[]
   readonly timeline: readonly ThreadTimelineItem[]
   readonly feed: readonly FeedEntry[]
   readonly tasks: readonly TaskRecord[]
@@ -168,7 +169,7 @@ export function MobileSessionScreen(props: MobileSessionScreenProps) {
           <div ref={timelineWrapRef} className="mob-session-timeline">
             <TimelineList
               mode={th ? 'thread' : 'secretary'} items={props.timeline} feed={props.feed} tasks={props.tasks}
-              secretaryStreamText={props.secStream} secretaryTools={props.secTools} hasMore={props.hasMore}
+              threads={props.threads} secretaryStreamText={props.secStream} secretaryTools={props.secTools} hasMore={props.hasMore}
               onLoadMore={props.onLoadMore} onStarterPick={props.onDraftChange}
               onOpenTask={props.onOpenTask} onOpenThread={props.onOpenThread} onOpenFocus={props.onOpenFocus}
               onSendPlanFeedback={text => props.onSend({ text, delivery: 'auto', files: [], attachmentIds: [] })}
