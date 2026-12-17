@@ -211,10 +211,12 @@
 }
 
 .split-btn { display: inline-flex; align-items: center; flex: 0 0 auto; }
-.split-btn-main { border-top-right-radius: 0; border-bottom-right-radius: 0; padding-right: 7px; }
+.sidebar-actions > .split-btn:only-child { flex: 1 1 auto; }
+.sidebar-actions > .split-btn:only-child .split-btn-main { flex: 1 1 auto; }
+.split-btn-main { border-top-right-radius: 0; border-bottom-right-radius: 0; border-right: none; padding-right: 7px; }
 .split-btn-caret {
-  border-top-left-radius: 0; border-bottom-left-radius: 0; padding: 0 5px;
-  border-left: 1px solid color-mix(in srgb, var(--cta-ink) 20%, transparent);
+  border-top-left-radius: 0; border-bottom-left-radius: 0; padding: 0 6px;
+  border-left: 1px solid var(--line-soft);
 }
 
 .stage-pane-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 20px 24px 36px; }

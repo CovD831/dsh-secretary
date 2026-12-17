@@ -11,6 +11,7 @@ import { Topbar } from './components/Topbar'
 import { WorkbenchModals } from './components/WorkbenchModals'
 import { useIsMobile } from './hooks/useIsMobile'
 import { useMobileAccess } from './hooks/useMobileAccess'
+import { usePersistentFlag } from './hooks/usePersistentFlag'
 import { useWorkbenchData } from './hooks/useWorkbenchData'
 import { useWorkbenchHotkeys } from './hooks/useWorkbenchHotkeys'
 import { api } from './lib/api'
@@ -31,7 +32,8 @@ export function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(resolveInitialTheme)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [dockOpen, setDockOpen] = useState(false)
-  const [dockTab, setDockTab] = useState<DockTabId>('tasks')
+  const [dockTab, setDockTab] = useState<DockTabId>('focus')
+  const [studioOpen, setStudioOpen] = usePersistentFlag('dsh.studio.open', () => typeof window !== 'undefined' && window.innerHeight >= 820)
   const [desktopView, setDesktopView] = useState<DesktopSessionView>('chat')
   const [mobileL1Tab, setMobileL1Tab] = useState<MobileL1Tab>('agents')
   const [mobileSessionOpen, setMobileSessionOpen] = useState(false)
@@ -83,7 +85,7 @@ export function App() {
   useWorkbenchHotkeys({
     cmdK: () => setShowCmdK(v => !v),
     sidebar: () => setSidebarCollapsed(v => !v),
-    dock: () => { setDockTab(activeIdRef.current === 'secretary' ? 'tasks' : 'diff'); setDockOpen(v => !v) },
+    dock: () => { setDockTab(activeIdRef.current === 'secretary' ? 'focus' : 'diff'); setDockOpen(v => !v) },
   })
 
   const activeThread = useMemo(() => wb.threads.find(t => t.id === activeId), [wb.threads, activeId])
@@ -114,7 +116,7 @@ export function App() {
 
   useEffect(() => {
     const prefix = wb.rulings.length > 0 ? `[待裁 ${wb.rulings.length}] ` : ''
-    document.title = `${prefix}${activeThread ? activeThread.title : '总秘统筹'} · dsh-secretary`
+    document.title = `${prefix}${activeThread ? activeThread.title : '总秘'} · dsh-secretary`
   }, [wb.rulings.length, activeThread])
 
   const handleSend = async (payload: { text: string; delivery: 'auto' | 'steer' | 'queue' | 'interrupt'; files: string[]; attachmentIds: string[] }) => {
@@ -229,9 +231,11 @@ export function App() {
         <>
           <Topbar
             activeThread={activeThread} toast={toast} desktopView={desktopView} dockOpen={dockOpen} dockTab={dockTab}
+            studioOpen={studioOpen} onToggleStudio={() => setStudioOpen(v => !v)}
             onToggleSidebar={handleToggleSidebar} onChangeDesktopView={setDesktopView}
             onToggleInspector={() => toggleDockTab(activeThread ? 'diff' : 'focus')}
             onOpenSwarms={() => openDockPane('swarms')} onOpenRace={() => openRaceModal()}
+            onOpenPersist={() => setDesktopView('persist')}
             onPrecipitateThread={activeThread ? () => void handlePrecipitateActiveThread() : undefined}
             onToast={flashToast}
           />
@@ -251,8 +255,9 @@ export function App() {
             />
             <DesktopSessionStage
               desktopView={desktopView} activeThread={activeThread} threads={wb.threads}
-              defaultWorkspaceId={wb.settings.workspaces[0]?.id} timeline={wb.timeline} feed={wb.feed}
-              tasks={wb.tasks} secBusy={wb.secBusy} secStream={wb.secStream} secTools={wb.secTools}
+              theme={theme} studioOpen={studioOpen} onCloseStudio={() => setStudioOpen(false)}
+              timeline={wb.timeline} feed={wb.feed} tasks={wb.tasks}
+              secBusy={wb.secBusy} secStream={wb.secStream} secTools={wb.secTools}
               hasMore={wb.hasMore} rulings={wb.rulings} workflows={wb.workflows} connectors={wb.connectors}
               draftValue={drafts[activeId] ?? ''} onDraftChange={setActiveDraft} onLoadMore={loadMore}
               onSend={handleSend} onAbort={handleAbort}

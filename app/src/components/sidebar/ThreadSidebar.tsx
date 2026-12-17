@@ -1,13 +1,15 @@
 /** Orca 风格 256px 极简左栏：单行设备与 Split 新建、双行核心收件箱、可折叠工作区线程、单行底部工具坞。 */
 import {
-  Archive, Bell, Bot, ChevronDown, ChevronRight, FolderGit2, GitBranch,
+  Archive, ArrowDownUp, Bell, BookOpen, Bot, ChevronDown, ChevronRight, FolderGit2,
   History, Laptop, LogOut, Moon, Plus, Search, Settings as SettingsIcon, Smartphone, Sun, Trash2, Users, Zap,
 } from 'lucide-react'
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { usePersistentChoice } from '../../hooks/usePersistentFlag'
 import type { ConnState } from '../../lib/sse'
 import type { ThreadRecord, WorkspaceDef } from '../../types'
 import type { DockTabId } from '../dock/DiffDock'
 import type { GovTabId } from '../governance/GovernanceModal'
+import { HarnessIcon } from '../HarnessIcon'
 
 interface ThreadSidebarProps {
   readonly collapsed: boolean
@@ -43,9 +45,14 @@ interface ThreadSidebarProps {
   readonly onMobileLogout?: () => void
 }
 
-function formatBranch(branch: string): string {
-  const clean = branch.replace(/^sec\//, '')
-  return clean.length > 16 ? `${clean.slice(0, 15)}…` : clean
+const SORT_MODES = ['recent', 'workspace'] as const
+
+function sortThreadsByPriority(threads: readonly ThreadRecord[]): ThreadRecord[] {
+  const rank = (th: ThreadRecord) =>
+    th.status === 'waiting_approval' || th.lastReport?.needsBoss || th.status === 'error' ? 0
+      : th.status === 'running' ? 1
+      : th.status === 'resting' ? 2 : 3
+  return [...threads].sort((a, b) => rank(a) - rank(b) || b.updatedAt.localeCompare(a.updatedAt))
 }
 
 function dotClass(status: ThreadRecord['status']): string {
@@ -60,7 +67,7 @@ function renderStatusPill(th: ThreadRecord) {
   if (th.lastReport?.needsBoss) return <span className="pill pill-rust">待拍板</span>
   if (th.status === 'resting') return <span className="pill pill-slate">休眠</span>
   if (th.persistent?.enabled) return <span className="pill pill-brass mono tabular">∞ {th.persistent.round}/{th.persistent.maxRounds}</span>
-  if (th.swarm) return <span className="pill pill-brass" title={`蜂群角色: ${th.swarm.role}`}>蜂群 @{th.swarm.memberName}</span>
+  if (th.swarm) return <span className="pill pill-brass" title={`蜂群角色: ${th.swarm.role}`}>@{th.swarm.memberName}</span>
   if (th.race) {
     const tone = th.race.outcome === 'winner' ? 'pill-sage' : th.race.outcome === 'discarded' ? 'pill-rust' : 'pill-brass'
     const label = th.race.outcome === 'winner' ? '胜出' : th.race.outcome === 'discarded' ? '已淘汰' : '赛马'
@@ -76,6 +83,7 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
   const [draftTitle, setDraftTitle] = useState('')
   const [newMenuOpen, setNewMenuOpen] = useState(false)
   const [collapsedWs, setCollapsedWs] = useState<Record<string, boolean>>({})
+  const [sortMode, setSortMode] = usePersistentChoice<'recent' | 'workspace'>('dsh.sidebar.sort', SORT_MODES, 'recent')
   const splitRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -87,37 +95,78 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
     return () => { document.removeEventListener('mousedown', onDoc); document.removeEventListener('keydown', onKey) }
   }, [newMenuOpen])
 
-  const grouped = new Map<string, ThreadRecord[]>()
-  for (const ws of props.workspaces) grouped.set(ws.id, [])
-  for (const th of props.threads) {
-    const key = th.workspaceId ?? '__unassigned__'
-    const bucket = grouped.get(key) ?? []
-    bucket.push(th)
-    grouped.set(key, bucket)
-  }
+  const sortedThreads = useMemo(() => sortThreadsByPriority(props.threads), [props.threads])
+  const grouped = useMemo(() => {
+    const map = new Map<string, ThreadRecord[]>()
+    for (const ws of props.workspaces) map.set(ws.id, [])
+    for (const th of sortedThreads) {
+      const key = th.workspaceId ?? '__unassigned__'
+      const bucket = map.get(key) ?? []
+      bucket.push(th)
+      map.set(key, bucket)
+    }
+    return map
+  }, [props.workspaces, sortedThreads])
 
-  const inboxCount = props.focusBadgeCount + props.attentionTasksCount + props.activeSwarmsCount
+  const showTopFleet = props.fleetCount > 1 || props.isLoopback === false
+  const inboxCount = props.focusBadgeCount + props.attentionTasksCount
   const inboxActive = props.dockOpen && ['focus', 'tasks', 'swarms', 'workflows'].includes(props.dockTab)
   const connTone = props.conn === 'open' ? 'is-open' : props.conn === 'connecting' ? 'is-warn' : 'is-err'
+
+  const renderThreadRow = (th: ThreadRecord) => {
+    const isArmed = armedDelete === th.id
+    const hasDiff = Boolean(th.diffStat && (th.diffStat.additions > 0 || th.diffStat.deletions > 0))
+    const statusPill = !hasDiff ? renderStatusPill(th) : null
+    const tip = `${th.title} · ${th.harness}${th.branch ? ` · ${th.branch}` : ''}`
+    return (
+      <div key={th.id} className={`nav-row nav-row-compact${props.activeId === th.id ? ' is-active' : ''}`}>
+        <div className="nav-row-top">
+          {editingId === th.id ? (
+            <input
+              className="nav-rename-input" autoFocus value={draftTitle} onChange={e => setDraftTitle(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter') { e.preventDefault(); const n = draftTitle.trim(); if (n && n !== th.title) props.onRename?.(th.id, n); setEditingId(null) }
+                else if (e.key === 'Escape') { e.preventDefault(); setEditingId(null) }
+              }}
+              onBlur={() => setEditingId(null)}
+            />
+          ) : (
+            <button type="button" className="nav-row-main" title={tip} onClick={() => props.onSelect(th.id)} onDoubleClick={() => { setEditingId(th.id); setDraftTitle(th.title) }}>
+              <span className={dotClass(th.status)} /><HarnessIcon harness={th.harness} size={13} /><span className="nav-row-title-text">{th.title}</span>
+            </button>
+          )}
+          {hasDiff && th.diffStat && !isArmed ? (
+            <span className="diff-stat-chip mono nav-row-diff">
+              <span className="diff-stat-add">+{th.diffStat.additions}</span><span className="diff-stat-del">-{th.diffStat.deletions}</span>
+            </span>
+          ) : !isArmed && statusPill ? <span className="nav-row-diff">{statusPill}</span> : null}
+          <span className={`nav-row-actions${isArmed ? ' is-visible' : ''}`}>
+            <button type="button" className="btn btn-ghost btn-xs" title="归档" onClick={() => props.onArchive(th.id)}><Archive size={12} /></button>
+            <button
+              type="button" className={`btn btn-xs ${isArmed ? 'btn-danger' : 'btn-ghost'}`}
+              title={isArmed ? '再次点击确认删除' : '删除线程'}
+              onClick={() => { if (isArmed) { setArmedDelete(null); props.onDelete(th.id) } else setArmedDelete(th.id) }}
+              onBlur={() => { if (isArmed) setArmedDelete(null) }}
+            >{isArmed ? '确认?' : <Trash2 size={12} />}</button>
+          </span>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <aside className={`sidebar${props.collapsed ? ' is-collapsed' : ''}`} aria-label="工作台导航与直连工位">
       <div className="sidebar-actions">
-        <button type="button" className="btn btn-ghost btn-xs fleet-pill-btn" aria-label="切换操控设备" title="切换或添加远程设备" onClick={props.onOpenFleet}>
-          <span className={`conn-dot ${connTone}`} />
-          <Laptop size={13} />
-          <span className="fleet-pill-name">{props.fleetLabel}</span>
-          {props.fleetCount > 1 && <span className="pill pill-brass tabular">{props.fleetCount}</span>}
-          <ChevronDown size={11} />
-        </button>
+        {showTopFleet && (
+          <button type="button" className="btn btn-ghost btn-xs fleet-pill-btn" aria-label="切换操控设备" title="切换或添加远程设备" onClick={props.onOpenFleet}>
+            <span className={`conn-dot ${connTone}`} /><Laptop size={13} /><span className="fleet-pill-name">{props.fleetLabel}</span>
+            {props.fleetCount > 1 && <span className="pill pill-brass tabular">{props.fleetCount}</span>}<ChevronDown size={11} />
+          </button>
+        )}
 
         <div ref={splitRef} className="menu-wrap split-btn">
-          <button type="button" className="btn btn-primary btn-xs split-btn-main" onClick={() => props.onOpenNew()}>
-            <Plus size={13} /> 新建
-          </button>
-          <button type="button" className="btn btn-primary btn-xs split-btn-caret" aria-label="更多新建方式" aria-expanded={newMenuOpen} onClick={() => setNewMenuOpen(v => !v)}>
-            <ChevronDown size={12} />
-          </button>
+          <button type="button" className="btn btn-xs split-btn-main" onClick={() => props.onOpenNew()}><Plus size={13} /> 新建</button>
+          <button type="button" className="btn btn-xs split-btn-caret" aria-label="更多新建方式" aria-expanded={newMenuOpen} onClick={() => setNewMenuOpen(v => !v)}><ChevronDown size={12} /></button>
           {newMenuOpen && (
             <div className="dropdown-menu">
               <button type="button" className="dropdown-item" onClick={() => { setNewMenuOpen(false); props.onOpenRace() }}><span>多路赛马</span><Zap size={13} /></button>
@@ -137,14 +186,14 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
         <div className="sidebar-section">
           <button type="button" className={`nav-row${props.activeId === 'secretary' ? ' is-active' : ''}`} onClick={() => props.onSelect('secretary')}>
             <div className="nav-row-top">
-              <span className="nav-row-title"><span className={`pulse-dot ${props.secretaryBusy ? 'is-running' : 'is-idle'}`} /><Bot size={14} /> 总秘统筹</span>
+              <span className="nav-row-title"><span className={`pulse-dot ${props.secretaryBusy ? 'is-running' : 'is-idle'}`} /><Bot size={14} /> 总秘</span>
               {props.pendingRulingsCount > 0 && <span className="pill pill-rust tabular">待裁 {props.pendingRulingsCount}</span>}
             </div>
           </button>
 
           <button type="button" className={`nav-row${inboxActive ? ' is-active' : ''}`} onClick={props.onOpenFocus}>
             <div className="nav-row-top">
-              <span className="nav-row-title"><Bell size={14} /> 待办与蜂群</span>
+              <span className="nav-row-title"><Bell size={14} /> 待处理</span>
               {inboxCount > 0 && <span className="pill pill-rust tabular">{inboxCount}</span>}
             </div>
           </button>
@@ -152,92 +201,44 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
 
         <div className="sidebar-divider" />
 
-        {[...grouped.entries()].map(([wsKey, list]) => {
-          if (wsKey === '__unassigned__' && list.length === 0) return null
-          const label = wsKey === '__unassigned__' ? '其他目录' : wsKey
-          const isWsCollapsed = Boolean(collapsedWs[wsKey])
-          return (
-            <div key={wsKey} className="sidebar-section">
-              <div className="sidebar-group-label">
-                <button type="button" className="sidebar-group-toggle" onClick={() => setCollapsedWs(prev => ({ ...prev, [wsKey]: !prev[wsKey] }))}>
-                  {isWsCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-                  <FolderGit2 size={12} />
-                  <span className="sidebar-group-name">{label}</span>
-                  <span className="mono">{list.length}</span>
-                </button>
-                {wsKey !== '__unassigned__' && (
-                  <button type="button" className="btn btn-ghost btn-xs sidebar-group-add" title={`在 ${label} 中新建工位`} onClick={() => props.onOpenNew(wsKey)}>
-                    <Plus size={12} />
+        <div className="sidebar-list-head">
+          <span className="sidebar-list-label">工位</span>
+          <button type="button" className="btn btn-ghost btn-xs sidebar-sort-btn" onClick={() => setSortMode(m => (m === 'recent' ? 'workspace' : 'recent'))} title={sortMode === 'recent' ? '当前按最近活跃排序，点击切换按仓库分组' : '当前按仓库分组，点击切换按最近活跃'}>
+            <ArrowDownUp size={11} /><span>{sortMode === 'recent' ? '最近' : '按仓库'}</span>
+          </button>
+        </div>
+
+        {sortMode === 'recent' ? (
+          <div className="sidebar-section">{sortedThreads.map(renderThreadRow)}</div>
+        ) : (
+          [...grouped.entries()].map(([wsKey, list]) => {
+            if (wsKey === '__unassigned__' && list.length === 0) return null
+            const label = wsKey === '__unassigned__' ? '其他目录' : wsKey
+            const isWsCollapsed = collapsedWs[wsKey] ?? (list.length === 0)
+            return (
+              <div key={wsKey} className="sidebar-section">
+                <div className="sidebar-group-label">
+                  <button type="button" className="sidebar-group-toggle" onClick={() => setCollapsedWs(prev => ({ ...prev, [wsKey]: !(prev[wsKey] ?? (list.length === 0)) }))}>
+                    {isWsCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}<FolderGit2 size={12} />
+                    <span className="sidebar-group-name">{label}</span><span className="mono">{list.length}</span>
                   </button>
-                )}
+                  {wsKey !== '__unassigned__' && <button type="button" className="btn btn-ghost btn-xs sidebar-group-add" title={`在 ${label} 中新建工位`} onClick={() => props.onOpenNew(wsKey)}><Plus size={12} /></button>}
+                </div>
+                {!isWsCollapsed && list.map(renderThreadRow)}
               </div>
-
-              {!isWsCollapsed && list.length === 0 && <div className="sidebar-empty-hint">暂无活跃工位</div>}
-
-              {!isWsCollapsed && list.map(th => {
-                const isArmed = armedDelete === th.id
-                const hasDiff = Boolean(th.diffStat && (th.diffStat.additions > 0 || th.diffStat.deletions > 0))
-                return (
-                  <div key={th.id} className={`nav-row${props.activeId === th.id ? ' is-active' : ''}`}>
-                    <div className="nav-row-top">
-                      {editingId === th.id ? (
-                        <input
-                          className="nav-rename-input" autoFocus value={draftTitle} onChange={e => setDraftTitle(e.target.value)}
-                          onKeyDown={e => {
-                            if (e.key === 'Enter') { e.preventDefault(); const n = draftTitle.trim(); if (n && n !== th.title) props.onRename?.(th.id, n); setEditingId(null) }
-                            else if (e.key === 'Escape') { e.preventDefault(); setEditingId(null) }
-                          }}
-                          onBlur={() => setEditingId(null)}
-                        />
-                      ) : (
-                        <button type="button" className="nav-row-main" title={th.title} onClick={() => props.onSelect(th.id)} onDoubleClick={() => { setEditingId(th.id); setDraftTitle(th.title) }}>
-                          <span className={dotClass(th.status)} /><span className="nav-row-title-text">{th.title}</span>
-                        </button>
-                      )}
-                      {hasDiff && th.diffStat && !isArmed && (
-                        <span className="diff-stat-chip mono nav-row-diff">
-                          <span className="diff-stat-add">+{th.diffStat.additions}</span>
-                          <span className="diff-stat-del">-{th.diffStat.deletions}</span>
-                        </span>
-                      )}
-                      <span className={`nav-row-actions${isArmed ? ' is-visible' : ''}`}>
-                        <button type="button" className="btn btn-ghost btn-xs" title="归档" onClick={() => props.onArchive(th.id)}><Archive size={12} /></button>
-                        <button
-                          type="button" className={`btn btn-xs ${isArmed ? 'btn-danger' : 'btn-ghost'}`}
-                          title={isArmed ? '再次点击确认删除' : '删除线程'}
-                          onClick={() => { if (isArmed) { setArmedDelete(null); props.onDelete(th.id) } else setArmedDelete(th.id) }}
-                          onBlur={() => { if (isArmed) setArmedDelete(null) }}
-                        >
-                          {isArmed ? '确认?' : <Trash2 size={12} />}
-                        </button>
-                      </span>
-                    </div>
-
-                    <div className="nav-row-meta" onClick={() => props.onSelect(th.id)}>
-                      <span className="mono">{th.harness}</span>
-                      {th.editMode === 'worktree' && th.branch && (
-                        <span className="mono nav-row-branch" title={th.branch}><GitBranch size={10} /> {formatBranch(th.branch)}</span>
-                      )}
-                      {renderStatusPill(th)}
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-          )
-        })}
+            )
+          })
+        )}
       </div>
 
       <footer className="sidebar-footer">
         <button type="button" className="btn btn-ghost btn-xs btn-grow sidebar-cmdk-btn" onClick={props.onOpenCmdK} title="快速搜索与跳转 (⌘K)">
           <span className="topbar-group"><Search size={12} /> 搜索</span><span className="mono muted">⌘K</span>
         </button>
-        <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onOpenGov('connectors')} title="设置、连接器安全卡、记忆与工作流" aria-label="设置与安全卡">
-          <SettingsIcon size={13} />
-        </button>
-        <button type="button" className="btn btn-ghost btn-xs" onClick={props.onToggleTheme} title="切换日间/夜灯主题" aria-label="切换主题">
-          {props.theme === 'dark' ? <Sun size={13} /> : <Moon size={13} />}
-        </button>
+        {!showTopFleet && <button type="button" className="btn btn-ghost btn-xs" onClick={props.onOpenFleet} title={`设备连接 (${props.fleetLabel})`} aria-label="设备连接与配对"><span className={`conn-dot ${connTone}`} /></button>}
+        <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onOpenGov('memory')} title="记忆与规则" aria-label="记忆与规则"><BookOpen size={13} /></button>
+        <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onOpenGov('settings')} title="设置与模型" aria-label="设置"><SettingsIcon size={13} /></button>
+        <button type="button" className="btn btn-ghost btn-xs" onClick={props.onToggleTheme} title="切换日间/夜灯主题" aria-label="切换主题">{props.theme === 'dark' ? <Sun size={13} /> : <Moon size={13} />}</button>
       </footer>
     </aside>
   )

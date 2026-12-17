@@ -1,6 +1,6 @@
 /** 桌面端主舞台：在对话流、全宽 Diff 变更审阅、两栏文件浏览器与持续验收之间无缝切换。 */
 import { RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import type {
   ApprovalGrantScope, ConnectorPromptMeta, FeedEntry, MergePreflight, PublicConnectorView,
@@ -12,13 +12,17 @@ import { ThreadPersistentBar } from './dock/ThreadPersistentBar'
 import { TimelineList } from './timeline/TimelineList'
 import { WorkspaceFilesPane } from './WorkspaceFilesPane'
 
+const PixelStudioPane = lazy(() => import('./studio/PixelStudioPane'))
+
 export type DesktopSessionView = 'chat' | 'changes' | 'files' | 'persist'
 
 interface DesktopSessionStageProps {
   readonly desktopView: DesktopSessionView
   readonly activeThread?: ThreadRecord
   readonly threads: readonly ThreadRecord[]
-  readonly defaultWorkspaceId?: string
+  readonly theme: 'light' | 'dark'
+  readonly studioOpen: boolean
+  readonly onCloseStudio: () => void
   readonly timeline: readonly ThreadTimelineItem[]
   readonly feed: readonly FeedEntry[]
   readonly tasks: readonly TaskRecord[]
@@ -110,12 +114,25 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
 
   const th = props.activeThread
   const view = th ? props.desktopView : 'chat'
-  const wsId = th?.workspaceId ?? props.defaultWorkspaceId
+  const wsId = th?.workspaceId
 
   return (
     <main className="main-stage">
       {view === 'chat' && (
         <>
+          {!th && props.studioOpen && (
+            <Suspense fallback={null}>
+              <PixelStudioPane
+                theme={props.theme}
+                threads={props.threads}
+                rulings={props.rulings}
+                secBusy={props.secBusy}
+                onOpenThread={props.onOpenThread}
+                onOpenFocus={props.onOpenFocus}
+                onClose={props.onCloseStudio}
+              />
+            </Suspense>
+          )}
           <TimelineList
             mode={th ? 'thread' : 'secretary'}
             items={props.timeline}
@@ -137,6 +154,7 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
             mode={th ? 'thread' : 'secretary'}
             threadId={th?.id}
             workspaceId={wsId}
+            harnessId={th?.harness}
             harnessLabel={th ? `${th.harness} · ${th.editMode}` : '总秘 (零执行)'}
             busy={th ? (th.status === 'running' || th.status === 'waiting_approval') : props.secBusy}
             canSteer={th ? th.canSteer : true}

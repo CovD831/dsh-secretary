@@ -3,6 +3,7 @@ import { ArrowUp, AtSign, ChevronDown, FileCode2, Image as ImageIcon, Mic, MicOf
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
 import { api } from '../../lib/api'
 import type { ApprovalGrantScope, AttachmentRef, QueuedMessage, RulingItem, WorkflowRecipe } from '../../types'
+import { HarnessIcon } from '../HarnessIcon'
 import { HASH_HARNESSES, matchSlashCommands, type PopoverOption } from './composer-commands'
 import { RulingDock } from './RulingDock'
 
@@ -16,6 +17,7 @@ export interface RichComposerProps {
   readonly mode: 'thread' | 'secretary'
   readonly threadId?: string
   readonly workspaceId?: string
+  readonly harnessId?: string
   readonly harnessLabel: string
   readonly busy: boolean
   readonly canSteer: boolean
@@ -81,21 +83,23 @@ export function RichComposer(props: RichComposerProps) {
       const m = matchSlashCommands(slashM[1]!.toLowerCase(), props.workflows)
       setPopKind(m.length ? 'slash' : null); setPopItems(m); setPopIdx(0); setTriggerRange([0, caret]); return
     }
-    const hashM = /(?:^|\s)#([a-z0-9_-]*)$/i.exec(before)
-    if (hashM) {
-      const q = hashM[1]!.toLowerCase(), m = HASH_HARNESSES.filter(c => c.value.startsWith(q))
-      setPopKind(m.length ? 'hash' : null); setPopItems(m); setPopIdx(0); setTriggerRange([caret - q.length - 1, caret]); return
-    }
-    const atM = /(?:^|\s)@([^\s@]*)$/.exec(before)
-    if (atM && props.workspaceId) {
-      const q = atM[1]!, seq = ++searchSeqRef.current, wsId = props.workspaceId, tid = props.threadId
-      setPopKind('at'); setTriggerRange([caret - q.length - 1, caret]); setPopIdx(0)
-      searchTimerRef.current = setTimeout(() => {
-        void api.searchFiles(wsId, q, tid)
-          .then(list => { if (searchSeqRef.current === seq) setPopItems(list.map(p => ({ key: p, label: p, hint: '文件', value: p }))) })
-          .catch(() => { if (searchSeqRef.current === seq) setPopItems([]) })
-      }, 120)
-      return
+    if (props.mode === 'thread') {
+      const hashM = /(?:^|\s)#([a-z0-9_-]*)$/i.exec(before)
+      if (hashM) {
+        const q = hashM[1]!.toLowerCase(), m = HASH_HARNESSES.filter(c => c.value.startsWith(q))
+        setPopKind(m.length ? 'hash' : null); setPopItems(m); setPopIdx(0); setTriggerRange([caret - q.length - 1, caret]); return
+      }
+      const atM = /(?:^|\s)@([^\s@]*)$/.exec(before)
+      if (atM && props.workspaceId) {
+        const q = atM[1]!, seq = ++searchSeqRef.current, wsId = props.workspaceId, tid = props.threadId
+        setPopKind('at'); setTriggerRange([caret - q.length - 1, caret]); setPopIdx(0)
+        searchTimerRef.current = setTimeout(() => {
+          void api.searchFiles(wsId, q, tid)
+            .then(list => { if (searchSeqRef.current === seq) setPopItems(list.map(p => ({ key: p, label: p, hint: '文件', value: p }))) })
+            .catch(() => { if (searchSeqRef.current === seq) setPopItems([]) })
+        }, 120)
+        return
+      }
     }
     closePopover()
   }
@@ -126,7 +130,7 @@ export function RichComposer(props: RichComposerProps) {
   })
 
   const triggerAtButton = () => {
-    if (!props.workspaceId) return
+    if (props.mode !== 'thread' || !props.workspaceId) return
     const cur = props.draftValue, next = cur && !/\s$/.test(cur) ? `${cur} @` : `${cur}@`
     props.onDraftChange(next); detectTrigger(next, next.length); focusAtEnd(next.length)
   }
@@ -262,12 +266,16 @@ export function RichComposer(props: RichComposerProps) {
               <>
                 <button type="button" className="composer-tool-btn" onClick={() => fileInputRef.current?.click()} disabled={uploading} title="上传或粘贴图片" aria-label="添加图片">{uploading ? <ImageIcon size={14} /> : <Paperclip size={14} />}</button>
                 <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={e => { const f = e.target.files?.[0]; if (f) void uploadImageFile(f); e.target.value = '' }} />
+                <button type="button" className="composer-harness-btn" onClick={toggleHashPopover} title="切换执行器 (#)">
+                  <HarnessIcon harness={props.harnessId ?? 'pi'} size={13} />
+                  <span>{props.harnessLabel}</span>
+                  <ChevronDown size={12} />
+                </button>
+                {props.workspaceId && <button type="button" className="composer-tool-btn" onClick={triggerAtButton} title="引用工作区文件 (@)" aria-label="引用文件"><AtSign size={14} /></button>}
               </>
             )}
-            <button type="button" className="composer-harness-btn" onClick={toggleHashPopover} title="切换执行器 (#)"><span>{props.harnessLabel}</span><ChevronDown size={12} /></button>
-            {props.workspaceId && <button type="button" className="composer-tool-btn" onClick={triggerAtButton} title="引用工作区文件 (@)" aria-label="引用文件"><AtSign size={14} /></button>}
             <button type="button" className="composer-tool-btn" onClick={triggerSlashButton} title="快捷命令 (/)" aria-label="快捷命令"><Slash size={13} /></button>
-            {props.workspaceId && <span className="pill pill-slate mono">@{props.workspaceId}</span>}
+            {props.mode === 'thread' && props.workspaceId && <span className="pill pill-slate mono">@{props.workspaceId}</span>}
             {note && <span className="pill pill-rust">{note}</span>}
           </div>
           <div className="composer-foot-right">

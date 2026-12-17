@@ -5,6 +5,7 @@ import { api } from '../../lib/api'
 import type {
   HarnessProbe, ProviderSummary, SwarmMemberRole, SwarmPostView, SwarmSummaryView, WorkerHarnessId,
 } from '../../types'
+import { HarnessIcon } from '../HarnessIcon'
 
 interface SwarmBoardPanelProps {
   readonly swarms: readonly SwarmSummaryView[]
@@ -218,6 +219,7 @@ export function SwarmBoardPanel(props: SwarmBoardPanelProps) {
                   <div className="swarm-member-top">
                     <span className="topbar-group">
                       <span className={dotCls} title={m.state} />
+                      <HarnessIcon harness={m.harness} size={13} />
                       <span className="mono swarm-member-name">@{m.name}</span>
                       <span className="pill">{ROLE_LABELS[m.role]}</span>
                       <span className="mono muted">{m.harness}{m.model ? ` · ${m.model}` : ''}</span>
