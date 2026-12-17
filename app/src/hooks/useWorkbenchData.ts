@@ -1,11 +1,12 @@
 /** 工作台真源数据同步 Hook：启动拉取、WebSocket/SSE 增量合流、多机切换清空重置与直连线程分页。 */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
+import { govApi } from '../lib/api-gov'
 import { connectSse, type ConnState, type StreamEvent } from '../lib/sse'
 import type {
-  AppSettings, ApprovalGrant, ApprovalGrantScope, ConnectorPreset, FeedEntry, HarnessProbe, ProviderSummary,
-  PublicConnectorView, RulingItem, SwarmPostView, SwarmSummaryView, TaskRecord,
-  ThreadRecord, ThreadTimelineItem, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord,
+  AppSettings, ApprovalGrant, ApprovalGrantScope, ConnectorPreset, EvalProposalItem, FeedEntry, HarnessProbe,
+  MemoryAttentionView, ProviderSummary, PublicConnectorView, RulingItem, SwarmPostView, SwarmSummaryView,
+  TaskRecord, ThreadRecord, ThreadTimelineItem, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord,
 } from '../types'
 
 export function useWorkbenchData(
@@ -38,6 +39,8 @@ export function useWorkbenchData(
   const [connectorPresets, setConnectorPresets] = useState<ConnectorPreset[]>([])
   const [swarms, setSwarms] = useState<SwarmSummaryView[]>([])
   const [recentSwarmPosts, setRecentSwarmPosts] = useState<SwarmPostView[]>([])
+  const [memoryAttention, setMemoryAttention] = useState<MemoryAttentionView[]>([])
+  const [evalProposals, setEvalProposals] = useState<EvalProposalItem[]>([])
 
   const activeIdRef = useRef(activeId)
   activeIdRef.current = activeId
@@ -51,12 +54,12 @@ export function useWorkbenchData(
     setFeed([]); setSecBusy(false); secBusyRef.current = false; setSecStream(''); setSecTools([])
     setSseStartSeq(null); setTasks([]); setRulings([]); setGrants([]); setWatches([])
     setWorkflows([]); setWorkflowRuns([]); setWorkItems([]); setConnectors([]); setConnectorPresets([])
-    setSwarms([]); setRecentSwarmPosts([])
+    setSwarms([]); setRecentSwarmPosts([]); setMemoryAttention([]); setEvalProposals([])
   }, [])
 
   const bootstrap = useCallback(async () => {
     const epoch = ++bootEpochRef.current
-    const [st, prov, ths, fd, tks, rls, grs, wts, hl, wfs, wfr, wis, conns, cPresets, swRes] = await Promise.all([
+    const [st, prov, ths, fd, tks, rls, grs, wts, hl, wfs, wfr, wis, conns, cPresets, swRes, memRes, propRes] = await Promise.all([
       api.getSettings().catch(() => ({ workspaces: [] } as AppSettings)),
       api.listProviders().catch(() => []),
       api.listThreads().catch(() => []),
@@ -72,11 +75,15 @@ export function useWorkbenchData(
       api.listConnectors().catch(() => []),
       api.listConnectorPresets().catch(() => []),
       api.listSwarms().catch(() => ({ swarms: [] as SwarmSummaryView[] })),
+      govApi.listMemory(false).catch(() => null),
+      govApi.evalProposals(1).catch(() => null),
     ])
     if (bootEpochRef.current !== epoch) return
     setSettings(st); setProviders(prov); setThreads(ths); setFeed(fd.items); setTasks(tks); setRulings(rls)
     setGrants(grs); setWatches(wts); setWorkflows(wfs); setWorkflowRuns(wfr); setWorkItems(wis)
     setConnectors(conns); setConnectorPresets(cPresets); setSwarms(swRes.swarms ?? [])
+    if (memRes) setMemoryAttention((memRes.attention ?? []).filter(a => a.status === 'pending' || a.status === 'asked'))
+    if (propRes) setEvalProposals([...(propRes.proposals ?? [])])
     secBusyRef.current = Boolean(hl.chatInFlight)
     setSecBusy(Boolean(hl.chatInFlight))
     setSseStartSeq(prev => (prev === null ? Math.max(fd.latestSeq, hl.latestSeq) : prev))
@@ -233,17 +240,52 @@ export function useWorkbenchData(
     flashToast('已撤销快捷授权')
   }, [flashToast])
 
+  const refreshMemoryInbox = useCallback(async () => {
+    const [memRes, propRes] = await Promise.all([
+      govApi.listMemory(false).catch(() => null),
+      govApi.evalProposals(1).catch(() => null),
+    ])
+    if (memRes) setMemoryAttention((memRes.attention ?? []).filter(a => a.status === 'pending' || a.status === 'asked'))
+    if (propRes) setEvalProposals([...(propRes.proposals ?? [])])
+  }, [])
+
+  const resolveMemoryAttention = useCallback(async (id: string, action: 'approve' | 'dismiss') => {
+    await govApi.memoryAttention(id, action)
+    setMemoryAttention(prev => prev.filter(a => a.id !== id))
+    flashToast(action === 'approve' ? '已确认并记住该记忆' : '已忽略该提示')
+  }, [flashToast])
+
+  const tombstoneMemory = useCallback(async (id: string) => {
+    await govApi.tombstoneMemory(id, '老板在对话轻语中忘掉')
+    flashToast('已忘掉该记忆，可随时在「记忆历史」中回滚恢复')
+  }, [flashToast])
+
+  const adoptProposal = useCallback(async (item: EvalProposalItem) => {
+    if (item.kind === 'promote_module' && item.moduleId && item.suggestedStage) {
+      await govApi.setModuleStage(item.moduleId, item.suggestedStage)
+      flashToast(`已将护栏 ${item.moduleId} 调整为 ${item.suggestedStage}`)
+    } else {
+      await govApi.draftGuardFromProposal({
+        key: item.key, rootKind: item.rootKind, category: item.category,
+        loci: item.loci, sharedLoci: item.sharedLoci, summary: item.summary,
+      })
+      flashToast('已生成护栏试跑草案')
+    }
+    const propRes = await govApi.evalProposals(1).catch(() => null)
+    if (propRes) setEvalProposals([...(propRes.proposals ?? [])])
+  }, [flashToast])
+
   const refreshTasks = useCallback(() => { void Promise.all([api.listTasks().then(setTasks), api.listWorkItems().then(setWorkItems)]).catch(() => undefined) }, [])
   const refreshFocus = useCallback(() => {
-    void Promise.all([api.listRulings().then(setRulings), api.listGrants().then(setGrants), api.listWatches().then(setWatches), api.listThreads().then(setThreads), api.listTasks().then(setTasks)]).catch(() => undefined)
-  }, [])
+    void Promise.all([api.listRulings().then(setRulings), api.listGrants().then(setGrants), api.listWatches().then(setWatches), api.listThreads().then(setThreads), api.listTasks().then(setTasks), refreshMemoryInbox()]).catch(() => undefined)
+  }, [refreshMemoryInbox])
 
   return {
     conn, bootstrapped: sseStartSeq !== null, settings, providers, harnesses, threads, setThreads, timeline, hasMore,
     feed, secBusy, setSecBusy, secBusyRef, secStream, setSecStream, secTools, setSecTools,
     tasks, setTasks, rulings, setRulings, grants, setGrants, watches, setWatches,
     workflows, setWorkflows, workflowRuns, setWorkflowRuns, workItems, connectors, setConnectors, connectorPresets,
-    swarms, setSwarms, recentSwarmPosts,
-    refreshTasks, resolveRuling, revokeGrant, refreshFocus, bootstrap, loadMoreTimeline,
+    swarms, setSwarms, recentSwarmPosts, memoryAttention, evalProposals,
+    refreshTasks, resolveRuling, revokeGrant, refreshFocus, refreshMemoryInbox, resolveMemoryAttention, tombstoneMemory, adoptProposal, bootstrap, loadMoreTimeline,
   }
 }

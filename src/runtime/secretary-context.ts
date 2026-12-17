@@ -1,7 +1,7 @@
 /** 秘书静态系统提示词构造、尾部动态上下文注入（保 KV Cache 前缀稳定）与 compaction 纪元刷新扩展。 */
 import { randomUUID } from 'node:crypto'
 import type { AgentSession, InlineExtension } from '@earendil-works/pi-coding-agent'
-import type { EpochMemoryInjector } from '../memory/index.ts'
+import type { EpochMemoryInjector, RecalledMemorySummary } from '../memory/index.ts'
 import type { Settings } from '../policy.ts'
 type WorkspaceEntry = Settings['workspaces'][number]
 import { redactValue } from '../spine/redact.ts'
@@ -52,6 +52,7 @@ export interface SecretaryContextExtensionDeps {
   readonly consumeExtraTurnContext?: (maxWaitMs?: number) => Promise<string>
   readonly getWorkspaces: () => readonly WorkspaceEntry[]; readonly getSessionId: () => string | undefined
   readonly onCompactionDream?: (sessionId: string) => void
+  readonly onTurnRecall?: (entries: readonly RecalledMemorySummary[]) => void
   readonly initialWorkspaceSnapshot?: string; readonly initialResidentSection?: string
   readonly distillWaitMs?: number; readonly maxPendingChars?: number
 }
@@ -83,7 +84,9 @@ export function createSecretaryMemoryExtension(deps: SecretaryContextExtensionDe
               ),
               deps.consumeExtraTurnContext ? deps.consumeExtraTurnContext(waitCapMs).catch(() => '') : Promise.resolve(''),
             ])
-          : [{ text: '' }, '', '']
+          : [{ text: '', includedEntries: [] as readonly RecalledMemorySummary[] }, '', '']
+
+        if (delta.includedEntries?.length) deps.onTurnRecall?.(delta.includedEntries)
 
         const parts: string[] = []
         if (pendingCompactionContext) {

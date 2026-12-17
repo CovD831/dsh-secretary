@@ -28,6 +28,8 @@ interface TimelineListProps {
   readonly onSendPlanFeedback?: (text: string) => Promise<void> | void
   readonly connectors?: readonly PublicConnectorView[]
   readonly onConnectPrompt?: (prompt: ConnectorPromptMeta) => void
+  readonly onOpenMemory?: () => void
+  readonly onTombstoneMemory?: (id: string) => Promise<void>
 }
 
 const STARTERS = [
@@ -183,6 +185,8 @@ export const TimelineList = memo(function TimelineList(props: TimelineListProps)
               onSendPlanFeedback={props.onSendPlanFeedback}
               connectors={props.connectors}
               onConnectPrompt={props.onConnectPrompt}
+              onOpenMemory={props.onOpenMemory}
+              onTombstoneMemory={props.onTombstoneMemory}
             />
           )}
         </div>

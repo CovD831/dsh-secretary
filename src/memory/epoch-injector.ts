@@ -26,12 +26,28 @@ export interface EpochMemoryInjectorOptions {
   readonly reinjectCooldownTurns?: number
 }
 
+export interface RecalledMemorySummary {
+  readonly id: string
+  readonly layer: string
+  readonly statement: string
+  readonly source: 'triggered' | 'retrieved'
+}
+
 export interface TurnDeltaResult {
   readonly text: string
   readonly includedIds: readonly string[]
+  readonly includedEntries?: readonly RecalledMemorySummary[]
   readonly droppedIds: readonly string[]
   readonly timedOut: boolean
   readonly latencyMs: number
+}
+
+const layerOfEntry = (e: MemoryEntry): string =>
+  /^mem-(m[1-4])-/.exec(e.id)?.[1] ?? (e.scope.startsWith('workspace:') ? 'm3' : e.m2Kind ? 'm2' : 'm1')
+
+const clipSummaryText = (s: string, max = 80): string => {
+  const clean = s.replace(/[\r\n]+/g, ' ').trim()
+  return clean.length <= max ? clean : `${clean.slice(0, max - 1)}…`
 }
 
 const entryKey = (e: Pick<MemoryEntry, 'id' | 'validFrom'>): string => `${e.id}@${e.validFrom}`
@@ -163,7 +179,7 @@ export class EpochMemoryInjector {
 
   /** 轮前同步按需增量回忆（无记忆目录快路径 + 硬超时保护 + Epoch 冷却窗去重 + M0 `memory.recall.trace` 可观测）。 */
   async prepareTurnDelta(query: string, recentMessages?: readonly string[]): Promise<TurnDeltaResult> {
-    if (!existsSync(this.opts.memoryDir)) return { text: '', includedIds: [], droppedIds: [], timedOut: false, latencyMs: 0 }
+    if (!existsSync(this.opts.memoryDir)) return { text: '', includedIds: [], includedEntries: [], droppedIds: [], timedOut: false, latencyMs: 0 }
     this.epochTurn += 1
     const cooldown = Math.max(1, this.opts.reinjectCooldownTurns ?? 20)
     const excludeSet = new Set<string>(this.staticResidentKeys)
@@ -226,7 +242,7 @@ export class EpochMemoryInjector {
           payload: { epoch: this.epochNumber, query: query.slice(0, 120), includedIds: [], droppedIds: [], latencyMs, timedOut: true },
         })
       }
-      return { text: '', includedIds: [], droppedIds: [], timedOut: res === '__timeout', latencyMs }
+      return { text: '', includedIds: [], includedEntries: [], droppedIds: [], timedOut: res === '__timeout', latencyMs }
     }
 
     const delivered = [...res.triggeredEntries, ...res.retrievedEntries]
@@ -234,6 +250,10 @@ export class EpochMemoryInjector {
     const attentionItems = res.attentionItems.filter(a => a.status !== 'pending' || !excludeSet.has(a.id))
     for (const a of attentionItems) if (a.status === 'pending') this.injectedAtTurn.set(a.id, this.epochTurn)
     const includedIds = delivered.map(e => e.id)
+    const includedEntries: readonly RecalledMemorySummary[] = [
+      ...res.triggeredEntries.map(e => ({ id: e.id, layer: layerOfEntry(e), statement: clipSummaryText(e.statement, 80), source: 'triggered' as const })),
+      ...res.retrievedEntries.map(e => ({ id: e.id, layer: layerOfEntry(e), statement: clipSummaryText(e.statement, 80), source: 'retrieved' as const })),
+    ].slice(0, 5)
     const droppedIds = [...res.receipt.triggered.droppedIds, ...res.receipt.retrieved.droppedIds, ...res.receipt.attention.droppedIds]
     const sections: string[] = []
     if (res.triggeredEntries.length > 0) sections.push(`## Triggered\n${res.triggeredEntries.map(e => `- [${e.id}] ${e.taint === 'external_untrusted' ? '[UNTRUSTED_EXTERNAL] ' : ''}${e.statement.replace(/[\r\n]+/g, ' ').trim()}`).join('\n')}`)
@@ -251,7 +271,7 @@ export class EpochMemoryInjector {
       taint: 'trusted',
       payload: { epoch: this.epochNumber, query: query.slice(0, 120), includedIds, droppedIds, latencyMs, timedOut: false },
     })
-    return { text, includedIds, droppedIds, timedOut: false, latencyMs }
+    return { text, includedIds, includedEntries, droppedIds, timedOut: false, latencyMs }
   }
 
   /** Compaction 结束后 开启新 Epoch：清空去重集合、刷新静态常驻、生成确定性状态锚点。 */

@@ -52,7 +52,7 @@ export {
 } from './session-window.ts'
 export {
   DELTA_PROMPT_GUARDRAIL, EpochMemoryInjector,
-  type EpochMemoryInjectorOptions, type TurnDeltaResult,
+  type EpochMemoryInjectorOptions, type RecalledMemorySummary, type TurnDeltaResult,
 } from './epoch-injector.ts'
 export {
   createTextDreamExtractor,

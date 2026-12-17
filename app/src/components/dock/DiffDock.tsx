@@ -2,7 +2,7 @@
 import { Bell, RefreshCw, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { api } from '../../lib/api'
-import type { ApprovalGrant, ApprovalGrantScope, HarnessProbe, MergePreflight, ProviderSummary, RulingItem, StructuredDiff, SwarmPostView, SwarmSummaryView, TaskRecord, ThreadRecord, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef } from '../../types'
+import type { ApprovalGrant, ApprovalGrantScope, EvalProposalItem, HarnessProbe, MemoryAttentionView, MergePreflight, ProviderSummary, RulingItem, StructuredDiff, SwarmPostView, SwarmSummaryView, TaskRecord, ThreadRecord, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef } from '../../types'
 import { DiffDockThreadPane } from './DiffDockThreadPane'
 import { FocusInboxPanel } from './FocusInboxPanel'
 import { GitHubTrackerPanel } from './GitHubTrackerPanel'
@@ -32,6 +32,11 @@ interface DiffDockProps {
   readonly watches: readonly WatchItem[]
   readonly workspaces: readonly WorkspaceDef[]
   readonly focusBadgeCount: number
+  readonly memoryAttention?: readonly MemoryAttentionView[]
+  readonly evalProposals?: readonly EvalProposalItem[]
+  readonly secBusy?: boolean
+  readonly onResolveMemoryAttention?: (id: string, action: 'approve' | 'dismiss') => Promise<void>
+  readonly onOpenModules?: () => void
   readonly workflowRuns: readonly WorkflowRunRecord[]
   readonly workItems: readonly WorkItemRecord[]
   readonly swarms: readonly SwarmSummaryView[]
@@ -215,6 +220,8 @@ export function DiffDock(props: DiffDockProps) {
           <FocusInboxPanel
             rulings={props.rulings} grants={props.grants} watches={props.watches} threads={props.threads}
             tasks={props.tasks} workflowRuns={props.workflowRuns} workspaces={props.workspaces}
+            memoryAttention={props.memoryAttention} evalProposals={props.evalProposals} secBusy={props.secBusy}
+            onResolveMemoryAttention={props.onResolveMemoryAttention} onOpenModules={props.onOpenModules}
             onResolveRuling={props.onResolveRuling} onRevokeGrant={props.onRevokeGrant} onOpenThread={props.onOpenThread}
             onOpenTask={tid => { props.onSelectTask(tid); props.onTabChange('tasks') }} onOpenWorkflows={() => props.onTabChange('workflows')}
             onRefreshFocus={props.onFocusRefresh} onRefreshWorkflows={props.onWorkflowRefresh} onToast={props.onToast}

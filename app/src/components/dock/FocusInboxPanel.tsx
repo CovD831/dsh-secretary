@@ -2,9 +2,10 @@
 import { Bell, Check, ChevronRight, Plus, RefreshCw, ShieldCheck, ThumbsDown, ThumbsUp, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
 import { api } from '../../lib/api'
-import { waitingGates } from '../../lib/focus-count'
+import { waitingGates, selectVisibleProposal } from '../../lib/focus-count'
 import { stripInlineMarkdown } from '../../lib/summary-cleaner'
-import type { ApprovalGrant, ApprovalGrantScope, RulingItem, TaskRecord, ThreadRecord, WatchItem, WorkflowRunRecord, WorkspaceDef } from '../../types'
+import type { ApprovalGrant, ApprovalGrantScope, EvalProposalItem, MemoryAttentionView, RulingItem, TaskRecord, ThreadRecord, WatchItem, WorkflowRunRecord, WorkspaceDef } from '../../types'
+import { FocusMemoryProposalCards } from './FocusMemoryProposalCards'
 import { WorkflowGateCards, WorkflowRunningRows } from './FocusWorkflowCards'
 
 interface FocusInboxPanelProps {
@@ -15,6 +16,11 @@ interface FocusInboxPanelProps {
   readonly tasks: readonly TaskRecord[]
   readonly workflowRuns: readonly WorkflowRunRecord[]
   readonly workspaces: readonly WorkspaceDef[]
+  readonly memoryAttention?: readonly MemoryAttentionView[]
+  readonly evalProposals?: readonly EvalProposalItem[]
+  readonly secBusy?: boolean
+  readonly onResolveMemoryAttention?: (id: string, action: 'approve' | 'dismiss') => Promise<void>
+  readonly onOpenModules?: () => void
   readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
   readonly onRevokeGrant: (id: string) => Promise<void>
   readonly onOpenThread: (threadId: string) => void
@@ -81,7 +87,9 @@ export function FocusInboxPanel(props: FocusInboxPanelProps) {
     finally { setBusyId('') }
   }
 
-  const emptyAll = plainRulings.length === 0 && gates.length === 0 && runningRuns.length === 0 && props.watches.length === 0 && attentionThreads.length === 0 && runningThreads.length === 0 && runningTasks.length === 0
+  const openMemoryAttention = (props.memoryAttention ?? []).filter(a => a.status === 'pending' || a.status === 'asked')
+  const hasProposal = Boolean(selectVisibleProposal(props.evalProposals ?? [], Boolean(props.secBusy)))
+  const emptyAll = plainRulings.length === 0 && gates.length === 0 && runningRuns.length === 0 && props.watches.length === 0 && attentionThreads.length === 0 && runningThreads.length === 0 && runningTasks.length === 0 && openMemoryAttention.length === 0 && !hasProposal
 
   return (
     <div className="gov-list">
@@ -119,6 +127,15 @@ export function FocusInboxPanel(props: FocusInboxPanelProps) {
       )}
 
       <WorkflowGateCards gates={gates} onOpenWorkflows={props.onOpenWorkflows} onResolved={() => { props.onRefreshFocus(); props.onRefreshWorkflows() }} onToast={props.onToast} />
+
+      <FocusMemoryProposalCards
+        memoryAttention={props.memoryAttention ?? []}
+        evalProposals={props.evalProposals ?? []}
+        secBusy={Boolean(props.secBusy)}
+        onResolveMemoryAttention={props.onResolveMemoryAttention}
+        onOpenModules={props.onOpenModules}
+        onToast={props.onToast}
+      />
 
       {(attentionThreads.length > 0 || runningThreads.length > 0 || runningTasks.length > 0 || runningRuns.length > 0) && (
         <div className="field">
