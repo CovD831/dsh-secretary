@@ -1,21 +1,21 @@
-# DESIGN.md — dsh-secretary 产品设计与视觉规范（v5.0 · Orca Modern ADE 统一规范）
+# DESIGN.md — dsh-secretary 产品设计与视觉规范（v6.1 · Warm-Neutral Stone & 桃木工作室）
 
-> 定位：面向个人研发老板的**桌面 + 移动一体化工程工作台（Orca Modern ADE）**。
-> 审美方向：**Orca Modern Neutral（Studio Zinc Light & Obsidian Carbon Dark）**——≥ 92% 面积保持纯净现代中性底，彻底去除暖黄/厚重框线、卡片套卡片与装饰噪音；无边框对话画布、单行静默工具轨迹与统一悬浮输入台，让视线聚焦于代码变更与工程决策。
+> 定位：面向个人研发老板的**桌面 + 移动一体化工程工作台**。
+> 审美方向：**Warm-Neutral Stone Light & Obsidian Carbon Dark**——≥ 92% 面积保持纯净暖石中性底（亮色去冷蓝 Slate 偏色，全叠加态实算 WCAG AA ≥ 4.5:1），去除厚重框线、卡片套卡片与装饰噪音；以**总秘对话**为唯一视觉主角，搭配单色 `HarnessIcon` 与可开关的透明浮雕/暗场桃木像素工作室，让视线聚焦于代码变更与工程决策。
 > 技术栈：独立 `app/` 目录采用**极薄 Vite + React 19 + TypeScript**，编译为纯静态 `app/dist/` 由同端口 `http-server.ts` 直出，严格遵守 `style-src 'self'` CSP（零内联 `style=`、零运行时 CSS-in-JS、零 Electron / Monaco / xterm）。
 
 ---
 
 ## 一、桌面与移动一体化信息架构
 
-### 1. 桌面端三区 ADE + 会话内四视图（3-Zone Desktop ADE）
+### 1. 桌面端三区 ADE + 总秘主角与按需视图（3-Zone Desktop ADE）
 | 区域 / 视图 | 唯一职责 | 严禁放进去的内容 |
 | :--- | :--- | :--- |
-| **极简会话顶栏（42px）** | 左侧栏开关（`⌘B`）、会话标题与精简分支徽标；居中的会内分段视图条 **`对话 \| 变更 \| 文件 \| 持续验收`**；右侧仅保留 Split Dock 开关、外部打开（Cursor / VS Code / Terminal）与 `⋯` 会话菜单（含沉淀、赛马、蜂群入口与只读 Token/费用摘要） | 重复全局收件箱按钮、8 按钮杂项墙、装饰胶囊 |
-| **左侧工位导轨（256px）** | 顶部单行机群切换 + `[+ 新建 ▾]` 分裂按钮（直连工位 / 赛马 / 蜂群 / 导入历史 / 手机配对）；全局置顶 **`总秘统筹`** 与 **`待办与蜂群`**；按工作区可折叠聚合的 1–2 行工位列表（状态点 + 标题 + `+add/-del` 紧凑徽标）；底部单行 `⌘K` + 设置 + 主题切换 | 长预览摘要墙、工位内长 Token/费用明细 |
-| **居中主工作台** | 按分段视图切换：**`对话`**（无边框时间线 + 悬浮输入台）、**`变更`**（全宽 Diff 审阅与冲突预检/合并）、**`文件`**（双栏目录搜索/预览/轻量编辑与 `@` 引用回传）、**`持续验收`**（居中持续自驱与休眠等待面板） | 原始 `<pre>` 长日志墙、未折叠大块工具输出 |
-| **右侧按需 Split Dock** | 默认收起；开启后与主时间线并排查看实时 Diff 或任务/蜂群/注意力分诊，支持左侧拖宽（守住中间时间线 ≥ 320px） | 内置 Monaco 编辑器、内置 xterm 终端 |
-| **治理弹窗 & 命令面板（`⌘K`）** | 工作流配方、M1–M6 记忆、接口/执行器/安全卡设置；`⌘K` 全键盘模糊跳转（`↑/↓/Enter/Esc`） | 仅鼠标点击的静态按钮墙 |
+| **极简会话顶栏（42px）** | 左侧栏开关（`⌘B`）、会话标题与精简分支徽标（移除总秘空洞副标）；工位居中默认 3 段 **`对话 \| 变更 \| 文件`**（`持续验收` 仅在启用持久化/休眠或当前激活时按需浮现）；右侧保留 **「工作室实景」** 开关（总秘视图）、Split Dock 开关、外部打开与 `⋯` 菜单 | 重复待拍板胶囊、8 按钮杂项墙、装饰胶囊 |
+| **左侧工位导轨（256px）** | 仅多机或非回环时展示机群切换（单机隐藏顶部机群胶囊，仅底栏保留低调连接点）；弱化 `[+ 新建 ▾]` 次级描边按钮；全局置顶 **`总秘统筹`** 与 **`待办与蜂群`**（0 待办彻底静默）；单行工位列表（`[状态点] [HarnessIcon] 标题` + `+add/-del`，默认「最近活跃」，一键切「按仓库分组」，空仓库不占位）；底栏 `⌘K` + 记忆与规则 + 设置 + 主题切换 | 双行哈希分支噪音、空仓库占位墙、长 Token 明细 |
+| **居中主工作台** | 默认居中**总秘对话**为唯一主角；总秘顶部可开关 **`224px` 桃木像素工作室**（亮色透明浮于 `--bg-panel`、暗色 `#201a18` 桃木舞台，支持居中弹窗 zoom-2 全景展开）；工位按分段视图切换 `对话` / `变更` / `文件` / 按需 `持续验收` | 原始 `<pre>` 长日志墙、未折叠大块工具输出 |
+| **右侧按需 Split Dock** | 默认收起；双语境极简收敛：工位分屏 Diff 态只留 `变更审阅 (N 文件)` + 刷新/切回/关闭；全局指挥态收敛为 **`待你处理 (N)`** 与 **`后台动态`**（内嵌 4 个轻量过滤胶囊），支持左侧拖宽（守住中间时间线 ≥ 320px） | 冗余「全部」聚合墙、内置 Monaco / xterm |
+| **治理弹窗 & 命令面板（`⌘K`）** | 记忆与规则、护栏、工作流配方、模型与仓库；`⌘K` 全键盘模糊跳转（`↑/↓/Enter/Esc`） | 仅鼠标点击的静态按钮墙 |
 
 ### 2. 移动端单手 PWA（Mobile Orca）
 - **数学锁屏与视口锁定**：`useVisualViewportLock` 实时同步 `window.visualViewport` 到 `--vvh` 与 `--vv-top`，`.mob-shell` 与 `.mob-session` 采用固定视口 flex 锁定（`min-height: 0; overflow: hidden`），`.mob-head` / `.mob-session-head` 严格保留 `padding-top: env(safe-area-inset-top)`，确保虚拟键盘弹出或长会话下输入台永不漂移或被裁切。
@@ -33,9 +33,9 @@
    - `.disclosure-card` 折叠态无外框、无底色（透明），单行 `.disclosure-trigger` 仅展示图标、工具名与摘要；
    - `ToolCallCard` 仅在 `running` 或 `failed` 时显示状态胶囊，已完成步骤保持静默整洁；展开态通过左侧 `2px solid var(--line-soft)` 引导线缩进，严禁盒套盒；
    - 所有展开/折叠与 Turn 折叠均接入 **Disclosure Hold**（触发元素屏幕 Y 坐标零跳变）。
-3. **统一悬浮输入台（Orca Unified Composer Pod）**：
+3. **统一悬浮输入台（零漏水双态 Composer Pod）**：
    - `.composer-shell` 采用 `12px` 圆角（`--r-lg`）、`1px solid var(--line-mid)`、悬浮阴影 `--shadow-pod`，聚焦时边框加深至 `--line-strong`；
-   - 顶部为文件/图片芯片与全宽无边框 `<textarea>`；底部工具栏 `.composer-foot` 无内部分隔线，左侧集成附图、交互式 `#` 执行器切换胶囊、`@` 文件快选、`/` 命令快选与 `@ws` 工作区标；右侧集成端侧语音听写、`■` 停止与 `32px` 单色圆形主发送键（`--cta-bg` / `--cta-ink`）。
+   - 顶部为文件/图片芯片与全宽无边框 `<textarea>`；底部工具栏 `.composer-foot` 无内部分隔线，工位模式下集成附图、单色 `HarnessIcon` + `#` 执行器切换胶囊、`@` 文件快选、`/` 命令快选与 `@ws` 工作区标；**总秘模式下严格隐藏 `#` 执行器、`@` 文件与 `@ws` 胶囊（防止 `/api/chat` 静默丢弃上下文造成漏水）**；右侧集成端侧语音听写、`■` 停止与 `32px` 单色圆形主发送键（`--cta-bg` / `--cta-ink`）。
 4. **流式流畅度与排队状态机**：
    - 保留 **Paced Text Reveal**（`rAF` 平滑吐字）、**Incremental Streaming Markdown Splitter**（≤ 2,000 字符分片 `React.memo` 冻结）与 **Queue/Steer 状态机**（运行中 `Enter` 插队 `steer`、不支持时诚实回退 `queue`、`⌘Enter` 下轮排队、`Esc` 停止并保留队列）。
 
@@ -43,24 +43,24 @@
 
 ## 三、冻结设计令牌（Design Tokens）
 
-> 规则：所有前端样式必须引用 `app/src/styles/tokens.css` 令牌，严禁散落硬编码十六进制色值。严格遵守 CSP `style-src 'self'`：严禁内联 `style="..."` / `style={{...}}` / `cssText`；动态几何仅允许通过 CSSOM `document.documentElement.style.setProperty(...)` 更新 `--composer-h`、`--vvh`、`--vv-top`。
+> 规则：所有前端样式必须引用 `app/src/styles/tokens.css` 令牌，严禁散落硬编码十六进制色值（仅 `studio/palette.ts` Canvas2D 调色板受控例外）。严格遵守 CSP `style-src 'self'`：严禁内联 `style="..."` / `style={{...}}` / `cssText`；动态几何仅允许通过 CSSOM `document.documentElement.style.setProperty(...)` 更新 `--composer-h`、`--dock-w`、`--vvh`、`--vv-top`。
 
 ```css
 :root {
-  /* Studio Zinc Light（≥92% 现代中性底） */
+  /* Warm-Neutral Stone Light（≥92% 暖石中性底，六叠加态 WCAG AA ≥ 4.5:1） */
   --bg-desk: #ffffff;
-  --bg-panel: #f6f7f9;
+  --bg-panel: #f7f6f4;
   --bg-sheet: #ffffff;
-  --bg-subtle: #f1f3f7;
-  --bg-wash: rgba(15, 23, 42, 0.045);
-  --bg-wash-hover: rgba(15, 23, 42, 0.08);
-  --bg-backdrop: rgba(15, 23, 42, 0.45);
-  --line-soft: rgba(15, 23, 42, 0.075);
-  --line-mid: rgba(15, 23, 42, 0.13);
-  --line-strong: rgba(15, 23, 42, 0.24);
-  --ink: #0f172a;
-  --ink-secondary: #475569;
-  --ink-muted: #5b6b82;
+  --bg-subtle: #f1f0ed;
+  --bg-wash: rgba(24, 24, 27, 0.045);
+  --bg-wash-hover: rgba(24, 24, 27, 0.08);
+  --bg-backdrop: rgba(24, 24, 27, 0.45);
+  --line-soft: rgba(24, 24, 27, 0.075);
+  --line-mid: rgba(24, 24, 27, 0.13);
+  --line-strong: rgba(24, 24, 27, 0.24);
+  --ink: #18181b;
+  --ink-secondary: #4b4b53;
+  --ink-muted: #616169;
   --cta-bg: #18181b;
   --cta-hover: #27272a;
   --cta-ink: #ffffff;
@@ -72,11 +72,11 @@
   --sage-ink: #ffffff;
   --slate-blue: #2563eb;
   --slate-wash: rgba(37, 99, 235, 0.09);
-  --brass: #b45309;
+  --brass: #a3470a;
   --brass-bright: #f59e0b;
   --brass-wash: rgba(217, 119, 6, 0.09);
   --brass-line: rgba(217, 119, 6, 0.25);
-  --rust: #dc2626;
+  --rust: #b91c1c;
   --rust-wash: rgba(220, 38, 38, 0.09);
   --diff-add-bg: rgba(16, 185, 129, 0.10);
   --diff-add-word: rgba(16, 185, 129, 0.24);
@@ -85,9 +85,9 @@
   --diff-hunk-bg: rgba(37, 99, 235, 0.07);
   --hl-keyword: #7c3aed;
   --hl-string: #047857;
-  --hl-number: #b45309;
+  --hl-number: #a3470a;
   --hl-title: #2563eb;
-  --hl-comment: #5b6b82;
+  --hl-comment: #616169;
 
   /* 排版、圆角、阴影与视口几何 */
   --font-ui: "Inter", "SF Pro Text", "PingFang SC", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
@@ -100,8 +100,8 @@
   --r-md: 8px;
   --r-lg: 12px;
   --r-pill: 999px;
-  --shadow-pod: 0 2px 10px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-pop: 0 12px 32px rgba(15, 23, 42, 0.12);
+  --shadow-pod: 0 2px 10px rgba(24, 24, 27, 0.05), 0 1px 2px rgba(24, 24, 27, 0.04);
+  --shadow-pop: 0 12px 32px rgba(24, 24, 27, 0.12);
   --sidebar-w: 256px;
   --dock-w: clamp(420px, 40vw, 680px);
   --composer-h: 40px;
