@@ -30,6 +30,7 @@ import { MobileAuthService } from './mobile-auth.ts'
 import { MobileWanManager, type MobileWanTunnelOptions } from './mobile-wan.ts'
 import { createMemoryRoutes } from './memory-routes.ts'
 import { createNotificationRoutes } from './notification-routes.ts'
+import { createScreenRoutes } from './screen-routes.ts'
 import { createStage4Routes } from './stage4-routes.ts'
 import { createStage6bRoutes } from './stage6b-routes.ts'
 import { createStage7Routes } from './stage7-routes.ts'
@@ -269,7 +270,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       createStage6bRoutes(host, { modules }), createStage7Routes(host, modules, patrol),
       createV4PersistentRoutes(persistent), createV4RaceRoutes(races), createV4SwarmRoutes(swarms),
       createV4Routes(host, threads, attachments), createV4MobileWorkspaceRoutes(host, threads), createFocusRoutes(host, watches),
-      createConnectorRoutes(connectors), createBrowserCheckRoutes(host),
+      createConnectorRoutes(connectors), createBrowserCheckRoutes(host), createScreenRoutes(host),
       createGitHubRoutes(host, threads, connectors), createNotificationRoutes(notifier),
       createWorkflowRoutes(host, workflows, threads),
       createWebStaticRoute(options.webDir ? { webDir: options.webDir } : undefined),
