@@ -1,4 +1,4 @@
-/** 治理与配置弹窗：工作流配方（Recipes）、护栏规则（Deposit 模块化视图）、外部连接器、长期记忆（M1–M6）与模型/工位设置。 */
+/** 治理与配置弹窗：记忆、护栏与习惯、工作流配方、连接器与模型/仓库设置。 */
 import { BookOpen, KeyRound, Settings as SettingsIcon, Shield, Workflow, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { AppSettings, HarnessProbe, ProviderSummary, WorkflowRecipe } from '../../types'
@@ -32,20 +32,20 @@ export function GovernanceModal(props: {
       <div className="modal-card is-wide" onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="治理与配置">
         <div className="modal-head">
           <div className="dock-tabs">
-            <button type="button" className={`btn btn-ghost btn-sm${tab === 'recipes' ? ' is-active' : ''}`} onClick={() => setTab('recipes')}>
-              <Workflow size={14} /> 工作流配方
+            <button type="button" className={`btn btn-ghost btn-sm${tab === 'memory' ? ' is-active' : ''}`} onClick={() => setTab('memory')}>
+              <BookOpen size={14} /> 记忆
             </button>
             <button type="button" className={`btn btn-ghost btn-sm${tab === 'modules' ? ' is-active' : ''}`} onClick={() => setTab('modules')}>
-              <Shield size={14} /> 护栏规则
+              <Shield size={14} /> 护栏与习惯
+            </button>
+            <button type="button" className={`btn btn-ghost btn-sm${tab === 'recipes' ? ' is-active' : ''}`} onClick={() => setTab('recipes')}>
+              <Workflow size={14} /> 工作流配方
             </button>
             <button type="button" className={`btn btn-ghost btn-sm${tab === 'connectors' ? ' is-active' : ''}`} onClick={() => setTab('connectors')}>
               <KeyRound size={14} /> 连接器
             </button>
-            <button type="button" className={`btn btn-ghost btn-sm${tab === 'memory' ? ' is-active' : ''}`} onClick={() => setTab('memory')}>
-              <BookOpen size={14} /> 长期记忆
-            </button>
             <button type="button" className={`btn btn-ghost btn-sm${tab === 'settings' ? ' is-active' : ''}`} onClick={() => setTab('settings')}>
-              <SettingsIcon size={14} /> 模型与工位
+              <SettingsIcon size={14} /> 模型与仓库
             </button>
           </div>
           <button type="button" className="btn btn-ghost btn-xs" onClick={props.onClose} aria-label="关闭"><X size={15} /></button>

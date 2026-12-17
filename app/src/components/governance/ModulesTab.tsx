@@ -12,11 +12,11 @@ import { ModuleCreateForm, type CreatePrefill } from './ModuleCreateForm'
 import { ModulesEvalPanel } from './ModulesEvalPanel'
 
 const HOOK_LABELS: Record<string, string> = {
-  before_agent_start: '启动前注入',
-  tool_call: '工具调用前拦截',
-  tool_result: '工具结果后',
-  agent_before_settle: '结单前复核',
-  'pi.extension': 'Pi 原生扩展',
+  before_agent_start: '启动前提醒',
+  tool_call: '执行前拦阻',
+  tool_result: '执行后检查',
+  agent_before_settle: '交付前把关',
+  'pi.extension': '内置能力扩展',
   input: '输入阶段',
   turn_end: '回合结束',
 }
@@ -170,7 +170,7 @@ export function ModulesTab(props: { readonly onMessage: (msg: string) => void })
       <div className="gov-section-head">
         <div className="topbar-group">
           <button type="button" className={`btn btn-xs${viewMode === 'hooks' ? ' btn-primary' : ' btn-ghost'}`} onClick={() => setViewMode('hooks')}>
-            <Layers size={12} /> 按挂载节点分组
+            <Layers size={12} /> 按触发时机分组
           </button>
           <button type="button" className={`btn btn-xs${viewMode === 'flat' ? ' btn-primary' : ' btn-ghost'}`} onClick={() => setViewMode('flat')}>
             <List size={12} /> 全部平铺
@@ -178,9 +178,8 @@ export function ModulesTab(props: { readonly onMessage: (msg: string) => void })
         </div>
         <div className="topbar-group">
           {([
-            ['usable', `可用 ${counts.usable}`],
+            ['usable', `生效中 ${counts.usable}`],
             ['custom', `自建 ${counts.custom}`],
-            ['host_scope_only', `宿主域 ${counts.host}`],
             ['all', `全部 ${counts.all}`],
           ] as const).map(([k, label]) => (
             <button key={k} type="button" className={`btn btn-xs${capFilter === k ? ' btn-primary' : ' btn-ghost'}`} onClick={() => setCapFilter(k)}>
@@ -214,11 +213,10 @@ export function ModulesTab(props: { readonly onMessage: (msg: string) => void })
           {hookGroups.map(([hook, list]) => (
             <div key={hook} className="hook-group">
               <div className="hook-group-head">
-                <span className="hook-group-title">
-                  <span className="pill pill-brass mono">{hook === '__unassigned__' ? 'unassigned' : hook}</span>
-                  <span>{hook === '__unassigned__' ? '未声明挂载点' : (HOOK_LABELS[hook] ?? `开放节点 · ${hook}`)}</span>
+                <span className="hook-group-title" title={hook === '__unassigned__' ? undefined : hook}>
+                  <span>{hook === '__unassigned__' ? '未声明触发时机' : (HOOK_LABELS[hook] ?? `其他时机 · ${hook}`)}</span>
                 </span>
-                <span className="pill pill-slate tabular">{list.length} 个模块</span>
+                <span className="pill pill-slate tabular">{list.length} 项</span>
               </div>
               <div className="gov-list">{list.map(m => renderCard(m, hook === '__unassigned__' ? undefined : hook))}</div>
             </div>
@@ -226,25 +224,39 @@ export function ModulesTab(props: { readonly onMessage: (msg: string) => void })
         </div>
       )}
 
-      <ModuleCreateForm
-        prefill={prefill}
-        onConsumePrefill={() => setPrefill(null)}
-        onCreated={items => { if (items) setModules(items); else void refreshAll() }}
-        onMessage={props.onMessage}
-      />
-
-      <ModulesEvalPanel
-        ledger={ledger}
-        proposals={proposals}
-        sopDrafts={sopDrafts}
-        evalCases={evalCases}
-        replayReport={replayReport}
-        onRefreshEval={() => void refreshEval()}
-        onAdoptStage={(id, stage) => void handleStageChange(id, stage)}
-        onPrefillGuard={(draft: GuardDraftPrefill, sourceLabel: string) => setPrefill({ kind: 'guard', draft, sourceLabel })}
-        onPrefillPlaybook={(draft: PlaybookDraftPrefill, sourceLabel: string) => setPrefill({ kind: 'playbook', draft, sourceLabel })}
-        onMessage={props.onMessage}
-      />
+      <details className="gov-details">
+        <summary>高级规则、新建与回放验证</summary>
+        <div className="gov-details-body">
+          <div className="topbar-group">
+            <button
+              type="button"
+              className={`btn btn-xs${capFilter === 'host_scope_only' ? ' btn-primary' : ' btn-ghost'}`}
+              title="host_scope_only"
+              onClick={() => setCapFilter(capFilter === 'host_scope_only' ? 'usable' : 'host_scope_only')}
+            >
+              仅宿主域规则 {counts.host}
+            </button>
+          </div>
+          <ModuleCreateForm
+            prefill={prefill}
+            onConsumePrefill={() => setPrefill(null)}
+            onCreated={items => { if (items) setModules(items); else void refreshAll() }}
+            onMessage={props.onMessage}
+          />
+          <ModulesEvalPanel
+            ledger={ledger}
+            proposals={proposals}
+            sopDrafts={sopDrafts}
+            evalCases={evalCases}
+            replayReport={replayReport}
+            onRefreshEval={() => void refreshEval()}
+            onAdoptStage={(id, stage) => void handleStageChange(id, stage)}
+            onPrefillGuard={(draft: GuardDraftPrefill, sourceLabel: string) => setPrefill({ kind: 'guard', draft, sourceLabel })}
+            onPrefillPlaybook={(draft: PlaybookDraftPrefill, sourceLabel: string) => setPrefill({ kind: 'playbook', draft, sourceLabel })}
+            onMessage={props.onMessage}
+          />
+        </div>
+      </details>
     </div>
   )
 }

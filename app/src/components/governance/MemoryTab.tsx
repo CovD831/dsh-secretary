@@ -1,4 +1,4 @@
-/** 长期记忆治理页签：可信度三卡仪表、做梦巩固、M6 待确认、M1–M4 分层撤销、Git 历史一键 git revert 与即时召回测试。 */
+/** 长期记忆治理页签：可信度指标、自动整理与巩固、待你确认事项、分层记忆撤销、一键恢复与记忆召回验证。 */
 import { RefreshCw, RotateCcw, Search, Sparkles } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { govApi } from '../../lib/api-gov'
@@ -6,7 +6,14 @@ import type {
   MemoryBelievabilityMetrics, MemoryCommitInfo, MemoryListResponse, MemoryRecallResponse,
 } from '../../types'
 
-const LAYER_LABELS: Record<string, string> = { m1: 'M1 事实', m2: 'M2 偏好', m3: 'M3 工作区', m4: 'M4 规律' }
+const LAYER_LABELS: Record<string, string> = { m1: '关于你', m2: '习惯偏好', m3: '项目档案', m4: '经验规律' }
+const ATTENTION_KIND_LABELS: Record<string, string> = {
+  conflict: '记忆冲突',
+  ruling: '待确认判断',
+  verification: '待核实',
+  'deposit-proposal': '新习惯建议',
+}
+type AttentionRow = MemoryListResponse['attention'][number] & { readonly kind?: string; readonly question?: string }
 const fmtTime = (iso?: string) => {
   if (!iso) return ''
   const d = new Date(iso)
@@ -65,7 +72,7 @@ export function MemoryTab(props: { readonly onMessage: (msg: string) => void }) 
 
   const allEntries = data?.entries ?? []
   const filteredEntries = layerFilter === 'all' ? allEntries : allEntries.filter(e => e.layer === layerFilter)
-  const openAttention = (data?.attention ?? []).filter(a => a.status === 'open' || a.status === 'pending')
+  const openAttention: readonly AttentionRow[] = (data?.attention ?? []).filter(a => a.status === 'pending' || a.status === 'asked')
   const dreamer = data?.dreamer
   const rateText = typeof metrics?.repeatQuestionRate === 'number' ? `${(metrics.repeatQuestionRate * 100).toFixed(1)}%` : '—'
   const rateSub = typeof metrics?.totalQuestions === 'number' ? `${metrics.repeatQuestions ?? 0}/${metrics.totalQuestions} (${metrics.windowDays ?? 7}d)` : '等待样本'
@@ -93,7 +100,7 @@ export function MemoryTab(props: { readonly onMessage: (msg: string) => void }) 
       <section className="gov-section">
         <div className="gov-section-head">
           <div>
-            <h3 className="gov-section-title">自动做梦与巩固</h3>
+            <h3 className="gov-section-title">自动整理与巩固</h3>
             <div className="gov-row-sub">
               {!dreamer ? '正在读取巩固状态…' : dreamer.running ? '自动做梦巩固进行中…'
                 : dreamer.lastReport ? `上次巩固（${dreamer.lastReport.status}）：提炼 ${dreamer.lastReport.extracted} 条，准入 ${dreamer.lastReport.accepted} 条`
@@ -117,11 +124,18 @@ export function MemoryTab(props: { readonly onMessage: (msg: string) => void }) 
 
       {openAttention.length > 0 && (
         <section className="gov-section">
-          <h3 className="gov-section-title">待确认事项 M6（{openAttention.length}）</h3>
+          <h3 className="gov-section-title">待你确认（{openAttention.length}）</h3>
           <div className="gov-list">
             {openAttention.map(item => (
               <div key={item.id} className="gov-row">
-                <div className="gov-row-main"><span className="gov-row-title">{item.summary ?? item.statement ?? item.id}</span></div>
+                <div className="gov-row-main">
+                  <span className="gov-row-title">
+                    <span className={`pill ${item.kind === 'conflict' ? 'pill-rust' : 'pill-brass'}`} title={item.kind}>
+                      {ATTENTION_KIND_LABELS[item.kind ?? ''] ?? '待确认'}
+                    </span>{' '}
+                    {item.question ?? item.summary ?? item.statement ?? item.id}
+                  </span>
+                </div>
                 <div className="topbar-group">
                   <button type="button" className="btn btn-primary btn-xs" onClick={async () => { await govApi.memoryAttention(item.id, 'approve'); await refreshAll(includeInvalidated) }}>确认</button>
                   <button type="button" className="btn btn-ghost btn-xs" onClick={async () => { await govApi.memoryAttention(item.id, 'dismiss'); await refreshAll(includeInvalidated) }}>忽略</button>
@@ -134,17 +148,17 @@ export function MemoryTab(props: { readonly onMessage: (msg: string) => void }) 
 
       <section className="gov-section">
         <div className="gov-section-head">
-          <h3 className="gov-section-title">持久化记忆条目（{filteredEntries.length}）</h3>
+          <h3 className="gov-section-title">已记住的内容（{filteredEntries.length}）</h3>
           <div className="topbar-group">
-            {([['all', `全部 ${allEntries.length}`], ['m2', 'M2 偏好'], ['m1', 'M1 事实'], ['m3', 'M3 工作区'], ['m4', 'M4 规律']] as const).map(([k, label]) => (
-              <button key={k} type="button" className={`btn btn-xs${layerFilter === k ? ' btn-primary' : ' btn-ghost'}`} onClick={() => setLayerFilter(k)}>
+            {([['all', `全部 ${allEntries.length}`], ['m2', '习惯偏好'], ['m1', '关于你'], ['m3', '项目档案'], ['m4', '经验规律']] as const).map(([k, label]) => (
+              <button key={k} type="button" className={`btn btn-xs${layerFilter === k ? ' btn-primary' : ' btn-ghost'}`} title={k === 'all' ? undefined : k} onClick={() => setLayerFilter(k)}>
                 {label}
               </button>
             ))}
           </div>
         </div>
         {filteredEntries.length === 0 ? (
-          <div className="muted">当前层级尚无记忆条目。对话中告知长期偏好或点击「立即巩固」会自动沉淀。</div>
+          <div className="muted">当前分类尚无记忆条目。对话中告知长期偏好或点击「立即巩固」会自动沉淀。</div>
         ) : (
           <div className="gov-list">
             {filteredEntries.map(e => {
@@ -153,7 +167,7 @@ export function MemoryTab(props: { readonly onMessage: (msg: string) => void }) 
                 <div key={e.id} className="gov-card">
                   <div className="gov-card-head">
                     <div className="gov-card-meta">
-                      <span className="pill">{LAYER_LABELS[e.layer] ?? e.layer}</span>
+                      <span className="pill" title={e.layer}>{LAYER_LABELS[e.layer] ?? e.layer}</span>
                       {e.resident && <span className="pill pill-brass">常驻注入</span>}
                       <span>{e.scope ?? 'global'}</span>
                       {e.observedAt && <span className="mono">{fmtTime(e.observedAt)}</span>}
@@ -195,7 +209,7 @@ export function MemoryTab(props: { readonly onMessage: (msg: string) => void }) 
       </section>
 
       <details className="gov-details">
-        <summary>记忆 Git 历史与一键回滚（git revert · {history?.length ?? 0}）</summary>
+        <summary title="基于 Git 提交历史的一键 git revert 回滚">修改历史与一键恢复（{history?.length ?? 0}）</summary>
         <div className="gov-details-body">
           {!history ? (
             <div className="muted">正在读取记忆 Git 提交历史…</div>
@@ -210,7 +224,7 @@ export function MemoryTab(props: { readonly onMessage: (msg: string) => void }) 
                 </span>
                 <div className="topbar-group">
                   {!c.revertable ? (
-                    <span className="pill pill-slate">含 M0 不可回滚</span>
+                    <span className="pill pill-slate" title="含 M0 事件脊提交，不可回滚">基础记录不可回滚</span>
                   ) : confirmRevertHash === c.hash ? (
                     <>
                       <button
@@ -243,13 +257,13 @@ export function MemoryTab(props: { readonly onMessage: (msg: string) => void }) 
       </details>
 
       <section className="gov-section">
-        <h3 className="gov-section-title">即时召回测试</h3>
+        <h3 className="gov-section-title">验证记忆召回</h3>
         <div className="topbar-group">
           <input
             className="input"
             value={recallQ}
             onChange={e => setRecallQ(e.target.value)}
-            placeholder="输入关键词测试 M1–M6 召回与实际注入片段…"
+            placeholder="输入关键词验证记忆召回与实际注入片段…"
             onKeyDown={e => { if (e.key === 'Enter') void runRecall() }}
           />
           <button type="button" className="btn btn-sm" onClick={() => void runRecall()}><Search size={13} /> 检索</button>
@@ -265,7 +279,7 @@ export function MemoryTab(props: { readonly onMessage: (msg: string) => void }) 
                 {recallRes.entries.slice(0, 8).map(e => (
                   <div key={e.id} className="gov-row">
                     <div className="gov-row-main">
-                      <span className="gov-row-title"><span className="pill">{e.layer}</span> {e.statement}</span>
+                      <span className="gov-row-title"><span className="pill" title={e.layer}>{LAYER_LABELS[e.layer] ?? e.layer}</span> {e.statement}</span>
                       <span className="gov-row-sub mono">{e.scope ?? 'global'} · {e.pagePath ?? e.id}</span>
                     </div>
                   </div>
