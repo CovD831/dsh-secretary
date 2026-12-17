@@ -7,11 +7,14 @@ type RGB = [number, number, number]
 
 function parseRootTokens(css: string): Record<string, string> {
   const match = css.match(/:root\s*\{([\s\S]*?)\}/)
-  if (!match) throw new Error('Missing :root block in tokens.css')
+  const rootBody = match?.[1]
+  if (!rootBody) throw new Error('Missing :root block in tokens.css')
   const map: Record<string, string> = {}
-  for (const line of match[1].split(/\r?\n/)) {
+  for (const line of rootBody.split(/\r?\n/)) {
     const m = line.match(/^\s*(--[a-z0-9-]+)\s*:\s*([^;]+);/)
-    if (m) map[m[1]] = m[2].trim()
+    const key = m?.[1]
+    const val = m?.[2]
+    if (key && val !== undefined) map[key] = val.trim()
   }
   return map
 }
@@ -41,12 +44,19 @@ function compositeOver(fg: string, bg: RGB): RGB {
   ]
 }
 
+function toLinear(v: number): number {
+  const s = v / 255
+  return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+}
+
 function relativeLuminance([r, g, b]: RGB): number {
-  const linear = [r, g, b].map(v => {
-    const s = v / 255
-    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
-  })
-  return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+  return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b)
+}
+
+function requireToken(tokens: Record<string, string>, name: string): string {
+  const val = tokens[name]
+  if (val === undefined) throw new Error(`Missing CSS token: ${name}`)
+  return val
 }
 
 function contrastRatio(fg: RGB, bg: RGB): number {
@@ -69,21 +79,21 @@ describe('v6.1 Warm-Neutral Stone tokens & monochrome HarnessIcon', () => {
 
   it('meets WCAG AA >= 4.5:1 across all 6 light backgrounds and semantic pill washes', () => {
     const tokens = parseRootTokens(tokensCss)
-    const white = parseHex(tokens['--bg-desk'])
-    const panel = parseHex(tokens['--bg-panel'])
-    const subtle = parseHex(tokens['--bg-subtle'])
+    const white = parseHex(requireToken(tokens, '--bg-desk'))
+    const panel = parseHex(requireToken(tokens, '--bg-panel'))
+    const subtle = parseHex(requireToken(tokens, '--bg-subtle'))
 
     const sixBgs: Array<[string, RGB]> = [
       ['white', white],
       ['panel', panel],
       ['subtle', subtle],
-      ['wash@panel', compositeOver(tokens['--bg-wash'], panel)],
-      ['hover@panel', compositeOver(tokens['--bg-wash-hover'], panel)],
-      ['hover@subtle', compositeOver(tokens['--bg-wash-hover'], subtle)],
+      ['wash@panel', compositeOver(requireToken(tokens, '--bg-wash'), panel)],
+      ['hover@panel', compositeOver(requireToken(tokens, '--bg-wash-hover'), panel)],
+      ['hover@subtle', compositeOver(requireToken(tokens, '--bg-wash-hover'), subtle)],
     ]
 
     for (const inkKey of ['--ink', '--ink-secondary', '--ink-muted', '--hl-comment']) {
-      const fg = parseHex(tokens[inkKey])
+      const fg = parseHex(requireToken(tokens, inkKey))
       for (const [bgName, bg] of sixBgs) {
         const ratio = contrastRatio(fg, bg)
         expect(ratio, `${inkKey} on ${bgName} (${ratio.toFixed(2)}:1)`).toBeGreaterThanOrEqual(4.5)
@@ -97,22 +107,22 @@ describe('v6.1 Warm-Neutral Stone tokens & monochrome HarnessIcon', () => {
       ['--slate-blue', null, 'slate-blue'],
     ]
     for (const [fgKey, washKey, label] of semanticPairs) {
-      const fg = parseHex(tokens[fgKey])
+      const fg = parseHex(requireToken(tokens, fgKey))
       const bgs: Array<[string, RGB]> = [
         ['white', white],
         ['panel', panel],
         ['subtle', subtle],
       ]
-      if (washKey) bgs.push([`${label}-wash@panel`, compositeOver(tokens[washKey], panel)])
+      if (washKey) bgs.push([`${label}-wash@panel`, compositeOver(requireToken(tokens, washKey), panel)])
       for (const [bgName, bg] of bgs) {
         const ratio = contrastRatio(fg, bg)
         expect(ratio, `${fgKey} on ${bgName} (${ratio.toFixed(2)}:1)`).toBeGreaterThanOrEqual(4.5)
       }
     }
 
-    expect(contrastRatio(parseHex(tokens['--cta-ink']), parseHex(tokens['--cta-bg']))).toBeGreaterThanOrEqual(4.5)
-    expect(contrastRatio(parseHex(tokens['--sage-ink']), parseHex(tokens['--sage']))).toBeGreaterThanOrEqual(4.5)
-    expect(contrastRatio(parseHex(tokens['--hl-number']), panel)).toBeGreaterThanOrEqual(4.5)
+    expect(contrastRatio(parseHex(requireToken(tokens, '--cta-ink')), parseHex(requireToken(tokens, '--cta-bg')))).toBeGreaterThanOrEqual(4.5)
+    expect(contrastRatio(parseHex(requireToken(tokens, '--sage-ink')), parseHex(requireToken(tokens, '--sage')))).toBeGreaterThanOrEqual(4.5)
+    expect(contrastRatio(parseHex(requireToken(tokens, '--hl-number')), panel)).toBeGreaterThanOrEqual(4.5)
   })
 
   it('keeps HarnessIcon.tsx within CSP, line-count, and comment-ratio guardrails', () => {

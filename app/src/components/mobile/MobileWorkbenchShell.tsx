@@ -154,7 +154,7 @@ export function MobileWorkbenchShell(props: MobileWorkbenchShellProps) {
 
       {props.sessionOpen ? (
         <MobileSessionScreen
-          activeThread={props.activeThread} timeline={props.timeline} feed={props.feed} tasks={props.tasks}
+          activeThread={props.activeThread} threads={props.threads} timeline={props.timeline} feed={props.feed} tasks={props.tasks}
           connectors={props.connectors} harnesses={props.harnesses} providers={props.providers} workflows={props.workflows}
           pendingRulings={props.rulings} attentionCount={props.focusBadgeCount}
           secBusy={props.secBusy} secStream={props.secStream} secTools={props.secTools} hasMore={props.hasMore}
