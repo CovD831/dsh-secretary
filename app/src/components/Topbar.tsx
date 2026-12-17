@@ -1,5 +1,5 @@
 /** 极简 Orca 42px 会话顶栏：左栏开关与标题分支、居中四段式工位视图切换、右侧分屏对比/外部打开/更多菜单。 */
-import { BookmarkPlus, Building2, Columns2, GitBranch, MoreHorizontal, PanelLeft, Repeat, Users, Zap } from 'lucide-react'
+import { BookmarkPlus, Columns2, GitBranch, Monitor, MoreHorizontal, PanelLeft, Repeat, Users, Zap } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { ThreadRecord } from '../types'
 import type { DesktopSessionView } from './DesktopSessionStage'
@@ -13,8 +13,7 @@ interface TopbarProps {
   readonly desktopView: DesktopSessionView
   readonly dockOpen: boolean
   readonly dockTab: DockTabId
-  readonly studioOpen?: boolean
-  readonly onToggleStudio?: () => void
+  readonly onToggleViewport: () => void
   readonly onToggleSidebar: () => void
   readonly onChangeDesktopView: (view: DesktopSessionView) => void
   readonly onToggleInspector: () => void
@@ -60,6 +59,7 @@ export function Topbar(props: TopbarProps) {
   const shortBranch = th?.branch ? th.branch.replace(/^sec\//, '') : ''
   const hasDiff = Boolean(th?.diffStat && (th.diffStat.additions > 0 || th.diffStat.deletions > 0))
   const showPersistTab = Boolean(th && (th.persistent?.enabled || th.status === 'resting' || props.desktopView === 'persist'))
+  const viewportActive = props.dockOpen && (props.dockTab === 'studio' || props.dockTab === 'screen')
   const inspectorActive = props.dockOpen && (th ? props.dockTab === 'diff' : props.dockTab === 'focus')
 
   return (
@@ -135,18 +135,16 @@ export function Topbar(props: TopbarProps) {
       </div>
 
       <div className="topbar-right">
-        {!th && props.onToggleStudio && (
-          <button
-            type="button"
-            className={`btn btn-ghost btn-sm${props.studioOpen ? ' is-active' : ''}`}
-            onClick={props.onToggleStudio}
-            aria-pressed={Boolean(props.studioOpen)}
-            title="展开/收起像素工作室"
-            aria-label="展开/收起像素工作室"
-          >
-            <Building2 size={15} />
-          </button>
-        )}
+        <button
+          type="button"
+          className={`btn btn-ghost btn-sm${viewportActive ? ' is-active' : ''}`}
+          onClick={props.onToggleViewport}
+          aria-pressed={viewportActive}
+          title="展开/收起实景视口（工作室 / 远程屏幕）"
+          aria-label="展开/收起实景视口（工作室 / 远程屏幕）"
+        >
+          <Monitor size={15} />
+        </button>
         <button
           type="button"
           className={`btn btn-ghost btn-sm${inspectorActive ? ' is-active' : ''}`}

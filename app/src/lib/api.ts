@@ -26,6 +26,25 @@ export interface MemoryEntryView {
   readonly resident?: boolean
 }
 
+export interface ScreenBrowserCheck {
+  readonly file: string
+  readonly url: string
+  readonly updatedAt: string
+}
+
+export interface ScreenStatus {
+  readonly ok: boolean
+  readonly platform: string
+  readonly supported: boolean
+  readonly captureTool: string
+  readonly maxFps: number
+  readonly browserChecks: readonly ScreenBrowserCheck[]
+}
+
+export type ScreenFrameResult =
+  | { readonly ok: true; readonly blob: Blob; readonly capturedAt: string }
+  | { readonly ok: false; readonly status: number; readonly code: string; readonly message: string }
+
 export const api = {
   ...swarmApi,
   ...mobileApi,
@@ -188,4 +207,36 @@ export const api = {
     request<{ draft: WorkflowRecipe; recipe?: WorkflowRecipe }>('/api/workflows/precipitate', { method: 'POST', body: JSON.stringify(body) }),
   listWorkflowRuns: (limit = 40) => request<{ runs: WorkflowRunRecord[] }>(`/api/workflow-runs?limit=${limit}`).then(r => r.runs ?? []),
   cancelWorkflowRun: (id: string) => request<{ ok: boolean; run?: WorkflowRunRecord }>(`/api/workflow-runs/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: '{}' }),
+
+  // L1 Read-Only Screen & Browser Snapshot
+  resolveAssetUrl: (path: string) => resolveApiUrl(path),
+  fetchAssetBlob: async (path: string): Promise<Blob> => {
+    const res = await fetch(resolveApiUrl(path), { headers: buildFleetHeaders() })
+    if (!res.ok) throw new Error(`读取资源失败 (${res.status})`)
+    return res.blob()
+  },
+  getScreenStatus: () => request<ScreenStatus>('/api/screen/status'),
+  fetchScreenFrame: async (maxWidth = 1280): Promise<ScreenFrameResult> => {
+    const sp = new URLSearchParams({ maxWidth: String(Math.round(maxWidth)) })
+    const res = await fetch(resolveApiUrl(`/api/screen/frame?${sp.toString()}`), {
+      headers: buildFleetHeaders(),
+      cache: 'no-store',
+    })
+    if (res.ok) {
+      return {
+        ok: true,
+        blob: await res.blob(),
+        capturedAt: res.headers.get('x-screen-captured-at') || new Date().toISOString(),
+      }
+    }
+    const raw = await res.text()
+    const data = raw ? (() => { try { return JSON.parse(raw) as Record<string, unknown> } catch { return {} } })() : {}
+    const code = typeof data.code === 'string'
+      ? data.code
+      : (res.status === 403 ? 'permission_required' : res.status === 501 ? 'unsupported' : 'capture_failed')
+    const message = typeof data.message === 'string'
+      ? data.message
+      : (typeof data.error === 'string' ? data.error : `抓拍失败 (${res.status})`)
+    return { ok: false, status: res.status, code, message }
+  },
 }
