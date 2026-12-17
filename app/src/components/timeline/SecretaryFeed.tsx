@@ -4,7 +4,7 @@ import { memo, useMemo, useState } from 'react'
 import { cleanSystemFeedText, digestSecretaryFeed, getDeliveryRawText, isErrorDelivery, summarizeErrorBrief } from '../../lib/feed-digest'
 import { isAnnotatablePlan } from '../../lib/plan-sections'
 import { extractL1Conclusion, formatDuration, formatTaskStatus } from '../../lib/summary-cleaner'
-import type { ConnectorPromptMeta, FeedEntry, PublicConnectorView, TaskRecord, ThreadRecord } from '../../types'
+import type { ConnectorPromptMeta, FeedEntry, PublicConnectorView, RecalledMemorySummary, TaskRecord, ThreadRecord } from '../../types'
 import { HarnessIcon } from '../HarnessIcon'
 import { ConnectorPromptCard } from './ConnectorPromptCard'
 import { PlanAnnotator } from './PlanAnnotator'
@@ -22,6 +22,16 @@ export interface SecretaryFeedProps {
   readonly onSendPlanFeedback?: (text: string) => Promise<void> | void
   readonly connectors?: readonly PublicConnectorView[]
   readonly onConnectPrompt?: (prompt: ConnectorPromptMeta) => void
+  readonly onOpenMemory?: () => void
+  readonly onTombstoneMemory?: (id: string) => Promise<void>
+}
+
+function extractRecalledMemories(meta?: Record<string, unknown>): readonly RecalledMemorySummary[] {
+  const raw = meta?.recalledMemories
+  if (!Array.isArray(raw)) return []
+  return raw.filter((item): item is RecalledMemorySummary =>
+    Boolean(item && typeof item === 'object' && typeof (item as RecalledMemorySummary).id === 'string' && typeof (item as RecalledMemorySummary).statement === 'string'),
+  )
 }
 
 function RawDetails({ label, raw }: { readonly label: string; readonly raw: string }) {
@@ -39,6 +49,10 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
   const segments = useMemo(() => digestSecretaryFeed(props.feed), [props.feed])
   const [annotatingId, setAnnotatingId] = useState<string | null>(null)
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({})
+  const [openWhispers, setOpenWhispers] = useState<Record<string, boolean>>({})
+  const [confirmForgetKey, setConfirmForgetKey] = useState<string | null>(null)
+  const [forgottenIds, setForgottenIds] = useState<Record<string, boolean>>({})
+  const [forgettingKey, setForgettingKey] = useState<string | null>(null)
 
   return (
     <>
@@ -174,6 +188,8 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
         const canAnnotate = Boolean(props.onSendPlanFeedback && entry.role === 'secretary' && entry.kind === 'message' && isAnnotatablePlan(entry.text))
         const isAnnotating = canAnnotate && annotatingId === entry.id
         const promptMeta = entry.meta?.connectorPrompt as ConnectorPromptMeta | undefined
+        const recalled = entry.role === 'secretary' && entry.kind === 'message' ? extractRecalledMemories(entry.meta) : []
+        const isWhisperOpen = Boolean(openWhispers[entry.id])
         return (
           <article key={entry.id} className="msg-assistant">
             <div className="msg-meta">
@@ -186,6 +202,55 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
               : <StreamingMarkdown text={sysClean ? sysClean.summary : entry.text} />}
             {sysClean?.hasRawDetail && <RawDetails label="查看原始记录" raw={entry.text} />}
             {promptMeta && props.onConnectPrompt && <ConnectorPromptCard prompt={promptMeta} connectors={props.connectors ?? []} onConnect={props.onConnectPrompt} />}
+            {recalled.length > 0 && (
+              <div className="memory-whisper">
+                <button
+                  type="button" className="memory-whisper-trigger"
+                  onClick={() => setOpenWhispers(prev => ({ ...prev, [entry.id]: !prev[entry.id] }))}
+                >
+                  本轮参考了 {recalled.length} 条记忆 · {isWhisperOpen ? '收起' : '查看'}
+                </button>
+                {isWhisperOpen && (
+                  <div className="memory-whisper-list">
+                    {recalled.map(m => {
+                      const fKey = `${entry.id}:${m.id}`
+                      const isForgotten = Boolean(forgottenIds[m.id])
+                      const isConfirm = confirmForgetKey === fKey
+                      return (
+                        <div key={m.id} className="memory-whisper-row">
+                          <span className="pill mono">{m.layer.toUpperCase()}</span>
+                          <span className={`memory-whisper-stmt${isForgotten ? ' is-forgotten' : ''}`}>{m.statement}</span>
+                          {isForgotten ? (
+                            <span className="muted">已忘掉</span>
+                          ) : isConfirm ? (
+                            <span className="topbar-group">
+                              <button
+                                type="button" className="btn btn-danger btn-xs" disabled={forgettingKey === fKey}
+                                onClick={async () => {
+                                  setForgettingKey(fKey)
+                                  try { await props.onTombstoneMemory?.(m.id); setForgottenIds(prev => ({ ...prev, [m.id]: true })); setConfirmForgetKey(null) }
+                                  finally { setForgettingKey(null) }
+                                }}
+                              >
+                                确认忘掉
+                              </button>
+                              <button type="button" className="btn btn-ghost btn-xs" onClick={() => setConfirmForgetKey(null)}>取消</button>
+                            </span>
+                          ) : props.onTombstoneMemory ? (
+                            <button type="button" className="btn btn-ghost btn-xs" onClick={() => setConfirmForgetKey(fKey)}>忘掉</button>
+                          ) : null}
+                        </div>
+                      )
+                    })}
+                    {props.onOpenMemory && (
+                      <div className="memory-whisper-foot">
+                        <button type="button" className="btn btn-ghost btn-xs" onClick={props.onOpenMemory}>查看全部记忆</button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </article>
         )
       })}

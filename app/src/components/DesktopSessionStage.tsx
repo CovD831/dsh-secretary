@@ -49,6 +49,8 @@ interface DesktopSessionStageProps {
   readonly onConnectPrompt: (meta: ConnectorPromptMeta) => void
   readonly onThreadUpdated: () => void
   readonly onInsertFileRef: (path: string) => void
+  readonly onOpenMemory?: () => void
+  readonly onTombstoneMemory?: (id: string) => Promise<void>
   readonly onToast: (msg: string) => void
 }
 
@@ -138,6 +140,7 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
             items={props.timeline}
             feed={props.feed}
             tasks={props.tasks}
+            threads={props.threads}
             secretaryStreamText={props.secStream}
             secretaryTools={props.secTools}
             hasMore={props.hasMore}
@@ -149,6 +152,8 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
             onSendPlanFeedback={text => props.onSend({ text, delivery: 'auto', files: [], attachmentIds: [] })}
             connectors={props.connectors}
             onConnectPrompt={props.onConnectPrompt}
+            onOpenMemory={props.onOpenMemory}
+            onTombstoneMemory={props.onTombstoneMemory}
           />
           <RichComposer
             mode={th ? 'thread' : 'secretary'}

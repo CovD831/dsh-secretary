@@ -1,5 +1,5 @@
 /** 「需我关注」聚合计数与流水线拍板门提取（纯函数）。 */
-import type { RulingItem, ThreadRecord, WatchItem, WorkflowRunRecord, WorkflowStepRun } from '../types.ts'
+import type { EvalProposalItem, MemoryAttentionView, RulingItem, ThreadRecord, WatchItem, WorkflowRunRecord, WorkflowStepRun } from '../types.ts'
 
 export interface GateInfo {
   readonly run: WorkflowRunRecord
@@ -23,6 +23,7 @@ export function computeFocusBadge(src: {
   readonly threads: readonly ThreadRecord[]
   readonly runs: readonly WorkflowRunRecord[]
   readonly attentionTasks?: number
+  readonly memoryAttention?: readonly MemoryAttentionView[]
 }): number {
   const triggered = src.watches.filter(w => w.status === 'triggered').length
   const rulingTaskIds = new Set(src.rulings.map(r => r.taskId).filter((id): id is string => Boolean(id)))
@@ -32,5 +33,54 @@ export function computeFocusBadge(src: {
   }).length
   const pendingIds = new Set(src.rulings.map(r => r.id))
   const orphanGates = waitingGates(src.runs).filter(g => !g.rulingId || !pendingIds.has(g.rulingId)).length
-  return src.rulings.length + triggered + attentionThreads + orphanGates
+  const m6Count = (src.memoryAttention ?? []).filter(
+    a => (a.status === 'pending' || a.status === 'asked') && (a.kind === 'conflict' || a.kind === 'ruling'),
+  ).length
+  return src.rulings.length + triggered + attentionThreads + orphanGates + m6Count
+}
+
+export const SNOOZE_MS = 7 * 86_400_000
+
+export const proposalSnoozeKey = (item: EvalProposalItem): string =>
+  item.key ?? item.moduleId ?? item.summary
+
+export function isProposalSnoozed(
+  key: string,
+  nowMs = Date.now(),
+  storage: Pick<Storage, 'getItem'> | undefined = typeof localStorage !== 'undefined' ? localStorage : undefined,
+): boolean {
+  if (!storage || !key) return false
+  try {
+    const raw = storage.getItem(`dsh.snooze.${key}`)
+    if (!raw) return false
+    const until = Number(raw)
+    return Number.isFinite(until) && until > nowMs
+  } catch {
+    return false
+  }
+}
+
+export function snoozeProposal(
+  key: string,
+  nowMs = Date.now(),
+  storage: Pick<Storage, 'setItem'> | undefined = typeof localStorage !== 'undefined' ? localStorage : undefined,
+): void {
+  if (!storage || !key) return
+  try {
+    storage.setItem(`dsh.snooze.${key}`, String(nowMs + SNOOZE_MS))
+  } catch { /* ignore storage failure */ }
+}
+
+export function selectVisibleProposal(
+  items: readonly EvalProposalItem[],
+  secBusy: boolean,
+  nowMs = Date.now(),
+  storage?: Pick<Storage, 'getItem'>,
+): EvalProposalItem | undefined {
+  if (secBusy) return undefined
+  return items.find(
+    p => p.kind === 'deposit_candidate'
+      && (p.evidenceCount ?? 0) >= 3
+      && !isProposalSnoozed(proposalSnoozeKey(p), nowMs, storage),
+  )
 }

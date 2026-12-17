@@ -6,7 +6,7 @@ import { lockSync } from 'proper-lockfile'
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type AgentSession, type InlineExtension, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { createJudgementRegistry, type ExtendedJudgementRegistry } from '../judgement/registry.ts'
 import { KV } from '../kv.ts'
-import { createSecretaryMemoryPolicy, createTextDreamExtractor, EpochMemoryInjector, MemoryDreamer, MemoryFtsIndex, MemoryWriter, TranscriptFtsIndex } from '../memory/index.ts'
+import { createSecretaryMemoryPolicy, createTextDreamExtractor, EpochMemoryInjector, MemoryDreamer, MemoryFtsIndex, MemoryWriter, TranscriptFtsIndex, type RecalledMemorySummary } from '../memory/index.ts'
 import { SettingsSchema, type Settings } from '../policy.ts'
 import { createGitShardSink, createSpineAppender, createSpineFlusher, ensureSpineSchema, GitRepoLock, type SpineAppender, type SpineFlusher } from '../spine/index.ts'
 import { StateStore } from '../storage/state-store.ts'
@@ -60,7 +60,7 @@ export class SecretaryHost {
   private readonly inlineDeliveredTaskIds = new Set<string>()
   private secretarySession?: AgentSession; private secretarySessionManager?: SessionManager
   private secretaryModelKey = ''; private bossChatInFlight = false; private bossChatAborted = false
-  private activeTurnId?: string; private lastBossText = ''; private closed = false
+  private activeTurnId?: string; private lastBossText = ''; private closed = false; private lastTurnRecalled: readonly RecalledMemorySummary[] = []
 
   private constructor(stateDir: string, releaseLock: () => void, providers: ProviderManager, opts: SecretaryHostOptions) {
     this.opts = opts; this.stateDir = stateDir; this.releaseLock = releaseLock
@@ -206,6 +206,7 @@ export class SecretaryHost {
       getWorkspaces: () => this.getSettings().workspaces,
       getSessionId: () => this.getActiveSecretarySessionId(),
       onCompactionDream: sid => { if (!this.closed) void this.dreamer.onCompactionEnded(sid).catch(() => undefined) },
+      onTurnRecall: entries => { this.lastTurnRecalled = entries },
       initialWorkspaceSnapshot: initialWsSnapshot, initialResidentSection: initialResident,
     })
 
@@ -278,7 +279,7 @@ export class SecretaryHost {
     const clean = text.trim()
     if (!clean) throw Object.assign(new Error('消息不能为空'), { statusCode: 400 })
     if (this.bossChatInFlight) throw Object.assign(new Error('秘书正在回复中，请稍候或先停止当前回复'), { statusCode: 409 })
-    this.bossChatInFlight = true; this.bossChatAborted = false
+    this.bossChatInFlight = true; this.bossChatAborted = false; this.lastTurnRecalled = []
     const attemptId = `att-${randomUUID().slice(0, 8)}`
     this.activeTurnId = `turn-${randomUUID().slice(0, 8)}`
     try {
@@ -292,11 +293,12 @@ export class SecretaryHost {
         if (!this.bossChatAborted) { this.bus.emit('chat.error', { attemptId, error: err instanceof Error ? err.message : String(err) }); throw err }
       }
       const aborted = this.bossChatAborted, sessionId = this.secretarySessionManager?.getSessionId() ?? 'secretary', trimmed = reply.trim()
+      const recalled = this.lastTurnRecalled; this.lastTurnRecalled = []
       const finalText = aborted ? (trimmed ? `${trimmed}\n\n（已中止）` : '（已中止）') : (trimmed || '（无回复内容）')
-      const replyEntry = this.appendFeed({ id: `sec-${randomUUID().slice(0, 10)}`, at: this.now().toISOString(), role: 'secretary', kind: 'message', text: finalText, meta: { attemptId, sessionId, ...(aborted ? { aborted: true } : {}) } })
+      const replyEntry = this.appendFeed({ id: `sec-${randomUUID().slice(0, 10)}`, at: this.now().toISOString(), role: 'secretary', kind: 'message', text: finalText, meta: { attemptId, sessionId, ...(aborted ? { aborted: true } : {}), ...(recalled.length > 0 ? { recalledMemories: recalled } : {}) } })
       return { bossEntry, replyEntry, sessionId, ...(aborted ? { aborted: true } : {}) }
     } finally {
-      this.activeTurnId = undefined; this.bossChatInFlight = false; this.bossChatAborted = false
+      this.activeTurnId = undefined; this.bossChatInFlight = false; this.bossChatAborted = false; this.lastTurnRecalled = []
       this.briefing.onBossTurnFinished()
       const sid = this.getActiveSecretarySessionId()
       if (!this.closed && sid && this.providers.resolveRoleModel('dreamer', this.getSettings())) void this.dreamer.onSessionIdle(sid).catch(() => undefined)

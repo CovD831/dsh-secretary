@@ -218,3 +218,19 @@
   cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: var(--text-sm);
 }
 .mention-item:hover, .mention-item.is-selected { background: var(--bg-wash-hover); }
+
+.memory-whisper { margin-top: 4px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.memory-whisper-trigger {
+  align-self: flex-start; border: none; background: transparent; padding: 2px 6px; border-radius: var(--r-sm);
+  cursor: pointer; font-size: var(--text-xs); color: var(--ink-muted);
+  transition: background-color 140ms var(--ease), color 140ms var(--ease);
+}
+.memory-whisper-trigger:hover { background: var(--bg-wash); color: var(--ink-secondary); }
+.memory-whisper-list {
+  display: flex; flex-direction: column; gap: 6px; padding: 8px 10px;
+  border-radius: var(--r-md); border: 1px solid var(--line-soft); background: var(--bg-panel); min-width: 0;
+}
+.memory-whisper-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--text-xs); min-width: 0; }
+.memory-whisper-stmt { flex: 1 1 180px; min-width: 0; color: var(--ink-secondary); word-break: break-word; overflow-wrap: anywhere; }
+.memory-whisper-stmt.is-forgotten { color: var(--ink-muted); text-decoration: line-through; }
+.memory-whisper-foot { display: flex; justify-content: flex-end; padding-top: 2px; border-top: 1px solid var(--line-soft); }

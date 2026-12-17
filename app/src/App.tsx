@@ -92,7 +92,7 @@ export function App() {
   const taskGroups = useMemo(() => classifyTaskGroups(wb.tasks), [wb.tasks])
   const attentionTasks = taskGroups.attention.length
   const activeSwarmsCount = useMemo(() => wb.swarms.filter(s => s.status === 'active').length, [wb.swarms])
-  const focusBadgeCount = useMemo(() => computeFocusBadge({ rulings: wb.rulings, watches: wb.watches, threads: wb.threads, runs: wb.workflowRuns, attentionTasks }), [wb.rulings, wb.watches, wb.threads, wb.workflowRuns, attentionTasks])
+  const focusBadgeCount = useMemo(() => computeFocusBadge({ rulings: wb.rulings, watches: wb.watches, threads: wb.threads, runs: wb.workflowRuns, attentionTasks, memoryAttention: wb.memoryAttention }), [wb.rulings, wb.watches, wb.threads, wb.workflowRuns, attentionTasks, wb.memoryAttention])
 
   const selectChannel = useCallback((id: string) => { setActiveId(id); setMobileSessionOpen(true) }, [])
   const openDockPane = useCallback((tab: DockTabId) => {
@@ -266,12 +266,15 @@ export function App() {
               onSlashAction={handleSlash} onHashSwitch={handleHashSwitch} onResolveRuling={wb.resolveRuling}
               onOpenTask={openTaskInspector} onOpenThread={selectChannel}
               onOpenFocus={() => openDockPane('focus')} onConnectPrompt={setConnectPrompt}
-              onThreadUpdated={() => handleThreadUpdated()} onInsertFileRef={insertFileRef} onToast={flashToast}
+              onThreadUpdated={() => handleThreadUpdated()} onInsertFileRef={insertFileRef}
+              onOpenMemory={() => setGovTab('memory')} onTombstoneMemory={wb.tombstoneMemory} onToast={flashToast}
             />
             <DiffDock
               open={dockOpen} activeTab={dockTab} thread={activeThread} threads={wb.threads} tasks={wb.tasks}
               rulings={wb.rulings} grants={wb.grants} watches={wb.watches} workspaces={wb.settings.workspaces}
-              focusBadgeCount={focusBadgeCount} workflowRuns={wb.workflowRuns} workItems={wb.workItems}
+              focusBadgeCount={focusBadgeCount} memoryAttention={wb.memoryAttention} evalProposals={wb.evalProposals}
+              secBusy={wb.secBusy} onResolveMemoryAttention={wb.resolveMemoryAttention} onOpenModules={() => setGovTab('modules')}
+              workflowRuns={wb.workflowRuns} workItems={wb.workItems}
               swarms={wb.swarms} recentSwarmPosts={wb.recentSwarmPosts} selectedSwarmId={selectedSwarmId}
               harnesses={wb.harnesses} providers={wb.providers} selectedTaskId={selectedTaskId}
               onSelectTask={setSelectedTaskId} onSelectSwarm={setSelectedSwarmId} onSwarmUpdated={handleSwarmUpdated}
