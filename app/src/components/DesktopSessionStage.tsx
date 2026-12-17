@@ -1,6 +1,6 @@
 /** 桌面端主舞台：在对话流、全宽 Diff 变更审阅、两栏文件浏览器与持续验收之间无缝切换。 */
 import { RefreshCw } from 'lucide-react'
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import type {
   ApprovalGrantScope, ConnectorPromptMeta, FeedEntry, MergePreflight, PublicConnectorView,
@@ -12,17 +12,12 @@ import { ThreadPersistentBar } from './dock/ThreadPersistentBar'
 import { TimelineList } from './timeline/TimelineList'
 import { WorkspaceFilesPane } from './WorkspaceFilesPane'
 
-const PixelStudioPane = lazy(() => import('./studio/PixelStudioPane'))
-
 export type DesktopSessionView = 'chat' | 'changes' | 'files' | 'persist'
 
 interface DesktopSessionStageProps {
   readonly desktopView: DesktopSessionView
   readonly activeThread?: ThreadRecord
   readonly threads: readonly ThreadRecord[]
-  readonly theme: 'light' | 'dark'
-  readonly studioOpen: boolean
-  readonly onCloseStudio: () => void
   readonly timeline: readonly ThreadTimelineItem[]
   readonly feed: readonly FeedEntry[]
   readonly tasks: readonly TaskRecord[]
@@ -30,8 +25,6 @@ interface DesktopSessionStageProps {
   readonly secStream: string
   readonly secTools: ReadonlyArray<{ readonly toolName: string; readonly phase: string }>
   readonly hasMore: boolean
-  readonly focusBadgeCount: number
-  readonly dreamerRunning?: boolean
   readonly rulings: readonly RulingItem[]
   readonly workflows: readonly WorkflowRecipe[]
   readonly connectors: readonly PublicConnectorView[]
@@ -124,21 +117,6 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
     <main className="main-stage">
       {view === 'chat' && (
         <>
-          {!th && props.studioOpen && (
-            <Suspense fallback={null}>
-              <PixelStudioPane
-                theme={props.theme}
-                threads={props.threads}
-                rulings={props.rulings}
-                secBusy={props.secBusy}
-                focusBadgeCount={props.focusBadgeCount}
-                dreamerRunning={props.dreamerRunning}
-                onOpenThread={props.onOpenThread}
-                onOpenFocus={props.onOpenFocus}
-                onClose={props.onCloseStudio}
-              />
-            </Suspense>
-          )}
           <TimelineList
             mode={th ? 'thread' : 'secretary'}
             items={props.timeline}

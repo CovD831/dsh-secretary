@@ -16,12 +16,19 @@ export interface PixelStudioPaneProps {
   readonly dreamerRunning?: boolean
   readonly onOpenThread: (id: string) => void
   readonly onOpenFocus: () => void
-  readonly onClose: () => void
+  readonly onClose?: () => void
 }
 
 const STATUS_LABEL: Readonly<Record<string, string>> = {
   needsDecision: '待处理', working: '运行中', reviewing: '审阅中', done: '待审变更', idle: '空闲',
 }
+const DOT_CLS: Readonly<Record<string, string>> = {
+  running: 'pulse-dot is-running', waiting_approval: 'pulse-dot is-approval', resting: 'pulse-dot is-resting', error: 'pulse-dot is-error',
+}
+const threadRank = (th: ThreadRecord) =>
+  th.status === 'waiting_approval' || th.lastReport?.needsBoss || th.status === 'error' ? 0
+    : th.status === 'running' ? 1
+    : th.status === 'idle' && th.diffStat && (th.diffStat.additions > 0 || th.diffStat.deletions > 0) ? 2 : 3
 
 function StudioHoverBar({ hit }: { readonly hit: HitBox | null }) {
   if (!hit) return null
@@ -43,7 +50,6 @@ export function PixelStudioPane(props: PixelStudioPaneProps) {
   const modalCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const compactEngineRef = useRef<DioramaEngine | null>(null)
   const modalEngineRef = useRef<DioramaEngine | null>(null)
-
   const [hovered, setHovered] = useState<HitBox | null>(null)
   const [modalHovered, setModalHovered] = useState<HitBox | null>(null)
   const [expanded, setExpanded] = useState(false)
@@ -53,13 +59,17 @@ export function PixelStudioPane(props: PixelStudioPaneProps) {
     () => projectThreadsToStudio({ threads: props.threads, rulings: props.rulings, secBusy: props.secBusy, dreamer: props.dreamerRunning }),
     [props.threads, props.rulings, props.secBusy, props.dreamerRunning],
   )
-  const pendingTotal = props.focusBadgeCount
+  const shortcutThreads = useMemo(
+    () => props.threads.filter(t => !t.archivedAt)
+      .sort((a, b) => threadRank(a) - threadRank(b) || (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
+      .slice(0, 6),
+    [props.threads],
+  )
 
   const handlePick = useCallback((hit: HitBox) => {
     if (hit.actionType === 'open-thread') props.onOpenThread(hit.threadId ?? hit.id)
     else props.onOpenFocus()
   }, [props.onOpenThread, props.onOpenFocus])
-
   const pickRef = useRef(handlePick)
   pickRef.current = handlePick
 
@@ -67,21 +77,18 @@ export function PixelStudioPane(props: PixelStudioPaneProps) {
     const canvas = compactCanvasRef.current
     if (!canvas) return
     const engine = new DioramaEngine(canvas, {
-      mode: 'compact', zoom: 1, backdrop,
-      onPick: hit => pickRef.current(hit), onHoverChange: setHovered,
+      mode: 'compact', zoom: 1, backdrop, onPick: hit => pickRef.current(hit), onHoverChange: setHovered,
     })
     compactEngineRef.current = engine
     return () => { engine.destroy(); compactEngineRef.current = null }
   }, [])
 
   useEffect(() => {
-    compactEngineRef.current?.setBackdrop(backdrop)
-    modalEngineRef.current?.setBackdrop(backdrop)
+    compactEngineRef.current?.setBackdrop(backdrop); modalEngineRef.current?.setBackdrop(backdrop)
   }, [backdrop])
 
   useEffect(() => {
-    compactEngineRef.current?.update(projection.snapshot)
-    modalEngineRef.current?.update(projection.snapshot)
+    compactEngineRef.current?.update(projection.snapshot); modalEngineRef.current?.update(projection.snapshot)
   }, [projection.snapshot])
 
   useEffect(() => {
@@ -90,8 +97,7 @@ export function PixelStudioPane(props: PixelStudioPaneProps) {
     if (!canvas) return
     const engine = new DioramaEngine(canvas, {
       mode: 'expanded', zoom: 2, backdrop,
-      onPick: hit => { setExpanded(false); pickRef.current(hit) },
-      onHoverChange: setModalHovered,
+      onPick: hit => { setExpanded(false); pickRef.current(hit) }, onHoverChange: setModalHovered,
     })
     engine.update(projection.snapshot)
     modalEngineRef.current = engine
@@ -104,28 +110,44 @@ export function PixelStudioPane(props: PixelStudioPaneProps) {
     <section className="studio-pane" aria-label="工作室实景">
       <header className="studio-head">
         <div className="studio-head-left">
-          <span className="studio-title">工作室实景</span>
-          <span className="studio-sub tabular">· {projection.activeCount} 位在岗</span>
+          <span className="studio-sub tabular">{projection.activeCount} 位在岗</span>
           {projection.overflowCount > 0 && <span className="pill studio-overflow tabular">+{projection.overflowCount} 位</span>}
-          {pendingTotal > 0 && (
-            <button type="button" className="pill pill-brass studio-pending-btn tabular" onClick={props.onOpenFocus}>
-              {pendingTotal} 项待处理
-            </button>
+          {props.focusBadgeCount > 0 && (
+            <button type="button" className="pill pill-brass studio-pending-btn tabular" onClick={props.onOpenFocus}>{props.focusBadgeCount} 项待处理</button>
           )}
         </div>
         <div className="studio-head-ctrls">
-          <button type="button" className="studio-btn" onClick={() => setExpanded(true)}>
-            <Maximize2 size={12} /><span>展开全景</span>
-          </button>
-          <button type="button" className="studio-btn" onClick={props.onClose} aria-label="收起工作室实景">
-            <X size={12} /><span>收起</span>
-          </button>
+          <button type="button" className="studio-btn" onClick={() => setExpanded(true)}><Maximize2 size={12} /><span>展开全景</span></button>
+          {props.onClose && <button type="button" className="studio-btn" onClick={props.onClose} aria-label="收起工作室实景"><X size={12} /><span>收起</span></button>}
         </div>
       </header>
 
       <div className="studio-stage">
         <canvas ref={compactCanvasRef} className="studio-canvas" />
         <StudioHoverBar hit={hovered} />
+      </div>
+
+      <div className="studio-shortcuts">
+        <div className="studio-shortcuts-head">工位快捷入口</div>
+        {shortcutThreads.length === 0 ? (
+          <div className="muted studio-shortcuts-empty">暂无活跃工位</div>
+        ) : (
+          <div className="studio-shortcut-list">
+            {shortcutThreads.map(th => {
+              const hasDiff = Boolean(th.diffStat && (th.diffStat.additions > 0 || th.diffStat.deletions > 0))
+              return (
+                <button key={th.id} type="button" className="studio-shortcut-row" onClick={() => props.onOpenThread(th.id)} title={th.title}>
+                  <span className={DOT_CLS[th.status] ?? 'pulse-dot is-idle'} />
+                  <HarnessIcon harness={th.harness} size={13} />
+                  <span className="studio-shortcut-title">{th.title || th.id}</span>
+                  {hasDiff && th.diffStat && (
+                    <span className="diff-stat-chip mono"><span className="diff-stat-add">+{th.diffStat.additions}</span><span className="diff-stat-del">-{th.diffStat.deletions}</span></span>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+        )}
       </div>
 
       {expanded && (
@@ -137,9 +159,7 @@ export function PixelStudioPane(props: PixelStudioPaneProps) {
                 <span className="studio-sub tabular">· {projection.activeCount} 位在岗</span>
                 {projection.overflowCount > 0 && <span className="pill studio-overflow tabular">+{projection.overflowCount} 位</span>}
               </div>
-              <button type="button" className="btn btn-sm btn-ghost" onClick={() => setExpanded(false)} aria-label="关闭全景">
-                <X size={14} /><span>关闭</span>
-              </button>
+              <button type="button" className="btn btn-sm btn-ghost" onClick={() => setExpanded(false)} aria-label="关闭全景"><X size={14} /><span>关闭</span></button>
             </div>
             <div className="studio-modal-stage">
               <canvas ref={modalCanvasRef} className="studio-canvas" />

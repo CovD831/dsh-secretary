@@ -1,17 +1,20 @@
 /** 右侧按需 Dock：直连工位 Live Diff 审查 + GitHub Issues/PR + 后台工作 L1/L2/L3 无损分诊与详情审阅。 */
 import { Bell, RefreshCw, X } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { api } from '../../lib/api'
 import type { ApprovalGrant, ApprovalGrantScope, EvalProposalItem, HarnessProbe, MemoryAttentionView, MergePreflight, ProviderSummary, RulingItem, StructuredDiff, SwarmPostView, SwarmSummaryView, TaskRecord, ThreadRecord, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef } from '../../types'
 import { DiffDockThreadPane } from './DiffDockThreadPane'
 import { FocusInboxPanel } from './FocusInboxPanel'
 import { GitHubTrackerPanel } from './GitHubTrackerPanel'
+import { RemoteScreenPane } from './RemoteScreenPane'
 import { SwarmBoardPanel } from './SwarmBoardPanel'
 import { TaskDetailPanel } from './TaskDetailPanel'
 import { TaskListPanel } from './TaskListPanel'
 import { WorkflowRunPanel } from './WorkflowRunPanel'
 
-export type DockTabId = 'focus' | 'diff' | 'swarms' | 'tasks' | 'workflows' | 'github'
+const PixelStudioPane = lazy(() => import('../studio/PixelStudioPane'))
+
+export type DockTabId = 'focus' | 'diff' | 'swarms' | 'tasks' | 'workflows' | 'github' | 'studio' | 'screen'
 type BgTabId = 'swarms' | 'tasks' | 'workflows' | 'github'
 const BG_TABS: ReadonlyArray<{ readonly id: BgTabId; readonly label: string }> = [
   { id: 'swarms', label: '蜂群' },
@@ -24,6 +27,7 @@ const isBgTab = (t: DockTabId): t is BgTabId => t === 'swarms' || t === 'tasks' 
 interface DiffDockProps {
   readonly open: boolean
   readonly activeTab: DockTabId
+  readonly theme: 'light' | 'dark'
   readonly thread?: ThreadRecord
   readonly threads: readonly ThreadRecord[]
   readonly tasks: readonly TaskRecord[]
@@ -32,6 +36,7 @@ interface DiffDockProps {
   readonly watches: readonly WatchItem[]
   readonly workspaces: readonly WorkspaceDef[]
   readonly focusBadgeCount: number
+  readonly dreamerRunning?: boolean
   readonly memoryAttention?: readonly MemoryAttentionView[]
   readonly evalProposals?: readonly EvalProposalItem[]
   readonly secBusy?: boolean
@@ -161,8 +166,9 @@ export function DiffDock(props: DiffDockProps) {
   )
   const activeSwarmsCount = useMemo(() => props.swarms.filter(s => s.status === 'active').length, [props.swarms])
   const isDiffMode = props.activeTab === 'diff' && Boolean(props.thread)
+  const isViewportMode = props.activeTab === 'studio' || props.activeTab === 'screen'
   const bgActive = isBgTab(props.activeTab)
-  const focusActive = !isDiffMode && !bgActive
+  const focusActive = !isDiffMode && !isViewportMode && !bgActive
   const openBgPanel = () => props.onTabChange(rememberedBgTab ?? (activeSwarmsCount > 0 ? 'swarms' : 'tasks'))
   const refreshInfo: { readonly title: string; readonly onClick: () => void } | null = isDiffMode
     ? { title: '刷新 Diff', onClick: () => void loadDiff() }
@@ -172,12 +178,17 @@ export function DiffDock(props: DiffDockProps) {
     : null
 
   return (
-    <aside className={`right-dock${props.open ? '' : ' is-closed'}`} aria-label="Diff 审阅与后台工作">
+    <aside className={`right-dock${props.open ? '' : ' is-closed'}`} aria-label="Diff 审阅、实景视口与后台工作">
       <button type="button" className={`dock-resizer${dragging ? ' is-dragging' : ''}`} aria-label="拖拽调整右侧栏宽度" onPointerDown={startResize} />
       <div className="dock-head">
         <div className="dock-tabs">
           {isDiffMode ? (
             <span className="dock-diff-title">变更审阅{diff ? ` (${diff.files.length} 文件)` : ''}</span>
+          ) : isViewportMode ? (
+            <>
+              <button type="button" className={`dock-tab${props.activeTab === 'studio' ? ' is-active' : ''}`} onClick={() => props.onTabChange('studio')}>像素工作室</button>
+              <button type="button" className={`dock-tab${props.activeTab === 'screen' ? ' is-active' : ''}`} onClick={() => props.onTabChange('screen')}>远程屏幕</button>
+            </>
           ) : (
             <>
               <button type="button" className={`dock-tab${focusActive ? ' is-active' : ''}`} onClick={() => props.onTabChange('focus')}>
@@ -193,7 +204,7 @@ export function DiffDock(props: DiffDockProps) {
               <RefreshCw size={13} />
             </button>
           )}
-          {isDiffMode && (
+          {(isDiffMode || isViewportMode) && (
             <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onTabChange('focus')} title="切换到待你处理">
               <Bell size={13} />{props.focusBadgeCount > 0 && <span className="pill pill-rust tabular">{props.focusBadgeCount}</span>}
             </button>
@@ -227,6 +238,17 @@ export function DiffDock(props: DiffDockProps) {
             onOpenTask={tid => { props.onSelectTask(tid); props.onTabChange('tasks') }} onOpenWorkflows={() => props.onTabChange('workflows')}
             onRefreshFocus={props.onFocusRefresh} onRefreshWorkflows={props.onWorkflowRefresh} onToast={props.onToast}
           />
+        ) : props.activeTab === 'studio' ? (
+          <Suspense fallback={<div className="muted">正在加载工作室…</div>}>
+            <PixelStudioPane
+              theme={props.theme} threads={props.threads} rulings={props.rulings}
+              secBusy={Boolean(props.secBusy)} focusBadgeCount={props.focusBadgeCount}
+              dreamerRunning={props.dreamerRunning} onOpenThread={props.onOpenThread}
+              onOpenFocus={() => props.onTabChange('focus')}
+            />
+          </Suspense>
+        ) : props.activeTab === 'screen' ? (
+          <RemoteScreenPane onToast={props.onToast} />
         ) : props.activeTab === 'diff' && props.thread ? (
           <DiffDockThreadPane
             thread={props.thread} threads={props.threads} diff={diff} preflight={preflight} loading={loading}

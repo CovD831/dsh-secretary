@@ -11,7 +11,7 @@ import { Topbar } from './components/Topbar'
 import { WorkbenchModals } from './components/WorkbenchModals'
 import { useIsMobile } from './hooks/useIsMobile'
 import { useMobileAccess } from './hooks/useMobileAccess'
-import { usePersistentFlag } from './hooks/usePersistentFlag'
+import { usePersistentChoice } from './hooks/usePersistentFlag'
 import { useWorkbenchData } from './hooks/useWorkbenchData'
 import { useWorkbenchHotkeys } from './hooks/useWorkbenchHotkeys'
 import { api } from './lib/api'
@@ -20,6 +20,8 @@ import { computeFocusBadge } from './lib/focus-count'
 import { runSlashCommand } from './lib/slash-actions'
 import { classifyTaskGroups } from './lib/summary-cleaner'
 import type { ConnectorPromptMeta, EvalProposalItem, SwarmSummaryView, WorkerHarnessId, WorkflowRecipe } from './types'
+
+const VIEWPORT_MODES = ['studio', 'screen'] as const
 
 function resolveInitialTheme(): 'light' | 'dark' {
   const saved = localStorage.getItem('dsh_theme')
@@ -33,7 +35,7 @@ export function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [dockOpen, setDockOpen] = useState(false)
   const [dockTab, setDockTab] = useState<DockTabId>('focus')
-  const [studioOpen, setStudioOpen] = usePersistentFlag('dsh.studio.open', () => typeof window !== 'undefined' && window.innerHeight >= 820)
+  const [viewportMode, setViewportMode] = usePersistentChoice<'studio' | 'screen'>('dsh.viewport.mode', VIEWPORT_MODES, 'studio')
   const [desktopView, setDesktopView] = useState<DesktopSessionView>('chat')
   const [mobileL1Tab, setMobileL1Tab] = useState<MobileL1Tab>('agents')
   const [mobileSessionOpen, setMobileSessionOpen] = useState(false)
@@ -97,18 +99,24 @@ export function App() {
   const selectChannel = useCallback((id: string) => { setActiveId(id); setMobileSessionOpen(true) }, [])
   const openDockPane = useCallback((tab: DockTabId) => {
     setDockTab(tab); setDockOpen(true)
-    if (tab === 'swarms') { setMobileL1Tab('swarms'); setMobileSessionOpen(false) }
+    if (tab === 'studio' || tab === 'screen') setViewportMode(tab)
+    else if (tab === 'swarms') { setMobileL1Tab('swarms'); setMobileSessionOpen(false) }
     else if (tab === 'focus' || tab === 'tasks' || tab === 'workflows') { setMobileL1Tab('focus'); setMobileSessionOpen(false) }
-  }, [])
-  const toggleDockTab = useCallback((tab: DockTabId) => { setDockOpen(open => (open && dockTab === tab ? false : true)); setDockTab(tab) }, [dockTab])
+  }, [setViewportMode])
+  const toggleDockTab = useCallback((tab: DockTabId) => {
+    setDockOpen(open => (open && dockTab === tab ? false : true)); setDockTab(tab)
+    if (tab === 'studio' || tab === 'screen') setViewportMode(tab)
+  }, [dockTab, setViewportMode])
+  const toggleVisualViewport = useCallback(() => {
+    setDockOpen(open => { if (open && (dockTab === 'studio' || dockTab === 'screen')) return false; setDockTab(viewportMode); return true })
+  }, [dockTab, viewportMode])
   const toggleInboxDock = useCallback(() => {
-    setDockOpen(open => {
-      if (open && ['focus', 'tasks', 'swarms', 'workflows'].includes(dockTab)) return false
-      setDockTab('focus')
-      return true
-    })
+    setDockOpen(open => { if (open && ['focus', 'tasks', 'swarms', 'workflows'].includes(dockTab)) return false; setDockTab('focus'); return true })
   }, [dockTab])
-  const handleDockTabChange = useCallback((tab: DockTabId) => { setDockTab(tab) }, [])
+  const handleDockTabChange = useCallback((tab: DockTabId) => {
+    setDockTab(tab)
+    if (tab === 'studio' || tab === 'screen') setViewportMode(tab)
+  }, [setViewportMode])
   const handleCloseDock = useCallback(() => { setDockOpen(false) }, [])
   const openTaskInspector = useCallback((taskId?: string) => { setSelectedTaskId(taskId ?? null); openDockPane('tasks') }, [openDockPane])
   const handleToggleSidebar = useCallback(() => { setSidebarCollapsed(v => !v) }, [])
@@ -236,59 +244,48 @@ export function App() {
         <>
           <Topbar
             activeThread={activeThread} toast={toast} desktopView={desktopView} dockOpen={dockOpen} dockTab={dockTab}
-            studioOpen={studioOpen} onToggleStudio={() => setStudioOpen(v => !v)}
-            onToggleSidebar={handleToggleSidebar} onChangeDesktopView={setDesktopView}
-            onToggleInspector={() => toggleDockTab(activeThread ? 'diff' : 'focus')}
-            onOpenSwarms={() => openDockPane('swarms')} onOpenRace={() => openRaceModal()}
-            onOpenPersist={() => setDesktopView('persist')}
-            onPrecipitateThread={activeThread ? () => void handlePrecipitateActiveThread() : undefined}
-            onToast={flashToast}
+            onToggleViewport={toggleVisualViewport} onToggleSidebar={handleToggleSidebar} onChangeDesktopView={setDesktopView}
+            onToggleInspector={() => toggleDockTab(activeThread ? 'diff' : 'focus')} onOpenSwarms={() => openDockPane('swarms')}
+            onOpenRace={() => openRaceModal()} onOpenPersist={() => setDesktopView('persist')}
+            onPrecipitateThread={activeThread ? () => void handlePrecipitateActiveThread() : undefined} onToast={flashToast}
           />
           <div className="workspace-body">
             <ThreadSidebar
               collapsed={sidebarCollapsed} activeId={activeId} dockOpen={dockOpen} dockTab={dockTab} theme={theme}
               conn={wb.conn} fleetLabel={fleetLabel} fleetCount={fleetCount} threads={wb.threads}
-              workspaces={wb.settings.workspaces} pendingRulingsCount={wb.rulings.length}
-              focusBadgeCount={focusBadgeCount} attentionTasksCount={attentionTasks}
-              activeSwarmsCount={activeSwarmsCount} secretaryBusy={wb.secBusy}
-              isLoopback={mobile.isLoopback} onOpenMobilePair={() => setShowMobilePair(true)}
-              onMobileLogout={() => void mobile.logout()} onOpenFleet={() => setShowFleetDrawer(true)}
-              onSelect={selectChannel} onOpenFocus={toggleInboxDock} onOpenNew={openNewThread}
-              onOpenRace={() => openRaceModal()} onOpenSwarm={() => openSwarmModal()}
-              onOpenImport={() => setShowImport(true)} onOpenGov={setGovTab} onOpenCmdK={() => setShowCmdK(true)}
-              onToggleTheme={toggleTheme} onArchive={archiveThread} onRename={renameThread} onDelete={deleteThread}
+              workspaces={wb.settings.workspaces} pendingRulingsCount={wb.rulings.length} focusBadgeCount={focusBadgeCount}
+              attentionTasksCount={attentionTasks} activeSwarmsCount={activeSwarmsCount} secretaryBusy={wb.secBusy}
+              isLoopback={mobile.isLoopback} onOpenMobilePair={() => setShowMobilePair(true)} onMobileLogout={() => void mobile.logout()}
+              onOpenFleet={() => setShowFleetDrawer(true)} onSelect={selectChannel} onOpenFocus={toggleInboxDock} onOpenNew={openNewThread}
+              onOpenRace={() => openRaceModal()} onOpenSwarm={() => openSwarmModal()} onOpenImport={() => setShowImport(true)}
+              onOpenGov={setGovTab} onOpenCmdK={() => setShowCmdK(true)} onToggleTheme={toggleTheme}
+              onArchive={archiveThread} onRename={renameThread} onDelete={deleteThread}
             />
             <DesktopSessionStage
-              desktopView={desktopView} activeThread={activeThread} threads={wb.threads}
-              theme={theme} studioOpen={studioOpen} onCloseStudio={() => setStudioOpen(false)}
-              timeline={wb.timeline} feed={wb.feed} tasks={wb.tasks}
-              secBusy={wb.secBusy} secStream={wb.secStream} secTools={wb.secTools}
-              hasMore={wb.hasMore} focusBadgeCount={focusBadgeCount} dreamerRunning={wb.dreamerRunning}
-              rulings={wb.rulings} workflows={wb.workflows} connectors={wb.connectors}
-              draftValue={drafts[activeId] ?? ''} onDraftChange={setActiveDraft} onLoadMore={loadMore}
-              onSend={handleSend} onAbort={handleAbort}
-              onPromoteQueue={async qid => { if (activeThread) await api.promoteQueued(activeThread.id, qid) }}
+              desktopView={desktopView} activeThread={activeThread} threads={wb.threads} timeline={wb.timeline}
+              feed={wb.feed} tasks={wb.tasks} secBusy={wb.secBusy} secStream={wb.secStream} secTools={wb.secTools}
+              hasMore={wb.hasMore} rulings={wb.rulings} workflows={wb.workflows} connectors={wb.connectors}
+              draftValue={drafts[activeId] ?? ''} onDraftChange={setActiveDraft} onLoadMore={loadMore} onSend={handleSend}
+              onAbort={handleAbort} onPromoteQueue={async qid => { if (activeThread) await api.promoteQueued(activeThread.id, qid) }}
               onRemoveQueue={async qid => { if (activeThread) await api.removeQueued(activeThread.id, qid) }}
               onSlashAction={handleSlash} onHashSwitch={handleHashSwitch} onResolveRuling={wb.resolveRuling}
-              onOpenTask={openTaskInspector} onOpenThread={selectChannel}
-              onOpenFocus={() => openDockPane('focus')} onConnectPrompt={setConnectPrompt}
-              onThreadUpdated={() => handleThreadUpdated()} onInsertFileRef={insertFileRef}
+              onOpenTask={openTaskInspector} onOpenThread={selectChannel} onOpenFocus={() => openDockPane('focus')}
+              onConnectPrompt={setConnectPrompt} onThreadUpdated={() => handleThreadUpdated()} onInsertFileRef={insertFileRef}
               onOpenMemory={() => setGovTab('memory')} onTombstoneMemory={wb.tombstoneMemory} onToast={flashToast}
             />
             <DiffDock
-              open={dockOpen} activeTab={dockTab} thread={activeThread} threads={wb.threads} tasks={wb.tasks}
-              rulings={wb.rulings} grants={wb.grants} watches={wb.watches} workspaces={wb.settings.workspaces}
-              focusBadgeCount={focusBadgeCount} memoryAttention={wb.memoryAttention} evalProposals={wb.evalProposals}
-              secBusy={wb.secBusy} onResolveMemoryAttention={wb.resolveMemoryAttention} onAdoptProposal={handleAdoptProposal} onOpenModules={() => setGovTab('modules')}
-              workflowRuns={wb.workflowRuns} workItems={wb.workItems}
-              swarms={wb.swarms} recentSwarmPosts={wb.recentSwarmPosts} selectedSwarmId={selectedSwarmId}
-              harnesses={wb.harnesses} providers={wb.providers} selectedTaskId={selectedTaskId}
+              open={dockOpen} activeTab={dockTab} theme={theme} dreamerRunning={wb.dreamerRunning}
+              thread={activeThread} threads={wb.threads} tasks={wb.tasks} rulings={wb.rulings}
+              grants={wb.grants} watches={wb.watches} workspaces={wb.settings.workspaces} focusBadgeCount={focusBadgeCount}
+              memoryAttention={wb.memoryAttention} evalProposals={wb.evalProposals} secBusy={wb.secBusy}
+              onResolveMemoryAttention={wb.resolveMemoryAttention} onAdoptProposal={handleAdoptProposal} onOpenModules={() => setGovTab('modules')}
+              workflowRuns={wb.workflowRuns} workItems={wb.workItems} swarms={wb.swarms} recentSwarmPosts={wb.recentSwarmPosts}
+              selectedSwarmId={selectedSwarmId} harnesses={wb.harnesses} providers={wb.providers} selectedTaskId={selectedTaskId}
               onSelectTask={setSelectedTaskId} onSelectSwarm={setSelectedSwarmId} onSwarmUpdated={handleSwarmUpdated}
               onOpenNewSwarm={() => openSwarmModal()} onOpenThread={selectChannel} onResolveRuling={wb.resolveRuling}
               onRevokeGrant={wb.revokeGrant} onTabChange={handleDockTabChange} onClose={handleCloseDock}
               onThreadUpdated={() => handleThreadUpdated()} onTaskUpdated={wb.refreshTasks} onFocusRefresh={wb.refreshFocus}
-              onWorkflowRefresh={refreshWorkflows} onPrecipitateDraft={openPrecipitatedDraft}
-              onOpenConnectors={() => setGovTab('connectors')}
+              onWorkflowRefresh={refreshWorkflows} onPrecipitateDraft={openPrecipitatedDraft} onOpenConnectors={() => setGovTab('connectors')}
               onSpawnedThread={(th, prompt) => { wb.setThreads(prev => [th, ...prev.filter(x => x.id !== th.id)]); selectChannel(th.id); setDrafts(prev => ({ ...prev, [th.id]: prompt })) }}
               onPrefillPrompt={setActiveDraft} onToast={flashToast}
             />
@@ -300,16 +297,14 @@ export function App() {
         activeThread={activeThread} threads={wb.threads} settings={wb.settings} harnesses={wb.harnesses}
         providers={wb.providers} workflows={wb.workflows} connectors={wb.connectors} connectorPresets={wb.connectorPresets}
         showNew={showNew} newWsId={newWsId} showImport={showImport} showRace={showRace} racePrefillPrompt={racePrefillPrompt}
-        showSwarm={showSwarm} swarmPrefillGoal={swarmPrefillGoal} showCmdK={showCmdK} govTab={govTab}
-        draftRecipe={draftRecipe} connectPrompt={connectPrompt} showMobilePair={showMobilePair}
-        onCloseNew={() => setShowNew(false)} onCloseImport={() => setShowImport(false)} onCloseRace={() => setShowRace(false)}
-        onCloseSwarm={() => setShowSwarm(false)} onCloseCmdK={() => setShowCmdK(false)} onCloseGov={() => setGovTab(null)}
-        onCloseConnect={() => setConnectPrompt(null)} onCloseMobilePair={() => setShowMobilePair(false)}
-        onConsumeDraft={() => setDraftRecipe(null)} onSetThreads={wb.setThreads} onSetSwarms={wb.setSwarms}
-        onSetConnectors={wb.setConnectors} onSelectActiveId={selectChannel} onOpenDockTab={openDockPane}
-        onToggleDockTab={toggleDockTab} onToggleTheme={toggleTheme} onOpenNew={() => openNewThread()}
-        onOpenImport={() => setShowImport(true)} onOpenGov={setGovTab} onSelectSwarm={setSelectedSwarmId}
-        onRefreshBootstrap={() => void wb.bootstrap()} flashToast={flashToast}
+        showSwarm={showSwarm} swarmPrefillGoal={swarmPrefillGoal} showCmdK={showCmdK} govTab={govTab} draftRecipe={draftRecipe}
+        connectPrompt={connectPrompt} showMobilePair={showMobilePair} onCloseNew={() => setShowNew(false)}
+        onCloseImport={() => setShowImport(false)} onCloseRace={() => setShowRace(false)} onCloseSwarm={() => setShowSwarm(false)}
+        onCloseCmdK={() => setShowCmdK(false)} onCloseGov={() => setGovTab(null)} onCloseConnect={() => setConnectPrompt(null)}
+        onCloseMobilePair={() => setShowMobilePair(false)} onConsumeDraft={() => setDraftRecipe(null)} onSetThreads={wb.setThreads}
+        onSetSwarms={wb.setSwarms} onSetConnectors={wb.setConnectors} onSelectActiveId={selectChannel} onOpenDockTab={openDockPane}
+        onToggleDockTab={toggleDockTab} onToggleTheme={toggleTheme} onOpenNew={() => openNewThread()} onOpenImport={() => setShowImport(true)}
+        onOpenGov={setGovTab} onSelectSwarm={setSelectedSwarmId} onRefreshBootstrap={() => void wb.bootstrap()} flashToast={flashToast}
       />
       {fleetDrawer}
     </div>
