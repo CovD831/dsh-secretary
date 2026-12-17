@@ -3,7 +3,8 @@ import { ArrowDown, ArrowRightLeft, FileCode2, ShieldAlert } from 'lucide-react'
 import { memo, useMemo, useState } from 'react'
 import { DisclosureProvider, useTimelineScrollController } from '../../hooks/useDisclosureHold'
 import { isAnnotatablePlan } from '../../lib/plan-sections'
-import type { ConnectorPromptMeta, FeedEntry, PublicConnectorView, TaskRecord, ThreadTimelineItem } from '../../types'
+import type { ConnectorPromptMeta, FeedEntry, PublicConnectorView, TaskRecord, ThreadRecord, ThreadTimelineItem } from '../../types'
+import { HarnessIcon, harnessDisplayName } from '../HarnessIcon'
 import { PlanAnnotator } from './PlanAnnotator'
 import { SecretaryFeed } from './SecretaryFeed'
 import { StreamingMarkdown } from './StreamingMarkdown'
@@ -15,6 +16,7 @@ interface TimelineListProps {
   readonly items: readonly ThreadTimelineItem[]
   readonly feed: readonly FeedEntry[]
   readonly tasks?: readonly TaskRecord[]
+  readonly threads?: readonly ThreadRecord[]
   readonly secretaryStreamText: string
   readonly secretaryTools: readonly { readonly toolName: string; readonly phase: string }[]
   readonly hasMore?: boolean
@@ -134,7 +136,10 @@ export const TimelineList = memo(function TimelineList(props: TimelineListProps)
               return (
                 <article key={item.id} className="msg-assistant">
                   <div className="msg-meta">
-                    <span className="pill">{item.harness ?? 'agent'}</span>
+                    <span className="msg-harness">
+                      <HarnessIcon harness={item.harness ?? 'pi'} size={13} />
+                      <span>{harnessDisplayName(item.harness ?? 'pi')}</span>
+                    </span>
                     {item.model && <span className="mono">{item.model}</span>}
                     {item.streaming && <span className="pill pill-brass">输出中…</span>}
                     {canAnnotate && (
@@ -169,6 +174,7 @@ export const TimelineList = memo(function TimelineList(props: TimelineListProps)
             <SecretaryFeed
               feed={props.feed}
               tasks={props.tasks}
+              threads={props.threads}
               secretaryStreamText={props.secretaryStreamText}
               secretaryTools={props.secretaryTools}
               onOpenTask={props.onOpenTask}

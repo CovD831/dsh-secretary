@@ -1,9 +1,11 @@
-/** 总秘主时间线馈送：渲染总秘/系统/交付回执与流式输出，支持计划逐段批注。 */
+/** 总秘主时间线馈送：渲染总秘/系统/交付回执与流式输出，支持错误聚合与计划逐段批注。 */
 import { ChevronRight } from 'lucide-react'
 import { memo, useMemo, useState } from 'react'
+import { cleanSystemFeedText, digestSecretaryFeed, getDeliveryRawText, isErrorDelivery, summarizeErrorBrief } from '../../lib/feed-digest'
 import { isAnnotatablePlan } from '../../lib/plan-sections'
 import { extractL1Conclusion, formatDuration, formatTaskStatus } from '../../lib/summary-cleaner'
-import type { ConnectorPromptMeta, FeedEntry, PublicConnectorView, TaskRecord } from '../../types'
+import type { ConnectorPromptMeta, FeedEntry, PublicConnectorView, TaskRecord, ThreadRecord } from '../../types'
+import { HarnessIcon } from '../HarnessIcon'
 import { ConnectorPromptCard } from './ConnectorPromptCard'
 import { PlanAnnotator } from './PlanAnnotator'
 import { StreamingMarkdown } from './StreamingMarkdown'
@@ -11,6 +13,7 @@ import { StreamingMarkdown } from './StreamingMarkdown'
 export interface SecretaryFeedProps {
   readonly feed: readonly FeedEntry[]
   readonly tasks?: readonly TaskRecord[]
+  readonly threads?: readonly ThreadRecord[]
   readonly secretaryStreamText: string
   readonly secretaryTools: readonly { readonly toolName: string; readonly phase: string }[]
   readonly onOpenTask?: (taskId?: string) => void
@@ -21,39 +24,74 @@ export interface SecretaryFeedProps {
   readonly onConnectPrompt?: (prompt: ConnectorPromptMeta) => void
 }
 
+function RawDetails({ label, raw }: { readonly label: string; readonly raw: string }) {
+  return (
+    <details className="feed-raw-details">
+      <summary>{label}</summary>
+      <pre className="tool-pre">{raw}</pre>
+    </details>
+  )
+}
+
 export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedProps) {
   const taskMap = useMemo(() => new Map((props.tasks ?? []).map(t => [t.id, t])), [props.tasks])
+  const threadMap = useMemo(() => new Map((props.threads ?? []).map(t => [t.id, t])), [props.threads])
+  const segments = useMemo(() => digestSecretaryFeed(props.feed), [props.feed])
   const [annotatingId, setAnnotatingId] = useState<string | null>(null)
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({})
 
   return (
     <>
-      {props.feed.map(entry => {
-        if (entry.role === 'boss') {
+      {segments.map(seg => {
+        if (seg.kind === 'error_group') {
+          const isOpen = Boolean(openGroups[seg.groupKey])
           return (
-            <article key={entry.id} className="msg-user">
-              <div className="msg-user-text">{entry.text}</div>
+            <article key={seg.groupKey} className="feed-digest-card">
+              <div className="feed-digest-head">
+                <span className="topbar-group"><span className="pill pill-rust">异常汇总</span><strong>{seg.entries.length} 个子会话中断 · {seg.reason}</strong></span>
+                <button type="button" className="btn btn-ghost btn-xs" onClick={() => setOpenGroups(prev => ({ ...prev, [seg.groupKey]: !prev[seg.groupKey] }))}>{isOpen ? '收起' : '展开详情'}</button>
+              </div>
+              {isOpen && (
+                <div className="feed-digest-list">
+                  {seg.entries.map(item => {
+                    const tid = typeof item.meta?.threadId === 'string' ? item.meta.threadId : undefined
+                    const title = typeof item.meta?.threadTitle === 'string' && item.meta.threadTitle ? item.meta.threadTitle : (tid ?? item.taskId ?? '子会话')
+                    return (
+                      <div key={item.id} className="feed-digest-item">
+                        <div className="delivery-receipt-head">
+                          <strong className="feed-digest-item-title">{title}</strong>
+                          {(tid || item.taskId) && (
+                            <button type="button" className="btn btn-ghost btn-xs" onClick={() => (tid ? props.onOpenThread?.(tid) : props.onOpenTask?.(item.taskId))}>进入现场 <ChevronRight size={12} /></button>
+                          )}
+                        </div>
+                        <pre className="tool-pre">{getDeliveryRawText(item)}</pre>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
             </article>
           )
         }
+
+        const entry = seg.entry
+        if (entry.role === 'boss') {
+          return <article key={entry.id} className="msg-user"><div className="msg-user-text">{entry.text}</div></article>
+        }
+
         const linkedTask = entry.taskId ? taskMap.get(entry.taskId) : undefined
         const linkedThreadId = typeof entry.meta?.threadId === 'string' ? entry.meta.threadId : undefined
         const linkedWatchId = typeof entry.meta?.watchId === 'string' ? entry.meta.watchId : undefined
+
         if (entry.kind === 'delivery' && linkedWatchId) {
           const title = typeof entry.meta?.watchTitle === 'string' && entry.meta.watchTitle ? entry.meta.watchTitle : linkedWatchId
           const brief = typeof entry.meta?.brief === 'string' && entry.meta.brief ? entry.meta.brief : entry.text
           return (
             <article key={entry.id} className="delivery-receipt">
               <div className="delivery-receipt-head">
-                <span className="topbar-group">
-                  <span className="pill pill-rust">追踪触发</span>
-                  <strong>{title}</strong>
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-xs"
-                  onClick={() => (linkedThreadId ? props.onOpenThread?.(linkedThreadId) : props.onOpenFocus?.())}
-                >
-                  {linkedThreadId ? '进入子会话' : '查看关注'} <ChevronRight size={13} />
+                <span className="topbar-group"><span className="pill pill-rust">追踪触发</span><strong>{title}</strong></span>
+                <button type="button" className="btn btn-ghost btn-xs" onClick={() => (linkedThreadId ? props.onOpenThread?.(linkedThreadId) : props.onOpenFocus?.())}>
+                  {linkedThreadId ? '进入现场' : '查看关注'} <ChevronRight size={13} />
                 </button>
               </div>
               <div className="delivery-receipt-lead">{brief}</div>
@@ -64,45 +102,47 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
             </article>
           )
         }
+
         if (entry.kind === 'delivery' && linkedThreadId) {
-          const repStatus = String(entry.meta?.status ?? 'completed')
+          const isErr = String(entry.meta?.status ?? 'completed') === 'error'
           const needsBoss = Boolean(entry.meta?.needsBoss)
-          const tone = repStatus === 'error' || needsBoss ? 'rust' : 'sage'
-          const label = repStatus === 'error' ? '子会话异常' : needsBoss ? '待拍板' : '子会话汇报'
           const title = typeof entry.meta?.threadTitle === 'string' && entry.meta.threadTitle ? entry.meta.threadTitle : linkedThreadId
-          const brief = typeof entry.meta?.brief === 'string' && entry.meta.brief ? entry.meta.brief : entry.text
+          const liveThread = threadMap.get(linkedThreadId)
+          const liveHarness = liveThread?.harness ?? (typeof entry.meta?.harness === 'string' && entry.meta.harness ? entry.meta.harness : undefined)
+          const rawBrief = getDeliveryRawText(entry)
+          const errBrief = isErr ? summarizeErrorBrief(rawBrief) : null
+          const diffStat = liveThread?.diffStat
           return (
             <article key={entry.id} className="delivery-receipt">
               <div className="delivery-receipt-head">
                 <span className="topbar-group">
-                  <span className={`pill pill-${tone}`}>{label}</span>
+                  <span className={`pill pill-${isErr || needsBoss ? 'rust' : 'sage'}`}>{isErr ? '子会话异常' : needsBoss ? '待拍板' : '子会话汇报'}</span>
+                  {(liveThread?.status === 'running' || liveThread?.status === 'waiting_approval') && (
+                    <span className={`pulse-dot ${liveThread.status === 'waiting_approval' ? 'is-approval' : 'is-running'}`} />
+                  )}
+                  {liveHarness && <HarnessIcon harness={liveHarness} size={13} />}
                   <strong>{title}</strong>
+                  {diffStat && (diffStat.additions > 0 || diffStat.deletions > 0) && (
+                    <span className="diff-stat-chip mono tabular"><span className="diff-stat-add">+{diffStat.additions}</span><span className="diff-stat-del">-{diffStat.deletions}</span></span>
+                  )}
                 </span>
-                <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onOpenThread?.(linkedThreadId)}>
-                  进入子会话 <ChevronRight size={13} />
-                </button>
+                <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onOpenThread?.(linkedThreadId)}>进入现场 <ChevronRight size={13} /></button>
               </div>
-              <div className="delivery-receipt-lead">{brief}</div>
-              <div className="nav-row-meta mono">
-                {typeof entry.meta?.workspaceId === 'string' && entry.meta.workspaceId ? <span>{entry.meta.workspaceId}</span> : null}
-                {typeof entry.meta?.harness === 'string' && entry.meta.harness ? <span>{entry.meta.harness}</span> : null}
-              </div>
+              <div className="delivery-receipt-lead">{errBrief ? errBrief.lead : rawBrief}</div>
+              {errBrief?.hasRaw && <RawDetails label="查看原始错误" raw={rawBrief} />}
+              {typeof entry.meta?.workspaceId === 'string' && entry.meta.workspaceId && <div className="nav-row-meta mono"><span>{entry.meta.workspaceId}</span></div>}
             </article>
           )
         }
+
         if (entry.kind === 'delivery' && linkedTask) {
           const st = formatTaskStatus(linkedTask.status)
           const dur = formatDuration(linkedTask.delivery?.durationMs)
           return (
             <article key={entry.id} className="delivery-receipt">
               <div className="delivery-receipt-head">
-                <span className="topbar-group">
-                  <span className={`pill pill-${st.tone}`}>{st.label}</span>
-                  <strong>{linkedTask.title}</strong>
-                </span>
-                <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onOpenTask?.(linkedTask.id)}>
-                  查看简报与原文 <ChevronRight size={13} />
-                </button>
+                <span className="topbar-group"><span className={`pill pill-${st.tone}`}>{st.label}</span><strong>{linkedTask.title}</strong></span>
+                <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onOpenTask?.(linkedTask.id)}>查看简报与原文 <ChevronRight size={13} /></button>
               </div>
               <div className="delivery-receipt-lead">{extractL1Conclusion(linkedTask)}</div>
               <div className="nav-row-meta mono">
@@ -113,30 +153,39 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
             </article>
           )
         }
-        const canAnnotate = Boolean(props.onSendPlanFeedback && isAnnotatablePlan(entry.text))
+
+        if (isErrorDelivery(entry)) {
+          const rawErr = getDeliveryRawText(entry)
+          const { lead, hasRaw } = summarizeErrorBrief(rawErr)
+          return (
+            <article key={entry.id} className="delivery-receipt">
+              <div className="delivery-receipt-head">
+                <span className="topbar-group"><span className="pill pill-rust">执行异常</span></span>
+                {entry.taskId && <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onOpenTask?.(entry.taskId)}>查看详情 <ChevronRight size={12} /></button>}
+              </div>
+              <div className="delivery-receipt-lead">{lead}</div>
+              {hasRaw && <RawDetails label="查看原始错误" raw={rawErr} />}
+            </article>
+          )
+        }
+
+        const isSystem = entry.role === 'system'
+        const sysClean = isSystem ? cleanSystemFeedText(entry.text) : null
+        const canAnnotate = Boolean(props.onSendPlanFeedback && entry.role === 'secretary' && entry.kind === 'message' && isAnnotatablePlan(entry.text))
         const isAnnotating = canAnnotate && annotatingId === entry.id
         const promptMeta = entry.meta?.connectorPrompt as ConnectorPromptMeta | undefined
         return (
           <article key={entry.id} className="msg-assistant">
             <div className="msg-meta">
-              <span className="pill pill-sage">{entry.role === 'system' ? '系统' : '总秘'}</span>
-              {entry.kind === 'delivery' && (
-                <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onOpenTask?.(entry.taskId)}>
-                  查看交付 <ChevronRight size={12} />
-                </button>
-              )}
-              {canAnnotate && (
-                <button type="button" className="btn btn-ghost btn-xs" onClick={() => setAnnotatingId(isAnnotating ? null : entry.id)}>
-                  {isAnnotating ? '退出批注' : '逐段批注'}
-                </button>
-              )}
+              <span className="pill pill-sage">{isSystem ? '系统' : '总秘'}</span>
+              {entry.kind === 'delivery' && <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onOpenTask?.(entry.taskId)}>查看交付 <ChevronRight size={12} /></button>}
+              {canAnnotate && <button type="button" className="btn btn-ghost btn-xs" onClick={() => setAnnotatingId(isAnnotating ? null : entry.id)}>{isAnnotating ? '退出批注' : '逐段批注'}</button>}
             </div>
             {isAnnotating
               ? <PlanAnnotator text={entry.text} onSubmitFeedback={props.onSendPlanFeedback!} onClose={() => setAnnotatingId(null)} />
-              : <StreamingMarkdown text={entry.text} />}
-            {promptMeta && props.onConnectPrompt && (
-              <ConnectorPromptCard prompt={promptMeta} connectors={props.connectors ?? []} onConnect={props.onConnectPrompt} />
-            )}
+              : <StreamingMarkdown text={sysClean ? sysClean.summary : entry.text} />}
+            {sysClean?.hasRawDetail && <RawDetails label="查看原始记录" raw={entry.text} />}
+            {promptMeta && props.onConnectPrompt && <ConnectorPromptCard prompt={promptMeta} connectors={props.connectors ?? []} onConnect={props.onConnectPrompt} />}
           </article>
         )
       })}
@@ -145,9 +194,7 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
         <article className="msg-assistant">
           <div className="msg-meta">
             <span className="pill pill-brass">总秘回复中…</span>
-            {props.secretaryTools.slice(-3).map((t, idx) => (
-              <span key={`${t.toolName}-${idx}`} className="pill mono">{t.toolName}</span>
-            ))}
+            {props.secretaryTools.slice(-3).map((t, idx) => <span key={`${t.toolName}-${idx}`} className="pill mono">{t.toolName}</span>)}
           </div>
           {props.secretaryStreamText && <StreamingMarkdown text={props.secretaryStreamText} streaming />}
         </article>

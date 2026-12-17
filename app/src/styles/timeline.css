@@ -96,11 +96,33 @@
 
 .delivery-receipt {
   border: 1px solid var(--line-soft); border-radius: var(--r-md); background: var(--bg-panel);
-  padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; min-width: 0;
 }
-.delivery-receipt-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--text-sm); }
-.delivery-receipt-lead { font-size: var(--text-sm); color: var(--ink-secondary); line-height: 1.5; }
+.delivery-receipt-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: var(--text-sm); }
+.delivery-receipt-head .topbar-group { min-width: 0; flex-wrap: wrap; }
+.delivery-receipt-lead { font-size: var(--text-sm); color: var(--ink-secondary); line-height: 1.5; word-break: break-word; overflow-wrap: anywhere; }
 .delivery-receipt .nav-row-meta { padding-left: 0; }
+
+.msg-harness { display: inline-flex; align-items: center; gap: 4px; color: var(--ink-secondary); font-weight: 500; }
+
+.feed-digest-card {
+  border: 1px solid var(--line-soft); border-radius: var(--r-md); background: var(--bg-panel);
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0;
+}
+.feed-digest-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: var(--text-sm); }
+.feed-digest-head .topbar-group { min-width: 0; flex: 1 1 200px; flex-wrap: wrap; }
+.feed-digest-head strong { min-width: 0; word-break: break-word; overflow-wrap: anywhere; }
+.feed-digest-list {
+  display: flex; flex-direction: column; gap: 8px;
+  padding-top: 8px; border-top: 1px solid var(--line-soft); min-width: 0;
+}
+.feed-digest-item { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.feed-digest-item-title { font-size: var(--text-xs); color: var(--ink); word-break: break-word; }
+
+.feed-raw-details { margin-top: 2px; min-width: 0; max-width: 100%; font-size: var(--text-xs); color: var(--ink-muted); }
+.feed-raw-details summary { cursor: pointer; user-select: none; padding: 2px 0; color: var(--ink-secondary); }
+.feed-raw-details summary:hover { color: var(--ink); }
+.feed-raw-details .tool-pre { margin-top: 4px; }
 
 .scroll-end-pill {
   position: absolute; bottom: 12px; right: 20px; z-index: 20;
