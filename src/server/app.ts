@@ -266,7 +266,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       createV4MobileRoutes(mobileAuth, () => server, host.appender, mobileWan),
       createMemoryRoutes(host),
       createWorkspaceExtrasRoutes(host, { activeWorkDirs: () => (threads ? threads.list({ includeArchived: true }).map(t => t.workDir) : []) }),
-      createModuleRoutes(modules), createEvalRoutes(host, modules), createStage4Routes(host),
+      createModuleRoutes(modules), createEvalRoutes(host, modules, threads), createStage4Routes(host),
       createStage6bRoutes(host, { modules }), createStage7Routes(host, modules, patrol),
       createV4PersistentRoutes(persistent), createV4RaceRoutes(races), createV4SwarmRoutes(swarms),
       createV4Routes(host, threads, attachments), createV4MobileWorkspaceRoutes(host, threads), createFocusRoutes(host, watches),

@@ -1,5 +1,6 @@
 /** 直连线程驱动工厂与单回合执行器：40ms 增量节流、结构化工具卡/思考块投影、M0 落账与队列续跑。 */
 import { randomUUID } from 'node:crypto'
+import { basename } from 'node:path'
 import type { InlineExtension, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { PreToolGuardPolicy } from '../../modules/flywheel.ts'
 import type { Settings } from '../../policy.ts'
@@ -177,6 +178,7 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
         if (!cur) return
         deps.emitUpdated({
           ...cur,
+          ...(meta.sessionId ? { sessionId: meta.sessionId } : {}),
           ...(meta.sessionFile ? { sessionFile: meta.sessionFile } : {}),
           ...(meta.externalSessionId ? { externalSessionId: meta.externalSessionId } : {}),
           ...(meta.provider && !cur.provider ? { provider: meta.provider } : {}),
@@ -268,10 +270,12 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
     activePgidIdentity: undefined,
   })
   const endedAt = deps.now().toISOString()
+  const sid = settled.sessionId ?? (settled.sessionFile ? basename(settled.sessionFile, '.jsonl') : undefined)
+  const sessionEv = sid ? [{ kind: 'event' as const, ref: `session:${sid}` }] : []
   deps.appender.append({
     id: `thread-turn:${threadId}:${turnId}`, at: endedAt, stream: `thread:${threadId}`,
-    type: 'thread.turn_ended', source: { kind: 'system', ref: 'direct-threads' }, evidence: [], taint: 'trusted',
-    payload: { threadId, turnId, origin, harness: settled.harness, workspaceId: settled.workspaceId, aborted: Boolean(result.aborted), error: result.error },
+    type: 'thread.turn_ended', source: { kind: 'system', ref: 'direct-threads' }, evidence: sessionEv, taint: 'trusted',
+    payload: { threadId, turnId, origin, harness: settled.harness, workspaceId: settled.workspaceId, ...(sid ? { sessionId: sid } : {}), aborted: Boolean(result.aborted), error: result.error },
   })
   if (turnTokens && turnTokens.total > 0) {
     const usagePayload = buildUsageRecordedPayload({
@@ -283,7 +287,7 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
     })
     deps.appender.append({
       id: `usage:thread:${threadId}:${turnId}`, at: endedAt, stream: `thread:${threadId}`,
-      type: 'usage.recorded', source: { kind: 'system', ref: 'direct-threads' }, evidence: [], taint: 'trusted',
+      type: 'usage.recorded', source: { kind: 'system', ref: 'direct-threads' }, evidence: sessionEv, taint: 'trusted',
       payload: { ...usagePayload, role: 'direct_thread', threadId, turnId },
     })
   }

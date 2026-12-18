@@ -112,6 +112,7 @@ export interface ThreadRecord {
   readonly baseBranch?: string
   readonly status: ThreadStatus
   readonly canSteer: boolean
+  readonly sessionId?: string
   readonly sessionFile?: string
   readonly externalSessionId?: string
   readonly importedFrom?: { readonly provider: 'claude' | 'codex'; readonly sessionId: string; readonly importedAt: string }
@@ -238,7 +239,7 @@ export interface DirectTurnInput {
 }
 
 export interface DirectTurnCallbacks {
-  readonly onSessionMeta: (meta: { readonly sessionFile?: string; readonly externalSessionId?: string; readonly provider?: string; readonly model?: string }) => void
+  readonly onSessionMeta: (meta: { readonly sessionId?: string; readonly sessionFile?: string; readonly externalSessionId?: string; readonly provider?: string; readonly model?: string }) => void
   readonly onPgid?: (pgid: number | null) => void
   readonly onAssistantDelta: (delta: string) => void
   readonly onReasoningDelta: (delta: string) => void

@@ -138,9 +138,15 @@ export function extractSessionStepSequence(events: readonly TraceEvent[], maxSte
   return steps
 }
 
-const ticketIdOf = (ev: SpineEnvelope): string | undefined =>
-  isRec(ev.payload) && typeof ev.payload['ticketId'] === 'string' && ev.payload['ticketId'].trim()
-    ? ev.payload['ticketId'].trim() : (ev.stream.startsWith('ticket:') ? ev.stream.slice(7) || undefined : undefined)
+const ticketIdOf = (ev: SpineEnvelope): string | undefined => {
+  if (isRec(ev.payload)) {
+    if (typeof ev.payload['ticketId'] === 'string' && ev.payload['ticketId'].trim()) return ev.payload['ticketId'].trim()
+    if (typeof ev.payload['threadId'] === 'string' && ev.payload['threadId'].trim()) return ev.payload['threadId'].trim()
+  }
+  if (ev.stream.startsWith('ticket:')) return ev.stream.slice(7) || undefined
+  if (ev.stream.startsWith('thread:')) return ev.stream.slice(7) || undefined
+  return undefined
+}
 
 interface TicketTraceSummary {
   readonly ticketId: string; readonly steps: readonly SessionStepTrace[]; readonly verifyCommands: readonly string[]
@@ -166,6 +172,9 @@ function buildTicketSummaries(input: MineWorkflowSopInput): TicketTraceSummary[]
       if (ev.type === 'ticket.ended') {
         endedExplicitly = true
         endedClean = p['outcome'] === 'completed' || p['outcome'] === 'merged'
+      } else if (ev.type === 'thread.turn_ended') {
+        endedExplicitly = true
+        endedClean = !p['error'] && p['aborted'] !== true
       }
       const row = rowBySeq.get(ev.seq)
       if (row?.steps?.length) {

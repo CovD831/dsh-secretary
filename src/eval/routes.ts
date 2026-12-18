@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import type { ModuleManager } from '../modules/loader.ts'
 import type { SidecarManifest } from '../modules/types.ts'
 import { buildWorkspaceOneHopGraph, clusterProblemEvents, readM0Events, routeProblemCluster } from '../rsi/index.ts'
+import type { DirectThreadManager } from '../runtime/direct-threads/manager.ts'
 import type { SecretaryHost } from '../runtime/secretary-host.ts'
 import type { ExtraRouteHandler } from '../server/http-server.ts'
 import { computeModuleLedger } from './ledger.ts'
@@ -11,7 +12,7 @@ import {
   captureTraceToReplayCase, createDepositReplayEvaluator, createSidecarReplayEvaluator, loadReplayCases, runPairedModuleReplay,
 } from './replay.ts'
 
-export function createEvalRoutes(host: SecretaryHost, modules: ModuleManager): ExtraRouteHandler {
+export function createEvalRoutes(host: SecretaryHost, modules: ModuleManager, threads?: Pick<DirectThreadManager, 'get'>): ExtraRouteHandler {
   const evalDir = join(host.stateDir, 'eval')
 
   return async (req, _res, url, readJson, sendJson) => {
@@ -93,12 +94,13 @@ export function createEvalRoutes(host: SecretaryHost, modules: ModuleManager): E
     }
 
     if (method === 'POST' && p === '/api/eval/capture') {
-      const body = await readJson<{ taskId?: string; sessionId?: string; caseId?: string; family?: string; expected?: 'clean' | 'defect'; note?: string }>()
+      const body = await readJson<{ taskId?: string; threadId?: string; sessionId?: string; caseId?: string; family?: string; expected?: 'clean' | 'defect'; note?: string }>()
       const task = body.taskId ? host.tasks.get(body.taskId) : undefined
-      const target = body.sessionId ?? task?.sessionFile ?? task?.sessionId
-      if (!target) { sendJson(400, { error: '请提供有效的 taskId 或 sessionId' }); return true }
+      const thread = body.threadId ? threads?.get(body.threadId) : undefined
+      const target = body.sessionId ?? task?.sessionFile ?? task?.sessionId ?? thread?.sessionFile ?? thread?.sessionId
+      if (!target) { sendJson(400, { error: '请提供有效的 taskId、threadId 或 sessionId' }); return true }
       const expected = body.expected === 'defect' ? 'defect' : 'clean'
-      const caseId = body.caseId?.trim() || `case-${(body.taskId ?? 'sess').replace(/[^a-zA-Z0-9._-]/g, '-')}`
+      const caseId = body.caseId?.trim() || `case-${(body.taskId ?? body.threadId ?? 'sess').replace(/[^a-zA-Z0-9._-]/g, '-')}`
       const family = body.family?.trim() || 'general'
       const rec = await captureTraceToReplayCase({
         evalDir, traceStore: host.traceStore, sessionIdOrPath: target, caseId, family, expected,
