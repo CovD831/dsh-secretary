@@ -38,6 +38,8 @@ const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg
 const uniq = <T>(xs: readonly T[]): T[] => [...new Set(xs)]
 const ANSI_RE = /\x1B\[[0-?]*[ -/]*[@-~]/g
 const TEST_FILE_RE = /(?:^|\/)(?:tests?|__tests__|spec)\/|\.(?:spec|test)\.[a-z0-9]+$/i
+const STATIC_CHECK_CMD_RE = /(?:^|[\s&|;])(?:(?:pnpm|npm|yarn|bun)\s+(?:(?:--dir\s+\S+\s+)?(?:run|exec)\s+)?(?:typecheck|tsc|lint|eslint|biome|build(?::\S+)?|check)\b|(?:npx\s+|(?:\.\/)?(?:app\/)?node_modules\/\.bin\/)?(?:tsc|eslint|biome|tsdown|vite\s+build)\b|(?:mypy|pyright|ruff|flake8)\b|cargo\s+(?:check|clippy)\b|go\s+vet\b)/i
+const TEST_RUNNER_CMD_RE = /\b(?:vitest|jest|mocha|pytest|unittest|cargo\s+test|go\s+test|node\s+--test|(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?test)\b/i
 
 function parsePassedTestCount(output: string | undefined): number | undefined {
   if (!output) return undefined
@@ -169,10 +171,13 @@ export function buildAcceptanceReport(inp: BuildAcceptanceReportInput): Acceptan
     const basePass = probe?.discriminative === false ? parsePassedTestCount(probe.outputTail) : undefined
     const afterPass = probe?.discriminative === false && !unmeasured && r?.exitCode === 0 ? parsePassedTestCount(r.outputTail) : undefined
     const incrementalPass = basePass !== undefined && afterPass !== undefined && afterPass > basePass && hasTestFileChange(inp.changedFiles)
-    const status: AcceptanceItemStatus = unmeasured ? 'unmeasured' : r!.exitCode !== 0 ? 'fail' : probe?.discriminative === false && !incrementalPass ? 'non_discriminative' : 'pass'
+    const staticCheckPass = probe?.discriminative === false && !unmeasured && r?.exitCode === 0
+      && STATIC_CHECK_CMD_RE.test(command) && !TEST_RUNNER_CMD_RE.test(command) && (inp.changedFiles?.length ?? 0) > 0
+    const status: AcceptanceItemStatus = unmeasured ? 'unmeasured' : r!.exitCode !== 0 ? 'fail' : probe?.discriminative === false && !incrementalPass && !staticCheckPass ? 'non_discriminative' : 'pass'
     const note = status === 'non_discriminative'
       ? '（基线 commit 上该命令已通过，无区分力，不能证明本次改动）'
-      : incrementalPass ? `（新增通过用例 ${basePass} → ${afterPass}，具备增量测试区分力）` : ''
+      : incrementalPass ? `（新增通过用例 ${basePass} → ${afterPass}，具备增量测试区分力）`
+      : staticCheckPass ? '（静态/构建回归检查通过，验证新改动无编译或类型错误）' : ''
     const fix = status === 'fail' ? { fixInstruction: `修复使命令通过：${command}` } : {}
     rows.push({ required, standalone, v: { id, criterion, kind: 'deterministic', status, command, evidence: `$ ${command} => exit ${r?.exitCode ?? 'null'}${note}${tail}`.slice(0, 1200), ...fix } })
   }

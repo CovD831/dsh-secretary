@@ -1,16 +1,25 @@
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { computeGovernanceSopDrafts } from '../src/eval/governance-roi.ts'
+import { computeModuleLedger } from '../src/eval/ledger.ts'
+import { loadDepositPackage } from '../src/judgement/deposit.ts'
 import { writeMemoryPage } from '../src/memory/codec.ts'
+import { buildDepositExtension } from '../src/modules/deposit-runtime.ts'
+import type { ModuleInvocationMetric } from '../src/modules/types.ts'
 import { SettingsSchema } from '../src/policy.ts'
-import { readM0Events } from '../src/rsi/index.ts'
+import { clusterProblemEvents, readM0Events } from '../src/rsi/index.ts'
 import { DirectThreadManager } from '../src/runtime/direct-threads/manager.ts'
 import type { DirectSessionDriver } from '../src/runtime/direct-threads/types.ts'
 import { RuntimeEventBus } from '../src/runtime/event-bus.ts'
+import { buildSandboxChildEnv } from '../src/runtime/process-control.ts'
 import { ProviderManager } from '../src/runtime/providers.ts'
 import { RulingManager } from '../src/runtime/rulings.ts'
+import { checkReadonlyToolGuard, isHardRedline } from '../src/runtime/sandbox.ts'
+import { buildAcceptanceReport, type AcceptanceContract } from '../src/runtime/work-item-acceptance.ts'
+import { createWorkerGuardExtension } from '../src/runtime/worker-guard.ts'
 import { AttachmentStore } from '../src/runtime/workspace-files.ts'
 import { createGitShardSink, createSpineAppender, createSpineFlusher, ensureSpineSchema, GitRepoLock } from '../src/spine/index.ts'
 import { StateStore } from '../src/storage/state-store.ts'
@@ -37,12 +46,12 @@ afterEach(() => {
 })
 
 describe('v7 P1 runtime efficiency: context mask, search budget, M3 pitfalls, adaptive thinking', () => {
-  it('calibrates default dual-watermark masking to 60K/120K chars while preserving recent 6 messages', () => {
-    expect(DEFAULT_MASK_SOFT_CHARS).toBe(60_000)
-    expect(DEFAULT_MASK_HARD_CHARS).toBe(120_000)
+  it('calibrates default dual-watermark masking to 120K/220K chars to protect prefix KV cache while keeping recent 6 messages', () => {
+    expect(DEFAULT_MASK_SOFT_CHARS).toBe(120_000)
+    expect(DEFAULT_MASK_HARD_CHARS).toBe(220_000)
 
-    const mkTool = (i: number) => ({ role: 'toolResult', toolName: `read_${i}`, content: `head_${i}\n${'x'.repeat(8_000)}` })
-    const belowSoft = [...Array.from({ length: 5 }, (_, i) => mkTool(i)), { role: 'user', content: 'next' }]
+    const mkTool = (i: number) => ({ role: 'toolResult', toolName: `read_${i}`, content: `head_${i}\n${'x'.repeat(16_000)}` })
+    const belowSoft = [...Array.from({ length: 6 }, (_, i) => mkTool(i)), { role: 'user', content: 'next' }]
     expect(maskOldToolOutputs(belowSoft)).toEqual(belowSoft)
 
     const tail = Array.from({ length: 6 }, (_, i) => ({ role: i % 2 === 0 ? 'user' : 'assistant', content: `tail_${i}` }))
@@ -53,10 +62,10 @@ describe('v7 P1 runtime efficiency: context mask, search budget, M3 pitfalls, ad
     expect(String(midOut[7]!.content)).not.toContain('[masked tool output:')
     expect(String(midOut[midOut.length - 1]!.content)).toBe('tail_5')
 
-    const hard = [...Array.from({ length: 18 }, (_, i) => mkTool(i)), ...tail]
+    const hard = [...Array.from({ length: 16 }, (_, i) => mkTool(i)), ...tail]
     const hardOut = maskOldToolOutputs(hard)
-    expect(String(hardOut[17]!.content)).toContain('[masked tool output: read_17')
-    expect(String(hardOut[18]!.content)).toBe('tail_0')
+    expect(String(hardOut[15]!.content)).toContain('[masked tool output: read_15')
+    expect(String(hardOut[16]!.content)).toBe('tail_0')
   })
 
   it('budgets grep and find outputs cleanly without breaking small queries', async () => {
@@ -206,5 +215,102 @@ describe('v7 P1 runtime efficiency: context mask, search budget, M3 pitfalls, ad
     } finally {
       store.close()
     }
+  })
+
+  it('fixes P0/P1 E2E findings: pnpm sandbox env, static typecheck acceptance, shell-blind scoping, observe-skip ledger, boss-reject halt & .env.example read', async () => {
+    // P0-1: buildSandboxChildEnv disables pnpm v11 verifyDepsBeforeRun auto-reinstall inside sandboxed worktrees
+    const sbEnv = buildSandboxChildEnv({ PATH: '/usr/bin' }, '/tmp/sb-1')
+    expect(sbEnv['pnpm_config_verify_deps_before_run']).toBe('false')
+    expect(sbEnv['pnpm_config_manage_package_manager_versions']).toBe('false')
+
+    // P0-2A: static compiler check (pnpm typecheck / tsc) passes when code changed, while 0-diff or vacuous echo stays non_discriminative
+    const mkContract = (command: string): AcceptanceContract => ({
+      items: [{ id: 'tc', criterion: '类型检查通过', command, required: true }],
+      commands: [], protectedPaths: [], frozenHashes: {}, frozenHash: 'h', frozenAt: '2026-12-18T00:00:00Z', maxReworkRounds: 2,
+      baselineProbes: [{ command, exitCode: 0, discriminative: false, outputTail: '' }],
+    })
+    const tcChanged = buildAcceptanceReport({ contract: mkContract('pnpm typecheck'), round: 1, commandResults: [{ command: 'pnpm typecheck', exitCode: 0, outputTail: '' }], changedFiles: ['src/a.ts'], at: '2026-12-18T00:01:00Z' })
+    expect(tcChanged.overall).toBe('pass')
+    const tcNoDiff = buildAcceptanceReport({ contract: mkContract('pnpm typecheck'), round: 1, commandResults: [{ command: 'pnpm typecheck', exitCode: 0, outputTail: '' }], changedFiles: [], at: '2026-12-18T00:01:00Z' })
+    expect(tcNoDiff.overall).toBe('unmeasured')
+    const vacuous = buildAcceptanceReport({ contract: mkContract('echo ok'), round: 1, commandResults: [{ command: 'echo ok', exitCode: 0, outputTail: 'ok' }], changedFiles: ['src/a.ts'], at: '2026-12-18T00:01:00Z' })
+    expect(vacuous.overall).toBe('unmeasured')
+
+    // P0-2B: verify.changed-paths ignores pure test/verify bash (allow) while still flagging mutating sed -i (unmeasured shell-blind)
+    const repo = mkTmp('v7-cp-')
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repo, stdio: 'ignore' })
+    execFileSync('git', ['config', 'user.email', 't@t.local'], { cwd: repo, stdio: 'ignore' })
+    execFileSync('git', ['config', 'user.name', 't'], { cwd: repo, stdio: 'ignore' })
+    writeFileSync(join(repo, 'a.ts'), 'export const a = 1\n', 'utf8')
+    execFileSync('git', ['add', '.'], { cwd: repo, stdio: 'ignore' })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repo, stdio: 'ignore' })
+    writeFileSync(join(repo, 'a.ts'), 'export const a = 2\n', 'utf8')
+    const cpPkg = await loadDepositPackage(join(process.cwd(), 'deposits', 'verify-changed-paths'))
+    const runCp = async (bashCmd: string) => {
+      const metrics: ModuleInvocationMetric[] = []
+      const handlers = new Map<string, (ev: unknown) => Promise<unknown> | unknown>()
+      const ext = buildDepositExtension(
+        { id: 'verify.changed-paths', name: 'verify.changed-paths', kind: 'deposit', stage: 'enforce', path: '', hooks: ['tool_call', 'agent_before_settle'], hasCases: true },
+        cpPkg, m => metrics.push(m), { taskId: 'tk-cp', workDir: repo, declaredPaths: ['a.ts'] },
+      )!
+      ;(typeof ext === 'function' ? ext : ext.factory)({ on: (n: string, cb: (ev: unknown) => unknown) => { handlers.set(n, cb) } } as never)
+      await handlers.get('tool_call')!({ toolName: 'edit', toolCallId: 'e1', input: { path: 'a.ts' } })
+      await handlers.get('tool_call')!({ toolName: 'bash', toolCallId: 'b1', input: { command: bashCmd } })
+      await handlers.get('agent_before_settle')!({})
+      return metrics[0]?.outcome
+    }
+    expect(await runCp('npx vitest run tests/a.spec.ts && pnpm typecheck')).toBe('allow')
+    expect(await runCp("sed -i '' 's/a/b/' a.ts")).toBe('unmeasured')
+
+    // P0-2C: observe-mode intentional skip does not poison RSI ledger or problem clusters
+    const obsEvents = [{
+      v: 1 as const, seq: 1, id: 'm-1', at: '2026-12-18T00:00:00Z', stream: 'ticket:tk-1' as const, type: 'module.invoked' as const,
+      source: { kind: 'system' as const, ref: 'test' }, evidence: [], taint: 'trusted' as const,
+      payload: { moduleId: 'verify.diff-review', stage: 'observe', hook: 'agent_before_settle', outcome: 'unmeasured', reason: 'observe 模式仅记录 Stage 0/1 确定性指标，跳过 Stage 3 LLM 复核', durationMs: 0 },
+    }]
+    const led = await computeModuleLedger({ events: obsEvents })
+    expect(led.items[0]!.unmeasuredCount).toBe(0)
+    expect(led.items[0]!.recommendation).toBe('keep')
+    expect(clusterProblemEvents(obsEvents, { mode: 'e2e', minSeen: 1, minDistinctDays: 1 })).toHaveLength(0)
+
+    // P0-3: after boss rejects a ruling, worker-guard immediately blocks follow-up bash retries & skips verifyCommands on 0-diff
+    const gDir = mkTmp('v7-guard-')
+    const gStore = new StateStore(join(gDir, 's.sqlite'))
+    try {
+      ensureSpineSchema(gStore.db)
+      const gBus = new RuntimeEventBus()
+      const gApp = createSpineAppender(gStore, createSpineFlusher(gStore.db, createGitShardSink({ dir: join(gDir, 'm'), lock: new GitRepoLock() })))
+      const gRulings = new RulingManager(gStore, gApp, gBus)
+      let verifyExecs = 0
+      const verifyResults: Array<{ command: string; exitCode: number | null; outputTail: string }> = []
+      const gExt = createWorkerGuardExtension({
+        task: { id: 'tk-rej', mode: 'coding', editMode: 'in-place', title: 't', prompt: 'p', workDir: gDir, status: 'running', createdAt: '2026-12-18T00:00:00Z' },
+        approvalMode: 'smart-auto', verifyCommands: ['pnpm typecheck'],
+        sandboxOps: { exec: async () => { verifyExecs += 1; return { exitCode: 0 } } } as never,
+        signal: new AbortController().signal, bus: gBus, rulings: gRulings, patches: [], verifyResults, setStatus: () => {},
+      })
+      const gHandlers = new Map<string, (ev: unknown) => Promise<unknown> | unknown>()
+      ;(typeof gExt === 'function' ? gExt : gExt.factory)({ on: (n: string, cb: (ev: unknown) => unknown) => { gHandlers.set(n, cb) } } as never)
+      const p1 = gHandlers.get('tool_call')!({ toolName: 'bash', toolCallId: 'c1', input: { command: 'rm -rf /tmp/never' } })
+      await new Promise(r => setTimeout(r, 10))
+      const pending = gRulings.list({ status: 'pending' })
+      expect(pending).toHaveLength(1)
+      gRulings.resolve(pending[0]!.id, { decision: 'reject', note: 'stop' })
+      const r1 = await p1 as { block?: boolean; reason?: string }
+      expect(r1.block).toBe(true)
+      expect(r1.reason).toContain('严禁重试')
+      const r2 = await gHandlers.get('tool_call')!({ toolName: 'bash', toolCallId: 'c2', input: { command: 'rm -rf /tmp/retry' } }) as { block?: boolean }
+      expect(r2.block).toBe(true)
+      expect(gRulings.list()).toHaveLength(1)
+      await gHandlers.get('agent_before_settle')!({})
+      expect(verifyExecs).toBe(0)
+    } finally { gStore.close() }
+
+    // P1-2: .env.example / .env.sample / .env.template readable, while .env / .env.local and writes to .env.example stay hard-blocked
+    expect(checkReadonlyToolGuard('read', { path: '.env.example' }, gDir, false)).toBeUndefined()
+    expect(checkReadonlyToolGuard('read', { path: '.env.sample' }, gDir, false)).toBeUndefined()
+    expect(checkReadonlyToolGuard('read', { path: '.env' }, gDir, false)).toContain('硬红线')
+    expect(checkReadonlyToolGuard('read', { path: '.env.local' }, gDir, false)).toContain('硬红线')
+    expect(isHardRedline('write', { path: '.env.example' }, gDir)).toContain('硬红线')
   })
 })

@@ -27,6 +27,7 @@ export const FILE_WRITE_TOOLS = new Set(['write', 'edit'])
 export const SHELL_TOOLS = new Set(['bash', 'powershell'])
 
 const HARD_REDLINE_PATH_RE = /(?:^|\/)(?:\.dsh|\.pi|\.ssh|\.aws|\.env(?:\.[^/]+|rc)?|id_(?:rsa|ed25519|ecdsa)|[^/]+_ed25519|connectors\/vault\.(?:key|enc))(?=$|\/)/i
+const SAFE_ENV_TEMPLATE_RE = /(?:^|\/)\.env\.(?:example|sample|template)$/i
 const EGO_PATH_RE = /(?:\.local\/share\/ego\b|ego\s+lite\.app\b|com\.citrolabs\.ego\.)/i
 const EGO_SHELL_RE = /(?:\bego-browser\b|ego[\s\\]+lite\.app|\.local\/share\/ego\b|com\.citrolabs\.ego\.)/i
 const PROTECTED_PATH_RE = /(?:^|\/)(?:\.git|\.github|\.dsh|\.pi|\.ssh|\.env(?:\.[^/]+|rc)?|.*(?:secret|credential|private[_-]?key|id_rsa|id_ed25519|_ed25519).*|.*\.(?:pem|key))(?=$|\/)/i
@@ -65,13 +66,14 @@ function isInsideDir(baseDir: string, targetPath: string): boolean {
   return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
 }
 
-function checkSensitivePath(raw: string, workDir: string): string | undefined {
+function checkSensitivePath(raw: string, workDir: string, allowEnvTemplate = false): string | undefined {
   const expanded = raw === '~' ? homedir() : raw.startsWith('~/') ? join(homedir(), raw.slice(2)) : raw
   const abs = resolve(workDir || '.', expanded)
   const canonAbs = canonicalPath(abs).replace(/\\/g, '/')
   const slashRaw = raw.replace(/\\/g, '/')
   const rel = workDir ? relative(canonicalPath(workDir), canonAbs).replace(/\\/g, '/') : '..'
-  if (HARD_REDLINE_PATH_RE.test(rel) || HARD_REDLINE_PATH_RE.test(slashRaw)) return `触碰不可豁免硬红线路径: ${raw}`
+  const isSafeTemplate = allowEnvTemplate && (SAFE_ENV_TEMPLATE_RE.test(rel) || SAFE_ENV_TEMPLATE_RE.test(slashRaw))
+  if (!isSafeTemplate && (HARD_REDLINE_PATH_RE.test(rel) || HARD_REDLINE_PATH_RE.test(slashRaw))) return `触碰不可豁免硬红线路径: ${raw}`
   if (EGO_PATH_RE.test(slashRaw) || EGO_PATH_RE.test(canonAbs)) return `禁止在 Worker 沙箱内访问 ego-browser / Ego Lite 路径: ${raw}`
   for (const sensitive of ['.dsh', '.pi', '.ssh', '.aws']) {
     const relS = relative(canonicalPath(join(homedir(), sensitive)), canonAbs).replace(/\\/g, '/')
@@ -90,7 +92,7 @@ export function isHardRedline(toolName: string, input: unknown, workDir: string)
   }
   if (SAFE_READ_TOOLS.has(toolName)) {
     const raw = extractPathArg(input)
-    if (raw) return checkSensitivePath(raw, workDir)
+    if (raw) return checkSensitivePath(raw, workDir, true)
   }
   if (SHELL_TOOLS.has(toolName)) {
     const cmd = extractCommandArg(input)
@@ -201,7 +203,9 @@ export function createBudgetedReadToolDefinition(cwd: string, mode: 'readonly' |
         if (block.type !== 'text' || Buffer.byteLength(block.text, 'utf8') <= budget.maxBytes) return block
         const tr = truncateHead(block.text, { maxLines: budget.maxLines, maxBytes: budget.maxBytes })
         const nextOffset = (params.offset ?? 1) + Math.max(1, tr.outputLines)
-        return { ...block, text: `${tr.content}\n\n[Truncated to ${mode} budget (${budget.maxLines} lines / ${budget.maxBytes}B). Use offset=${nextOffset} to continue.]` }
+        const totalHint = /\b(\d+)\s+lines?\s+total\b|\bof\s+(\d+)\s+lines?\b/i.exec(block.text)
+        const totalLines = totalHint?.[1] ?? totalHint?.[2]
+        return { ...block, text: `${tr.content}\n\n[Truncated to ${mode} budget (${budget.maxLines} lines / ${budget.maxBytes}B${totalLines ? `; ${totalLines} lines total` : ''}). Use offset=${nextOffset} to continue.]` }
       })
       return { ...res, content }
     },

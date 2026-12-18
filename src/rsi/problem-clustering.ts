@@ -209,6 +209,8 @@ export function clusterProblemEvents(events: readonly SpineEnvelope[], options: 
       })
     } else if (ev.type === 'module.invoked') {
       const outcome = String(p['outcome'] ?? 'allow'), wouldBlock = p['wouldBlock'] === true
+      const stage = typeof p['stage'] === 'string' ? p['stage'] : '', reason = typeof p['reason'] === 'string' ? p['reason'] : ''
+      if (outcome === 'unmeasured' && stage === 'observe' && /observe\s*模式/.test(reason)) continue
       if (outcome !== 'deny' && outcome !== 'unmeasured' && !wouldBlock) continue
       const moduleId = String(p['moduleId'] ?? 'unknown'), hook = String(p['hook'] ?? 'hook')
       const tag = outcome === 'deny' || outcome === 'unmeasured' ? outcome : 'would-block'

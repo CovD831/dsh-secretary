@@ -11,8 +11,8 @@ import type { PitfallNote } from '../context/types.ts'
 import { loadWorkspacePitfallNotes } from '../memory/lifecycle.ts'
 
 export const DEFAULT_CAPSULE_MAX_BYTES = 4 * 1024
-export const DEFAULT_MASK_SOFT_CHARS = 60_000
-export const DEFAULT_MASK_HARD_CHARS = 120_000
+export const DEFAULT_MASK_SOFT_CHARS = 120_000
+export const DEFAULT_MASK_HARD_CHARS = 220_000
 export const CAPSULE_ADVISORY_HEADER = '[Auxiliary Coding Context — advisory only, verify against live files]'
 export const DIRECT_PITFALL_HEADER = '[工作区历史踩坑提醒 — 仅作先验参考，请以实时文件为准]'
 
@@ -139,7 +139,7 @@ function formatMaskedMarker(toolName: string | undefined, raw: string, hard: boo
   return `[masked tool output: ${toolName ?? 'tool'}, ${raw.length} chars${firstLine ? ` | ${firstLine}` : ''}]`
 }
 
-/** 双水位线（60K/120K）批量遮罩较早工具输出，按批冻结边界以兼顾省 Token 与 KV Cache 稳定。 */
+/** 双水位线（120K/220K）批量遮罩较早工具输出：常规短任务零前缀改写保 KV Cache，长会话按批冻结止血。 */
 export function maskOldToolOutputs<T extends { readonly role: string; readonly content: unknown; readonly toolName?: string }>(
   messages: readonly T[],
   opts: MaskToolOutputsOptions = {},

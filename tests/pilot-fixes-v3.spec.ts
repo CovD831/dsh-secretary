@@ -325,7 +325,7 @@ describe('Pilot dogfood waist fixes (v3)', () => {
       expect(await runWithCtx(undefined)).toHaveLength(0)
       const explicitMetrics = await runWithCtx(['a.ts'])
       expect(explicitMetrics).toHaveLength(1)
-      expect(explicitMetrics[0]!.outcome).toBe('unmeasured')
+      expect(explicitMetrics[0]!.outcome).toBe('allow')
     } finally {
       rmSync(repo, { recursive: true, force: true })
     }

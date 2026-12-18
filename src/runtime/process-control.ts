@@ -151,12 +151,18 @@ export function buildSandboxChildEnv(
   realTmp?: string,
   opts?: { readonly preserveXdgConfig?: boolean },
 ): NodeJS.ProcessEnv {
-  const safeBase: NodeJS.ProcessEnv = { ...baseEnv }
+  const safeBase: NodeJS.ProcessEnv = {
+    ...baseEnv,
+    PYTHONDONTWRITEBYTECODE: '1',
+    COREPACK_ENABLE_DOWNLOAD_PROMPT: '0',
+    pnpm_config_verify_deps_before_run: 'false',
+    pnpm_config_manage_package_manager_versions: 'false',
+  }
   delete safeBase['SECRETARY_VAULT_KEY']
-  if (!realTmp) return { ...safeBase, PYTHONDONTWRITEBYTECODE: '1' }
+  if (!realTmp) return safeBase
   const pmCache = join(realTmp, 'pm-cache')
   return {
-    ...safeBase, TMPDIR: realTmp, TEMP: realTmp, TMP: realTmp, PYTHONDONTWRITEBYTECODE: '1',
+    ...safeBase, TMPDIR: realTmp, TEMP: realTmp, TMP: realTmp,
     ...(opts?.preserveXdgConfig ? {} : {
       XDG_CACHE_HOME: pmCache, XDG_DATA_HOME: join(pmCache, 'data'), XDG_CONFIG_HOME: join(pmCache, 'config'),
     }),

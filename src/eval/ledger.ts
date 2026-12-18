@@ -63,9 +63,11 @@ export async function computeModuleLedger(options: {
       b.triggers += 1
       const outcome = typeof p['outcome'] === 'string' ? p['outcome'] : ''
       const stage = typeof p['stage'] === 'string' ? p['stage'] : ''
+      const reason = typeof p['reason'] === 'string' ? p['reason'] : ''
       const dur = typeof p['durationMs'] === 'number' && Number.isFinite(p['durationMs']) ? p['durationMs'] : 0
       b.totalDurationMs += dur
-      if (outcome === 'unmeasured') b.unmeasuredCount += 1
+      const intentionalObserveSkip = stage === 'observe' && /observe\s*模式/.test(reason)
+      if (outcome === 'unmeasured' && !intentionalObserveSkip) b.unmeasuredCount += 1
       if (outcome === 'deny' || outcome === 'modify') {
         if (stage === 'shadow' || stage === 'observe') {
           if (p['wouldBlock'] === true || outcome === 'deny') b.wouldBlockCount += 1

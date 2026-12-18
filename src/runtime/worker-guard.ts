@@ -7,7 +7,7 @@ import { classifyCapabilityCommand } from './capabilities.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import type { RulingManager } from './rulings.ts'
 import { isProtectedPath } from './work-item-acceptance.ts'
-import { checkReadonlyToolGuard, classifyToolRisk, isHardRedline, SAFE_READ_TOOLS } from './sandbox.ts'
+import { checkReadonlyToolGuard, classifyToolRisk, isHardRedline, SAFE_READ_TOOLS, SHELL_TOOLS } from './sandbox.ts'
 import { isReadonlySshCommand } from './connectors/ssh-exec.ts'
 import {
   DEFAULT_READ_NUDGE_TURNS, DEFAULT_READONLY_WRAPUP_TURN,
@@ -53,6 +53,8 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
   let verifyRetried = false
   let codingTurns = 0
   let hasEdited = false
+  let bossRejected = false
+  const rejectedGrantKeys = new Set<string>()
   const firedNudges = new Set<number>()
   const nudgeThresholds = input.readNudgeTurns ?? DEFAULT_READ_NUDGE_TURNS
   const wrapUpTurn = input.readonlyWrapUpTurn ?? DEFAULT_READONLY_WRAPUP_TURN
@@ -60,6 +62,7 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
     name: 'v3-worker-guard',
     hidden: true,
     factory: pi => {
+      pi.on('before_agent_start', () => { bossRejected = false; rejectedGrantKeys.clear(); return undefined })
       pi.on('tool_call', async ev => {
         if (input.task.mode === 'readonly') {
           const blocked = checkReadonlyToolGuard(ev.toolName, ev.input, input.task.workDir, false)
@@ -139,6 +142,10 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
           return undefined
         }
 
+        if ((elig.grantKey && rejectedGrantKeys.has(elig.grantKey)) || (bossRejected && !hasEdited && SHELL_TOOLS.has(ev.toolName))) {
+          return { block: true, reason: `本轮同类高风险 ${ev.toolName} 操作已被老板否决，严禁重试或绕道；若无其他安全改动请立即结束并如实汇报已中止。` }
+        }
+
         input.setStatus('waiting_approval')
         input.bus.emit('task.updated', { id: input.task.id, status: 'waiting_approval', toolName: ev.toolName })
         const inputSummary = extractInputSummary(ev.input)
@@ -157,7 +164,9 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
           input.bus.emit('task.updated', { id: input.task.id, status: 'running' })
         }
         if (res.decision !== 'approve') {
-          return { block: true, reason: `老板拒绝执行 ${ev.toolName}${res.note ? `：${res.note}` : ''}` }
+          bossRejected = true
+          if (elig.grantKey) rejectedGrantKeys.add(elig.grantKey)
+          return { block: true, reason: `老板拒绝执行 ${ev.toolName}${res.note ? `：${res.note}` : ''}。严禁重试、换参数绕道或执行替代破坏性命令；若本任务无其他安全编辑需要完成，请立即停止后续工具调用并如实汇报已中止。` }
         }
         return undefined
       })
@@ -181,7 +190,7 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
       if (input.task.mode === 'coding' && nudgeThresholds.length > 0) {
         pi.on('turn_end', () => {
           codingTurns += 1
-          if (hasEdited || !nudgeThresholds.includes(codingTurns) || firedNudges.has(codingTurns)) return undefined
+          if (hasEdited || bossRejected || !nudgeThresholds.includes(codingTurns) || firedNudges.has(codingTurns)) return undefined
           firedNudges.add(codingTurns)
           return {
             entries: [{
@@ -215,6 +224,7 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
       if (input.task.mode === 'coding' && input.verifyCommands.length > 0 && input.sandboxOps) {
         const ops = input.sandboxOps
         pi.on('agent_before_settle', async () => {
+          if (bossRejected && !hasEdited) return undefined
           input.verifyResults.length = 0
           let allPassed = true
           for (const cmd of input.verifyCommands) {

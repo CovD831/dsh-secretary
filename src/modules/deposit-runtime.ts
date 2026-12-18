@@ -17,6 +17,13 @@ import type { LoadedModuleInfo, ModuleInvocationMetric, ModuleRuntimeCapability 
 const TEST_PATH_RE = /(?:^|\/)(?:tests?|__tests__|spec)\/|\.(?:spec|test)\.[a-z0-9]+$/i
 const DOC_PATH_RE = /\.(?:md|mdx|txt|rst)$/i
 export const VERIFY_LIKE_CMD_RE = /\b(?:test|vitest|jest|pytest|mocha|ava|tap|tsc|typecheck|check|build|lint|eslint|biome|mypy|ruff|phpunit|rspec|cargo\s+test|go\s+test|npm\s+run\s+(?:test|check|build|lint)|pnpm\s+(?:test|check|build|lint))\b/i
+const SHELL_MUTATE_RE = /(?:^|[^0-9])>>?|\b(?:tee|rm|mv|cp|touch|mkdir|chmod|chown|install|ln|dd|truncate|patch)\b|\bsed\s+-[^\s]*i|\bgit\s+(?:checkout|restore|reset|clean|apply|cherry-pick|revert|merge|rebase|commit|add|stash|am)\b|\b(?:python3?|node|perl|ruby)\s+-(?:c|e)\b|\b(?:npm|pnpm|yarn|bun)\s+(?:i|install|add|remove|rm|uninstall|update|up)\b/i
+const SHELL_SAFE_VERIFY_OR_READ_RE = /^(?:(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S+)\s+)*)(?:(?:pnpm|npm|yarn|bun)\s+(?:(?:--dir\s+\S+\s+)?(?:run|exec)\s+)?(?:typecheck|test|lint|build(?::\S+)?|check|tsc|vitest|jest|eslint|biome)\b|(?:npx\s+|(?:\.\/)?(?:app\/)?node_modules\/\.bin\/)?(?:tsc|vitest|jest|mocha|eslint|biome|tsdown)\b|(?:pytest|mypy|pyright|ruff|flake8|cargo\s+(?:test|check|clippy)|go\s+(?:test|vet)|node\s+--test)\b|(?:[A-Za-z0-9_./-]*python3?\s+-m\s+(?:unittest|pytest|mypy|py_compile))\b|git\s+(?:status|diff|log|show|rev-parse|branch|ls-files)\b|(?:ls|pwd|cat|head|tail|wc|rg|grep|find|which|echo|printf)\b)/i
+const isReadonlyOrVerifyShellCommand = (cmd: string | undefined): boolean => {
+  const s = cmd?.trim()
+  if (!s || SHELL_MUTATE_RE.test(s)) return false
+  return s.split(/\s*(?:&&|\|\||;|\|)\s*/).every(part => Boolean(part.trim()) && SHELL_SAFE_VERIFY_OR_READ_RE.test(part.trim()))
+}
 const EXECUTABLE_BUILTIN_GATES = new Set([
   'verify.command-contract', 'verify.change-test-coverage', 'verify.changed-paths', 'verify.rerun', 'verify.diff-review',
 ])
@@ -157,7 +164,7 @@ export function buildDepositExtension(
         if (SHELL_TOOLS.has(ev.toolName)) {
           const cmd = pickStringArg(ev.input, ['command', 'cmd', 'script'])
           if (cmd) pendingCmds.set(ev.toolCallId, cmd)
-          observedTools.push({ tool: ev.toolName, hasDiff: false })
+          if (!isReadonlyOrVerifyShellCommand(cmd)) observedTools.push({ tool: ev.toolName, hasDiff: false })
           if (compiled && manifest.rule?.kind === 'command_check' && cmd && manifest.rule.forbidPatterns?.length) {
             const v = await evaluateCompiledEntry(compiled, { [manifest.rule.inputField ?? 'commands']: [{ command: cmd, exitCode: 0 }] })
             const forbidHit = v.kind === 'deny' && v.blockers.some(b => b.includes('禁止命令模式'))
