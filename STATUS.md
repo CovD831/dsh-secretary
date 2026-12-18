@@ -1,30 +1,27 @@
-# STATUS — dsh-secretary v6.2 (`v3-pi-core` · 静默总秘焦点 + 右侧统一实景视口 + L1 只读远程看屏)
+# STATUS — dsh-secretary v7.0 (`v3-pi-core` · Quiet Atelier 静谧书房 + 入口归一化 + 默认暖炭暗色)
 
-> 更新日期：2026-12-17 ｜ 当前分支：`v3-pi-core`（含 v6.1 暖石令牌/单色 Harness 图标/对话流净化/护城河浮现 + v6.2 方案 1 右侧实景视口 + L1 只读看屏；前序基线 `9b3752f`）
+> 更新日期：2026-12-18 ｜ 当前分支：`v3-pi-core`（含未提交的 v7.0 Quiet Atelier 前端重塑与守卫测试；前序基线 `9a4dc57`）
 
 ## 当前基线
 
-- **右侧可拖宽统一「实景视口」（方案 1：`DiffDock.tsx`、`Topbar.tsx`、`PixelStudioPane.tsx`、`RemoteScreenPane.tsx`）**：
-  - 彻底撤掉顶部 `5.3:1` 通栏，还总秘对话流 **100% 垂直高度**（`DesktopSessionStage.tsx` 零顶部占高）；顶栏右侧提供全频道统一的 **`实景视口`** 开关（持久化 `dsh.viewport.mode`: `'studio' | 'screen'`）。
-  - **`像素工作室`（`studio`）**：迁入右侧可拖宽 Dock（`280px` 近方形视口匹配 1.4:1 等距桃木房间，亮色透明浮雕于 `--bg-panel` / 暗色 `#201a18` 桃木暗场，`React.lazy` 独立分包 `35.79 kB` + 30 张 PNG 共 43.5KB），下方附带「工位快捷入口」（前 6 活跃工位带 `HarnessIcon` 一键直达）与 zoom-2 全景弹窗。
-  - **`远程屏幕`（`screen` · L1 只读看屏）**：隐私优先默认待机（挂载仅查 `/api/screen/status`，绝不私自抓屏），显式点击「开始看屏 / 单次抓拍」才按序拉帧（`1 fps` / `0.5 fps`、`visibilitychange` 切后台自动暂停、`URL.revokeObjectURL` 即时防泄漏），支持 16:9 拖宽 + 全屏弹窗，并可切换查看 `Agent 浏览器快照`。
-- **L1 只读远程屏幕后端（`src/server/screen-routes.ts`、`src/server/app.ts`）**：
-  - 自动继承 `SecretaryHttpServer` 全量回环/`MobileAuth` 鉴权（未授权远端 401）；`GET /api/screen/status` 返回平台支持态与最多 8 条最新 `bc-*.png`；`GET /api/screen/frame` 450ms 单飞限流（≤2fps）、临时目录即用即删、无权限诚实返回 `403 permission_required`（非 macOS 返回 `501 unsupported`）。
-- **既有 v6.1 成果全量保留**：Warm-Neutral Stone 全叠加态 WCAG AA 令牌、单色 `HarnessIcon`、左栏单行工位与最近/分组切换、零漏水总秘输入台、错误聚合 `feed-digest`、诚实记忆轻语（`meta.recalledMemories`）、M6 四类分诊与治理弹窗去黑话。
+- **视觉与双模令牌（`DESIGN.md`、`app/index.html`、`app/src/styles/tokens.css`）**：
+  - 彻底清除冷蓝死黑（`#0d0f12` / `#12151a` / `#c084fc`），首开默认 **深夜胡桃炭灰（Warm Charcoal Dark：`#161514` → `#1C1A18` → `#23201D` + 顶缘暖微光 `--highlight-top` + 柔象牙字 `#EFECE6`）**，与 `#201a18` 桃木像素工坊色温同频；顶栏一键切 **日光宣纸浅色（Atelier Paper Light：`#FAF9F6` / `#F3F1EC` / `#FFFFFF`）**。
+  - 全 7 种叠加态经脚本与单测验证 **亮暗双模均满足 WCAG AA ≥ 4.5:1**（暗色 `muted@hoverSubtle = 4.82:1`，亮色 `4.84:1`）。
+- **入口归一化与像素工坊余光感知（`App.tsx`、`Topbar.tsx`、`DiffDock.tsx`、`PixelStudioPane.tsx`、`DesktopSessionStage.tsx`、`TimelineList.tsx`）**：
+  - 左栏传统 Session 列表**默认折叠**（`dsh.sidebar.collapsed` 默认 `true`，`⌘B` 随呼随隐），右侧 **像素工坊** 宽屏（`≥ 1024px`）默认展开，窄屏自动收起并在中屏补出项目卡片。
+  - 空态中屏与悬浮输入台整体光学居中（`is-empty-home`，间距 `18px` 消灭 380px 空洞），移除 `Guard / Playbook / M1–M6` 说明书墙；像素工坊下方常驻你的真实项目直达行（`dsh-secretary`、`ohs-report`）。
+  - **默认「简洁模式（Calm Mode）」**（`dsh.ui.advanced` 默认 `false`）：顶栏收口 ≤ 4 控件（工坊 / 待办铃铛 / 主题 / 设置），蜂群、赛马、远程屏幕与工作流配方退居治理弹窗右上角「简洁模式 / 高级工具已开」一键开关后。
+- **自用库已清脏**：`~/.dsh-secretary-v3` 已打包备份（`~/.dsh-secretary-v3-backup-20261218.tar.gz`，`chmod 600`）并清空历史 E2E 垃圾，仅保留模型供应商（`providers: 1`）、Muse 安全卡与快捷命令，挂入 `dsh-secretary` + `ohs-report`。
 
 ## 验证真值与运行态
 
-- **静态红线门**：`src/` + `app/src/` 共 **348/348 产品文件 ≤ 300 非空物理行且 ≤ 15% 注释**，零内联 `style=`/`cssText`，零冷蓝残留。
-- **构建与全量回归**：`pnpm typecheck`、`pnpm --dir app exec tsc --noEmit`、`pnpm build:app`（`PixelStudioPane-DqTRFqmR.js` 35.79 kB、`style-Dhsc53tS.css` 92.64 kB、`index-nhtqdbNA.js` 945.15 kB）、`pnpm build` 全绿；`DSH_HOME=$(mktemp -d) npx vitest run` **85/85 测试文件、455/455 用例全绿（30.91s）**。
-- **本机与浏览器实测**：已重启 `node lib/cli.js start`（PID `88993`，`http://127.0.0.1:4330`）；Ego Browser 实测验证：① 总秘顶部零通栏（时间线高度 `741px`）；② 右侧 `实景视口` 切出 `550×280` 桃木工作室 + 工位快跳；③ `远程屏幕` 默认待机零抓拍，点「单次抓拍」诚实返回 macOS 屏幕录制权限指引与浏览器快照切换按钮。注：尚未同步 `hknew` 公网中继。
+- **构建与类型检查**：`pnpm typecheck`、`pnpm --dir app exec tsc --noEmit`、`pnpm build:app`（`style-CTm7JwaW.css` 94.99 kB、`PixelStudioPane` 36.67 kB、`index` 948.11 kB）全部退出码 0。
+- **全量回归**：`DSH_HOME=$(mktemp -d) npx vitest run` **86/86 测试文件、459/459 用例全绿（33.30s）**（含新增 `tests/v7-quiet-atelier.spec.ts` 4 项双模 WCAG/反模式/默认态守卫）。
+- **隔离真浏览器多视口验收**：自研零污染隔离脚本（临时端口 + `mktemp` 状态目录 + 本机 Chrome CDP）**13/13 断言全绿**，覆盖 `1440×900` 暗/亮双模、展开侧栏、治理弹窗简洁/高级切换、`900×720` 窄屏自动折叠、`390×844` 移动端与零控制台错误，并完成 5 张真实截图逐张目视精修。
+- **本机运行态**：`node lib/cli.js start` 已重启（PID `33231`，`http://127.0.0.1:4330`，`tasks: 0`，`providers: 1`），Ego Browser 标签页已刷新并交还。
 
-## 已证伪 / 明确不做项
+## 下一步（≤ 3 条）
 
-- **不在顶部通栏放斜视角像素房间或单块 16:9 屏幕**：5.3:1 矮通栏会让 1.4:1 等距菱形与 16:9 桌面画面左右大面积浪费并挤压对话高度，已统一迁至右侧可拖宽视口。
-- **默认不后台静默抓屏**：看屏必须由用户显式开启，切标签页/关闭视口自动停帧，临时截图即用即删。
-
-## 下一步（≤ 5 条）
-
-1. **体验右侧实景视口与授权实测**：在已打开的 `http://127.0.0.1:4330` 点右上角「实景视口」按钮切换「像素工作室 / 远程屏幕」；若要在当前 Mac 开启桌面看屏，在「系统设置 → 隐私与安全性 → 屏幕录制」勾选运行服务的终端/Node 后点「重试」即可出实时画面。
-2. **同步 `hknew` 公网中继（待确认后）**：执行 `bash scripts/deploy-hk-relay.sh hknew` 推送新 `app/dist/` 与 `lib/relay.js`，验证手机远程看屏与中继鉴权。
-3. **清理历史临时分支（待确认后）**：推送 `v3-pi-core` 并清理本地已合入的 `swarm-*` 临时分支。
+1. **现场体验 v7.0 并拍板提交**：切到已刷新的 `http://127.0.0.1:4330` 试一下暗/亮双模、右侧像素工坊点进 `dsh-secretary` / `ohs-report` 和右上角「设置 → 简洁模式/高级工具」；确认顺眼后提交这批 v7.0 改动。
+2. **开始 7 天真实吃狗粮**：直接用这个干净工作台跑 `dsh-secretary` 与 `ohs-report` 的真实任务，记录哪一步交互卡手再针对性微调。
+3. **远程接入收口（按需）**：若决定切 Tailscale 私网直连 Mac `4330`，可下线 `hknew` 公网中继维护。

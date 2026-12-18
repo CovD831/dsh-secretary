@@ -258,7 +258,7 @@ export function RichComposer(props: RichComposerProps) {
             onKeyDown={handleKeyDown} onPaste={handlePaste}
             placeholder={props.mode === 'thread'
               ? (props.busy ? (props.canSteer ? '输出中：Enter 实时插队，⌘Enter 排到下轮，Esc 停止…' : '输出中：Enter 排入下轮队列，Esc 停止…') : '直接下达开发指令… 支持 @引用文件、⌘V 贴图、/命令、#切换执行器')
-              : '对总秘说话（拆单 / 沉淀规则 / 记忆检索 / 巡检）…'}
+              : '和总秘说一声就行…'}
           />
         </div>
         <div className="composer-foot">

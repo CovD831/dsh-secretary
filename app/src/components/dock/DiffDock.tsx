@@ -28,6 +28,7 @@ interface DiffDockProps {
   readonly open: boolean
   readonly activeTab: DockTabId
   readonly theme: 'light' | 'dark'
+  readonly advancedMode?: boolean
   readonly thread?: ThreadRecord
   readonly threads: readonly ThreadRecord[]
   readonly tasks: readonly TaskRecord[]
@@ -56,6 +57,7 @@ interface DiffDockProps {
   readonly onSwarmUpdated: (swarm: SwarmSummaryView) => void
   readonly onOpenNewSwarm?: () => void
   readonly onOpenThread: (id: string) => void
+  readonly onNewThread?: (workspaceId?: string) => void
   readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
   readonly onRevokeGrant: (id: string) => Promise<void>
   readonly onTabChange: (t: DockTabId) => void
@@ -71,7 +73,7 @@ interface DiffDockProps {
   readonly onToast: (msg: string) => void
 }
 
-const clampDockW = (w: number) => Math.min(920, Math.max(360, Math.round(w)))
+const clampDockW = (w: number) => Math.min(920, Math.max(300, Math.round(w)))
 
 export function DiffDock(props: DiffDockProps) {
   const [diff, setDiff] = useState<StructuredDiff | null>(null)
@@ -185,10 +187,14 @@ export function DiffDock(props: DiffDockProps) {
           {isDiffMode ? (
             <span className="dock-diff-title">变更审阅{diff ? ` (${diff.files.length} 文件)` : ''}</span>
           ) : isViewportMode ? (
-            <>
-              <button type="button" className={`dock-tab${props.activeTab === 'studio' ? ' is-active' : ''}`} onClick={() => props.onTabChange('studio')}>像素工作室</button>
-              <button type="button" className={`dock-tab${props.activeTab === 'screen' ? ' is-active' : ''}`} onClick={() => props.onTabChange('screen')}>远程屏幕</button>
-            </>
+            props.advancedMode ? (
+              <>
+                <button type="button" className={`dock-tab${props.activeTab === 'studio' ? ' is-active' : ''}`} onClick={() => props.onTabChange('studio')}>像素工作室</button>
+                <button type="button" className={`dock-tab${props.activeTab === 'screen' ? ' is-active' : ''}`} onClick={() => props.onTabChange('screen')}>远程屏幕</button>
+              </>
+            ) : (
+              <span className="dock-diff-title">像素工坊</span>
+            )
           ) : (
             <>
               <button type="button" className={`dock-tab${focusActive ? ' is-active' : ''}`} onClick={() => props.onTabChange('focus')}>
@@ -204,7 +210,7 @@ export function DiffDock(props: DiffDockProps) {
               <RefreshCw size={13} />
             </button>
           )}
-          {(isDiffMode || isViewportMode) && (
+          {(isDiffMode || (isViewportMode && props.focusBadgeCount > 0)) && (
             <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onTabChange('focus')} title="切换到待你处理">
               <Bell size={13} />{props.focusBadgeCount > 0 && <span className="pill pill-rust tabular">{props.focusBadgeCount}</span>}
             </button>
@@ -241,10 +247,10 @@ export function DiffDock(props: DiffDockProps) {
         ) : props.activeTab === 'studio' ? (
           <Suspense fallback={<div className="muted">正在加载工作室…</div>}>
             <PixelStudioPane
-              theme={props.theme} threads={props.threads} rulings={props.rulings}
+              theme={props.theme} threads={props.threads} workspaces={props.workspaces} rulings={props.rulings}
               secBusy={Boolean(props.secBusy)} focusBadgeCount={props.focusBadgeCount}
               dreamerRunning={props.dreamerRunning} onOpenThread={props.onOpenThread}
-              onOpenFocus={() => props.onTabChange('focus')}
+              onNewThread={props.onNewThread} onOpenFocus={() => props.onTabChange('focus')}
             />
           </Suspense>
         ) : props.activeTab === 'screen' ? (

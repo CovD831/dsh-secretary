@@ -108,7 +108,7 @@ export function SettingsTab(props: {
           ['ops', '联网 · 巡检 · 校准'],
           ['notifications', '推送通知'],
         ] as const).map(([k, label]) => (
-          <button key={k} type="button" role="tab" className={`btn btn-xs${subTab === k ? ' btn-primary' : ' btn-ghost'}`} onClick={() => setSubTab(k)}>
+          <button key={k} type="button" role="tab" className={`btn btn-xs btn-ghost${subTab === k ? ' is-active' : ''}`} onClick={() => setSubTab(k)}>
             {label}
           </button>
         ))}
@@ -134,7 +134,7 @@ export function SettingsTab(props: {
             <span className="field-label">工位预设 Profiles（执行器 Harness × 模型正交配置，供工作流与直连工位复用）</span>
             <div className="wf-chip-bar">
               {ROLE_PRESETS.map(r => (
-                <button key={r} type="button" className={`btn btn-xs${profId === r ? ' btn-primary' : ' btn-ghost'}`} onClick={() => loadProfileForEdit(r, profiles[r])}>
+                <button key={r} type="button" className={`btn btn-xs btn-ghost${profId === r ? ' is-active' : ''}`} onClick={() => loadProfileForEdit(r, profiles[r])}>
                   {r}{profiles[r] ? ' ✓' : ''}
                 </button>
               ))}
@@ -168,7 +168,7 @@ export function SettingsTab(props: {
             <div className="topbar-group">
               <input className="input mono" value={profFallback} onChange={e => setProfFallback(e.target.value)} placeholder="语义降级目标（如 ideator，缺席时自动顶上）" />
               {CAP_OPTIONS.map(c => (
-                <button key={c} type="button" className={`btn btn-xs${profCaps.includes(c) ? ' btn-primary' : ' btn-ghost'}`} onClick={() => toggleCap(c)}>
+                <button key={c} type="button" className={`btn btn-xs btn-ghost${profCaps.includes(c) ? ' is-active' : ''}`} onClick={() => toggleCap(c)}>
                   +{c}
                 </button>
               ))}

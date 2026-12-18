@@ -1,5 +1,5 @@
 /** 治理与配置弹窗：记忆、护栏与习惯、工作流配方、连接器与模型/仓库设置。 */
-import { BookOpen, KeyRound, Settings as SettingsIcon, Shield, Workflow, X } from 'lucide-react'
+import { BookOpen, KeyRound, Settings as SettingsIcon, Shield, SlidersHorizontal, Workflow, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { AppSettings, HarnessProbe, ProviderSummary, WorkflowRecipe } from '../../types'
 import { ConnectorsTab } from './ConnectorsTab'
@@ -12,6 +12,8 @@ export type GovTabId = 'recipes' | 'modules' | 'connectors' | 'memory' | 'settin
 
 export function GovernanceModal(props: {
   readonly initialTab: GovTabId
+  readonly advancedMode?: boolean
+  readonly onToggleAdvanced?: () => void
   readonly defaultExpandAdvanced?: boolean
   readonly settings: AppSettings
   readonly providers: readonly ProviderSummary[]
@@ -39,17 +41,32 @@ export function GovernanceModal(props: {
             <button type="button" className={`btn btn-ghost btn-sm${tab === 'modules' ? ' is-active' : ''}`} onClick={() => setTab('modules')}>
               <Shield size={14} /> 护栏与习惯
             </button>
-            <button type="button" className={`btn btn-ghost btn-sm${tab === 'recipes' ? ' is-active' : ''}`} onClick={() => setTab('recipes')}>
-              <Workflow size={14} /> 工作流配方
-            </button>
+            {(props.advancedMode || tab === 'recipes') && (
+              <button type="button" className={`btn btn-ghost btn-sm${tab === 'recipes' ? ' is-active' : ''}`} onClick={() => setTab('recipes')}>
+                <Workflow size={14} /> 工作流配方
+              </button>
+            )}
             <button type="button" className={`btn btn-ghost btn-sm${tab === 'connectors' ? ' is-active' : ''}`} onClick={() => setTab('connectors')}>
-              <KeyRound size={14} /> 连接器
+              <KeyRound size={14} /> 安全卡与连接
             </button>
             <button type="button" className={`btn btn-ghost btn-sm${tab === 'settings' ? ' is-active' : ''}`} onClick={() => setTab('settings')}>
               <SettingsIcon size={14} /> 模型与仓库
             </button>
           </div>
-          <button type="button" className="btn btn-ghost btn-xs" onClick={props.onClose} aria-label="关闭"><X size={15} /></button>
+          <div className="topbar-group">
+            {props.onToggleAdvanced && (
+              <button
+                type="button"
+                className={`btn btn-xs${props.advancedMode ? ' btn-primary' : ' btn-ghost'}`}
+                aria-pressed={Boolean(props.advancedMode)}
+                onClick={props.onToggleAdvanced}
+                title="开启后显示蜂群、赛马、远程屏幕与工作流配方"
+              >
+                <SlidersHorizontal size={12} /> {props.advancedMode ? '高级工具已开' : '简洁模式'}
+              </button>
+            )}
+            <button type="button" className="btn btn-ghost btn-xs" onClick={props.onClose} aria-label="关闭"><X size={15} /></button>
+          </div>
         </div>
 
         <div className="modal-body">

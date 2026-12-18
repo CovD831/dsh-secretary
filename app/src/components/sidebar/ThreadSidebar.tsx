@@ -17,6 +17,7 @@ interface ThreadSidebarProps {
   readonly dockOpen: boolean
   readonly dockTab: DockTabId
   readonly theme: 'light' | 'dark'
+  readonly advancedMode?: boolean
   readonly conn: ConnState
   readonly fleetLabel: string
   readonly fleetCount: number
@@ -174,8 +175,12 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
           <button type="button" className="btn btn-xs split-btn-caret" aria-label="更多新建方式" aria-expanded={newMenuOpen} onClick={() => setNewMenuOpen(v => !v)}><ChevronDown size={12} /></button>
           {newMenuOpen && (
             <div className="dropdown-menu">
-              <button type="button" className="dropdown-item" onClick={() => { setNewMenuOpen(false); props.onOpenRace() }}><span>多路赛马</span><Zap size={13} /></button>
-              <button type="button" className="dropdown-item" onClick={() => { setNewMenuOpen(false); props.onOpenSwarm() }}><span>组建蜂群</span><Users size={13} /></button>
+              {props.advancedMode && (
+                <>
+                  <button type="button" className="dropdown-item" onClick={() => { setNewMenuOpen(false); props.onOpenRace() }}><span>多路赛马</span><Zap size={13} /></button>
+                  <button type="button" className="dropdown-item" onClick={() => { setNewMenuOpen(false); props.onOpenSwarm() }}><span>组建蜂群</span><Users size={13} /></button>
+                </>
+              )}
               <button type="button" className="dropdown-item" onClick={() => { setNewMenuOpen(false); props.onOpenImport() }}><span>导入历史会话</span><History size={13} /></button>
               {props.isLoopback !== false && props.onOpenMobilePair ? (
                 <button type="button" className="dropdown-item" onClick={() => { setNewMenuOpen(false); props.onOpenMobilePair?.() }}><span>手机扫码配对</span><Smartphone size={13} /></button>

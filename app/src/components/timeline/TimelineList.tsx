@@ -1,9 +1,9 @@
 /** 统一主时间线视图：支持直连线程 Paseo 级回合折叠与总秘结构化交付卡，内置 Disclosure Hold 与回底胶囊。 */
-import { ArrowDown, ArrowRightLeft, FileCode2, ShieldAlert } from 'lucide-react'
+import { ArrowDown, ArrowRightLeft, FileCode2, FolderGit2, ShieldAlert } from 'lucide-react'
 import { memo, useMemo, useState } from 'react'
 import { DisclosureProvider, useTimelineScrollController } from '../../hooks/useDisclosureHold'
 import { isAnnotatablePlan } from '../../lib/plan-sections'
-import type { ConnectorPromptMeta, FeedEntry, PublicConnectorView, TaskRecord, ThreadRecord, ThreadTimelineItem } from '../../types'
+import type { ConnectorPromptMeta, FeedEntry, PublicConnectorView, TaskRecord, ThreadRecord, ThreadTimelineItem, WorkspaceDef } from '../../types'
 import { HarnessIcon, harnessDisplayName } from '../HarnessIcon'
 import { PlanAnnotator } from './PlanAnnotator'
 import { SecretaryFeed } from './SecretaryFeed'
@@ -13,10 +13,12 @@ import { groupTimelineItems, TurnCollapseGroup } from './TurnCollapseGroup'
 
 interface TimelineListProps {
   readonly mode: 'thread' | 'secretary'
+  readonly hideEmptyWorkspaces?: boolean
   readonly items: readonly ThreadTimelineItem[]
   readonly feed: readonly FeedEntry[]
   readonly tasks?: readonly TaskRecord[]
   readonly threads?: readonly ThreadRecord[]
+  readonly workspaces?: readonly WorkspaceDef[]
   readonly secretaryStreamText: string
   readonly secretaryTools: readonly { readonly toolName: string; readonly phase: string }[]
   readonly hasMore?: boolean
@@ -24,6 +26,7 @@ interface TimelineListProps {
   readonly onStarterPick?: (prompt: string) => void
   readonly onOpenTask?: (taskId?: string) => void
   readonly onOpenThread?: (threadId: string) => void
+  readonly onOpenNewThread?: (workspaceId?: string) => void
   readonly onOpenFocus?: () => void
   readonly onSendPlanFeedback?: (text: string) => Promise<void> | void
   readonly connectors?: readonly PublicConnectorView[]
@@ -33,9 +36,9 @@ interface TimelineListProps {
 }
 
 const STARTERS = [
-  { label: '架构摸底', text: '先只读梳理当前工作区核心目录结构、入口文件与关键数据流。' },
-  { label: '定位问题', text: '帮我检查当前仓库最近的改动与潜在边界问题，列出优先级建议。' },
-  { label: '沉淀规则', text: '帮我沉淀一条工作流规则：修改核心代码前必须跑通类型检查与相关单测。' },
+  { label: '梳理项目结构', text: '先只读梳理当前项目的核心目录、入口与数据流，用简洁要点汇报。' },
+  { label: '排查最近改动', text: '帮我检查当前仓库最近的改动与潜在边界问题，列出优先级建议。' },
+  { label: '记一条工程习惯', text: '帮我记住一条习惯：核心改动交付前必须跑通类型检查与相关单测。' },
 ]
 
 export const TimelineList = memo(function TimelineList(props: TimelineListProps) {
@@ -64,12 +67,30 @@ export const TimelineList = memo(function TimelineList(props: TimelineListProps)
 
           {isEmpty && (
             <div className="empty-stage">
-              <h2>{props.mode === 'secretary' ? '总秘频道已就绪' : '直连工位已就绪'}</h2>
+              <h2>{props.mode === 'secretary' ? '有什么想推进的？' : '开始这段对话'}</h2>
               <p>
                 {props.mode === 'secretary'
-                  ? '这里用于统筹跨仓库任务、沉淀 Guard / Playbook 规则、管理 M1–M6 长期记忆；高频写代码请直接使用左侧直连工位零延迟对话。'
-                  : '直连当前工作区与所选执行器，零总秘传话延迟；支持 @ 引用文件、粘贴截图、/ 快捷命令与 # 切换执行器，后台仍受 Seatbelt 与 Diff 复核保护。'}
+                  ? '直接说目标就行，后台工位进度在右侧工坊里余光可见。'
+                  : '直连当前项目工位，支持 @ 引用文件、粘贴截图与 / 快捷命令。'}
               </p>
+              {props.mode === 'secretary' && !props.hideEmptyWorkspaces && props.workspaces && props.workspaces.length > 0 && (
+                <div className="empty-ws-grid">
+                  {props.workspaces.slice(0, 4).map(ws => (
+                    <button
+                      key={ws.id}
+                      type="button"
+                      className="empty-ws-card"
+                      onClick={() => props.onOpenNewThread?.(ws.id)}
+                    >
+                      <span className="empty-ws-head">
+                        <FolderGit2 size={14} />
+                        <strong>{ws.id}</strong>
+                      </span>
+                      <span className="empty-ws-meta mono">{ws.baseBranch} · 点击开贴身工位</span>
+                    </button>
+                  ))}
+                </div>
+              )}
               <div className="starter-grid">
                 {STARTERS.map(s => (
                   <button key={s.label} type="button" className="btn btn-sm" onClick={() => props.onStarterPick?.(s.text)}>

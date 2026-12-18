@@ -22,6 +22,8 @@ interface WorkbenchModalsProps {
   readonly workflows: readonly WorkflowRecipe[]
   readonly connectors: readonly PublicConnectorView[]
   readonly connectorPresets: Parameters<typeof ConnectorConnectModal>[0]['presets']
+  readonly advancedMode?: boolean
+  readonly onToggleAdvanced?: () => void
   readonly showNew: boolean
   readonly newWsId?: string
   readonly showImport: boolean
@@ -116,6 +118,8 @@ export function WorkbenchModals(props: WorkbenchModalsProps) {
       {props.govTab && (
         <GovernanceModal
           initialTab={props.govTab}
+          advancedMode={props.advancedMode}
+          onToggleAdvanced={props.onToggleAdvanced}
           settings={props.settings}
           providers={props.providers}
           harnesses={props.harnesses}
