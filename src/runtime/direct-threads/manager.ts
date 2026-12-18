@@ -5,7 +5,6 @@ import { join } from 'node:path'
 import type { InlineExtension, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { PreToolGuardPolicy } from '../../modules/flywheel.ts'
 import type { CapabilityId, Settings } from '../../policy.ts'
-import { resolveAgentProfile } from '../profiles.ts'
 import type { SpineAppender } from '../../spine/types.ts'
 import type { StateStore } from '../../storage/state-store.ts'
 import { ThreadStore } from '../../storage/thread-store.ts'
@@ -13,6 +12,7 @@ import { checkMandateIsolation, provisionWorktree, resolveWorkspaceForText, type
 import type { WorkerHarnessId } from '../cli-adapters/types.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
 import { runWorkspacePrepare } from '../long-run-control.ts'
+import { resolveAgentProfile } from '../profiles.ts'
 import type { ProviderManager } from '../providers.ts'
 import type { RulingManager } from '../rulings.ts'
 import { listImportableSessions, readImportableSessionTimeline, type ImportableSessionEntry } from '../session-discovery.ts'
@@ -24,7 +24,6 @@ import type {
   CreateThreadInput, DirectSessionDriver, DirectTurnOutcome, QueuedThreadMessage, SendMessageInput, SendMessageOutcome,
   ThreadDeliveryMode, ThreadEditMode, ThreadRecord, ThreadSupervisorReport, ThreadTimelineItem, ThreadTurnOrigin,
 } from './types.ts'
-
 export type { CreateThreadInput, SendMessageInput, SendMessageOutcome } from './types.ts'
 
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
@@ -39,13 +38,15 @@ export interface DirectThreadManagerDeps {
   readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined; readonly onTurnEnded?: (rec: ThreadRecord, outcome: DirectTurnOutcome) => void
   readonly onPrepareTurn?: (rec: ThreadRecord, text: string, origin: ThreadTurnOrigin) => { readonly rec: ThreadRecord; readonly prompt: string }
   readonly onAbortThread?: (rec: ThreadRecord) => ThreadRecord | undefined
-  readonly createDriverOverride?: (rec: ThreadRecord) => DirectSessionDriver; readonly now?: () => Date; readonly homeDir?: string
+  readonly createDriverOverride?: (rec: ThreadRecord) => DirectSessionDriver; readonly interruptWaitMs?: number
+  readonly now?: () => Date; readonly homeDir?: string
 }
 
 export class DirectThreadManager {
   readonly threadStore: ThreadStore
   private readonly drivers = new Map<string, { driver: DirectSessionDriver; lastActiveMs: number }>()
   private readonly activeRunPromises = new Map<string, Promise<void>>()
+  private readonly activeRunTokens = new Map<string, symbol>()
   private readonly now: () => Date; private readonly idleTimer: ReturnType<typeof setInterval>; private closed = false
 
   constructor(private readonly deps: DirectThreadManagerDeps) {
@@ -56,37 +57,30 @@ export class DirectThreadManager {
     this.idleTimer.unref?.()
   }
 
-  list(opts?: { readonly includeArchived?: boolean; readonly workspaceId?: string; readonly limit?: number }): ThreadRecord[] {
-    return this.threadStore.listThreads(opts)
-  }
-
+  list(opts?: { readonly includeArchived?: boolean; readonly workspaceId?: string; readonly limit?: number }): ThreadRecord[] { return this.threadStore.listThreads(opts) }
   get(id: string): ThreadRecord | undefined { return this.threadStore.getThread(id) }
+  private mustGet(id: string): ThreadRecord { const cur = this.get(id); if (!cur) throw httpErr(404, `未找到线程: ${id}`); return cur }
 
   getTimeline(threadId: string, opts?: { readonly limit?: number; readonly beforeSeq?: number }) {
-    if (!this.get(threadId)) throw httpErr(404, `未找到线程: ${threadId}`)
-    return this.threadStore.listItems(threadId, opts)
+    this.mustGet(threadId); return this.threadStore.listItems(threadId, opts)
   }
 
   private resolveWorkspace(id?: string): WorkspaceDef | undefined {
-    const list = this.deps.getSettings().workspaces
-    return id ? list.find(w => w.id === id) : list[0]
+    const list = this.deps.getSettings().workspaces; return id ? list.find(w => w.id === id) : list[0]
   }
 
   emitUpdated(rec: ThreadRecord): ThreadRecord {
     const saved = this.threadStore.upsertThread({ ...rec, updatedAt: this.now().toISOString() })
-    this.deps.bus.emit('thread.updated', saved)
-    return saved
+    this.deps.bus.emit('thread.updated', saved); return saved
   }
 
   patchReport(threadId: string, report: ThreadSupervisorReport): ThreadRecord | undefined {
-    const cur = this.get(threadId)
-    return cur ? this.emitUpdated({ ...cur, lastReport: report }) : undefined
+    const cur = this.get(threadId); return cur ? this.emitUpdated({ ...cur, lastReport: report }) : undefined
   }
 
   appendAndEmit(threadId: string, item: ThreadTimelineItem): ThreadTimelineItem {
     const row = this.threadStore.appendItem(threadId, item)
-    this.deps.bus.emit('thread.item', { threadId, seq: row.seq, item })
-    return item
+    this.deps.bus.emit('thread.item', { threadId, seq: row.seq, item }); return item
   }
 
   async create(input: CreateThreadInput): Promise<ThreadRecord> {
@@ -132,8 +126,7 @@ export class DirectThreadManager {
     readonly model?: string; readonly effort?: string; readonly harness?: WorkerHarnessId
     readonly capabilities?: readonly CapabilityId[]; readonly strictIsolation?: boolean
   }): ThreadRecord {
-    const cur = this.get(id)
-    if (!cur) throw httpErr(404, `未找到线程: ${id}`)
+    const cur = this.mustGet(id)
     const next: ThreadRecord = {
       ...cur,
       ...(patch.title !== undefined && patch.title.trim() ? { title: patch.title.trim().slice(0, 120) } : {}),
@@ -153,10 +146,8 @@ export class DirectThreadManager {
   }
 
   async delete(id: string): Promise<boolean> {
-    await this.releaseDriver(id)
-    const ok = this.threadStore.deleteThread(id)
-    if (ok) this.deps.bus.emit('thread.deleted', { id })
-    return ok
+    await this.releaseDriver(id); const ok = this.threadStore.deleteThread(id)
+    if (ok) this.deps.bus.emit('thread.deleted', { id }); return ok
   }
 
   listImportable(opts?: { readonly workspaceId?: string; readonly provider?: 'claude' | 'codex'; readonly query?: string; readonly limit?: number }): ImportableSessionEntry[] {
@@ -198,10 +189,14 @@ export class DirectThreadManager {
     return driver
   }
 
+  private async waitWithCap(p: Promise<void> | undefined, ms = this.deps.interruptWaitMs ?? 3000): Promise<void> {
+    if (!p) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([p.catch(() => undefined), new Promise<void>(r => { timer = setTimeout(r, ms); timer.unref?.() })]).finally(() => { if (timer) clearTimeout(timer) })
+  }
+
   async sendMessage(threadId: string, input: SendMessageInput): Promise<SendMessageOutcome> {
-    const rec = this.get(threadId)
-    if (!rec) throw httpErr(404, `未找到线程: ${threadId}`)
-    const text = input.text.trim()
+    const rec = this.mustGet(threadId), text = input.text.trim()
     if (!text) throw httpErr(400, '消息不能为空')
 
     const resolvedAtts = (input.attachmentIds ?? []).flatMap(aid => { const s = this.deps.attachments.get(aid); return s ? [s] : [] })
@@ -213,9 +208,10 @@ export class DirectThreadManager {
       if (requested === 'interrupt') {
         await driver.abort()
         const prev = this.activeRunPromises.get(threadId)
-        if (prev) {
-          let timer: ReturnType<typeof setTimeout> | undefined
-          await Promise.race([prev.catch(() => undefined), new Promise<void>(r => { timer = setTimeout(r, 2500); timer.unref?.() })]).finally(() => { if (timer) clearTimeout(timer) })
+        await this.waitWithCap(prev)
+        if (prev ? this.activeRunPromises.get(threadId) === prev : driver.isBusy()) {
+          this.emitUpdated({ ...(this.get(threadId) ?? rec), queueHeld: true, lastError: '上轮进程尚未确认退出 (outcome unknown)，已挂起队列防止并发重入' })
+          throw httpErr(409, '上轮进程尚未确认退出 (outcome unknown)，已阻断并发新回合')
         }
       } else {
         if ((requested === 'steer' || requested === 'auto') && driver.canSteer && driver.steer && await driver.steer(text)) {
@@ -239,13 +235,18 @@ export class DirectThreadManager {
       ? text.replace(/\s+/g, ' ').slice(0, 48) : latestRec.title
     const prep = this.deps.onPrepareTurn ? this.deps.onPrepareTurn(latestRec, text, origin) : { rec: latestRec, prompt: text }
     const runningRec = this.emitUpdated({ ...prep.rec, title: nextTitle, status: 'running', lastError: undefined, queueHeld: false })
+    const runToken = Symbol(threadId); this.activeRunTokens.set(threadId, runToken)
     const runPromise = executeDirectTurn({
       rec: runningRec, driver, input: { prompt: prep.prompt, files, attachments: resolvedAtts }, origin,
       threadStore: this.threadStore, bus: this.deps.bus, appender: this.deps.appender, now: this.now,
-      isClosed: () => this.closed, getThread: id => this.get(id), emitUpdated: r => this.emitUpdated(r),
+      isClosed: () => this.closed, isCurrentTurn: () => this.activeRunTokens.get(threadId) === runToken,
+      getThread: id => this.get(id), emitUpdated: r => this.emitUpdated(r),
       appendAndEmit: (tid, it) => this.appendAndEmit(tid, it), onTurnEnded: this.deps.onTurnEnded,
       onDrainNext: tid => { void this.drainNextQueued(tid) },
-    }).finally(() => { if (this.activeRunPromises.get(threadId) === runPromise) this.activeRunPromises.delete(threadId) })
+    }).finally(() => {
+      if (this.activeRunPromises.get(threadId) === runPromise) this.activeRunPromises.delete(threadId)
+      if (this.activeRunTokens.get(threadId) === runToken) this.activeRunTokens.delete(threadId)
+    })
     this.activeRunPromises.set(threadId, runPromise)
     return { ok: true, threadId, appliedDelivery: requested === 'interrupt' ? 'interrupt' : 'direct', item: userItem }
   }
@@ -259,39 +260,43 @@ export class DirectThreadManager {
   }
 
   async abort(threadId: string): Promise<boolean> {
-    const cur = this.get(threadId)
-    if (!cur) throw httpErr(404, `未找到线程: ${threadId}`)
-    const entry = this.drivers.get(threadId), stopped = entry ? await entry.driver.abort() : false
+    const cur = this.mustGet(threadId), entry = this.drivers.get(threadId), prev = this.activeRunPromises.get(threadId)
+    const stopped = entry ? await entry.driver.abort() : false
+    await this.waitWithCap(prev)
+    const wedged = prev ? this.activeRunPromises.get(threadId) === prev : Boolean(entry?.driver.isBusy())
     const patched = this.deps.onAbortThread?.(this.get(threadId)!)
     if (stopped || cur.status === 'running' || cur.status === 'waiting_approval' || patched) {
-      this.emitUpdated({ ...(patched ?? this.get(threadId)!), status: 'idle', queueHeld: Boolean(cur.queuedMessages?.length) })
+      const base = patched ?? this.get(threadId)!
+      this.emitUpdated({ ...base, status: 'idle', queueHeld: wedged || Boolean(base.queuedMessages?.length), ...(wedged ? { lastError: '停止请求超时，底层子进程终态未确认 (outcome unknown)' } : {}) })
       return true
     }
     return false
   }
 
   async promoteQueued(threadId: string, queueId: string): Promise<SendMessageOutcome> {
-    const cur = this.get(threadId)
-    if (!cur) throw httpErr(404, `未找到线程: ${threadId}`)
-    const list = cur.queuedMessages ?? [], target = list.find(q => q.id === queueId)
+    const cur = this.mustGet(threadId), list = cur.queuedMessages ?? [], target = list.find(q => q.id === queueId)
     if (!target) throw httpErr(404, `未找到排队消息: ${queueId}`)
     this.emitUpdated({ ...cur, queueHeld: false, queuedMessages: list.filter(q => q.id !== queueId) })
-    return this.sendMessage(threadId, { text: target.text, delivery: 'interrupt', origin: target.origin, files: target.files, attachmentIds: target.attachments?.map(a => a.id) })
+    try {
+      return await this.sendMessage(threadId, { text: target.text, delivery: 'interrupt', origin: target.origin, files: target.files, attachmentIds: target.attachments?.map(a => a.id) })
+    } catch (err) {
+      const latest = this.get(threadId)
+      if (latest && !(latest.queuedMessages ?? []).some(q => q.id === queueId)) {
+        this.emitUpdated({ ...latest, queueHeld: true, queuedMessages: [target, ...(latest.queuedMessages ?? [])] })
+      }
+      throw err
+    }
   }
 
   removeQueued(threadId: string, queueId: string): ThreadRecord {
-    const cur = this.get(threadId)
-    if (!cur) throw httpErr(404, `未找到线程: ${threadId}`)
-    const rest = (cur.queuedMessages ?? []).filter(q => q.id !== queueId)
+    const cur = this.mustGet(threadId), rest = (cur.queuedMessages ?? []).filter(q => q.id !== queueId)
     return this.emitUpdated({ ...cur, queuedMessages: rest, queueHeld: rest.length > 0 ? cur.queueHeld : false })
   }
 
   async handoff(threadId: string, targetHarness: WorkerHarnessId, note?: string): Promise<ThreadRecord> {
-    const cur = this.get(threadId)
-    if (!cur) throw httpErr(404, `未找到线程: ${threadId}`)
+    const cur = this.mustGet(threadId)
     if (cur.status === 'running') throw httpErr(409, '请先停止当前回复再切换执行器交接')
-    const fromHarness = cur.harness
-    await this.releaseDriver(threadId)
+    const fromHarness = cur.harness; await this.releaseDriver(threadId)
     const { rows } = this.threadStore.listItems(threadId, { limit: 60 })
     const { summary, prompt, pack } = await buildStructuredHandoffPack({ thread: cur, rows, note })
     this.appendAndEmit(threadId, { id: `ho-${randomUUID().slice(0, 8)}`, kind: 'handoff', createdAt: this.now().toISOString(), fromHarness, toHarness: targetHarness, summary, handoffPack: pack })
@@ -301,10 +306,8 @@ export class DirectThreadManager {
   }
 
   private async releaseDriver(threadId: string): Promise<void> {
-    const entry = this.drivers.get(threadId)
-    if (!entry) return
-    this.drivers.delete(threadId)
-    await entry.driver.dispose().catch(() => undefined)
+    const entry = this.drivers.get(threadId); if (!entry) return
+    this.drivers.delete(threadId); await entry.driver.dispose().catch(() => undefined)
   }
 
   private async evictIdleDrivers(): Promise<void> {
@@ -315,10 +318,9 @@ export class DirectThreadManager {
   }
 
   async close(): Promise<void> {
-    this.closed = true
-    clearInterval(this.idleTimer)
-    const all = [...this.drivers.values()]
-    this.drivers.clear()
-    await Promise.allSettled(all.map(e => e.driver.dispose()))
+    this.closed = true; clearInterval(this.idleTimer)
+    const all = [...this.drivers.values()], runs = [...this.activeRunPromises.values()]
+    this.drivers.clear(); await Promise.allSettled(all.map(e => e.driver.dispose()))
+    if (runs.length) await this.waitWithCap(Promise.allSettled(runs).then(() => undefined), 1500)
   }
 }

@@ -1,6 +1,7 @@
 /** 规范化 SQLite threads 与 thread_items 投影存储（WAL 模式、O(1) 单行更新、游标分页与只读投影重建安全）。 */
 import type { StoredTimelineRow, ThreadRecord, ThreadTimelineItem } from '../runtime/direct-threads/types.ts'
 import { capturePgidIdentity } from '../runtime/long-run-control.ts'
+import { killProcessGroup } from '../runtime/process-control.ts'
 import type { StateStore } from './state-store.ts'
 
 export interface ListThreadsOptions {
@@ -167,13 +168,22 @@ export class ThreadStore {
       const rec = JSON.parse(r.data_json) as ThreadRecord
       const pgid = rec.activePgid
       if (typeof pgid === 'number' && Number.isInteger(pgid) && pgid > 1 && pgid !== process.pid && pgid !== process.ppid) {
-        const target = process.platform === 'win32' ? pgid : -pgid
         const live = rec.activePgidIdentity ? capturePgidIdentity(pgid) : undefined
         if (rec.activePgidIdentity && live && live.lstart === rec.activePgidIdentity.lstart) {
-          try {
-            process.kill(target, 0)
-            process.kill(target, 'SIGTERM')
-          } catch { /* process group already dead or EPERM */ }
+          killProcessGroup(pgid)
+        }
+      }
+      const dangling = this.store.db.prepare(
+        `SELECT data_json FROM thread_items WHERE thread_id = ? AND kind IN ('tool_call', 'assistant_message', 'reasoning')`,
+      ).all(rec.id) as Array<{ data_json: string }>
+      for (const ir of dangling) {
+        const item = JSON.parse(ir.data_json) as ThreadTimelineItem
+        if (item.kind === 'tool_call' && item.status === 'running') {
+          this.updateItem(rec.id, { ...item, status: 'canceled', updatedAt: nowIso })
+        } else if (item.kind === 'assistant_message' && item.streaming) {
+          this.updateItem(rec.id, { ...item, streaming: false, updatedAt: nowIso })
+        } else if (item.kind === 'reasoning' && item.streaming) {
+          this.updateItem(rec.id, { ...item, streaming: false })
         }
       }
       this.upsertThread({

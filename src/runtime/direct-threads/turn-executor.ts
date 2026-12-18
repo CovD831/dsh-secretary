@@ -22,17 +22,11 @@ import type {
 } from './types.ts'
 
 export interface CreateDriverDeps {
-  readonly stateDir: string
-  readonly sessionsDir: string
-  readonly providers: ProviderManager
-  readonly bus: RuntimeEventBus
-  readonly appender: SpineAppender
-  readonly rulings: RulingManager
-  readonly getSettings: () => Settings
+  readonly stateDir: string; readonly sessionsDir: string; readonly providers: ProviderManager
+  readonly bus: RuntimeEventBus; readonly appender: SpineAppender; readonly rulings: RulingManager; readonly getSettings: () => Settings
   readonly getExtraExtensions?: (ctx: { readonly mode: 'coding'; readonly taskId: string; readonly workDir: string }) => readonly InlineExtension[]
   readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string }) => readonly ToolDefinition[]
-  readonly getRiskOracle?: () => ToolRiskOracle | undefined
-  readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined
+  readonly getRiskOracle?: () => ToolRiskOracle | undefined; readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined
   readonly createDriverOverride?: (rec: ThreadRecord) => DirectSessionDriver
 }
 
@@ -51,20 +45,13 @@ export function createDirectSessionDriver(rec: ThreadRecord, deps: CreateDriverD
 }
 
 export interface ExecuteDirectTurnDeps {
-  readonly rec: ThreadRecord
-  readonly driver: DirectSessionDriver
-  readonly input: DirectTurnInput
-  readonly origin?: ThreadTurnOrigin
-  readonly threadStore: ThreadStore
-  readonly bus: RuntimeEventBus
-  readonly appender: SpineAppender
-  readonly now: () => Date
-  readonly isClosed: () => boolean
-  readonly getThread: (id: string) => ThreadRecord | undefined
+  readonly rec: ThreadRecord; readonly driver: DirectSessionDriver; readonly input: DirectTurnInput
+  readonly origin?: ThreadTurnOrigin; readonly threadStore: ThreadStore; readonly bus: RuntimeEventBus
+  readonly appender: SpineAppender; readonly now: () => Date; readonly isClosed: () => boolean
+  readonly isCurrentTurn?: () => boolean; readonly getThread: (id: string) => ThreadRecord | undefined
   readonly emitUpdated: (rec: ThreadRecord) => ThreadRecord
   readonly appendAndEmit: (threadId: string, item: ThreadTimelineItem) => ThreadTimelineItem
-  readonly onTurnEnded?: (rec: ThreadRecord, outcome: DirectTurnOutcome) => void
-  readonly onDrainNext: (threadId: string) => void
+  readonly onTurnEnded?: (rec: ThreadRecord, outcome: DirectTurnOutcome) => void; readonly onDrainNext: (threadId: string) => void
 }
 
 export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<void> {
@@ -122,6 +109,7 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
 
   const flushDeltas = () => {
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = undefined }
+    if (deps.isClosed()) return
     const nowMs = Date.now()
     if (reasonBuf) {
       const chunk = reasonBuf; reasonBuf = ''
@@ -223,67 +211,63 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
         }
       },
       onUsage: (tokens, costTotal) => {
-        turnTokens = {
-          input: (turnTokens?.input ?? 0) + tokens.input,
-          output: (turnTokens?.output ?? 0) + tokens.output,
-          cacheRead: (turnTokens?.cacheRead ?? 0) + (tokens.cacheRead ?? 0),
-          cacheWrite: (turnTokens?.cacheWrite ?? 0) + (tokens.cacheWrite ?? 0),
-          total: (turnTokens?.total ?? 0) + tokens.total,
-        }
+        const add = (base: TaskTokenUsage | undefined): TaskTokenUsage => ({
+          input: (base?.input ?? 0) + tokens.input, output: (base?.output ?? 0) + tokens.output,
+          cacheRead: (base?.cacheRead ?? 0) + (tokens.cacheRead ?? 0), cacheWrite: (base?.cacheWrite ?? 0) + (tokens.cacheWrite ?? 0),
+          total: (base?.total ?? 0) + tokens.total,
+        })
+        turnTokens = add(turnTokens)
         turnCostTotal += costTotal ?? 0
-        const cur = deps.getThread(threadId)
-        if (!cur) return
-        const merged: TaskTokenUsage = {
-          input: (cur.tokens?.input ?? 0) + tokens.input,
-          output: (cur.tokens?.output ?? 0) + tokens.output,
-          cacheRead: (cur.tokens?.cacheRead ?? 0) + (tokens.cacheRead ?? 0),
-          cacheWrite: (cur.tokens?.cacheWrite ?? 0) + (tokens.cacheWrite ?? 0),
-          total: (cur.tokens?.total ?? 0) + tokens.total,
-        }
-        deps.emitUpdated({ ...cur, tokens: merged, costTotal: (cur.costTotal ?? 0) + (costTotal ?? 0) })
+        const cur = deps.isClosed() ? undefined : deps.getThread(threadId)
+        if (cur) deps.emitUpdated({ ...cur, tokens: add(cur.tokens), costTotal: (cur.costTotal ?? 0) + (costTotal ?? 0) })
       },
       onWaitingApproval: waiting => {
+        if (deps.isClosed()) return
         const cur = deps.getThread(threadId)
         if (cur && cur.status !== (waiting ? 'waiting_approval' : 'running')) {
           deps.emitUpdated({ ...cur, status: waiting ? 'waiting_approval' : 'running' })
         }
       },
     })
+  } catch (err) {
+    result = { assistantText: streamedAssistant, error: err instanceof Error ? err.message : String(err) }
   } finally {
+    if (flushTimer) { clearTimeout(flushTimer); flushTimer = undefined }
     unsubItem()
   }
 
+  if (deps.isClosed()) return
   flushDeltas()
   flushDirtyItems()
+  const endToolStatus: ToolCallItem['status'] = result.aborted ? 'canceled' : result.error ? 'failed' : 'completed'
+  for (const tc of toolItems.values()) {
+    if (tc.status === 'running') appendLocal({ ...tc, status: endToolStatus, updatedAt: deps.now().toISOString() })
+  }
   if (reasoningItem) { reasoningDirty = false; appendLocal({ ...reasoningItem, streaming: false, ...(reasoningStartMs ? { durationMs: Math.max(0, Date.now() - reasoningStartMs) } : {}) }) }
   if (assistantItem) { assistantDirty = false; appendLocal({ ...assistantItem, streaming: false, updatedAt: deps.now().toISOString() }) }
-  if (result.error) {
-    appendLocal({ id: `err-${randomUUID().slice(0, 8)}`, kind: 'error', createdAt: deps.now().toISOString(), message: result.error })
-  }
+  const errMsg = result.aborted ? undefined : result.error
+  if (errMsg) appendLocal({ id: `err-${randomUUID().slice(0, 8)}`, kind: 'error', createdAt: deps.now().toISOString(), message: errMsg })
   const latest = deps.getThread(threadId)
   if (!latest || deps.isClosed()) return
-  const settled = deps.emitUpdated({
-    ...latest,
-    status: result.error ? 'error' : 'idle',
-    lastError: result.error,
-    activePgid: undefined,
-    activePgidIdentity: undefined,
-  })
+  const isCurrent = deps.isCurrentTurn ? deps.isCurrentTurn() : true
+  const settled = isCurrent ? deps.emitUpdated({
+    ...latest, status: errMsg ? 'error' : 'idle', lastError: errMsg,
+    ...(result.aborted && latest.queuedMessages?.length ? { queueHeld: true } : {}),
+    activePgid: undefined, activePgidIdentity: undefined,
+  }) : latest
   const endedAt = deps.now().toISOString()
   const sid = settled.sessionId ?? (settled.sessionFile ? basename(settled.sessionFile, '.jsonl') : undefined)
   const sessionEv = sid ? [{ kind: 'event' as const, ref: `session:${sid}` }] : []
   deps.appender.append({
     id: `thread-turn:${threadId}:${turnId}`, at: endedAt, stream: `thread:${threadId}`,
     type: 'thread.turn_ended', source: { kind: 'system', ref: 'direct-threads' }, evidence: sessionEv, taint: 'trusted',
-    payload: { threadId, turnId, origin, harness: settled.harness, workspaceId: settled.workspaceId, ...(sid ? { sessionId: sid } : {}), aborted: Boolean(result.aborted), error: result.error },
+    payload: { threadId, turnId, origin, harness: settled.harness, workspaceId: settled.workspaceId, ...(sid ? { sessionId: sid } : {}), aborted: Boolean(result.aborted), error: errMsg },
   })
   if (turnTokens && turnTokens.total > 0) {
     const usagePayload = buildUsageRecordedPayload({
       taskId: threadId, mode: 'coding', harness: settled.harness,
-      ...(settled.model ? { model: settled.model } : {}),
-      ...(settled.workspaceId ? { workspaceId: settled.workspaceId } : {}),
-      tokens: turnTokens, ...(turnCostTotal > 0 ? { costTotal: turnCostTotal } : {}),
-      durationMs: Math.max(0, Date.now() - startedAtMs),
+      ...(settled.model ? { model: settled.model } : {}), ...(settled.workspaceId ? { workspaceId: settled.workspaceId } : {}),
+      tokens: turnTokens, ...(turnCostTotal > 0 ? { costTotal: turnCostTotal } : {}), durationMs: Math.max(0, Date.now() - startedAtMs),
     })
     deps.appender.append({
       id: `usage:thread:${threadId}:${turnId}`, at: endedAt, stream: `thread:${threadId}`,
@@ -291,17 +275,12 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
       payload: { ...usagePayload, role: 'direct_thread', threadId, turnId },
     })
   }
+  if (!isCurrent) return
   deps.onTurnEnded?.(settled, {
-    turnId,
-    origin,
-    prompt: deps.input.prompt,
-    assistantText: result.assistantText.trim() || streamedAssistant.trim(),
-    toolSummaries,
-    ...(result.error ? { error: result.error } : {}),
-    ...(result.aborted ? { aborted: true } : {}),
-    endedAt,
+    turnId, origin, prompt: deps.input.prompt, assistantText: result.assistantText.trim() || streamedAssistant.trim(),
+    toolSummaries, ...(errMsg ? { error: errMsg } : {}), ...(result.aborted ? { aborted: true } : {}), endedAt,
   })
-  if (!result.aborted && !result.error && !settled.queueHeld && (settled.queuedMessages?.length ?? 0) > 0) {
+  if (!result.aborted && !errMsg && !settled.queueHeld && (settled.queuedMessages?.length ?? 0) > 0) {
     deps.onDrainNext(threadId)
   }
 }

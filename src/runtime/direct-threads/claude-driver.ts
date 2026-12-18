@@ -128,7 +128,9 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
       this.activeTurn = undefined
       const errText = t.aborted
         ? undefined
-        : (res.exitCode !== 0 ? (res.stderr.trim().slice(0, 300) || `claude 进程退出 (code=${res.exitCode})`) : undefined)
+        : (res.exitCode !== 0
+          ? (res.stderr.trim().slice(0, 300) || `claude 进程退出 (code=${res.exitCode})`)
+          : (res.stderr.trim().slice(0, 300) || 'claude 流在收到终态前异常中断 (outcome unknown)'))
       t.resolve({ assistantText: t.assistantText, aborted: t.aborted, ...(errText ? { error: errText } : {}), tokens: t.tokens, costTotal: t.costTotal })
     })
     return proc
@@ -169,6 +171,14 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
     if (proc) {
       this.abortedByProc.set(proc, t)
       proc.terminate()
+      let timer: ReturnType<typeof setTimeout> | undefined
+      await Promise.race([
+        proc.wait().catch(() => undefined),
+        new Promise<void>(r => { timer = setTimeout(r, 2500); timer.unref?.() }),
+      ]).finally(() => { if (timer) clearTimeout(timer) })
+      if (this.abortedByProc.delete(proc)) {
+        t.resolve({ assistantText: t.assistantText, aborted: true, tokens: t.tokens, costTotal: t.costTotal })
+      }
     } else {
       t.resolve({ assistantText: t.assistantText, aborted: true, tokens: t.tokens, costTotal: t.costTotal })
     }

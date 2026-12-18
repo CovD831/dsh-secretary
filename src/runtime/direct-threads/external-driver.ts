@@ -37,6 +37,7 @@ export class ExternalDirectDriver implements DirectSessionDriver {
 
   private externalSessionId?: string
   private activeCtrl?: AbortController
+  private activeDone?: Promise<void>
   private disposed = false
 
   constructor(private readonly deps: ExternalDirectDriverDeps) {
@@ -50,6 +51,9 @@ export class ExternalDirectDriver implements DirectSessionDriver {
     if (this.disposed) throw new Error('会话已释放')
     const ctrl = new AbortController()
     this.activeCtrl = ctrl
+    let resolveDone!: () => void
+    const donePromise = new Promise<void>(r => { resolveDone = r })
+    this.activeDone = donePromise
     const settings = this.deps.getSettings()
     const override = settings.harnesses?.overrides?.[this.harness]
     const providerId = this.deps.thread.provider || override?.providerId
@@ -63,7 +67,8 @@ export class ExternalDirectDriver implements DirectSessionDriver {
       ...(this.deps.thread.effort ? { effort: this.deps.thread.effort as HarnessEffort } : {}),
       ...(this.deps.thread.strictIsolation !== undefined ? { strictIsolation: this.deps.thread.strictIsolation } : {}),
     }
-    const startedTools = new Map<string, number>()
+    const openToolsByName = new Map<string, Array<{ id: string; startedAt: number }>>()
+    let toolSeq = 0
     let assistantText = ''
 
     try {
@@ -95,24 +100,21 @@ export class ExternalDirectDriver implements DirectSessionDriver {
           callbacks.onAssistantDelta(delta)
         },
         onTool: ev => {
-          const cid = `ext-${ev.name}-${ev.phase === 'start' ? startedTools.size : Math.max(0, startedTools.size - 1)}`
           if (ev.phase === 'start') {
-            startedTools.set(cid, Date.now())
+            const cid = `ext-${++toolSeq}`
+            const queue = openToolsByName.get(ev.name) ?? []
+            queue.push({ id: cid, startedAt: Date.now() })
+            openToolsByName.set(ev.name, queue)
             callbacks.onToolStart({
-              callId: cid,
-              name: ev.name,
-              category: classifyToolCategory(ev.name),
-              summary: ev.summary,
-              inputPreview: ev.summary,
+              callId: cid, name: ev.name, category: classifyToolCategory(ev.name),
+              summary: ev.summary, inputPreview: ev.summary,
             })
           } else {
-            const st = startedTools.get(cid)
+            const entry = openToolsByName.get(ev.name)?.shift()
             callbacks.onToolEnd({
-              callId: cid,
-              name: ev.name,
-              status: ev.isError ? 'failed' : 'completed',
-              outputPreview: ev.summary,
-              ...(st ? { durationMs: Date.now() - st } : {}),
+              callId: entry?.id ?? `ext-${++toolSeq}`, name: ev.name,
+              status: ev.isError ? 'failed' : 'completed', outputPreview: ev.summary,
+              ...(entry ? { durationMs: Date.now() - entry.startedAt } : {}),
             })
           }
         },
@@ -129,10 +131,12 @@ export class ExternalDirectDriver implements DirectSessionDriver {
       if (tokens) callbacks.onUsage(tokens, res.costTotal)
       const finalText = assistantText || res.summary
       if (!assistantText && res.summary) callbacks.onAssistantDelta(res.summary)
+      const aborted = ctrl.signal.aborted
+      const errText = aborted ? undefined : res.error
       return {
         assistantText: finalText,
-        aborted: ctrl.signal.aborted,
-        ...(res.error ? { error: res.error } : {}),
+        aborted,
+        ...(errText ? { error: errText } : {}),
         ...(tokens ? { tokens } : {}),
         ...(res.costTotal !== undefined ? { costTotal: res.costTotal } : {}),
       }
@@ -142,12 +146,19 @@ export class ExternalDirectDriver implements DirectSessionDriver {
     } finally {
       callbacks.onPgid?.(null)
       if (this.activeCtrl === ctrl) this.activeCtrl = undefined
+      if (this.activeDone === donePromise) this.activeDone = undefined
+      resolveDone()
     }
   }
 
   async abort(): Promise<boolean> {
     if (!this.activeCtrl) return false
     this.activeCtrl.abort()
+    const done = this.activeDone
+    if (done) {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      await Promise.race([done, new Promise<void>(r => { timer = setTimeout(r, 2500); timer.unref?.() })]).finally(() => { if (timer) clearTimeout(timer) })
+    }
     return true
   }
 
