@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import type {
   ApprovalGrantScope, ConnectorPromptMeta, FeedEntry, MergePreflight, PublicConnectorView,
-  RulingItem, StructuredDiff, TaskRecord, ThreadRecord, ThreadTimelineItem, WorkflowRecipe, WorkspaceDef,
+  RulingItem, StructuredDiff, TaskRecord, ThreadRecord, ThreadTimelineItem, WorkflowRecipe,
 } from '../types'
 import { RichComposer } from './composer/RichComposer'
 import { DiffDockThreadPane } from './dock/DiffDockThreadPane'
@@ -16,10 +16,8 @@ export type DesktopSessionView = 'chat' | 'changes' | 'files' | 'persist'
 
 interface DesktopSessionStageProps {
   readonly desktopView: DesktopSessionView
-  readonly hideEmptyWorkspaces?: boolean
   readonly activeThread?: ThreadRecord
   readonly threads: readonly ThreadRecord[]
-  readonly workspaces?: readonly WorkspaceDef[]
   readonly timeline: readonly ThreadTimelineItem[]
   readonly feed: readonly FeedEntry[]
   readonly tasks: readonly TaskRecord[]
@@ -42,7 +40,6 @@ interface DesktopSessionStageProps {
   readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
   readonly onOpenTask: (taskId?: string) => void
   readonly onOpenThread: (id: string) => void
-  readonly onOpenNewThread?: (workspaceId?: string) => void
   readonly onOpenFocus: () => void
   readonly onConnectPrompt: (meta: ConnectorPromptMeta) => void
   readonly onThreadUpdated: () => void
@@ -123,12 +120,10 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
         <>
           <TimelineList
             mode={th ? 'thread' : 'secretary'}
-            hideEmptyWorkspaces={props.hideEmptyWorkspaces}
             items={props.timeline}
             feed={props.feed}
             tasks={props.tasks}
             threads={props.threads}
-            workspaces={props.workspaces}
             secretaryStreamText={props.secStream}
             secretaryTools={props.secTools}
             hasMore={props.hasMore}
@@ -136,7 +131,6 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
             onStarterPick={props.onDraftChange}
             onOpenTask={props.onOpenTask}
             onOpenThread={props.onOpenThread}
-            onOpenNewThread={props.onOpenNewThread}
             onOpenFocus={props.onOpenFocus}
             onSendPlanFeedback={text => props.onSend({ text, delivery: 'auto', files: [], attachmentIds: [] })}
             connectors={props.connectors}

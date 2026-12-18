@@ -51,10 +51,6 @@
 }
 .studio-shortcut-row:hover { background: var(--bg-wash-hover); }
 .studio-shortcut-title { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
-.studio-ws-icon { color: var(--ink-secondary); flex: 0 0 auto; }
-.studio-ws-branch { font-size: var(--text-xs); color: var(--ink-muted); max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.studio-ws-plus { color: var(--ink-muted); opacity: 0.65; flex: 0 0 auto; transition: opacity 140ms var(--ease), color 140ms var(--ease); }
-.studio-ws-row:hover .studio-ws-plus { opacity: 1; color: var(--ink); }
 
 .studio-modal-card { width: min(920px, 94vw); }
 .studio-modal-stage { position: relative; width: 100%; height: min(68vh, 520px); overflow: hidden; background: var(--bg-panel); }

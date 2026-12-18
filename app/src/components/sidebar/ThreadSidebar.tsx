@@ -32,6 +32,7 @@ interface ThreadSidebarProps {
   readonly onSelect: (id: string) => void
   readonly onOpenFocus: () => void
   readonly onOpenNew: (workspaceId?: string) => void
+  readonly onOpenCustomNew?: (workspaceId?: string) => void
   readonly onOpenRace: () => void
   readonly onOpenSwarm: () => void
   readonly onOpenImport: () => void
@@ -171,10 +172,11 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
         )}
 
         <div ref={splitRef} className="menu-wrap split-btn">
-          <button type="button" className="btn btn-xs split-btn-main" onClick={() => props.onOpenNew()}><Plus size={13} /> 新建</button>
+          <button type="button" className="btn btn-xs split-btn-main" title="一键新建空白会话（首条消息自动命名）" onClick={() => props.onOpenNew()}><Plus size={13} /> 新建</button>
           <button type="button" className="btn btn-xs split-btn-caret" aria-label="更多新建方式" aria-expanded={newMenuOpen} onClick={() => setNewMenuOpen(v => !v)}><ChevronDown size={12} /></button>
           {newMenuOpen && (
             <div className="dropdown-menu">
+              {props.onOpenCustomNew && <button type="button" className="dropdown-item" onClick={() => { setNewMenuOpen(false); props.onOpenCustomNew?.() }}><span>自定义新建…</span><Plus size={13} /></button>}
               {props.advancedMode && (
                 <>
                   <button type="button" className="dropdown-item" onClick={() => { setNewMenuOpen(false); props.onOpenRace() }}><span>多路赛马</span><Zap size={13} /></button>

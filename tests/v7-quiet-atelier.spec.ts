@@ -1,6 +1,16 @@
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { SettingsSchema } from '../src/policy.ts'
+import { DirectThreadManager } from '../src/runtime/direct-threads/manager.ts'
+import type { DirectSessionDriver } from '../src/runtime/direct-threads/types.ts'
+import { RuntimeEventBus } from '../src/runtime/event-bus.ts'
+import { ProviderManager } from '../src/runtime/providers.ts'
+import { RulingManager } from '../src/runtime/rulings.ts'
+import { AttachmentStore } from '../src/runtime/workspace-files.ts'
+import { createGitShardSink, createSpineAppender, createSpineFlusher, ensureSpineSchema, GitRepoLock } from '../src/spine/index.ts'
+import { StateStore } from '../src/storage/state-store.ts'
 
 type RGB = readonly [number, number, number]
 
@@ -108,6 +118,7 @@ describe('v7.0 Quiet Atelier: warm charcoal dark + daylight paper light + calm d
     const studio = readRel('app/src/components/studio/PixelStudioPane.tsx')
     const dock = readRel('app/src/components/dock/DiffDock.tsx')
     const gov = readRel('app/src/components/governance/GovernanceModal.tsx')
+    const sidebar = readRel('app/src/components/sidebar/ThreadSidebar.tsx')
     const topbar = readRel('app/src/components/Topbar.tsx')
 
     expect(app).toContain("usePersistentChoice<'dark' | 'light'>('dsh_theme', THEME_MODES, 'dark')")
@@ -115,19 +126,63 @@ describe('v7.0 Quiet Atelier: warm charcoal dark + daylight paper light + calm d
     expect(app).toContain("usePersistentFlag('dsh.ui.advanced', false)")
     expect(app).toContain("useState<DockTabId>('studio')")
     expect(app).toContain('window.innerWidth >= 1024')
+    expect(app).toContain('quickCreateThread')
+    expect(app).toContain('api.createThread({ workspaceId: targetWsId })')
 
     expect(timeline).not.toContain('总秘频道已就绪')
     expect(timeline).not.toContain('Guard / Playbook')
     expect(timeline).not.toContain('M1–M6')
-    expect(timeline).toContain('empty-ws-card')
+    expect(timeline).not.toContain('empty-ws-card')
 
-    expect(studio).toContain('workspaces')
-    expect(studio).toContain('onNewThread')
+    expect(studio).not.toContain('常驻项目')
+    expect(studio).not.toContain('studio-ws-row')
+    expect(studio).not.toContain('onNewThread')
+    expect(sidebar).toContain('自定义新建…')
     expect(dock).toContain('props.advancedMode')
     expect(gov).toContain('简洁模式')
     expect(gov).toContain('高级工具已开')
     expect(topbar).toContain('onToggleTheme')
     expect(topbar).toContain('onOpenGov')
+  })
+
+  it('creates zero-title direct threads with friendly placeholder and auto-renames on first message', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-v7-autotitle-'))
+    const store = new StateStore(join(dir, 'state.sqlite'))
+    try {
+      ensureSpineSchema(store.db)
+      const bus = new RuntimeEventBus()
+      const flusher = createSpineFlusher(store.db, createGitShardSink({ dir: join(dir, 'mem'), lock: new GitRepoLock() }))
+      const appender = createSpineAppender(store, flusher)
+      const settings = SettingsSchema.parse({ workspaces: [{ id: 'demo', repository: dir, baseBranch: 'main', editMode: 'in-place' }] })
+      const fakeDriver: DirectSessionDriver = {
+        harness: 'pi',
+        canSteer: true,
+        isBusy: () => false,
+        sendTurn: async () => ({ assistantText: 'ok' }),
+        abort: async () => false,
+        dispose: async () => undefined,
+      }
+      const mgr = new DirectThreadManager({
+        stateDir: dir,
+        sessionsDir: join(dir, 'sessions'),
+        store,
+        appender,
+        bus,
+        providers: await ProviderManager.create(dir),
+        rulings: new RulingManager(store, appender, bus),
+        attachments: new AttachmentStore(dir),
+        getSettings: () => settings,
+        createDriverOverride: () => fakeDriver,
+      })
+      const created = await mgr.create({ workspaceId: 'demo' })
+      expect(created.title).toBe('demo · 新对话')
+      await mgr.sendMessage(created.id, { text: '帮我排查首页登录超时与 token 刷新逻辑' })
+      expect(mgr.get(created.id)?.title).toBe('帮我排查首页登录超时与 token 刷新逻辑')
+      await mgr.close()
+    } finally {
+      store.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('enforces zero transition:all, zero inline styles, and <= 300 non-empty lines across v7 UI files', () => {

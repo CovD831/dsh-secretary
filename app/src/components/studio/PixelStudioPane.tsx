@@ -1,7 +1,7 @@
-import { FolderGit2, Maximize2, Plus, X } from 'lucide-react'
+import { Maximize2, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import '../../styles/studio.css'
-import type { RulingItem, ThreadRecord, WorkspaceDef } from '../../types.ts'
+import type { RulingItem, ThreadRecord } from '../../types.ts'
 import { HarnessIcon } from '../HarnessIcon.tsx'
 import { DioramaEngine } from './engine.ts'
 import type { DioramaBackdrop, HitBox } from './plans.ts'
@@ -10,13 +10,11 @@ import { projectThreadsToStudio } from './project-threads.ts'
 export interface PixelStudioPaneProps {
   readonly theme: 'light' | 'dark'
   readonly threads: readonly ThreadRecord[]
-  readonly workspaces?: readonly WorkspaceDef[]
   readonly rulings: readonly RulingItem[]
   readonly secBusy: boolean
   readonly focusBadgeCount: number
   readonly dreamerRunning?: boolean
   readonly onOpenThread: (id: string) => void
-  readonly onNewThread?: (workspaceId?: string) => void
   readonly onOpenFocus: () => void
   readonly onClose?: () => void
 }
@@ -67,7 +65,6 @@ export function PixelStudioPane(props: PixelStudioPaneProps) {
       .slice(0, 6),
     [props.threads],
   )
-  const workspaces = props.workspaces ?? []
 
   const handlePick = useCallback((hit: HitBox) => {
     if (hit.actionType === 'open-thread') props.onOpenThread(hit.threadId ?? hit.id)
@@ -131,25 +128,6 @@ export function PixelStudioPane(props: PixelStudioPaneProps) {
                   <span className={DOT_CLS[th.status] ?? 'pulse-dot is-idle'} /><HarnessIcon harness={th.harness} size={13} />
                   <span className="studio-shortcut-title">{th.title || th.id}</span>
                   {hasDiff && th.diffStat && <span className="diff-stat-chip mono"><span className="diff-stat-add">+{th.diffStat.additions}</span><span className="diff-stat-del">-{th.diffStat.deletions}</span></span>}
-                </button>
-              )
-            })}
-          </div>
-        </div>
-      )}
-
-      {workspaces.length > 0 && (
-        <div className="studio-shortcuts">
-          <div className="studio-shortcuts-head">{shortcutThreads.length === 0 ? '工位快捷入口 · 你的项目' : '常驻项目'}</div>
-          <div className="studio-shortcut-list">
-            {workspaces.map(ws => {
-              const activeInWs = props.threads.filter(t => !t.archivedAt && t.workspaceId === ws.id).length
-              return (
-                <button key={ws.id} type="button" className="studio-shortcut-row studio-ws-row" onClick={() => props.onNewThread?.(ws.id)} title={`在 ${ws.id} 开启贴身工位`}>
-                  <FolderGit2 size={13} className="studio-ws-icon" />
-                  <span className="studio-shortcut-title">{ws.id}</span>
-                  <span className="studio-ws-branch mono">{ws.baseBranch}</span>
-                  {activeInWs > 0 ? <span className="pill tabular">{activeInWs}</span> : <Plus size={12} className="studio-ws-plus" />}
                 </button>
               )
             })}

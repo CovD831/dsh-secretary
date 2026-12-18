@@ -57,7 +57,6 @@ interface DiffDockProps {
   readonly onSwarmUpdated: (swarm: SwarmSummaryView) => void
   readonly onOpenNewSwarm?: () => void
   readonly onOpenThread: (id: string) => void
-  readonly onNewThread?: (workspaceId?: string) => void
   readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
   readonly onRevokeGrant: (id: string) => Promise<void>
   readonly onTabChange: (t: DockTabId) => void
@@ -247,10 +246,10 @@ export function DiffDock(props: DiffDockProps) {
         ) : props.activeTab === 'studio' ? (
           <Suspense fallback={<div className="muted">正在加载工作室…</div>}>
             <PixelStudioPane
-              theme={props.theme} threads={props.threads} workspaces={props.workspaces} rulings={props.rulings}
+              theme={props.theme} threads={props.threads} rulings={props.rulings}
               secBusy={Boolean(props.secBusy)} focusBadgeCount={props.focusBadgeCount}
               dreamerRunning={props.dreamerRunning} onOpenThread={props.onOpenThread}
-              onNewThread={props.onNewThread} onOpenFocus={() => props.onTabChange('focus')}
+              onOpenFocus={() => props.onTabChange('focus')}
             />
           </Suspense>
         ) : props.activeTab === 'screen' ? (

@@ -116,7 +116,7 @@ export class DirectThreadManager {
 
     const nowIso = this.now().toISOString()
     return this.emitUpdated({
-      id, title: input.title?.trim() || `${ws?.id ?? '直连'} · ${profile?.label ?? harness}`,
+      id, title: input.title?.trim() || (ws ? `${ws.id} · 新对话` : `新对话 · ${profile?.label ?? harness}`),
       ...(ws ? { workspaceId: ws.id, baseBranch: ws.baseBranch } : {}), harness,
       ...(input.profileId ? { profileId: input.profileId } : {}), ...(provider ? { provider } : {}),
       ...(model ? { model } : {}), ...(effort ? { effort } : {}),
@@ -235,7 +235,7 @@ export class DirectThreadManager {
       text, origin, delivery: requested === 'interrupt' ? 'interrupt' : 'direct',
       ...(files.length ? { files } : {}), ...(attRefs.length ? { attachments: attRefs } : {}),
     })
-    const nextTitle = !latestRec.race && !latestRec.swarm && latestRec.title.includes(' · ') && this.threadStore.listItems(threadId, { limit: 3 }).rows.length <= 1
+    const nextTitle = !latestRec.race && !latestRec.swarm && (latestRec.title.includes(' · ') || latestRec.title === '新对话') && this.threadStore.listItems(threadId, { limit: 3 }).rows.length <= 1
       ? text.replace(/\s+/g, ' ').slice(0, 48) : latestRec.title
     const prep = this.deps.onPrepareTurn ? this.deps.onPrepareTurn(latestRec, text, origin) : { rec: latestRec, prompt: text }
     const runningRec = this.emitUpdated({ ...prep.rec, title: nextTitle, status: 'running', lastError: undefined, queueHeld: false })

@@ -54,17 +54,10 @@ export function App() {
   const [govTab, setGovTab] = useState<GovTabId | null>(null)
   const [draftRecipe, setDraftRecipe] = useState<WorkflowRecipe | null>(null)
   const [connectPrompt, setConnectPrompt] = useState<ConnectorPromptMeta | null>(null)
-  const activeIdRef = useRef(activeId); activeIdRef.current = activeId
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#161514' : '#faf9f6')
-  }, [theme])
+  const activeIdRef = useRef(activeId); activeIdRef.current = activeId; const creatingThreadRef = useRef(false)
+  useEffect(() => { document.documentElement.dataset.theme = theme; document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#161514' : '#faf9f6') }, [theme])
   useEffect(() => { if (!advancedMode && dockTab === 'screen') setDockTab('studio') }, [advancedMode, dockTab])
-  useEffect(() => {
-    const onResize = () => { if (window.innerWidth < 1024) setDockOpen(false) }
-    window.addEventListener('resize', onResize); return () => window.removeEventListener('resize', onResize)
-  }, [])
+  useEffect(() => { const onResize = () => { if (window.innerWidth < 1024) setDockOpen(false) }; window.addEventListener('resize', onResize); return () => window.removeEventListener('resize', onResize) }, [])
   useEffect(() => { if (activeId === 'secretary') setDesktopView('chat') }, [activeId])
 
   const flashToast = useCallback((msg: string) => { setToast(msg); setTimeout(() => setToast(cur => (cur === msg ? '' : cur)), 3200) }, [])
@@ -193,7 +186,14 @@ export function App() {
     else void api.listThreads().then(wb.setThreads)
   }
 
-  const openNewThread = (wsId?: string) => { setNewWsId(wsId); setShowNew(true) }
+  const openCustomNewThread = (wsId?: string) => { setNewWsId(wsId); setShowNew(true) }
+  const quickCreateThread = (wsId?: string) => {
+    if (creatingThreadRef.current) return
+    const targetWsId = wsId ?? activeThread?.workspaceId ?? wb.settings.workspaces[0]?.id
+    if (!targetWsId) { flashToast('请先在设置中配置工作区'); setGovTab('settings'); return }
+    creatingThreadRef.current = true
+    void api.createThread({ workspaceId: targetWsId }).then(th => { wb.setThreads(prev => [th, ...prev.filter(x => x.id !== th.id)]); selectChannel(th.id) }).catch(e => flashToast(e instanceof Error ? e.message : String(e))).finally(() => { creatingThreadRef.current = false })
+  }
   const openRaceModal = (prefill = '') => { setRacePrefillPrompt(prefill); setShowRace(true) }
   const openSwarmModal = (prefill = '') => { setSwarmPrefillGoal(prefill); setShowSwarm(true) }
   const toggleTheme = () => setTheme(t => (t === 'dark' ? 'light' : 'dark'))
@@ -223,7 +223,7 @@ export function App() {
           onThreadUpdated={handleThreadUpdated} onTaskUpdated={wb.refreshTasks} onFocusRefresh={wb.refreshFocus}
           onWorkflowRefresh={refreshWorkflows} onPrecipitateDraft={openPrecipitatedDraft} onConnectPrompt={setConnectPrompt}
           onOpenFleet={() => setShowFleetDrawer(true)} onSelectFleetKey={selectFleetKey} onSelectRelayNode={mobile.selectRelayNode}
-          onRemoveFleetKey={removeFleetKey} onAddFleetEntry={e => upsertFleetEntry(e, true)} onOpenNew={openNewThread}
+          onRemoveFleetKey={removeFleetKey} onAddFleetEntry={e => upsertFleetEntry(e, true)} onOpenNew={quickCreateThread}
           onOpenRace={() => openRaceModal()} onOpenSwarm={() => openSwarmModal()} onOpenImport={() => setShowImport(true)}
           onOpenCmdK={() => setShowCmdK(true)} onOpenMobilePair={() => setShowMobilePair(true)} onOpenGov={setGovTab}
           onToggleTheme={toggleTheme} onLogout={() => void mobile.logout()} onArchiveThread={archiveThread}
@@ -247,20 +247,20 @@ export function App() {
               workspaces={wb.settings.workspaces} pendingRulingsCount={wb.rulings.length} focusBadgeCount={focusBadgeCount}
               attentionTasksCount={attentionTasks} activeSwarmsCount={activeSwarmsCount} secretaryBusy={wb.secBusy}
               isLoopback={mobile.isLoopback} onOpenMobilePair={() => setShowMobilePair(true)} onMobileLogout={() => void mobile.logout()}
-              onOpenFleet={() => setShowFleetDrawer(true)} onSelect={selectChannel} onOpenFocus={toggleInboxDock} onOpenNew={openNewThread}
+              onOpenFleet={() => setShowFleetDrawer(true)} onSelect={selectChannel} onOpenFocus={toggleInboxDock} onOpenNew={quickCreateThread} onOpenCustomNew={openCustomNewThread}
               onOpenRace={() => openRaceModal()} onOpenSwarm={() => openSwarmModal()} onOpenImport={() => setShowImport(true)}
               onOpenGov={setGovTab} onOpenCmdK={() => setShowCmdK(true)} onToggleTheme={toggleTheme}
               onArchive={archiveThread} onRename={renameThread} onDelete={deleteThread}
             />
             <DesktopSessionStage
-              desktopView={desktopView} hideEmptyWorkspaces={dockOpen && dockTab === 'studio'} activeThread={activeThread} threads={wb.threads} workspaces={wb.settings.workspaces} timeline={wb.timeline}
+              desktopView={desktopView} activeThread={activeThread} threads={wb.threads} timeline={wb.timeline}
               feed={wb.feed} tasks={wb.tasks} secBusy={wb.secBusy} secStream={wb.secStream} secTools={wb.secTools}
               hasMore={wb.hasMore} rulings={wb.rulings} workflows={wb.workflows} connectors={wb.connectors}
               draftValue={drafts[activeId] ?? ''} onDraftChange={setActiveDraft} onLoadMore={loadMore} onSend={handleSend}
               onAbort={handleAbort} onPromoteQueue={async qid => { if (activeThread) await api.promoteQueued(activeThread.id, qid) }}
               onRemoveQueue={async qid => { if (activeThread) await api.removeQueued(activeThread.id, qid) }}
               onSlashAction={handleSlash} onHashSwitch={handleHashSwitch} onResolveRuling={wb.resolveRuling}
-              onOpenTask={openTaskInspector} onOpenThread={selectChannel} onOpenNewThread={openNewThread} onOpenFocus={() => openDockPane('focus')}
+              onOpenTask={openTaskInspector} onOpenThread={selectChannel} onOpenFocus={() => openDockPane('focus')}
               onConnectPrompt={setConnectPrompt} onThreadUpdated={() => handleThreadUpdated()} onInsertFileRef={insertFileRef}
               onOpenMemory={() => setGovTab('memory')} onTombstoneMemory={wb.tombstoneMemory} onToast={flashToast}
             />
@@ -273,7 +273,7 @@ export function App() {
               workflowRuns={wb.workflowRuns} workItems={wb.workItems} swarms={wb.swarms} recentSwarmPosts={wb.recentSwarmPosts}
               selectedSwarmId={selectedSwarmId} harnesses={wb.harnesses} providers={wb.providers} selectedTaskId={selectedTaskId}
               onSelectTask={setSelectedTaskId} onSelectSwarm={setSelectedSwarmId} onSwarmUpdated={handleSwarmUpdated}
-              onOpenNewSwarm={() => openSwarmModal()} onOpenThread={selectChannel} onNewThread={openNewThread} onResolveRuling={wb.resolveRuling}
+              onOpenNewSwarm={() => openSwarmModal()} onOpenThread={selectChannel} onResolveRuling={wb.resolveRuling}
               onRevokeGrant={wb.revokeGrant} onTabChange={handleDockTabChange} onClose={handleCloseDock}
               onThreadUpdated={() => handleThreadUpdated()} onTaskUpdated={wb.refreshTasks} onFocusRefresh={wb.refreshFocus}
               onWorkflowRefresh={refreshWorkflows} onPrecipitateDraft={openPrecipitatedDraft} onOpenConnectors={() => setGovTab('connectors')}
@@ -295,7 +295,7 @@ export function App() {
         onCloseCmdK={() => setShowCmdK(false)} onCloseGov={() => setGovTab(null)} onCloseConnect={() => setConnectPrompt(null)}
         onCloseMobilePair={() => setShowMobilePair(false)} onConsumeDraft={() => setDraftRecipe(null)} onSetThreads={wb.setThreads}
         onSetSwarms={wb.setSwarms} onSetConnectors={wb.setConnectors} onSelectActiveId={selectChannel} onOpenDockTab={openDockPane}
-        onToggleDockTab={toggleDockTab} onToggleTheme={toggleTheme} onOpenNew={() => openNewThread()} onOpenImport={() => setShowImport(true)}
+        onToggleDockTab={toggleDockTab} onToggleTheme={toggleTheme} onOpenNew={() => quickCreateThread()} onOpenImport={() => setShowImport(true)}
         onOpenGov={setGovTab} onSelectSwarm={setSelectedSwarmId} onRefreshBootstrap={() => void wb.bootstrap()} flashToast={flashToast}
       />
       {fleetDrawer}

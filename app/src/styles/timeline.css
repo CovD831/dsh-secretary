@@ -22,20 +22,6 @@
   letter-spacing: -0.02em; line-height: 1.3;
 }
 .empty-stage p { margin: 0; font-size: var(--text-sm); color: var(--ink-muted); max-width: 440px; line-height: 1.65; }
-.empty-ws-grid {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 10px; width: 100%; max-width: 480px; margin-top: 6px;
-}
-.empty-ws-card {
-  border: 1px solid var(--line-soft); border-radius: var(--r-md); background: var(--bg-sheet);
-  box-shadow: var(--shadow-card); padding: 12px 14px; text-align: left; cursor: pointer;
-  display: flex; flex-direction: column; gap: 4px; color: var(--ink);
-  transition: border-color 140ms var(--ease), background-color 140ms var(--ease), transform 140ms var(--ease);
-}
-.empty-ws-card:hover { border-color: var(--line-mid); transform: translateY(-1px); }
-.empty-ws-head { display: flex; align-items: center; gap: 7px; font-size: var(--text-sm); color: var(--ink); }
-.empty-ws-head svg { color: var(--ink-secondary); flex: 0 0 auto; }
-.empty-ws-meta { font-size: var(--text-xs); color: var(--ink-muted); }
 .starter-grid { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 6px; }
 .starter-grid .btn {
   border-radius: var(--r-pill); border-color: var(--line-soft); background: transparent; color: var(--ink-secondary);

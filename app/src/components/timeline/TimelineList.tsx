@@ -1,9 +1,9 @@
 /** 统一主时间线视图：支持直连线程 Paseo 级回合折叠与总秘结构化交付卡，内置 Disclosure Hold 与回底胶囊。 */
-import { ArrowDown, ArrowRightLeft, FileCode2, FolderGit2, ShieldAlert } from 'lucide-react'
+import { ArrowDown, ArrowRightLeft, FileCode2, ShieldAlert } from 'lucide-react'
 import { memo, useMemo, useState } from 'react'
 import { DisclosureProvider, useTimelineScrollController } from '../../hooks/useDisclosureHold'
 import { isAnnotatablePlan } from '../../lib/plan-sections'
-import type { ConnectorPromptMeta, FeedEntry, PublicConnectorView, TaskRecord, ThreadRecord, ThreadTimelineItem, WorkspaceDef } from '../../types'
+import type { ConnectorPromptMeta, FeedEntry, PublicConnectorView, TaskRecord, ThreadRecord, ThreadTimelineItem } from '../../types'
 import { HarnessIcon, harnessDisplayName } from '../HarnessIcon'
 import { PlanAnnotator } from './PlanAnnotator'
 import { SecretaryFeed } from './SecretaryFeed'
@@ -13,12 +13,10 @@ import { groupTimelineItems, TurnCollapseGroup } from './TurnCollapseGroup'
 
 interface TimelineListProps {
   readonly mode: 'thread' | 'secretary'
-  readonly hideEmptyWorkspaces?: boolean
   readonly items: readonly ThreadTimelineItem[]
   readonly feed: readonly FeedEntry[]
   readonly tasks?: readonly TaskRecord[]
   readonly threads?: readonly ThreadRecord[]
-  readonly workspaces?: readonly WorkspaceDef[]
   readonly secretaryStreamText: string
   readonly secretaryTools: readonly { readonly toolName: string; readonly phase: string }[]
   readonly hasMore?: boolean
@@ -26,7 +24,6 @@ interface TimelineListProps {
   readonly onStarterPick?: (prompt: string) => void
   readonly onOpenTask?: (taskId?: string) => void
   readonly onOpenThread?: (threadId: string) => void
-  readonly onOpenNewThread?: (workspaceId?: string) => void
   readonly onOpenFocus?: () => void
   readonly onSendPlanFeedback?: (text: string) => Promise<void> | void
   readonly connectors?: readonly PublicConnectorView[]
@@ -70,27 +67,9 @@ export const TimelineList = memo(function TimelineList(props: TimelineListProps)
               <h2>{props.mode === 'secretary' ? '有什么想推进的？' : '开始这段对话'}</h2>
               <p>
                 {props.mode === 'secretary'
-                  ? '直接说目标就行，后台工位进度在右侧工坊里余光可见。'
-                  : '直连当前项目工位，支持 @ 引用文件、粘贴截图与 / 快捷命令。'}
+                  ? '直接说目标，总秘自动派发工位，进度在右侧工坊可见。'
+                  : '首条消息自动命名会话，支持 @ 引用文件、贴图与 / 命令。'}
               </p>
-              {props.mode === 'secretary' && !props.hideEmptyWorkspaces && props.workspaces && props.workspaces.length > 0 && (
-                <div className="empty-ws-grid">
-                  {props.workspaces.slice(0, 4).map(ws => (
-                    <button
-                      key={ws.id}
-                      type="button"
-                      className="empty-ws-card"
-                      onClick={() => props.onOpenNewThread?.(ws.id)}
-                    >
-                      <span className="empty-ws-head">
-                        <FolderGit2 size={14} />
-                        <strong>{ws.id}</strong>
-                      </span>
-                      <span className="empty-ws-meta mono">{ws.baseBranch} · 点击开贴身工位</span>
-                    </button>
-                  ))}
-                </div>
-              )}
               <div className="starter-grid">
                 {STARTERS.map(s => (
                   <button key={s.label} type="button" className="btn btn-sm" onClick={() => props.onStarterPick?.(s.text)}>
