@@ -6,6 +6,32 @@ import { ISOLATION_CEILING, type WorkspaceDef, type WorkspaceRegistry } from './
 
 export const WORKSPACE_ID_PATTERN = /^[a-z][a-z0-9-]*$/
 
+const escapeRegex = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const findMentionedWorkspaces = (list: readonly WorkspaceDef[], text: string): WorkspaceDef[] =>
+  list.filter(w => new RegExp(`(?<![A-Za-z0-9_-])${escapeRegex(w.id)}(?![A-Za-z0-9_-])`, 'i').test(text))
+
+/** 省略 workspaceId 且未指定 cwd 时，按标题/正文唯一命中的已注册工作区 ID 确定性兜底；无命中或多仓并提才回退首个默认工作区。 */
+export function resolveWorkspaceForText(
+  workspaces: readonly WorkspaceDef[],
+  opts: { readonly explicitId?: string; readonly cwd?: string; readonly title?: string; readonly prompt?: string },
+): WorkspaceDef | undefined {
+  const id = opts.explicitId?.trim()
+  if (id) return workspaces.find(w => w.id === id)
+  if (workspaces.length <= 1 || opts.cwd?.trim()) return workspaces[0]
+  const title = opts.title?.trim() ?? ''
+  if (title) {
+    const hits = findMentionedWorkspaces(workspaces, title)
+    if (hits.length === 1) return hits[0]
+    if (hits.length > 1) return workspaces[0]
+  }
+  const prompt = opts.prompt?.trim() ?? ''
+  if (prompt) {
+    const hits = findMentionedWorkspaces(workspaces, prompt)
+    if (hits.length === 1) return hits[0]
+  }
+  return workspaces[0]
+}
+
 export type WorkspaceSettingsReader =
   | { settings(): Pick<Settings, 'workspaces'> }
   | (() => Pick<Settings, 'workspaces'>)

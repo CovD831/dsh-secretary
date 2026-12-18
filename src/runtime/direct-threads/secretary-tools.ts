@@ -123,7 +123,7 @@ export function buildThreadSecretaryTools(getThreads: () => DirectThreadManager 
         threadId: Type.Optional(Type.String({ description: '可选：续派已有子会话 ID；留空则新建子会话' })),
         title: Type.Optional(Type.String({ description: '新建子会话时的简短标题' })),
         prompt: Type.String({ description: '派给子会话的清晰任务指令（含已知文件路径、目标与验收条件）' }),
-        workspace: Type.Optional(Type.String({ description: '新建子会话时的工作区 ID（留空用默认工作区）' })),
+        workspace: Type.Optional(Type.String({ description: '新建子会话时的工作区 ID（多工作区时务必填已注册 ID；留空按内容唯一命中自动匹配或回退默认）' })),
         profileId: Type.Optional(Type.String({ description: '可选：工位预设 ID（如 executor / reviewer / ideator）' })),
         harness: HarnessOptional,
         delivery: Type.Optional(Type.Union([Type.Literal('auto'), Type.Literal('steer'), Type.Literal('queue')])),
@@ -147,6 +147,7 @@ export function buildThreadSecretaryTools(getThreads: () => DirectThreadManager 
           } else {
             target = await mgr.create({
               ...(params.title?.trim() ? { title: params.title.trim() } : {}),
+              promptHint: prompt,
               ...(params.workspace?.trim() ? { workspaceId: params.workspace.trim() } : {}),
               ...(params.profileId?.trim() ? { profileId: params.profileId.trim() } : {}),
               ...(params.harness ? { harness: params.harness as WorkerHarnessId } : {}),

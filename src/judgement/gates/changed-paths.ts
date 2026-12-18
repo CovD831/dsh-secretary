@@ -24,6 +24,7 @@ export interface ChangedPathsCtx {
   readonly gitDirtyPaths: readonly string[] | null
   readonly untrackedPaths?: readonly string[] | null
   readonly ignoreBuildGlobs?: readonly string[]
+  readonly gitWorktreeObserved?: boolean
   readonly sawShellWrite?: boolean
   readonly sawUnmeasuredTool?: boolean
   readonly unmeasuredTools?: readonly string[]
@@ -42,7 +43,8 @@ export const BUILD_OUTPUT_IGNORE_RULES: readonly string[] = Object.freeze([
   '*.tsbuildinfo', 'coverage/', '.local/', '.DS_Store', '*.log',
 ])
 
-const UNMEASURED_TOOL_RE = /^(?:bash|bash_persistent|sh|pwsh|pwsh_persistent|powershell|zsh|shell|cmd|str_replace_editor)$/i
+const SHELL_TOOL_RE = /^(?:bash|bash_persistent|sh|pwsh|pwsh_persistent|powershell|zsh|shell|cmd)$/i
+const NON_SHELL_UNMEASURED_TOOL_RE = /^str_replace_editor$/i
 const BUILD_DIR_SEGMENT_RE = /(?:^|\/)(?:dist|build|out|node_modules|\.pnpm-store|coverage|\.local)\//
 const TOP_LIB_DIR_RE = /^lib\//
 const BUILD_FILE_RE = /(?:(?:^|\/)\.DS_Store|\.tsbuildinfo|\.log)$/
@@ -102,7 +104,12 @@ function detectBlindTools(ctx: ChangedPathsCtx): string[] {
   if (ctx.sawShellWrite) hits.push('shell-write')
   if (ctx.sawUnmeasuredTool) hits.push('str_replace_editor/unmeasured-tool')
   for (const t of ctx.unmeasuredTools ?? []) if (t.trim() !== '') hits.push(t.trim())
-  for (const call of ctx.toolCalls ?? []) if (UNMEASURED_TOOL_RE.test(call.tool.trim())) hits.push(call.tool.trim())
+  const gitCoversShell = ctx.gitWorktreeObserved === true && ctx.gitDirtyPaths !== null && ctx.untrackedPaths !== null && ctx.untrackedPaths !== undefined
+  for (const call of ctx.toolCalls ?? []) {
+    const name = call.tool.trim()
+    if (NON_SHELL_UNMEASURED_TOOL_RE.test(name)) hits.push(name)
+    else if (!gitCoversShell && SHELL_TOOL_RE.test(name)) hits.push(name)
+  }
   return [...new Set(hits)]
 }
 

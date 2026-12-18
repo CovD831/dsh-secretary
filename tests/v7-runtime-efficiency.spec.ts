@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { computeGovernanceSopDrafts } from '../src/eval/governance-roi.ts'
 import { computeModuleLedger } from '../src/eval/ledger.ts'
 import { loadDepositPackage } from '../src/judgement/deposit.ts'
+import { evaluateChangedPaths } from '../src/judgement/gates/changed-paths.ts'
 import { writeMemoryPage } from '../src/memory/codec.ts'
 import { buildDepositExtension } from '../src/modules/deposit-runtime.ts'
 import type { ModuleInvocationMetric } from '../src/modules/types.ts'
@@ -23,6 +24,7 @@ import { createWorkerGuardExtension } from '../src/runtime/worker-guard.ts'
 import { AttachmentStore } from '../src/runtime/workspace-files.ts'
 import { createGitShardSink, createSpineAppender, createSpineFlusher, ensureSpineSchema, GitRepoLock } from '../src/spine/index.ts'
 import { StateStore } from '../src/storage/state-store.ts'
+import { resolveWorkspaceForText } from '../src/workspaces/index.ts'
 import type { TraceEvent } from '../src/trace/types.ts'
 import {
   buildWorkspacePitfallAppend,
@@ -236,7 +238,7 @@ describe('v7 P1 runtime efficiency: context mask, search budget, M3 pitfalls, ad
     const vacuous = buildAcceptanceReport({ contract: mkContract('echo ok'), round: 1, commandResults: [{ command: 'echo ok', exitCode: 0, outputTail: 'ok' }], changedFiles: ['src/a.ts'], at: '2026-12-18T00:01:00Z' })
     expect(vacuous.overall).toBe('unmeasured')
 
-    // P0-2B: verify.changed-paths ignores pure test/verify bash (allow) while still flagging mutating sed -i (unmeasured shell-blind)
+    // Plan A: Git worktree with complete gitDirty+untracked observes ordinary bash (including cd app && tsc), catches rogue writes as deny, and keeps true blind spots (.gitignore/git-mutate/outside-write/non-git) as unmeasured(shell-blind)
     const repo = mkTmp('v7-cp-')
     execFileSync('git', ['init', '-b', 'main'], { cwd: repo, stdio: 'ignore' })
     execFileSync('git', ['config', 'user.email', 't@t.local'], { cwd: repo, stdio: 'ignore' })
@@ -246,21 +248,36 @@ describe('v7 P1 runtime efficiency: context mask, search budget, M3 pitfalls, ad
     execFileSync('git', ['commit', '-m', 'init'], { cwd: repo, stdio: 'ignore' })
     writeFileSync(join(repo, 'a.ts'), 'export const a = 2\n', 'utf8')
     const cpPkg = await loadDepositPackage(join(process.cwd(), 'deposits', 'verify-changed-paths'))
-    const runCp = async (bashCmd: string) => {
+    const runCp = async (bashCmd: string, workDir = repo) => {
       const metrics: ModuleInvocationMetric[] = []
       const handlers = new Map<string, (ev: unknown) => Promise<unknown> | unknown>()
       const ext = buildDepositExtension(
         { id: 'verify.changed-paths', name: 'verify.changed-paths', kind: 'deposit', stage: 'enforce', path: '', hooks: ['tool_call', 'agent_before_settle'], hasCases: true },
-        cpPkg, m => metrics.push(m), { taskId: 'tk-cp', workDir: repo, declaredPaths: ['a.ts'] },
+        cpPkg, m => metrics.push(m), { taskId: 'tk-cp', workDir, declaredPaths: ['a.ts'] },
       )!
       ;(typeof ext === 'function' ? ext : ext.factory)({ on: (n: string, cb: (ev: unknown) => unknown) => { handlers.set(n, cb) } } as never)
       await handlers.get('tool_call')!({ toolName: 'edit', toolCallId: 'e1', input: { path: 'a.ts' } })
       await handlers.get('tool_call')!({ toolName: 'bash', toolCallId: 'b1', input: { command: bashCmd } })
       await handlers.get('agent_before_settle')!({})
-      return metrics[0]?.outcome
+      return metrics[0]
     }
-    expect(await runCp('npx vitest run tests/a.spec.ts && pnpm typecheck')).toBe('allow')
-    expect(await runCp("sed -i '' 's/a/b/' a.ts")).toBe('unmeasured')
+    expect((await runCp('npx vitest run tests/a.spec.ts && pnpm typecheck'))?.outcome).toBe('allow')
+    expect((await runCp('cd app && ./node_modules/.bin/tsc --noEmit 2>/dev/null'))?.outcome).toBe('allow')
+    expect((await runCp("echo '*.ts' >> .gitignore"))?.outcome).toBe('unmeasured')
+    expect((await runCp('git update-index --assume-unchanged a.ts'))?.outcome).toBe('unmeasured')
+    expect((await runCp('echo leak > ../escape.ts'))?.outcome).toBe('unmeasured')
+    // Undeclared file written inside worktree is physically caught as deny (not unmeasured)
+    writeFileSync(join(repo, 'rogue.ts'), 'export const x = 1\n', 'utf8')
+    expect((await runCp('echo ok'))?.outcome).toBe('deny')
+    rmSync(join(repo, 'rogue.ts'), { force: true })
+    // Non-Git directory still enforces shell-blind even for benign commands
+    const nonGit = mkTmp('v7-cp-nongit-')
+    expect((await runCp('npx vitest run', nonGit))?.outcome).toBe('unmeasured')
+    // Gate itself refuses to trust gitWorktreeObserved=true if git surfaces are missing
+    expect(evaluateChangedPaths({
+      declaredPaths: ['a.ts'], sessionDiffPaths: ['a.ts'], gitDirtyPaths: null, untrackedPaths: null,
+      gitWorktreeObserved: true, toolCalls: [{ tool: 'bash', hasDiff: false }],
+    })).toMatchObject({ kind: 'unmeasured', cause: 'shell-blind' })
 
     // P0-2C: observe-mode intentional skip does not poison RSI ledger or problem clusters
     const obsEvents = [{
@@ -312,5 +329,41 @@ describe('v7 P1 runtime efficiency: context mask, search budget, M3 pitfalls, ad
     expect(checkReadonlyToolGuard('read', { path: '.env' }, gDir, false)).toContain('硬红线')
     expect(checkReadonlyToolGuard('read', { path: '.env.local' }, gDir, false)).toContain('硬红线')
     expect(isHardRedline('write', { path: '.env.example' }, gDir)).toContain('硬红线')
+  })
+
+  it('resolves omitted workspaceId deterministically from unique title/prompt mention (T1 cross-workspace routing)', async () => {
+    const wsA = { id: 'dsh-secretary', repository: '/tmp/dsh-secretary', baseBranch: 'v3-pi-core', branchPrefix: 'sec/', isolation: 'I2' as const }
+    const wsB = { id: 'ohs-report', repository: '/tmp/ohs-report', baseBranch: 'main', branchPrefix: 'sec/', isolation: 'I2' as const }
+    const list = [wsA, wsB]
+    expect(resolveWorkspaceForText(list, { title: '只读侦察', prompt: '帮我看看ohs-report这个项目的入口' })?.id).toBe('ohs-report')
+    expect(resolveWorkspaceForText(list, { title: '分析 ohs-report 结构', prompt: '对比 dsh-secretary，只改 ohs-report' })?.id).toBe('ohs-report')
+    expect(resolveWorkspaceForText(list, { title: '双仓对比', prompt: '对比 dsh-secretary 和 ohs-report 的测试框架' })?.id).toBe('dsh-secretary')
+    expect(resolveWorkspaceForText(list, { explicitId: 'dsh-secretary', prompt: '帮我看 ohs-report' })?.id).toBe('dsh-secretary')
+    expect(resolveWorkspaceForText(list, { explicitId: 'missing-repo', prompt: '帮我看 ohs-report' })).toBeUndefined()
+    expect(resolveWorkspaceForText(list, { cwd: '/tmp/custom', prompt: '帮我看 ohs-report' })?.id).toBe('dsh-secretary')
+
+    const dir = mkTmp('v7-ws-route-')
+    const store = new StateStore(join(dir, 'state.sqlite'))
+    try {
+      ensureSpineSchema(store.db)
+      const bus = new RuntimeEventBus()
+      const appender = createSpineAppender(store, createSpineFlusher(store.db, createGitShardSink({ dir: join(dir, 'mem'), lock: new GitRepoLock() })))
+      const repoA = mkTmp('v7-repo-a-'), repoB = mkTmp('v7-repo-b-')
+      const settings = SettingsSchema.parse({
+        workspaces: [
+          { id: 'dsh-secretary', repository: repoA, baseBranch: 'main', branchPrefix: 'sec/', isolation: 'I2', editMode: 'in-place' },
+          { id: 'ohs-report', repository: repoB, baseBranch: 'main', branchPrefix: 'sec/', isolation: 'I2', editMode: 'in-place' },
+        ],
+      })
+      const mgr = new DirectThreadManager({
+        store, appender, bus, stateDir: dir, sessionsDir: join(dir, 'sessions'), providers: await ProviderManager.create(dir),
+        rulings: new RulingManager(store, appender, bus), attachments: new AttachmentStore(dir),
+        getSettings: () => settings,
+      })
+      const th = await mgr.create({ title: '调研入口', promptHint: '请查看 ohs-report 的前端目录' })
+      expect(th.workspaceId).toBe('ohs-report')
+      expect(th.workDir).toBe(repoB)
+      await mgr.close()
+    } finally { store.close() }
   })
 })

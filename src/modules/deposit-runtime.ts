@@ -17,12 +17,14 @@ import type { LoadedModuleInfo, ModuleInvocationMetric, ModuleRuntimeCapability 
 const TEST_PATH_RE = /(?:^|\/)(?:tests?|__tests__|spec)\/|\.(?:spec|test)\.[a-z0-9]+$/i
 const DOC_PATH_RE = /\.(?:md|mdx|txt|rst)$/i
 export const VERIFY_LIKE_CMD_RE = /\b(?:test|vitest|jest|pytest|mocha|ava|tap|tsc|typecheck|check|build|lint|eslint|biome|mypy|ruff|phpunit|rspec|cargo\s+test|go\s+test|npm\s+run\s+(?:test|check|build|lint)|pnpm\s+(?:test|check|build|lint))\b/i
-const SHELL_MUTATE_RE = /(?:^|[^0-9])>>?|\b(?:tee|rm|mv|cp|touch|mkdir|chmod|chown|install|ln|dd|truncate|patch)\b|\bsed\s+-[^\s]*i|\bgit\s+(?:checkout|restore|reset|clean|apply|cherry-pick|revert|merge|rebase|commit|add|stash|am)\b|\b(?:python3?|node|perl|ruby)\s+-(?:c|e)\b|\b(?:npm|pnpm|yarn|bun)\s+(?:i|install|add|remove|rm|uninstall|update|up)\b/i
-const SHELL_SAFE_VERIFY_OR_READ_RE = /^(?:(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S+)\s+)*)(?:(?:pnpm|npm|yarn|bun)\s+(?:(?:--dir\s+\S+\s+)?(?:run|exec)\s+)?(?:typecheck|test|lint|build(?::\S+)?|check|tsc|vitest|jest|eslint|biome)\b|(?:npx\s+|(?:\.\/)?(?:app\/)?node_modules\/\.bin\/)?(?:tsc|vitest|jest|mocha|eslint|biome|tsdown)\b|(?:pytest|mypy|pyright|ruff|flake8|cargo\s+(?:test|check|clippy)|go\s+(?:test|vet)|node\s+--test)\b|(?:[A-Za-z0-9_./-]*python3?\s+-m\s+(?:unittest|pytest|mypy|py_compile))\b|git\s+(?:status|diff|log|show|rev-parse|branch|ls-files)\b|(?:ls|pwd|cat|head|tail|wc|rg|grep|find|which|echo|printf)\b)/i
-const isReadonlyOrVerifyShellCommand = (cmd: string | undefined): boolean => {
+const SHELL_GIT_META_RE = /(?:^|[\s/"'=])(?:\.git(?:\/|\b)|\.gitignore\b)/i
+const SHELL_GIT_STATE_MUTATE_RE = /\bgit\s+(?:-[A-Za-z]\s+\S+\s+)*(?:commit|reset|checkout|restore|clean|stash|rebase|merge|cherry-pick|apply|am|update-index|config|rm|mv|branch|tag)\b/i
+const SHELL_OUTSIDE_REDIRECT_RE = /(?:[0-9]?>>?|\btee(?:\s+-[a-zA-Z]+)*)\s*['"]?(?:~\/|\.\.\/|\/(?!dev\/null\b))/i
+const SHELL_OUTSIDE_WRITE_CMD_RE = /\b(?:cp|mv|rm|touch|mkdir|ln|install|dd|truncate|patch)\b[^;&|\n]*(?:~\/|\.\.\/)/i
+const isGitObservationBlindCommand = (cmd: string | undefined): boolean => {
   const s = cmd?.trim()
-  if (!s || SHELL_MUTATE_RE.test(s)) return false
-  return s.split(/\s*(?:&&|\|\||;|\|)\s*/).every(part => Boolean(part.trim()) && SHELL_SAFE_VERIFY_OR_READ_RE.test(part.trim()))
+  if (!s) return true
+  return SHELL_GIT_META_RE.test(s) || SHELL_GIT_STATE_MUTATE_RE.test(s) || SHELL_OUTSIDE_REDIRECT_RE.test(s) || SHELL_OUTSIDE_WRITE_CMD_RE.test(s)
 }
 const EXECUTABLE_BUILTIN_GATES = new Set([
   'verify.command-contract', 'verify.change-test-coverage', 'verify.changed-paths', 'verify.rerun', 'verify.diff-review',
@@ -124,7 +126,7 @@ export function buildDepositExtension(
       const pendingCmds = new Map<string, string>()
       const observedTools: Array<{ tool: string; hasDiff?: boolean }> = []
       const baselineDirty = new Set<string>()
-      let baselineCaptured = false, writeEpoch = 0, diffEpoch = 0, settleRetries = 0, diffReviewRejects = 0
+      let baselineCaptured = false, sawBlindShell = false, writeEpoch = 0, diffEpoch = 0, settleRetries = 0, diffReviewRejects = 0
       const cacheKeyFor = (phase: 'start' | 'settle'): string | undefined => (runKey ? `${runKey}:${phase}:${diffEpoch}` : undefined)
 
       pi.on('before_agent_start', async ev => {
@@ -164,7 +166,8 @@ export function buildDepositExtension(
         if (SHELL_TOOLS.has(ev.toolName)) {
           const cmd = pickStringArg(ev.input, ['command', 'cmd', 'script'])
           if (cmd) pendingCmds.set(ev.toolCallId, cmd)
-          if (!isReadonlyOrVerifyShellCommand(cmd)) observedTools.push({ tool: ev.toolName, hasDiff: false })
+          observedTools.push({ tool: ev.toolName, hasDiff: false })
+          if (isGitObservationBlindCommand(cmd)) sawBlindShell = true
           if (compiled && manifest.rule?.kind === 'command_check' && cmd && manifest.rule.forbidPatterns?.length) {
             const v = await evaluateCompiledEntry(compiled, { [manifest.rule.inputField ?? 'commands']: [{ command: cmd, exitCode: 0 }] })
             const forbidHit = v.kind === 'deny' && v.blockers.some(b => b.includes('禁止命令模式'))
@@ -233,8 +236,9 @@ export function buildDepositExtension(
           v = evaluateCommandContract({ codeChangedPaths: codeChanged, verifyCommands })
         } else if (manifest.id === 'verify.change-test-coverage' && codeChanged.length > 0) {
           v = evaluateChangeTestCoverage({ codeChangedPaths: codeChanged, testChangedPaths: allChanged.filter(p => TEST_PATH_RE.test(p)), changedCodeLines: diff.changedCodeLines })
-        } else if (manifest.id === 'verify.changed-paths' && ctx.declaredPaths?.length && allChanged.length > 0) {
-          v = evaluateChangedPaths({ declaredPaths: ctx.declaredPaths, sessionDiffPaths: [...observedWrites], gitDirtyPaths: diff.gitDirty, untrackedPaths: diff.untracked, toolCalls: observedTools })
+        } else if (manifest.id === 'verify.changed-paths' && ctx.declaredPaths?.length && (allChanged.length > 0 || sawBlindShell || ((diff.gitDirty === null || diff.untracked === null) && observedTools.length > 0))) {
+          const gitWorktreeObserved = diff.gitDirty !== null && diff.untracked !== null
+          v = evaluateChangedPaths({ declaredPaths: ctx.declaredPaths, sessionDiffPaths: [...observedWrites], gitDirtyPaths: diff.gitDirty, untrackedPaths: diff.untracked, gitWorktreeObserved, ...(sawBlindShell ? { sawShellWrite: true } : {}), toolCalls: observedTools })
         } else if (manifest.id === 'verify.rerun' && codeChanged.length > 0) {
           const passedCmd = postEditShells.find(s => s.exitCode === 0 && !inspectVerifyCommand(s.command))
           v = passedCmd ? { kind: 'allow', produced: { verifiedBy: passedCmd.command } } : { kind: 'deny', blockers: ['修改代码后尚未执行并通过任何真实可证伪验证命令（exitCode=0）'] }

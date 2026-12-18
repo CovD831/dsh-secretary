@@ -72,7 +72,8 @@ export async function evaluateExternalChangedPaths(inp: {
   const cpV = evaluateChangedPaths({
     declaredPaths: inp.declaredPaths, sessionDiffPaths: null,
     gitDirtyPaths: diff.gitDirty, untrackedPaths: diff.untracked,
-    toolCalls: diff.gitDirty !== null ? [] : inp.observedTools,
+    gitWorktreeObserved: diff.gitDirty !== null && diff.untracked !== null,
+    toolCalls: inp.observedTools,
   })
   inp.appender.append({
     id: `mod:inv:${cpDep.id}:${inp.taskId}:${Date.now()}`, at: inp.now().toISOString(), stream: `ticket:${inp.taskId}`, type: 'module.invoked',

@@ -17,6 +17,7 @@ export {
   createWorkspaceRegistry,
   isActionWithinIsolation,
   registerDispatchIsolationGate,
+  resolveWorkspaceForText,
   validateWorkspaceDef,
   type WorkspaceSettingsReader,
 } from './registry.ts'

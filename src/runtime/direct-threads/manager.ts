@@ -9,7 +9,7 @@ import { resolveAgentProfile } from '../profiles.ts'
 import type { SpineAppender } from '../../spine/types.ts'
 import type { StateStore } from '../../storage/state-store.ts'
 import { ThreadStore } from '../../storage/thread-store.ts'
-import { checkMandateIsolation, provisionWorktree, type WorkspaceDef } from '../../workspaces/index.ts'
+import { checkMandateIsolation, provisionWorktree, resolveWorkspaceForText, type WorkspaceDef } from '../../workspaces/index.ts'
 import type { WorkerHarnessId } from '../cli-adapters/types.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
 import { runWorkspacePrepare } from '../long-run-control.ts'
@@ -92,7 +92,7 @@ export class DirectThreadManager {
   async create(input: CreateThreadInput): Promise<ThreadRecord> {
     const settings = this.deps.getSettings()
     if (input.workspaceId && !this.resolveWorkspace(input.workspaceId)) throw httpErr(400, `找不到工作区: ${input.workspaceId}`)
-    const ws = this.resolveWorkspace(input.workspaceId)
+    const ws = resolveWorkspaceForText(settings.workspaces, { explicitId: input.workspaceId, cwd: input.cwd, title: input.title, prompt: input.promptHint })
     const baseDir = input.cwd ?? ws?.repository
     if (!baseDir) throw httpErr(400, '未指定工作目录且尚未配置工作区')
 

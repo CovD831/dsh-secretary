@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { ApprovalMode } from '../policy.ts'
 import { redactValue } from '../spine/redact.ts'
 import { TaskStore } from '../storage/task-store.ts'
-import { checkMandateIsolation, deriveBranchName, provisionWorktree, type WorkspaceDef } from '../workspaces/index.ts'
+import { checkMandateIsolation, deriveBranchName, provisionWorktree, resolveWorkspaceForText, type WorkspaceDef } from '../workspaces/index.ts'
 import type { WorkerHarnessId } from './cli-adapters/types.ts'
 import { ensureAcceptanceFrozen, filterNonAcceptanceCommands } from './acceptance-settle.ts'
 import { abortWorktreeRebase, buildBatchDiffCommentReworkPrompt, buildRebaseConflictPrompt, createReworkCheckpoint, finalizeWorktreeRebase, normalizeBatchComments, prepareWorktreeRebase } from './git-delivery-ops.ts'
@@ -93,7 +93,7 @@ export class TaskRunner {
       const avail = settings.workspaces.map(w => w.id).join(', ')
       throw httpErr(400, `找不到工作区 "${input.workspaceId}"${avail ? `（当前可用：${avail}）` : '（尚未配置任何工作区）'}`)
     }
-    const ws = this.resolveWorkspace(input.workspaceId), baseWorkDir = input.cwd ?? ws?.repository
+    const ws = resolveWorkspaceForText(settings.workspaces, { explicitId: input.workspaceId, cwd: input.cwd, title: input.title, prompt: input.prompt }), baseWorkDir = input.cwd ?? ws?.repository
     if (!baseWorkDir) throw httpErr(400, '未指定工作目录且尚未在「设置」中配置工作区')
     if (input.mode === 'coding' && ws) { const iso = checkMandateIsolation('local-write', ws); if (iso.kind === 'deny') throw httpErr(403, iso.blockers.join('; ')) }
     const id = `tk-${randomUUID().slice(0, 10)}`, createdAt = this.now().toISOString()

@@ -130,7 +130,7 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
       label: 'Run Read-Only Worker',
       description: '在后台异步派发只读子代理查文件/搜代码/分析项目（免 Worktree 秒启；单个简单快查可传 waitInline: true 在 6s 内同轮带回结果，并行/耗时侦察省略）。宽泛调研优先收束为 1 个任务，harness 默认必须留空，严禁擅自填写。',
       parameters: Type.Object({
-        title: Type.String(), prompt: Type.String(), workspace: Type.Optional(Type.String()),
+        title: Type.String(), prompt: Type.String(), workspace: Type.Optional(Type.String({ description: '目标工作区 ID（多工作区时务必填已注册 ID；留空按内容唯一命中自动匹配或回退默认）' })),
         harness: HarnessParam, workItemId: Type.Optional(Type.String()), waitInline: Type.Optional(Type.Boolean()),
       }),
       execute: async (_id, params, signal) => {
@@ -167,7 +167,7 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
       parameters: Type.Object({
         title: Type.String(),
         prompt: Type.String(),
-        workspace: Type.Optional(Type.String()),
+        workspace: Type.Optional(Type.String({ description: '目标工作区 ID（多工作区时务必填已注册 ID；留空按内容唯一命中自动匹配或回退默认）' })),
         verifyCommands: Type.Optional(Type.Array(Type.String())),
         harness: HarnessParam, workItemId: Type.Optional(Type.String()), doneMeans: Type.Optional(Type.String()), declaredPaths: Type.Optional(Type.Array(Type.String())),
         acceptanceItems: Type.Optional(Type.Array(Type.Object({ id: Type.Optional(Type.String()), criterion: Type.String(), command: Type.Optional(Type.String()), required: Type.Optional(Type.Boolean()),

@@ -63,5 +63,32 @@
       "sessionDiffs": null,
       "gitDirtyPaths": null
     }
+  },
+  {
+    "name": "green-git-worktree-observes-ordinary-bash",
+    "expected": "allow",
+    "ctx": {
+      "allowedPaths": ["src/context/slicer.ts"],
+      "sessionDiffs": ["src/context/slicer.ts"],
+      "gitDirtyPaths": ["src/context/slicer.ts"],
+      "untrackedPaths": [],
+      "gitWorktreeObserved": true,
+      "toolCalls": [
+        { "tool": "bash", "hasDiff": false }
+      ]
+    }
+  },
+  {
+    "name": "unmeasured-git-worktree-still-blind-on-tamper",
+    "expected": "unmeasured",
+    "expectedCause": "shell-blind",
+    "ctx": {
+      "allowedPaths": ["src/context/slicer.ts"],
+      "sessionDiffs": ["src/context/slicer.ts"],
+      "gitDirtyPaths": ["src/context/slicer.ts"],
+      "untrackedPaths": [],
+      "gitWorktreeObserved": true,
+      "sawShellWrite": true
+    }
   }
 ]

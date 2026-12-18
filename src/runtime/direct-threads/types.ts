@@ -275,7 +275,7 @@ export function stripProviderModelPrefix(model?: string, providerId?: string): s
 }
 
 export interface CreateThreadInput {
-  readonly title?: string; readonly workspaceId?: string; readonly profileId?: string; readonly harness?: WorkerHarnessId
+  readonly title?: string; readonly promptHint?: string; readonly workspaceId?: string; readonly profileId?: string; readonly harness?: WorkerHarnessId
   readonly provider?: string; readonly model?: string; readonly effort?: string
   readonly capabilities?: readonly CapabilityId[]; readonly strictIsolation?: boolean
   readonly editMode?: ThreadEditMode; readonly cwd?: string; readonly race?: ThreadRaceMeta; readonly swarm?: ThreadSwarmMeta
