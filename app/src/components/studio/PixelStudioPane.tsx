@@ -1,7 +1,7 @@
 import { Maximize2, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import '../../styles/studio.css'
-import type { RulingItem, ThreadRecord } from '../../types.ts'
+import type { RulingItem, TaskRecord, ThreadRecord } from '../../types.ts'
 import { HarnessIcon } from '../HarnessIcon.tsx'
 import { DioramaEngine } from './engine.ts'
 import type { DioramaBackdrop, HitBox } from './plans.ts'
@@ -10,6 +10,7 @@ import { projectThreadsToStudio } from './project-threads.ts'
 export interface PixelStudioPaneProps {
   readonly theme: 'light' | 'dark'
   readonly threads: readonly ThreadRecord[]
+  readonly tasks?: readonly TaskRecord[]
   readonly rulings: readonly RulingItem[]
   readonly secBusy: boolean
   readonly focusBadgeCount: number
@@ -56,8 +57,8 @@ export function PixelStudioPane(props: PixelStudioPaneProps) {
 
   const backdrop: DioramaBackdrop = props.theme === 'dark' ? 'walnut' : 'transparent'
   const projection = useMemo(
-    () => projectThreadsToStudio({ threads: props.threads, rulings: props.rulings, secBusy: props.secBusy, dreamer: props.dreamerRunning }),
-    [props.threads, props.rulings, props.secBusy, props.dreamerRunning],
+    () => projectThreadsToStudio({ threads: props.threads, tasks: props.tasks, rulings: props.rulings, secBusy: props.secBusy, dreamer: props.dreamerRunning }),
+    [props.threads, props.tasks, props.rulings, props.secBusy, props.dreamerRunning],
   )
   const shortcutThreads = useMemo(
     () => props.threads.filter(t => !t.archivedAt)

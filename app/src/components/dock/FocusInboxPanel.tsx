@@ -3,7 +3,7 @@ import { Bell, Check, ChevronRight, Plus, RefreshCw, ShieldCheck, ThumbsDown, Th
 import { useState } from 'react'
 import { api } from '../../lib/api'
 import { waitingGates, selectVisibleProposal } from '../../lib/focus-count'
-import { stripInlineMarkdown } from '../../lib/summary-cleaner'
+import { formatTaskError, stripInlineMarkdown } from '../../lib/summary-cleaner'
 import type { ApprovalGrant, ApprovalGrantScope, EvalProposalItem, MemoryAttentionView, RulingItem, TaskRecord, ThreadRecord, WatchItem, WorkflowRunRecord, WorkspaceDef } from '../../types'
 import { FocusMemoryProposalCards } from './FocusMemoryProposalCards'
 import { WorkflowGateCards, WorkflowRunningRows } from './FocusWorkflowCards'
@@ -53,6 +53,7 @@ export function FocusInboxPanel(props: FocusInboxPanelProps) {
   const runningThreads = props.threads.filter(t => t.status === 'running')
   const triggeredWatches = props.watches.filter(w => w.status === 'triggered')
   const activeWatches = props.watches.filter(w => w.status === 'active' || w.status === 'snoozed')
+  const attentionTasks = props.tasks.filter(t => t.status === 'failed' || t.status === 'waiting_quota')
   const runningTasks = props.tasks.filter(t => t.status === 'running' || t.status === 'queued' || t.status === 'waiting_approval')
   const gates = waitingGates(props.workflowRuns)
   const gateRulingIds = new Set(gates.map(g => g.rulingId))
@@ -90,7 +91,7 @@ export function FocusInboxPanel(props: FocusInboxPanelProps) {
 
   const openMemoryAttention = (props.memoryAttention ?? []).filter(a => a.status === 'pending' || a.status === 'asked')
   const hasProposal = Boolean(selectVisibleProposal(props.evalProposals ?? [], Boolean(props.secBusy)))
-  const emptyAll = plainRulings.length === 0 && gates.length === 0 && runningRuns.length === 0 && props.watches.length === 0 && attentionThreads.length === 0 && runningThreads.length === 0 && runningTasks.length === 0 && openMemoryAttention.length === 0 && !hasProposal
+  const emptyAll = plainRulings.length === 0 && gates.length === 0 && runningRuns.length === 0 && props.watches.length === 0 && attentionThreads.length === 0 && runningThreads.length === 0 && attentionTasks.length === 0 && runningTasks.length === 0 && openMemoryAttention.length === 0 && !hasProposal
 
   return (
     <div className="gov-list">
@@ -139,9 +140,18 @@ export function FocusInboxPanel(props: FocusInboxPanelProps) {
         onToast={props.onToast}
       />
 
-      {(attentionThreads.length > 0 || runningThreads.length > 0 || runningTasks.length > 0 || runningRuns.length > 0) && (
+      {(attentionThreads.length > 0 || runningThreads.length > 0 || attentionTasks.length > 0 || runningTasks.length > 0 || runningRuns.length > 0) && (
         <div className="field">
-          <span className="field-label">子会话与队列动态 ({attentionThreads.length + runningThreads.length + runningTasks.length + runningRuns.length})</span>
+          <span className="field-label">子会话与队列动态 ({attentionThreads.length + runningThreads.length + attentionTasks.length + runningTasks.length + runningRuns.length})</span>
+          {attentionTasks.map(tk => (
+            <div key={tk.id} className="gov-row">
+              <div className="gov-row-main">
+                <span className="gov-row-title"><span className={`pill ${tk.status === 'waiting_quota' ? 'pill-brass' : 'pill-rust'}`}>{tk.status === 'waiting_quota' ? '限流等待' : '执行失败'}</span> {tk.title}</span>
+                <span className="gov-row-sub">{formatTaskError(tk.error ?? '')}</span>
+              </div>
+              <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onOpenTask(tk.id)}>查看 <ChevronRight size={12} /></button>
+            </div>
+          ))}
           {attentionThreads.map(th => (
             <div key={th.id} className="gov-row">
               <div className="gov-row-main">

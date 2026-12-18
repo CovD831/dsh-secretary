@@ -5,21 +5,13 @@ import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { access as fsAccess, readFile as fsReadFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import {
-  createLocalBashOperations, createReadToolDefinition, truncateHead,
-  type BashOperations, type ReadOperations, type ReadToolOptions,
-} from '@earendil-works/pi-coding-agent'
+import { createLocalBashOperations, createReadToolDefinition, truncateHead, type BashOperations, type ReadOperations, type ReadToolOptions } from '@earendil-works/pi-coding-agent'
 import { filterCommandOutput, isFilterableCommand } from './output-filter.ts'
 import { classifyCapabilityCommand } from './capabilities.ts'
-import {
-  buildMacOsSandboxProfile, buildSandboxChildEnv, canonicalPath, DEFAULT_BASH_TIMEOUT_SECONDS, IS_POSIX, killProcessGroup,
-} from './process-control.ts'
+import { buildMacOsSandboxProfile, buildSandboxChildEnv, canonicalPath, DEFAULT_BASH_TIMEOUT_SECONDS, IS_POSIX, killProcessGroup } from './process-control.ts'
 export { buildMacOsSandboxProfile, buildSandboxChildEnv } from './process-control.ts'
 
-export const READ_LIMITS = {
-  readonly: { maxLines: 160, maxBytes: 8192 },
-  coding: { maxLines: 300, maxBytes: 16384 },
-} as const
+export const READ_LIMITS = { readonly: { maxLines: 160, maxBytes: 8192 }, coding: { maxLines: 300, maxBytes: 16384 } } as const
 
 export const SAFE_READ_TOOLS = new Set(['read', 'grep', 'find', 'ls', 'read_image', 'web_search', 'web_fetch', 'connector_list', 'connector_read'])
 export const CONNECTOR_TOOLS = new Set(['connector_list', 'connector_read', 'connector_call'])
@@ -198,16 +190,21 @@ export function createBudgetedReadToolDefinition(cwd: string, mode: 'readonly' |
     description: `${base.description} [Budget: max ${budget.maxLines} lines / ${Math.round(budget.maxBytes / 1024)}KB]`,
     async execute(id: string, params: Parameters<typeof base.execute>[1], signal: Parameters<typeof base.execute>[2], onUpdate: Parameters<typeof base.execute>[3], ctx: Parameters<typeof base.execute>[4]) {
       const clampedLimit = params.limit !== undefined ? Math.min(params.limit, budget.maxLines) : budget.maxLines
-      const res = await base.execute(id, { ...params, limit: clampedLimit }, signal, onUpdate, ctx)
-      const content = res.content.map(block => {
-        if (block.type !== 'text' || Buffer.byteLength(block.text, 'utf8') <= budget.maxBytes) return block
-        const tr = truncateHead(block.text, { maxLines: budget.maxLines, maxBytes: budget.maxBytes })
-        const nextOffset = (params.offset ?? 1) + Math.max(1, tr.outputLines)
-        const totalHint = /\b(\d+)\s+lines?\s+total\b|\bof\s+(\d+)\s+lines?\b/i.exec(block.text)
-        const totalLines = totalHint?.[1] ?? totalHint?.[2]
-        return { ...block, text: `${tr.content}\n\n[Truncated to ${mode} budget (${budget.maxLines} lines / ${budget.maxBytes}B${totalLines ? `; ${totalLines} lines total` : ''}). Use offset=${nextOffset} to continue.]` }
-      })
-      return { ...res, content }
+      let res: Awaited<ReturnType<typeof base.execute>>
+      try { res = await base.execute(id, { ...params, limit: clampedLimit }, signal, onUpdate, ctx) } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        if (/Offset\s+\d+\s+is\s+beyond\s+end\s+of\s+file\s+\(\d+\s+lines?\s+total\)/i.test(msg)) return { content: [{ type: 'text', text: `[${msg}]` }], details: { truncation: undefined } }
+        throw err
+      }
+      return {
+        ...res,
+        content: res.content.map(block => {
+          if (block.type !== 'text' || Buffer.byteLength(block.text, 'utf8') <= budget.maxBytes) return block
+          const tr = truncateHead(block.text, { maxLines: budget.maxLines, maxBytes: budget.maxBytes }), nextOffset = (params.offset ?? 1) + Math.max(1, tr.outputLines)
+          const totalHint = /\b(\d+)\s+lines?\s+total\b|\bof\s+(\d+)\s+lines?\b/i.exec(block.text), totalLines = totalHint?.[1] ?? totalHint?.[2]
+          return { ...block, text: `${tr.content}\n\n[Truncated to ${mode} budget (${budget.maxLines} lines / ${budget.maxBytes}B${totalLines ? `; ${totalLines} lines total` : ''}). Use offset=${nextOffset} to continue.]` }
+        }),
+      }
     },
   }
 }

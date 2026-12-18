@@ -385,7 +385,7 @@ describe('M5.0 极简 Web 后端补口验收', () => {
       const first = await api('POST', '/api/chat', { text: 'ANALYZE_TWO 帮我分析项目' })
       expect(first.status).toBe(200)
       expect(Date.now() - t0).toBeLessThan(500)
-      expect(secretarySystemSeen).toContain('ASD-STE100')
+      expect(secretarySystemSeen).toContain('说简单自然的人话')
 
       // 2) 子任务还在跑期间，老板立刻再问问题必须随时响应（200 而非 409）
       const ping = await api('POST', '/api/chat', { text: 'QUICK_PING 你现在能回我吗' })
@@ -407,7 +407,7 @@ describe('M5.0 极简 Web 后端补口验收', () => {
       expect(briefings[0]?.text).toContain('结论：项目结构与依赖均清晰')
       expect(briefings[0]?.text).not.toContain('WORKER_LONG_RAW')
       expect(briefings[0]?.meta?.sourceTasks?.length).toBe(2)
-      expect(briefingPromptSeen).toContain('ASD-STE100')
+      expect(briefingPromptSeen).toContain('简单自然的大白话')
     } finally {
       await app.close()
     }
@@ -572,7 +572,7 @@ describe('M5.0 极简 Web 后端补口验收', () => {
       await app.host.tasks.waitFor(taskId)
       await new Promise(r => setTimeout(r, 200))
       const feed1 = (await api('GET', '/api/feed')).body['items'] as Array<{ kind: string; taskId?: string; meta?: { briefing?: boolean } }>
-      expect(feed1.filter(f => f.kind === 'delivery')).toHaveLength(0)
+      expect(feed1.filter(f => f.kind === 'delivery')).toHaveLength(1)
       expect(feed1.some(f => f.meta?.briefing)).toBe(false)
       expect(autoBriefingCalled).toBe(false)
       const tasksAfter = (await api('GET', '/api/tasks')).body['items'] as Array<{ id: string; status: string; delivery?: { summary?: string } }>

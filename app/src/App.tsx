@@ -41,6 +41,7 @@ export function App() {
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [toast, setToast] = useState('')
   const [showNew, setShowNew] = useState(false)
+  const [creatingThread, setCreatingThread] = useState(false)
   const [newWsId, setNewWsId] = useState<string | undefined>(undefined)
   const [showImport, setShowImport] = useState(false)
   const [showRace, setShowRace] = useState(false)
@@ -191,8 +192,8 @@ export function App() {
     if (creatingThreadRef.current) return
     const targetWsId = wsId ?? activeThread?.workspaceId ?? wb.settings.workspaces[0]?.id
     if (!targetWsId) { flashToast('请先在设置中配置工作区'); setGovTab('settings'); return }
-    creatingThreadRef.current = true
-    void api.createThread({ workspaceId: targetWsId }).then(th => { wb.setThreads(prev => [th, ...prev.filter(x => x.id !== th.id)]); selectChannel(th.id) }).catch(e => flashToast(e instanceof Error ? e.message : String(e))).finally(() => { creatingThreadRef.current = false })
+    creatingThreadRef.current = true; setCreatingThread(true); flashToast('正在准备工作区…')
+    void api.createThread({ workspaceId: targetWsId }).then(th => { wb.setThreads(prev => [th, ...prev.filter(x => x.id !== th.id)]); selectChannel(th.id) }).catch(e => flashToast(e instanceof Error ? e.message : String(e))).finally(() => { creatingThreadRef.current = false; setCreatingThread(false) })
   }
   const openRaceModal = (prefill = '') => { setRacePrefillPrompt(prefill); setShowRace(true) }
   const openSwarmModal = (prefill = '') => { setSwarmPrefillGoal(prefill); setShowSwarm(true) }
@@ -233,7 +234,7 @@ export function App() {
         <>
           <Topbar
             activeThread={activeThread} toast={toast} desktopView={desktopView} dockOpen={dockOpen} dockTab={dockTab}
-            theme={theme} focusBadgeCount={focusBadgeCount} advancedMode={advancedMode}
+            theme={theme} focusBadgeCount={focusBadgeCount + attentionTasks} advancedMode={advancedMode} sidebarCollapsed={sidebarCollapsed}
             onToggleViewport={toggleVisualViewport} onToggleSidebar={handleToggleSidebar} onChangeDesktopView={setDesktopView}
             onToggleInspector={() => toggleDockTab(activeThread ? 'diff' : 'focus')} onOpenSwarms={() => openDockPane('swarms')}
             onOpenRace={() => openRaceModal()} onOpenPersist={() => setDesktopView('persist')} onToggleTheme={toggleTheme}
@@ -245,7 +246,7 @@ export function App() {
               collapsed={sidebarCollapsed} activeId={activeId} dockOpen={dockOpen} dockTab={dockTab} theme={theme}
               advancedMode={advancedMode} conn={wb.conn} fleetLabel={fleetLabel} fleetCount={fleetCount} threads={wb.threads}
               workspaces={wb.settings.workspaces} pendingRulingsCount={wb.rulings.length} focusBadgeCount={focusBadgeCount}
-              attentionTasksCount={attentionTasks} activeSwarmsCount={activeSwarmsCount} secretaryBusy={wb.secBusy}
+              attentionTasksCount={attentionTasks} activeSwarmsCount={activeSwarmsCount} secretaryBusy={wb.secBusy} creatingThread={creatingThread}
               isLoopback={mobile.isLoopback} onOpenMobilePair={() => setShowMobilePair(true)} onMobileLogout={() => void mobile.logout()}
               onOpenFleet={() => setShowFleetDrawer(true)} onSelect={selectChannel} onOpenFocus={toggleInboxDock} onOpenNew={quickCreateThread} onOpenCustomNew={openCustomNewThread}
               onOpenRace={() => openRaceModal()} onOpenSwarm={() => openSwarmModal()} onOpenImport={() => setShowImport(true)}
@@ -267,7 +268,7 @@ export function App() {
             <DiffDock
               open={dockOpen} activeTab={dockTab} theme={theme} advancedMode={advancedMode} dreamerRunning={wb.dreamerRunning}
               thread={activeThread} threads={wb.threads} tasks={wb.tasks} rulings={wb.rulings}
-              grants={wb.grants} watches={wb.watches} workspaces={wb.settings.workspaces} focusBadgeCount={focusBadgeCount}
+              grants={wb.grants} watches={wb.watches} workspaces={wb.settings.workspaces} focusBadgeCount={focusBadgeCount + attentionTasks}
               memoryAttention={wb.memoryAttention} evalProposals={wb.evalProposals} secBusy={wb.secBusy}
               onResolveMemoryAttention={wb.resolveMemoryAttention} onAdoptProposal={handleAdoptProposal} onOpenModules={() => setGovTab('modules')}
               workflowRuns={wb.workflowRuns} workItems={wb.workItems} swarms={wb.swarms} recentSwarmPosts={wb.recentSwarmPosts}

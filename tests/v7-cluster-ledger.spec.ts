@@ -150,6 +150,11 @@ describe('M1 continuous polish infrastructure: hub-filtered 1-hop, reopened T2 e
     expect(run1[0]!.key).toBe('tool-error:ohs-report:read')
     expect(run2[0]!.key).toBe('tool-error:ohs-report:read')
     let led = ingestRunClusters(emptyClusterLedger(), { runId: 'r1', clusters: run1 })
+    const beforeDup = led
+    led = ingestRunClusters(led, { runId: 'r1', clusters: run1 })
+    expect(led.runsRecorded).toBe(beforeDup.runsRecorded)
+    expect(led.buckets[0]!.seenCount).toBe(beforeDup.buckets[0]!.seenCount)
+    expect(led.buckets[0]!.samples).toHaveLength(1)
     led = ingestRunClusters(led, { runId: 'r2', clusters: run2 })
     expect(led.buckets).toHaveLength(1)
     expect(led.buckets[0]!.status).toBe('clustered')

@@ -87,6 +87,7 @@ export interface HostEventWiringDeps {
   readonly onTaskDistill?: (task: TaskRecord) => void
   readonly onTaskDream?: (task: TaskRecord) => void
   readonly onReceiptContext?: (taskId: string) => void
+  readonly isInlineDelivered?: (taskId: string) => boolean
   readonly appendFeed: (entry: {
     readonly id: string
     readonly at: string
@@ -140,24 +141,19 @@ export function attachHostEventWiring(deps: HostEventWiringDeps): () => void {
         if (rec.mode === 'coding' && rec.sessionId) deps.onTaskDream?.(rec)
       }
       const mode = deps.getBriefingMode?.() ?? 'receipt'
+      const makeDeliveryText = () => ev.type === 'task.completed'
+        ? `${rec.title || rec.id}：${buildFallbackBrief(rec)}`
+        : `【失败】${rec.title || rec.id}：${rec.error ?? '执行失败'}`
+      const emitDeliveryCard = () => deps.appendFeed({
+        id: `deliv-${rec.id}-${ev.seq}`, at: ev.at, role: 'system', kind: 'delivery',
+        text: makeDeliveryText(), taskId: rec.id, meta: rec as unknown as Record<string, unknown>,
+      })
       if (mode === 'auto') {
-        if (rec.mode === 'coding') {
-          const text = ev.type === 'task.completed'
-            ? `【交付】${rec.title || rec.id}：${rec.delivery?.summary ?? '已完成'}${rec.delivery?.changedFiles?.length ? `（改动 ${rec.delivery.changedFiles.length} 个文件）` : ''}`
-            : `【失败】${rec.title || rec.id}：${rec.error ?? '未知错误'}`
-          deps.appendFeed({
-            id: `deliv-${rec.id}-${ev.seq}`,
-            at: ev.at,
-            role: 'system',
-            kind: 'delivery',
-            text,
-            taskId: rec.id,
-            meta: rec as unknown as Record<string, unknown>,
-          })
-        }
+        if (rec.mode === 'coding') emitDeliveryCard()
         deps.briefing.onTaskFinished(rec)
       } else {
         deps.onReceiptContext?.(rec.id)
+        if (!deps.isInlineDelivered?.(rec.id)) emitDeliveryCard()
       }
     }
 

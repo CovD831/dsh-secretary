@@ -1,4 +1,5 @@
-import { isAbsolute } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
 import type { Ticket } from '../core/model.ts'
 import type { ActionClass, GateDef, IsolationCeiling, IsolationTier, JudgementRegistry, Stage, Verdict } from '../judgement/types.ts'
 import type { Settings } from '../policy.ts'
@@ -35,6 +36,23 @@ export function resolveWorkspaceForText(
 export type WorkspaceSettingsReader =
   | { settings(): Pick<Settings, 'workspaces'> }
   | (() => Pick<Settings, 'workspaces'>)
+
+const wsBriefCache = new Map<string, string>()
+
+/** 读取工作区 package.json / pyproject.toml 一句话简介（缓存），便于总秘识别中文项目简称。 */
+export function readWorkspaceBrief(repo: string): string {
+  const hit = wsBriefCache.get(repo)
+  if (hit !== undefined) return hit
+  let desc = ''
+  try {
+    const pkg = join(repo, 'package.json'), py = join(repo, 'pyproject.toml')
+    if (existsSync(pkg)) desc = String((JSON.parse(readFileSync(pkg, 'utf8')) as { description?: unknown }).description ?? '').trim()
+    else if (existsSync(py)) desc = /description\s*=\s*["']([^"'\n]+)["']/.exec(readFileSync(py, 'utf8'))?.[1]?.trim() ?? ''
+  } catch { /* ignore unreadable manifest */ }
+  const clean = desc.replace(/\s+/g, ' ').slice(0, 64)
+  wsBriefCache.set(repo, clean)
+  return clean
+}
 
 export function validateWorkspaceDef(def: WorkspaceDef): WorkspaceDef {
   if (!WORKSPACE_ID_PATTERN.test(def.id)) {

@@ -246,7 +246,7 @@ export function DiffDock(props: DiffDockProps) {
         ) : props.activeTab === 'studio' ? (
           <Suspense fallback={<div className="muted">正在加载工作室…</div>}>
             <PixelStudioPane
-              theme={props.theme} threads={props.threads} rulings={props.rulings}
+              theme={props.theme} threads={props.threads} tasks={props.tasks} rulings={props.rulings}
               secBusy={Boolean(props.secBusy)} focusBadgeCount={props.focusBadgeCount}
               dreamerRunning={props.dreamerRunning} onOpenThread={props.onOpenThread}
               onOpenFocus={() => props.onTabChange('focus')}

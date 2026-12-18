@@ -130,7 +130,7 @@ export class SecretaryHost {
       briefing: this.briefing, getBriefingMode: () => this.getSettings().briefingMode,
       onTaskDistill: rec => { void this.distiller.distill(rec) },
       onTaskDream: rec => { if (!this.closed && !this.getSettings().paused && rec.sessionId && this.providers.resolveRoleModel('dreamer', this.getSettings())) void this.dreamer.runNow({ sessionId: rec.sessionId, force: false, runDeep: false, trigger: 'ticket_end', ...(rec.workspaceId ? { defaultWorkspace: rec.workspaceId } : {}) }).catch(() => undefined) },
-      onReceiptContext: id => enqueuePendingTaskContext(this.store, id), appendFeed: e => this.appendFeed(e),
+      onReceiptContext: id => enqueuePendingTaskContext(this.store, id), isInlineDelivered: id => this.inlineDeliveredTaskIds.has(id), appendFeed: e => this.appendFeed(e),
     })
   }
 

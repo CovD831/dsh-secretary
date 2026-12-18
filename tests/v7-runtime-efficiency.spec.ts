@@ -18,13 +18,14 @@ import { RuntimeEventBus } from '../src/runtime/event-bus.ts'
 import { buildSandboxChildEnv } from '../src/runtime/process-control.ts'
 import { ProviderManager } from '../src/runtime/providers.ts'
 import { RulingManager } from '../src/runtime/rulings.ts'
-import { checkReadonlyToolGuard, isHardRedline } from '../src/runtime/sandbox.ts'
+import { checkReadonlyToolGuard, createBudgetedReadToolDefinition, isHardRedline } from '../src/runtime/sandbox.ts'
+import { attachHostEventWiring } from '../src/runtime/workitem-wiring.ts'
 import { buildAcceptanceReport, type AcceptanceContract } from '../src/runtime/work-item-acceptance.ts'
 import { createWorkerGuardExtension } from '../src/runtime/worker-guard.ts'
 import { AttachmentStore } from '../src/runtime/workspace-files.ts'
 import { createGitShardSink, createSpineAppender, createSpineFlusher, ensureSpineSchema, GitRepoLock } from '../src/spine/index.ts'
 import { StateStore } from '../src/storage/state-store.ts'
-import { resolveWorkspaceForText } from '../src/workspaces/index.ts'
+import { readWorkspaceBrief, resolveWorkspaceForText } from '../src/workspaces/index.ts'
 import type { TraceEvent } from '../src/trace/types.ts'
 import {
   buildWorkspacePitfallAppend,
@@ -390,5 +391,43 @@ describe('v7 P1 runtime efficiency: context mask, search budget, M3 pitfalls, ad
       expect(th.workDir).toBe(repoB)
       await mgr.close()
     } finally { store.close() }
+  })
+
+  it('fixes Dogfood R1 P0/P1 findings: receipt mode feed delivery card, read EOF probe non-error, and workspace brief extraction', async () => {
+    // F1: receipt mode appends delivery feed card for background completed/failed tasks, skipping inline-delivered tasks
+    const bus = new RuntimeEventBus()
+    const feed: Array<{ kind: string; taskId?: string; text: string }> = []
+    const unsub = attachHostEventWiring({
+      bus,
+      tasks: { list: () => [] } as never,
+      rulings: { list: () => [] } as never,
+      workItems: { linkTask: () => undefined, findByTask: () => undefined, create: () => ({ id: 'wi-1' }), linkRuling: () => undefined, syncFromState: () => undefined } as never,
+      briefing: { trackTask: () => undefined, trackRuling: () => undefined, onRulingDecided: () => undefined, onTaskFinished: () => undefined } as never,
+      getBriefingMode: () => 'receipt',
+      isInlineDelivered: id => id === 'tk-inline',
+      appendFeed: e => { feed.push({ kind: e.kind, taskId: e.taskId, text: e.text }) },
+    })
+    bus.emit('task.completed', { id: 'tk-bg', mode: 'readonly', title: '查项目', prompt: 'p', workDir: '/tmp', editMode: 'readonly', status: 'completed', createdAt: '2026-12-18T00:00:00Z', delivery: { summary: '一切正常', changedFiles: [], patches: [], verifyResults: [], durationMs: 1200 } })
+    bus.emit('task.completed', { id: 'tk-inline', mode: 'readonly', title: '内联', prompt: 'p', workDir: '/tmp', editMode: 'readonly', status: 'completed', createdAt: '2026-12-18T00:00:00Z', delivery: { summary: 'ok', changedFiles: [], patches: [], verifyResults: [], durationMs: 200 } })
+    bus.emit('task.failed', { id: 'tk-fail', mode: 'coding', title: '修 Bug', prompt: 'p', workDir: '/tmp', editMode: 'worktree', status: 'failed', error: '429 rate limit', createdAt: '2026-12-18T00:00:00Z' })
+    unsub()
+    expect(feed.map(f => f.taskId)).toEqual(['tk-bg', 'tk-fail'])
+    expect(feed.every(f => f.kind === 'delivery')).toBe(true)
+
+    // F4: budgeted read returns non-error total-lines hint on offset beyond EOF (preventing circuit breaker kill)
+    const rDir = mkTmp('v7-eof-read-')
+    writeFileSync(join(rDir, 'sample.ts'), 'line1\nline2\nline3\n', 'utf8')
+    const readTool = createBudgetedReadToolDefinition(rDir, 'readonly')
+    const eofRes = await readTool.execute('call-1', { path: 'sample.ts', offset: 9999 }, undefined, undefined, undefined as never)
+    expect((eofRes.content[0] as { text?: string })?.text).toContain('beyond end of file')
+    await expect(readTool.execute('call-2', { path: 'missing.ts' }, undefined, undefined, undefined as never)).rejects.toThrow()
+
+    // Workspace brief extracts description from pyproject.toml & package.json
+    const pyDir = mkTmp('v7-ws-py-')
+    writeFileSync(join(pyDir, 'pyproject.toml'), '[project]\nname = "ehs-eval"\ndescription = "职业卫生评价底座"\n', 'utf8')
+    expect(readWorkspaceBrief(pyDir)).toBe('职业卫生评价底座')
+    const jsDir = mkTmp('v7-ws-js-')
+    writeFileSync(join(jsDir, 'package.json'), JSON.stringify({ description: 'Personal secretary backend' }), 'utf8')
+    expect(readWorkspaceBrief(jsDir)).toBe('Personal secretary backend')
   })
 })

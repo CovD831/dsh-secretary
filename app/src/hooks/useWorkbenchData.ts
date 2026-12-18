@@ -156,7 +156,10 @@ export function useWorkbenchData(
           if (entry.role === 'secretary') { secBusyRef.current = false; setSecBusy(false); setSecStream(''); setSecTools([]) }
         } else if (ev.type === 'chat.started') { secBusyRef.current = true; setSecBusy(true); setSecStream(''); setSecTools([]) }
         else if (ev.type === 'chat.delta') { setSecStream(s => s + String(d.delta ?? '')) }
-        else if (ev.type === 'chat.tool') { setSecTools(prev => [...prev.slice(-5), { toolName: String(d.toolName ?? ''), phase: String(d.phase ?? '') }]) }
+        else if (ev.type === 'chat.tool') {
+          const name = String(d.toolName ?? ''), phase = String(d.phase ?? '')
+          if (name && phase === 'start') setSecTools(prev => prev.some(x => x.toolName === name) ? prev : [...prev.slice(-2), { toolName: name, phase }])
+        }
         else if (ev.type === 'chat.done' || ev.type === 'chat.error' || ev.type === 'chat.aborted') { secBusyRef.current = false; setSecBusy(false); setSecStream(''); setSecTools([]) }
         else if (ev.type === 'ruling.queued' || ev.type === 'ruling.decided' || ev.type === 'ruling.cancelled') { void api.listRulings().then(setRulings).catch(() => undefined) }
         else if (ev.type === 'grants.updated') {

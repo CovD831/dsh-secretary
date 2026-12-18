@@ -146,6 +146,8 @@ export function ingestRunClusters(ledger: ClusterLedgerFile, input: IngestRunClu
   const at = input.at ?? new Date().toISOString()
   const minSamples = Math.max(2, input.minSamplesForCovers ?? 2)
   const buckets = ledger.buckets.map(b => ({ ...b }))
+  const runAlreadySeen = ledger.buckets.some(b => b.distinctRuns.includes(input.runId))
+  let mutated = false
   const findTarget = (c: ProblemCluster): number => {
     const active = buckets.findIndex(b => !b.mergedInto && b.key === c.key && !matchesAnyExclude(c, b.excludes))
     if (active >= 0) return active
@@ -181,10 +183,13 @@ export function ingestRunClusters(ledger: ClusterLedgerFile, input: IngestRunClu
         distinctRuns: [input.runId], reopenedCount: 0, tier: routed.tier, tierReasons: routed.reasons,
         features: c.features, firstSeenAt: at, updatedAt: at,
       })
+      mutated = true
       continue
     }
 
     const cur = buckets[idx]!
+    if (cur.distinctRuns.includes(input.runId)) continue
+    mutated = true
     const samples = [...cur.samples, sample].slice(-20)
     const distinctRuns = uniq([...cur.distinctRuns, input.runId])
     const seenCount = cur.seenCount + Math.max(1, c.refs.length)
@@ -205,7 +210,8 @@ export function ingestRunClusters(ledger: ClusterLedgerFile, input: IngestRunClu
     }
   }
 
-  return { version: 1, updatedAt: at, runsRecorded: ledger.runsRecorded + 1, buckets }
+  const nextRunsRecorded = (!mutated && runAlreadySeen) ? ledger.runsRecorded : ledger.runsRecorded + 1
+  return { version: 1, updatedAt: mutated || !runAlreadySeen ? at : ledger.updatedAt, runsRecorded: nextRunsRecorded, buckets }
 }
 
 /** 下游修复结果反哺上游账本：一修消多桶自动并桶，只消一半自动拆桶、补 excludes 并升 T2。 */

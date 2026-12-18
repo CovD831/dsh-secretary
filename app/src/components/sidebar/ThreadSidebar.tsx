@@ -28,6 +28,7 @@ interface ThreadSidebarProps {
   readonly attentionTasksCount: number
   readonly activeSwarmsCount: number
   readonly secretaryBusy: boolean
+  readonly creatingThread?: boolean
   readonly onOpenFleet: () => void
   readonly onSelect: (id: string) => void
   readonly onOpenFocus: () => void
@@ -172,7 +173,7 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
         )}
 
         <div ref={splitRef} className="menu-wrap split-btn">
-          <button type="button" className="btn btn-xs split-btn-main" title="一键新建空白会话（首条消息自动命名）" onClick={() => props.onOpenNew()}><Plus size={13} /> 新建</button>
+          <button type="button" className="btn btn-xs split-btn-main" disabled={props.creatingThread} title="一键新建空白会话（首条消息自动命名）" onClick={() => props.onOpenNew()}>{props.creatingThread ? '准备中…' : <><Plus size={13} /> 新建</>}</button>
           <button type="button" className="btn btn-xs split-btn-caret" aria-label="更多新建方式" aria-expanded={newMenuOpen} onClick={() => setNewMenuOpen(v => !v)}><ChevronDown size={12} /></button>
           {newMenuOpen && (
             <div className="dropdown-menu">

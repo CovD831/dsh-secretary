@@ -17,6 +17,7 @@ interface TopbarProps {
   readonly theme: 'light' | 'dark'
   readonly focusBadgeCount: number
   readonly advancedMode: boolean
+  readonly sidebarCollapsed?: boolean
   readonly onToggleViewport: () => void
   readonly onToggleSidebar: () => void
   readonly onChangeDesktopView: (view: DesktopSessionView) => void
@@ -121,7 +122,7 @@ export function Topbar(props: TopbarProps) {
           {!th && props.focusBadgeCount > 0 && <span className="pill pill-rust tabular topbar-count">{props.focusBadgeCount}</span>}
         </button>
 
-        {!th && (
+        {!th && props.sidebarCollapsed !== false && (
           <>
             <button type="button" className="btn btn-ghost btn-sm" onClick={props.onToggleTheme} title={props.theme === 'dark' ? '切换日光宣纸浅色' : '切换深夜胡桃暗色'} aria-label="切换主题">
               {props.theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}

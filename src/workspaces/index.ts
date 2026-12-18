@@ -16,6 +16,7 @@ export {
   checkMandateIsolation,
   createWorkspaceRegistry,
   isActionWithinIsolation,
+  readWorkspaceBrief,
   registerDispatchIsolationGate,
   resolveWorkspaceForText,
   validateWorkspaceDef,

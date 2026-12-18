@@ -1,6 +1,7 @@
 /** 秘书静态系统提示词构造、尾部动态上下文注入（保 KV Cache 前缀稳定）与 compaction 纪元刷新扩展。 */
 import { randomUUID } from 'node:crypto'
 import type { AgentSession, InlineExtension } from '@earendil-works/pi-coding-agent'
+import { readWorkspaceBrief } from '../workspaces/index.ts'
 import type { EpochMemoryInjector, RecalledMemorySummary } from '../memory/index.ts'
 import type { Settings } from '../policy.ts'
 type WorkspaceEntry = Settings['workspaces'][number]
@@ -21,7 +22,7 @@ export const MAX_PENDING_TASK_CONTEXT_CHARS = 1200
 
 export function formatWorkspaceSnapshot(workspaces: readonly WorkspaceEntry[]): string {
   return workspaces.length
-    ? `已配置工作区：${workspaces.map(w => `${w.id}(${w.editMode ?? 'worktree'}@${w.baseBranch}:${w.repository})`).join('；')}`
+    ? `已配置工作区：${workspaces.map(w => { const b = readWorkspaceBrief(w.repository); return `${w.id}${b ? `[${b}]` : ''}(${w.editMode ?? 'worktree'}@${w.baseBranch}:${w.repository})` }).join('；')}`
     : '当前尚未配置工作区。'
 }
 

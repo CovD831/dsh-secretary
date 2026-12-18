@@ -168,6 +168,19 @@ describe('v6-pixel-studio: assets, thread projection, and Canvas2D diorama engin
     expect(hasActiveDioramaMotion({ secretary: 'idle', dreamer: true, workers: [] })).toBe(true)
     expect(doneProj.snapshot.workers[0]).toMatchObject({ id: 't-done', status: 'done', tag: 'codex' })
     expect(doneProj.snapshot.workers[1]).toMatchObject({ id: 't-idle', status: 'idle', tag: 'pi' })
+
+    const withTasks = projectThreadsToStudio({
+      threads: [],
+      tasks: [
+        { id: 'tk-ro', mode: 'readonly', title: '查项目', prompt: 'p', workDir: '/tmp', editMode: 'readonly', status: 'running', createdAt: '2026-12-18T00:00:00Z' },
+        { id: 'tk-done', mode: 'readonly', title: '已完成', prompt: 'p', workDir: '/tmp', editMode: 'readonly', status: 'completed', createdAt: '2026-12-18T00:00:00Z' },
+      ],
+      rulings: [],
+      secBusy: false,
+    })
+    expect(withTasks.activeCount).toBe(1)
+    expect(withTasks.snapshot.workers).toHaveLength(1)
+    expect(withTasks.snapshot.workers[0]).toMatchObject({ id: 'tk-ro', status: 'working', tag: '查看', actionType: 'open-focus' })
   })
 
   it('supports transparent vs walnut backdrop, idle auto-pause, hit-test click, and destroy', () => {

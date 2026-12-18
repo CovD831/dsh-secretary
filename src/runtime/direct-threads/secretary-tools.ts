@@ -167,7 +167,7 @@ export function buildThreadSecretaryTools(getThreads: () => DirectThreadManager 
                 ok: true, created, threadId: fresh.id, title: fresh.title, harness: fresh.harness,
                 ...(fresh.workspaceId ? { workspaceId: fresh.workspaceId } : {}),
                 workDir: fresh.workDir, appliedDelivery: res.appliedDelivery,
-                hint: '已派发至子会话异步推进，请用 1–2 句简短告知老板并结束本轮；子会话完成后会自动回传汇报。',
+                hint: '已安排子会话跟进。只用 1 句自然短人话告知老板即可（≤25字，勿复读需求，勿提技术参数）。',
               }),
             }],
             details: { ok: true, thread: fresh, outcome: res, created } as Record<string, unknown>,

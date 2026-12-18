@@ -27,6 +27,10 @@ export interface SecretaryFeedProps {
 }
 
 const WHISPER_LAYER_LABELS: Record<string, string> = { m1: '事实与背景', m2: '习惯偏好', m3: '项目档案', m4: '经验规律' }
+const SEC_TOOL_LABELS: Record<string, string> = {
+  run_readonly: '正在查看项目', run_task: '安排处理中', thread_dispatch: '开启工位中', task_status: '查看进度中',
+  memory_recall: '回忆习惯中', memory_write: '记下偏好中', web_search: '联网查证中', web_fetch: '读取网页中', ask_boss: '准备确认项', watch_create: '设置提醒中',
+}
 
 function extractRecalledMemories(meta?: Record<string, unknown>): readonly RecalledMemorySummary[] {
   const raw = meta?.recalledMemories
@@ -264,7 +268,7 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
         <article className="msg-assistant">
           <div className="msg-meta">
             <span className="pill pill-brass">总秘回复中…</span>
-            {props.secretaryTools.slice(-3).map((t, idx) => <span key={`${t.toolName}-${idx}`} className="pill mono">{t.toolName}</span>)}
+            {props.secretaryTools.slice(-3).map((t, idx) => <span key={`${t.toolName}-${idx}`} className="pill">{SEC_TOOL_LABELS[t.toolName] ?? '处理中'}</span>)}
           </div>
           {props.secretaryStreamText && <StreamingMarkdown text={props.secretaryStreamText} streaming />}
         </article>
