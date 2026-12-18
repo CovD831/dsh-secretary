@@ -20,6 +20,14 @@ export interface ClusterQualityReport {
 const KNOWN_SCOPES = new Set<string>(BASE_SCOPES)
 const CODE_EXT_RE = /\.(?:ts|tsx|mts|cts|js|mjs|py|go|rs)$/
 const TEST_PATH_RE = /(?:^|\/)tests?\/|\.(?:spec|test)\.[^/]+$/i
+const HUB_BARREL_RE = /(?:^|\/)(?:types|index|constants)\.[a-z0-9]+$/i
+
+export interface OneHopGraphOptions {
+  /** 入度超过该阈值的公共枢纽文件（如被大量模块引用的基础工具）不参与 1-Hop 归并，防止超级节点误合。 */
+  readonly maxFanIn?: number
+  /** 是否剔除 types.* / index.* / constants.* 桶文件边（默认 true）。 */
+  readonly excludeHubBarrels?: boolean
+}
 
 /** 生成 Rung 1 影子规则草案，供生产周期阈值或 E2E 模式候选提取复用。 */
 export function toClusterDraft(
@@ -42,11 +50,16 @@ export function toClusterDraft(
   }
 }
 
-/** 扫描各工作区源码的 1-Hop 相对导入图，复用 slicer 导入解析逻辑，零 LLM 成本。 */
+/** 扫描各工作区源码的 1-Hop 相对导入图，过滤高入度公共枢纽边，复用 slicer 导入解析逻辑，零 LLM 成本。 */
 export async function buildWorkspaceOneHopGraph(
   workspaceDirs: Readonly<Record<string, string>>,
+  options: OneHopGraphOptions = {},
 ): Promise<Record<string, readonly string[]>> {
-  const graph: Record<string, string[]> = {}
+  const maxFanIn = options.maxFanIn ?? 8
+  const excludeBarrels = options.excludeHubBarrels !== false
+  const rawGraph: Record<string, string[]> = {}
+  const fanIn = new Map<string, number>()
+
   for (const [ws, dir] of Object.entries(workspaceDirs)) {
     let rootReal: string
     try { rootReal = await realpath(resolve(dir)) } catch { continue }
@@ -57,10 +70,22 @@ export async function buildWorkspaceOneHopGraph(
       const deps: string[] = []
       for (const spec of parseRelativeImports(text)) {
         const resolved = await resolveLocalImport(rel, spec, rootReal)
-        if (resolved && !TEST_PATH_RE.test(resolved)) deps.push(`${ws}:${resolved}`)
+        if (!resolved || TEST_PATH_RE.test(resolved)) continue
+        if (excludeBarrels && HUB_BARREL_RE.test(resolved)) continue
+        deps.push(`${ws}:${resolved}`)
       }
-      if (deps.length > 0) graph[`${ws}:${rel}`] = [...new Set(deps)].sort()
+      const uniqueDeps = [...new Set(deps)].sort()
+      if (uniqueDeps.length > 0) {
+        rawGraph[`${ws}:${rel}`] = uniqueDeps
+        for (const d of uniqueDeps) fanIn.set(d, (fanIn.get(d) ?? 0) + 1)
+      }
     }
+  }
+
+  const graph: Record<string, string[]> = {}
+  for (const [src, deps] of Object.entries(rawGraph)) {
+    const filtered = deps.filter(d => (fanIn.get(d) ?? 0) <= maxFanIn)
+    if (filtered.length > 0) graph[src] = filtered
   }
   return graph
 }

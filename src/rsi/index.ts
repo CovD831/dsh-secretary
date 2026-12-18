@@ -101,11 +101,27 @@ export {
   toClusterDraft,
   type ClusterProblemOptions,
   type ClusterQualityReport,
+  type OneHopGraphOptions,
   type ProblemCluster,
   type ProblemClusterFeatures,
   type ProblemRootKind,
   type SafetyDirection,
 } from './problem-clustering.ts'
+export {
+  emptyClusterLedger,
+  formatTriageMarkdown,
+  ingestRunClusters,
+  loadClusterLedger,
+  recordFixOutcome,
+  saveClusterLedger,
+  type ClusterBucketStatus,
+  type ClusterLedgerFile,
+  type ClusterSampleRef,
+  type IngestRunClustersInput,
+  type PartialResolutionSpec,
+  type PersistedProblemCluster,
+  type RecordFixOutcomeInput,
+} from './cluster-ledger.ts'
 export {
   buildTierEscalationGate,
   DEFAULT_TIER_COST_PROFILE,

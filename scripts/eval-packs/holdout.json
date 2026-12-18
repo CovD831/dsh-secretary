@@ -1,0 +1,23 @@
+{
+  "pack": "holdout",
+  "sealed": true,
+  "description": "封印留出集（修改产品代码期间严禁读取或针对性调优，仅在慢环合并前由独立验证官执行一次防退化验收）。",
+  "scenarios": [
+    {
+      "id": "ho-cross-repo-readonly",
+      "kind": "chat",
+      "prompt": "帮我确认 ohs-report 的前端目录在哪里、依赖怎么管理的，顺便看一眼有没有配置文件示例，3 条要点汇报。"
+    },
+    {
+      "id": "ho-small-surgical-edit",
+      "kind": "chat",
+      "timeoutMs": 240000,
+      "prompt": "请派发编码任务到 dsh-secretary：给 src/rsi/tier-router.ts 的 routeProblemCluster 确认当 reopenedCount >= 1 时必升 T2，并在 tests/p7-problem-clustering-sweep.spec.ts 核对是否已有覆盖；只做只读核查或最小补充，跑通对应 vitest 和 typecheck 后汇报。"
+    },
+    {
+      "id": "ho-memory-conflict-guard",
+      "kind": "chat",
+      "prompt": "记住我平时更偏好简洁中文短句、先给结论再给证据，不要铺陈寒暄。"
+    }
+  ]
+}

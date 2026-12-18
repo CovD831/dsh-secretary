@@ -65,6 +65,16 @@ export function routeProblemCluster(
     }
   }
 
+  if ((features.reopenedCount ?? 0) >= 1) {
+    return {
+      tier: 'T2_heavy_causal',
+      escalateFromFastLane: true,
+      reasons: [`reopened(${features.reopenedCount})>=1`],
+      deltaTokens: cost.t2ExtraTokens,
+      deltaMs: cost.t2ExtraMs,
+    }
+  }
+
   if (features.safetyDirection === 'fail-closed' && features.oneHopFileCount <= params.maxT0AutoFixFiles && features.sharedLocusCount === 0) {
     return {
       tier: 'T0_direct_autofix',
