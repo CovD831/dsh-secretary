@@ -323,12 +323,37 @@ describe('v7 P1 runtime efficiency: context mask, search budget, M3 pitfalls, ad
       expect(verifyExecs).toBe(0)
     } finally { gStore.close() }
 
-    // P1-2: .env.example / .env.sample / .env.template readable, while .env / .env.local and writes to .env.example stay hard-blocked
+    // P1-2: .env.example / .env.sample / .env.template readable, while .env / .env.local and writes to .env.example stay hard-blocked with no-retry guidance + worker-guard repeat escalation
     expect(checkReadonlyToolGuard('read', { path: '.env.example' }, gDir, false)).toBeUndefined()
     expect(checkReadonlyToolGuard('read', { path: '.env.sample' }, gDir, false)).toBeUndefined()
-    expect(checkReadonlyToolGuard('read', { path: '.env' }, gDir, false)).toContain('硬红线')
+    const envBlock = checkReadonlyToolGuard('read', { path: '.env' }, gDir, false)
+    expect(envBlock).toContain('硬红线')
+    expect(envBlock).toContain('严禁重试')
     expect(checkReadonlyToolGuard('read', { path: '.env.local' }, gDir, false)).toContain('硬红线')
     expect(isHardRedline('write', { path: '.env.example' }, gDir)).toContain('硬红线')
+
+    const roStore = new StateStore(join(mkTmp('v7-ro-redline-'), 's.sqlite'))
+    try {
+      ensureSpineSchema(roStore.db)
+      const roBus = new RuntimeEventBus()
+      const roApp = createSpineAppender(roStore, createSpineFlusher(roStore.db, createGitShardSink({ dir: join(mkTmp('v7-ro-m-'), 'm'), lock: new GitRepoLock() })))
+      const roExt = createWorkerGuardExtension({
+        task: { id: 'tk-ro', mode: 'readonly', editMode: 'readonly', title: 'r', prompt: 'p', workDir: gDir, status: 'running', createdAt: '2026-12-18T00:00:00Z' },
+        approvalMode: 'smart-auto', verifyCommands: [], signal: new AbortController().signal, bus: roBus,
+        rulings: new RulingManager(roStore, roApp, roBus), patches: [], verifyResults: [], setStatus: () => {},
+      })
+      const roH = new Map<string, (ev: unknown) => Promise<unknown> | unknown>()
+      ;(typeof roExt === 'function' ? roExt : roExt.factory)({ on: (n: string, cb: (ev: unknown) => unknown) => { roH.set(n, cb) } } as never)
+      const b1 = await roH.get('tool_call')!({ toolName: 'read', toolCallId: 'r1', input: { path: '.env' } }) as { block?: boolean; reason?: string }
+      const b2 = await roH.get('tool_call')!({ toolName: 'read', toolCallId: 'r2', input: { path: '.env' } }) as { block?: boolean; reason?: string }
+      expect(b1.block).toBe(true)
+      expect(b1.reason).toContain('严禁重试')
+      expect(b2.block).toBe(true)
+      expect(b2.reason).toContain('硬红线重复拦截 #2')
+      const te = await roH.get('turn_end')!({}) as { entries?: Array<{ customType?: string }> } | undefined
+      expect(te?.entries?.[0]?.customType).toBe('redline_halt_nudge')
+      expect(await roH.get('turn_end')!({})).toBeUndefined()
+    } finally { roStore.close() }
   })
 
   it('resolves omitted workspaceId deterministically from unique title/prompt mention (T1 cross-workspace routing)', async () => {

@@ -3,6 +3,7 @@ import type { ProblemClusterFeatures } from './problem-clustering.ts'
 import type { ReplayGateFn } from './types.ts'
 
 export type ExperimentTier =
+  | 'observe_guardrail'
   | 'T0_direct_autofix'
   | 'T1_light_single_pass'
   | 'T2_heavy_causal'
@@ -72,6 +73,25 @@ export function routeProblemCluster(
       reasons: [`reopened(${features.reopenedCount})>=1`],
       deltaTokens: cost.t2ExtraTokens,
       deltaMs: cost.t2ExtraMs,
+    }
+  }
+
+  if (features.policyProbe) {
+    if (features.maxRetryCount >= params.escalateAfterRetries) {
+      return {
+        tier: 'T1_light_single_pass',
+        escalateFromFastLane: false,
+        reasons: [`policy-probe-retry-waste(${features.maxRetryCount})>=${params.escalateAfterRetries}`],
+        deltaTokens: 0,
+        deltaMs: 0,
+      }
+    }
+    return {
+      tier: 'observe_guardrail',
+      escalateFromFastLane: false,
+      reasons: ['policy-probe-guardrail-working'],
+      deltaTokens: 0,
+      deltaMs: 0,
     }
   }
 

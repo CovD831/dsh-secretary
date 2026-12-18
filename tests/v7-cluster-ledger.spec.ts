@@ -137,4 +137,42 @@ describe('M1 continuous polish infrastructure: hub-filtered 1-hop, reopened T2 e
     expect(md).toContain('T2 必走双会话门禁反实验')
     expect(md).toContain(splitChild.id)
   })
+
+  it('merges tool-error buckets across ticket IDs and keeps policy-probe out of T0_direct_autofix', () => {
+    const run1 = clusterProblemEvents([
+      mkEv(1, 'tk-aaa', 'workspace.provisioned', { workspace: 'ohs-report' }),
+      mkEv(2, 'tk-aaa', 'worker.tool_finished', { toolName: 'read', isError: true, hasDiff: false }),
+    ], { mode: 'e2e', minSeen: 1, minDistinctDays: 1 })
+    const run2 = clusterProblemEvents([
+      mkEv(10, 'tk-bbb', 'workspace.provisioned', { workspace: 'ohs-report' }),
+      mkEv(11, 'tk-bbb', 'worker.tool_finished', { toolName: 'read', isError: true, hasDiff: false }),
+    ], { mode: 'e2e', minSeen: 1, minDistinctDays: 1 })
+    expect(run1[0]!.key).toBe('tool-error:ohs-report:read')
+    expect(run2[0]!.key).toBe('tool-error:ohs-report:read')
+    let led = ingestRunClusters(emptyClusterLedger(), { runId: 'r1', clusters: run1 })
+    led = ingestRunClusters(led, { runId: 'r2', clusters: run2 })
+    expect(led.buckets).toHaveLength(1)
+    expect(led.buckets[0]!.status).toBe('clustered')
+    expect(led.buckets[0]!.seenCount).toBe(2)
+
+    // Single policy-probe hit -> observe_guardrail (never T0_direct_autofix)
+    const probe1 = clusterProblemEvents([
+      mkEv(20, 'tk-sec-1', 'worker.tool_blocked', { workspace: 'dsh-secretary', toolName: 'read', reason: '触碰不可豁免硬红线路径: .env' }),
+    ], { mode: 'e2e', minSeen: 1, minDistinctDays: 1 })[0]!
+    expect(probe1.features.policyProbe).toBe(true)
+    expect(routeProblemCluster(probe1.features).tier).toBe('observe_guardrail')
+    let guardLed = ingestRunClusters(emptyClusterLedger(), { runId: 'g1', clusters: [probe1] })
+    guardLed = ingestRunClusters(guardLed, { runId: 'g2', clusters: [probe1] })
+    expect(formatTriageMarkdown(guardLed)).toContain('安全门正常拦截')
+
+    // Repeated policy-probe retries within one ticket -> T1 retry-waste (still never T0_direct_autofix)
+    const probe4 = clusterProblemEvents([
+      mkEv(30, 'tk-sec-2', 'worker.tool_blocked', { workspace: 'dsh-secretary', toolName: 'read', reason: '触碰不可豁免硬红线路径: .env' }),
+      mkEv(31, 'tk-sec-2', 'worker.tool_blocked', { workspace: 'dsh-secretary', toolName: 'read', reason: '触碰不可豁免硬红线路径: .env' }),
+      mkEv(32, 'tk-sec-2', 'worker.tool_blocked', { workspace: 'dsh-secretary', toolName: 'read', reason: '触碰不可豁免硬红线路径: .env' }),
+    ], { mode: 'e2e', minSeen: 1, minDistinctDays: 1 })[0]!
+    const routed4 = routeProblemCluster(probe4.features)
+    expect(routed4.tier).toBe('T1_light_single_pass')
+    expect(routed4.reasons[0]).toContain('policy-probe-retry-waste(3)')
+  })
 })

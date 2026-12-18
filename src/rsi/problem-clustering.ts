@@ -14,6 +14,7 @@ export interface ProblemClusterFeatures {
   readonly distinctWorkspaces: number; readonly distinctTickets: number; readonly distinctDays: number
   readonly maxRetryCount: number; readonly explainedSymptomCount: number
   readonly reopenedCount?: number
+  readonly policyProbe?: boolean
 }
 
 export interface ProblemCluster {
@@ -155,7 +156,7 @@ export function clusterProblemEvents(events: readonly SpineEnvelope[], options: 
         && srcPaths.length === 0 && ![...artifacts].some(a => a.startsWith('.env')) && (bashErrorsByTicket.get(tid) ?? 0) <= 1
       if (completedTddNoise) continue
       pushSignal({
-        key: explicitKey ?? (srcPaths[0] ? `code-locus:${srcPaths[0]}` : `tool-error:${ws ?? 'global'}:${tid ?? ev.seq}:${toolName}`),
+        key: explicitKey ?? (srcPaths[0] ? `code-locus:${srcPaths[0]}` : `tool-error:${ws ?? 'global'}:${toolName}`),
         rootKind: explicitKey ? 'explicit' : srcPaths[0] ? 'code-locus' : 'gate-contract',
         category: 'worker.tool_error', toolName, attribution: 'missing_rule', workspace: ws, ticketId: tid, day, ref,
         loci: new Set(srcPaths), entryPoint: srcPaths[0] ?? `${ws ?? 'global'}:${tid ?? toolName}:${toolName}`, artifacts, callIds: new Set(),
@@ -295,6 +296,7 @@ export function clusterProblemEvents(events: readonly SpineEnvelope[], options: 
       safetyDirection: list.reduce<SafetyDirection>((b, s) => safetyRank[s.safetyDirection] > safetyRank[b] ? s.safetyDirection : b, 'neutral'),
       distinctWorkspaces: workspaces.length, distinctTickets: ticketIds.length, distinctDays: days.length,
       maxRetryCount: byTicketHit.size > 0 ? Math.max(...byTicketHit.values()) : 1, explainedSymptomCount: explainedSymptoms.length,
+      ...(first.rootKind === 'policy-probe' ? { policyProbe: true } : {}),
     }
     const qualifiesForRung1 = mode === 'e2e'
       ? (first.rootKind === 'contract-anomaly' || (refs.length >= minSeen && days.length >= minDays && (workspaces.length >= 2 || ticketIds.length >= 2 || sharedLoci.length >= 1)))

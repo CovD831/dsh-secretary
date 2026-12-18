@@ -137,6 +137,7 @@ function mergeFeatures(a: ProblemClusterFeatures, b: ProblemClusterFeatures, reo
     maxRetryCount: Math.max(a.maxRetryCount, b.maxRetryCount),
     explainedSymptomCount: a.explainedSymptomCount + b.explainedSymptomCount,
     ...(reopenedCount > 0 ? { reopenedCount } : {}),
+    ...(a.policyProbe || b.policyProbe ? { policyProbe: true } : {}),
   }
 }
 
@@ -278,6 +279,7 @@ export function formatTriageMarkdown(ledger: ClusterLedgerFile): string {
   const t2 = active.filter(b => b.status !== 'observing' && b.tier === 'T2_heavy_causal')
   const spec = active.filter(b => b.status !== 'observing' && b.tier === 'human_spec_ruling')
   const fast = active.filter(b => b.status !== 'observing' && (b.tier === 'T0_direct_autofix' || b.tier === 'T1_light_single_pass'))
+  const guard = active.filter(b => b.status !== 'observing' && b.tier === 'observe_guardrail')
   const obs = active.filter(b => b.status === 'observing')
   const row = (b: PersistedProblemCluster) =>
     `- \`${b.id}\` [${b.status} | seen=${b.seenCount} | runs=${b.distinctRuns.length}${b.reopenedCount ? ` | reopened=${b.reopenedCount}` : ''}] ${b.anchorSummary}`
@@ -298,5 +300,6 @@ export function formatTriageMarkdown(ledger: ClusterLedgerFile): string {
     '',
     `## 4. Observing 单次观察池（${obs.length} · 严禁立刻改代码）`,
     ...(obs.length ? obs.map(row) : ['- （无）']),
+    ...(guard.length ? ['', `## 5. 安全门正常拦截（${guard.length} · 严禁放宽红线）`, ...guard.map(row)] : []),
   ].join('\n')
 }

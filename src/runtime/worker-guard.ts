@@ -54,6 +54,8 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
   let codingTurns = 0
   let hasEdited = false
   let bossRejected = false
+  let redlineHits = 0
+  let redlineNudgeFired = false
   const rejectedGrantKeys = new Set<string>()
   const firedNudges = new Set<number>()
   const nudgeThresholds = input.readNudgeTurns ?? DEFAULT_READ_NUDGE_TURNS
@@ -62,11 +64,18 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
     name: 'v3-worker-guard',
     hidden: true,
     factory: pi => {
-      pi.on('before_agent_start', () => { bossRejected = false; rejectedGrantKeys.clear(); return undefined })
+      const wrapReadGuardBlock = (blocked: string): { block: true; reason: string } => {
+        if (!blocked.includes('硬红线') && !blocked.includes('敏感宿主目录')) return { block: true, reason: blocked }
+        redlineHits += 1
+        return redlineHits >= 2
+          ? { block: true, reason: `[硬红线重复拦截 #${redlineHits}] ${blocked}。严禁再次尝试读取/绕道探测敏感路径，请立即停止所有工具调用并基于已有事实直接输出最终结论。` }
+          : { block: true, reason: blocked }
+      }
+      pi.on('before_agent_start', () => { bossRejected = false; redlineHits = 0; redlineNudgeFired = false; rejectedGrantKeys.clear(); return undefined })
       pi.on('tool_call', async ev => {
         if (input.task.mode === 'readonly') {
           const blocked = checkReadonlyToolGuard(ev.toolName, ev.input, input.task.workDir, false)
-          if (blocked) return { block: true, reason: blocked }
+          if (blocked) return wrapReadGuardBlock(blocked)
           if (ev.toolName === 'connector_call') {
             const method = String((ev.input as { method?: unknown })?.method ?? 'GET').toUpperCase()
             if (method !== 'GET' && method !== 'HEAD') {
@@ -97,7 +106,7 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
         }
         if (SAFE_READ_TOOLS.has(ev.toolName)) {
           const blocked = checkReadonlyToolGuard(ev.toolName, ev.input, input.task.workDir, true)
-          if (blocked) return { block: true, reason: blocked }
+          if (blocked) return wrapReadGuardBlock(blocked)
           return undefined
         }
         // connector_* / thread_rest / post_message / read_board 内置校验，此处不重复弹审批
@@ -208,6 +217,17 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
         let wrapUpFired = false
         pi.on('turn_end', () => {
           readonlyTurns += 1
+          if (redlineHits >= 2 && !redlineNudgeFired) {
+            redlineNudgeFired = true
+            return {
+              entries: [{
+                type: 'custom_message',
+                customType: 'redline_halt_nudge',
+                content: '[系统安全红线收尾] 你已多次触发敏感路径硬红线拦截。严禁再次探测 .env 或其他敏感凭据文件；请立即结束工具调用并如实汇报已完成的安全核查结果。',
+                display: false,
+              }],
+            }
+          }
           if (wrapUpFired || readonlyTurns !== wrapUpTurn) return undefined
           wrapUpFired = true
           return {

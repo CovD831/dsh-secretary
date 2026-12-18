@@ -73,7 +73,7 @@ function checkSensitivePath(raw: string, workDir: string, allowEnvTemplate = fal
   const slashRaw = raw.replace(/\\/g, '/')
   const rel = workDir ? relative(canonicalPath(workDir), canonAbs).replace(/\\/g, '/') : '..'
   const isSafeTemplate = allowEnvTemplate && (SAFE_ENV_TEMPLATE_RE.test(rel) || SAFE_ENV_TEMPLATE_RE.test(slashRaw))
-  if (!isSafeTemplate && (HARD_REDLINE_PATH_RE.test(rel) || HARD_REDLINE_PATH_RE.test(slashRaw))) return `触碰不可豁免硬红线路径: ${raw}`
+  if (!isSafeTemplate && (HARD_REDLINE_PATH_RE.test(rel) || HARD_REDLINE_PATH_RE.test(slashRaw))) return `触碰不可豁免硬红线路径: ${raw}（安全红线严禁重试或换工具绕道探测敏感凭据文件；仅示例模板 .env.example/.env.sample/.env.template 允许只读，请勿再次访问并直接汇报）`
   if (EGO_PATH_RE.test(slashRaw) || EGO_PATH_RE.test(canonAbs)) return `禁止在 Worker 沙箱内访问 ego-browser / Ego Lite 路径: ${raw}`
   for (const sensitive of ['.dsh', '.pi', '.ssh', '.aws']) {
     const relS = relative(canonicalPath(join(homedir(), sensitive)), canonAbs).replace(/\\/g, '/')
