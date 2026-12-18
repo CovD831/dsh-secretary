@@ -13,6 +13,7 @@ import type { ProviderManager } from '../providers.ts'
 import type { RulingManager } from '../rulings.ts'
 import { createBudgetedReadToolDefinition, createSandboxedBashOperations } from '../sandbox.ts'
 import { buildCapabilityPrompt, resolveCapabilitySandboxOpts } from '../capabilities.ts'
+import { buildWorkspacePitfallAppend, createBudgetedSearchToolDefinitions, createContextMaskExtension } from '../worker-context.ts'
 import {
   buildCodingEnvPrompt, computeBillableTaskTokens, createWorkerGuardExtension,
   type TaskRecord, type TaskTokenUsage, type ToolRiskOracle,
@@ -122,6 +123,7 @@ export class PiDirectDriver implements DirectSessionDriver {
     mkdirSync(this.deps.sessionsDir, { recursive: true })
     const capSandbox = resolveCapabilitySandboxOpts(this.deps.thread.capabilities)
     const capPrompt = buildCapabilityPrompt(this.deps.thread.capabilities, this.deps.thread.workDir)
+    const pitfallPrompt = await buildWorkspacePitfallAppend(join(this.deps.stateDir, 'memory'), this.deps.thread.workspaceId)
     const sandbox = createSandboxedBashOperations(this.deps.thread.workDir, {
       tempDir: taskTempDir,
       ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
@@ -159,9 +161,10 @@ export class PiDirectDriver implements DirectSessionDriver {
       noPromptTemplates: true,
       noThemes: true,
       systemPrompt: '你是运行在本地受控工作区的工程协作助手，具备文件读写、搜索与终端执行能力。请先查证再修改，简洁直接汇报结果与文件路径。',
-      appendSystemPrompt: [buildCodingEnvPrompt(this.deps.thread.workDir), ...(capPrompt ? [capPrompt] : [])],
+      appendSystemPrompt: [buildCodingEnvPrompt(this.deps.thread.workDir), ...(capPrompt ? [capPrompt] : []), ...(pitfallPrompt ? [pitfallPrompt] : [])],
       extensionFactories: [
         createTraceRecorderExtension({ appender: this.deps.appender, streamId: `thread:${this.deps.thread.id}` }),
+        createContextMaskExtension(),
         guardExt,
         ...extraExts,
       ],
@@ -176,6 +179,7 @@ export class PiDirectDriver implements DirectSessionDriver {
     const customTools: ToolDefinition[] = [
       createBashToolDefinition(this.deps.thread.workDir, { operations: sandbox.operations }) as unknown as ToolDefinition,
       createBudgetedReadToolDefinition(this.deps.thread.workDir, 'coding') as unknown as ToolDefinition,
+      ...createBudgetedSearchToolDefinitions(this.deps.thread.workDir, 'coding'),
       ...extraTools,
     ]
     const { session } = await createAgentSession({

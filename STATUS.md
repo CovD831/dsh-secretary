@@ -1,27 +1,31 @@
-# STATUS — dsh-secretary v7.0 (`v3-pi-core` · Quiet Atelier 静谧书房 + 入口归一化 + 默认暖炭暗色)
+# STATUS — dsh-secretary v7.1 (`v3-pi-core` · Quiet Atelier 静谧书房 + P0/P1 运行时省 Token 提效)
 
-> 更新日期：2026-12-18 ｜ 当前分支：`v3-pi-core`（含未提交的 v7.0 Quiet Atelier 前端重塑与守卫测试；前序基线 `9a4dc57`）
+> 更新日期：2026-12-18 ｜ 当前分支：`v3-pi-core`（含 v7.0 Quiet Atelier 提交 `78e71e4` + P0 工作区提速配置 + P1 运行时提效改造）
 
 ## 当前基线
 
-- **视觉与双模令牌（`DESIGN.md`、`app/index.html`、`app/src/styles/tokens.css`）**：
-  - 彻底清除冷蓝死黑（`#0d0f12` / `#12151a` / `#c084fc`），首开默认 **深夜胡桃炭灰（Warm Charcoal Dark：`#161514` → `#1C1A18` → `#23201D` + 顶缘暖微光 `--highlight-top` + 柔象牙字 `#EFECE6`）**，与 `#201a18` 桃木像素工坊色温同频；顶栏一键切 **日光宣纸浅色（Atelier Paper Light：`#FAF9F6` / `#F3F1EC` / `#FFFFFF`）**。
-  - 全 7 种叠加态经脚本与单测验证 **亮暗双模均满足 WCAG AA ≥ 4.5:1**（暗色 `muted@hoverSubtle = 4.82:1`，亮色 `4.84:1`）。
-- **入口归一化与像素工坊余光感知（`App.tsx`、`Topbar.tsx`、`DiffDock.tsx`、`PixelStudioPane.tsx`、`DesktopSessionStage.tsx`、`TimelineList.tsx`）**：
-  - 左栏传统 Session 列表**默认折叠**（`dsh.sidebar.collapsed` 默认 `true`，`⌘B` 随呼随隐），右侧 **像素工坊** 宽屏（`≥ 1024px`）默认展开，窄屏自动收起并在中屏补出项目卡片。
-  - 空态中屏与悬浮输入台整体光学居中（`is-empty-home`，间距 `18px` 消灭 380px 空洞），移除 `Guard / Playbook / M1–M6` 说明书墙；像素工坊下方常驻你的真实项目直达行（`dsh-secretary`、`ohs-report`）。
-  - **默认「简洁模式（Calm Mode）」**（`dsh.ui.advanced` 默认 `false`）：顶栏收口 ≤ 4 控件（工坊 / 待办铃铛 / 主题 / 设置），蜂群、赛马、远程屏幕与工作流配方退居治理弹窗右上角「简洁模式 / 高级工具已开」一键开关后。
-- **自用库已清脏**：`~/.dsh-secretary-v3` 已打包备份（`~/.dsh-secretary-v3-backup-20261218.tar.gz`，`chmod 600`）并清空历史 E2E 垃圾，仅保留模型供应商（`providers: 1`）、Muse 安全卡与快捷命令，挂入 `dsh-secretary` + `ohs-report`。
+- **v7.0 Quiet Atelier 前端重塑（`78e71e4`）**：
+  - 默认首开 **深夜胡桃炭灰 Dark（`#161514` → `#1C1A18` → `#23201D` + 顶缘暖微光 + 柔象牙字 `#EFECE6`）**，顶栏一键切 **日光宣纸浅色 Light（`#FAF9F6`）**；亮暗双模全 7 叠加态 WCAG AA ≥ 4.5:1。
+  - **入口归一化 + 默认简洁模式（Calm Mode）**：左栏传统 Session 列表默认折叠（`⌘B` 随呼随隐），右侧 **像素工坊** 宽屏默认常驻并直达 `dsh-secretary` / `ohs-report`；空态光学居中（间距 `18px`）；蜂群、赛马、远程屏幕与工作流配方收纳于治理弹窗右上角「简洁模式 / 高级工具已开」。
+- **P0 工作区提速与并发配置（`~/.dsh-secretary-v3`）**：
+  - 自用库已清脏（备份于 `~/.dsh-secretary-v3-backup-20261218.tar.gz`，`chmod 600`），保留模型供应商（`providers: 1`）、Muse 安全卡与快捷命令。
+  - `dsh-secretary`：`cowPaths: ["node_modules", "app/node_modules"]`、`verifyCommands: ["pnpm typecheck", "pnpm --dir app exec tsc --noEmit"]`、`maxConcurrentCoding: 2`。
+  - `ohs-report`：`cowPaths: ["frontend/node_modules"]`、`verifyCommands: ["PYTHONPATH=src /Users/abab/Desktop/ohs-report/.venv/bin/python -m unittest discover -s tests"]`、`maxConcurrentCoding: 2`。
+- **P1 运行时省 Token 与质量提效（`src/runtime/worker-context.ts`、`worker-pi-exec.ts`、`direct-threads/pi-driver.ts`）**：
+  - 双水位旧工具输出遮罩由 `180K/260K` 校准至 `60K/120K` 字符（保留最近 6 条消息、按 6 条批量冻结以保护 KV Cache），并抽为共享 `createContextMaskExtension()` 同时接入后台 Worker 与直连 `PiDirectDriver`。
+  - 新增 `createBudgetedSearchToolDefinitions()` 给 `grep` / `find` 加上预算上限（只读 `80 行 / 8KB`、编码 `120 行 / 12KB`），双轨全面接入，防宽泛搜索灌爆上下文。
+  - 直连 `PiDirectDriver` 会话创建时静态注入该工作区 M3 踩坑提醒（`buildWorkspacePitfallAppend`，≤ 1.2KB，零缓存失效率）。
+  - 后台 Worker 接入 `resolveAdaptiveThinkingLevel()`：显式 `effort` > 角色配置 > 只读 `low` / 单文件小修 `low` / 默认编码 `medium` / 跨模块重构与并发安全 `high`，减少浅思考返工。
 
 ## 验证真值与运行态
 
-- **构建与类型检查**：`pnpm typecheck`、`pnpm --dir app exec tsc --noEmit`、`pnpm build:app`（`style-CTm7JwaW.css` 94.99 kB、`PixelStudioPane` 36.67 kB、`index` 948.11 kB）全部退出码 0。
-- **全量回归**：`DSH_HOME=$(mktemp -d) npx vitest run` **86/86 测试文件、459/459 用例全绿（33.30s）**（含新增 `tests/v7-quiet-atelier.spec.ts` 4 项双模 WCAG/反模式/默认态守卫）。
-- **隔离真浏览器多视口验收**：自研零污染隔离脚本（临时端口 + `mktemp` 状态目录 + 本机 Chrome CDP）**13/13 断言全绿**，覆盖 `1440×900` 暗/亮双模、展开侧栏、治理弹窗简洁/高级切换、`900×720` 窄屏自动折叠、`390×844` 移动端与零控制台错误，并完成 5 张真实截图逐张目视精修。
-- **本机运行态**：`node lib/cli.js start` 已重启（PID `33231`，`http://127.0.0.1:4330`，`tasks: 0`，`providers: 1`），Ego Browser 标签页已刷新并交还。
+- **构建与静态红线**：`pnpm typecheck`、`pnpm --dir app exec tsc --noEmit`、`pnpm build:app`、`pnpm build` 全部退出码 `0`；P1 三个改动文件均 ≤ 294 非空行、注释 ≤ 2.5%。
+- **全量回归**：`DSH_HOME=$(mktemp -d) npx vitest run` **87/87 测试文件、464/464 用例全绿（35.90s）**（含 `tests/v7-quiet-atelier.spec.ts` 与 `tests/v7-runtime-efficiency.spec.ts`）。
+- **隔离真浏览器多视口验收**：自研零污染隔离脚本（临时端口 + `mktemp` + 本机 Chrome CDP）**13/13 断言全绿**。
+- **本机服务**：`node lib/cli.js start` 已重启加载最新构建（PID `70442`，`http://127.0.0.1:4330`，`tasks: 0`，`providers: 1`），Ego Browser 标签页已刷新并交还。
 
 ## 下一步（≤ 3 条）
 
-1. **现场体验 v7.0 并拍板提交**：切到已刷新的 `http://127.0.0.1:4330` 试一下暗/亮双模、右侧像素工坊点进 `dsh-secretary` / `ohs-report` 和右上角「设置 → 简洁模式/高级工具」；确认顺眼后提交这批 v7.0 改动。
-2. **开始 7 天真实吃狗粮**：直接用这个干净工作台跑 `dsh-secretary` 与 `ohs-report` 的真实任务，记录哪一步交互卡手再针对性微调。
-3. **远程接入收口（按需）**：若决定切 Tailscale 私网直连 Mac `4330`，可下线 `hknew` 公网中继维护。
+1. **在「设置 → 模型与路由」配齐快慢双模型槽位**：把 `fastWorker` 和 `distiller` 指给极速便宜模型、`codingWorker` 和 `diffReview` 留给强模型，立刻把日常任务账单再砍一半。
+2. **启动 7 天真实吃狗粮**：直接用这个干净工作台推进 `dsh-secretary` 与 `ohs-report` 的真实需求，拿真实摩擦驱动下一次迭代。
+3. **远程私网接入（按需）**：切 Tailscale 私网直连 Mac `4330` 后可下线 `hknew` 公网中继。

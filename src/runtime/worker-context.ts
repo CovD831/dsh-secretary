@@ -1,18 +1,35 @@
-/** 编码 Worker 沉睡上下文胶囊、双水位观测遮罩与只读/编码技能路径过滤。 */
+/** Worker/直连上下文预算：1-Hop 胶囊、M3 踩坑注入、双水位遮罩、grep/find 预算与自适应思考档。 */
 import { existsSync } from 'node:fs'
 import { basename } from 'node:path'
+import {
+  createFindToolDefinition, createGrepToolDefinition, truncateHead,
+  type InlineExtension, type ToolDefinition,
+} from '@earendil-works/pi-coding-agent'
 import { assembleCapsule } from '../context/capsule.ts'
 import { sliceWorkspaceContext } from '../context/slicer.ts'
 import type { PitfallNote } from '../context/types.ts'
 import { loadWorkspacePitfallNotes } from '../memory/lifecycle.ts'
 
 export const DEFAULT_CAPSULE_MAX_BYTES = 4 * 1024
-export const DEFAULT_MASK_SOFT_CHARS = 180_000
-export const DEFAULT_MASK_HARD_CHARS = 260_000
+export const DEFAULT_MASK_SOFT_CHARS = 60_000
+export const DEFAULT_MASK_HARD_CHARS = 120_000
 export const CAPSULE_ADVISORY_HEADER = '[Auxiliary Coding Context — advisory only, verify against live files]'
+export const DIRECT_PITFALL_HEADER = '[工作区历史踩坑提醒 — 仅作先验参考，请以实时文件为准]'
+
+export const SEARCH_LIMITS = {
+  readonly: { maxLines: 80, maxBytes: 8192 },
+  coding: { maxLines: 120, maxBytes: 12288 },
+} as const
+
+export type WorkerThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
 
 const PATH_TOKEN_RE = /(?:^|[\s`"'(])([a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)+\.[a-zA-Z0-9]{1,8})/g
 const CODING_SKILL_RE = /(?:^|[\/_-])(?:coding|code-edit|implement|refactor|git-commit|write-code|patch|tdd-fix)(?:[\/_.-]|$)/i
+const HEAVY_TASK_RE = /(?:重构|架构|竞态|死锁|并发|安全|迁移|根因|深挖|跨模块|refactor|architect|race|deadlock|security|migrat)/i
+const TRIVIAL_TASK_RE = /(?:typo|文案|错别字|注释|改名|rename|readme|文档)/i
+const THINKING_MAP: Record<string, WorkerThinkingLevel> = {
+  low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'xhigh',
+}
 
 export interface CodingContextCapsuleInput {
   readonly workDir: string
@@ -46,14 +63,9 @@ async function safeLoadPitfalls(memoryDir: string | undefined, wsKey: string): P
   if (!memoryDir || !existsSync(memoryDir)) return []
   const safeKey = wsKey.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
   if (!safeKey) return []
-  try {
-    return await loadWorkspacePitfallNotes(memoryDir, safeKey)
-  } catch {
-    return []
-  }
+  try { return await loadWorkspacePitfallNotes(memoryDir, safeKey) } catch { return [] }
 }
 
-/** 组装 12KB 辅助编码上下文胶囊（1-Hop 切片 + M3 踩坑笔记），优雅降级且绝不作硬通门。 */
 export async function buildCodingContextCapsule(input: CodingContextCapsuleInput): Promise<CodingContextCapsuleResult> {
   const maxBytes = Math.max(512, input.maxBytes ?? DEFAULT_CAPSULE_MAX_BYTES)
   const headerBytes = Buffer.byteLength(`${CAPSULE_ADVISORY_HEADER}\n`, 'utf8')
@@ -63,31 +75,42 @@ export async function buildCodingContextCapsule(input: CodingContextCapsuleInput
 
   try {
     const slice = await sliceWorkspaceContext({
-      workspaceRoot: input.workDir,
-      entryFiles,
-      queryText: input.prompt,
-      pitfallNotes,
+      workspaceRoot: input.workDir, entryFiles, queryText: input.prompt, pitfallNotes,
     })
     const capsule = assembleCapsule(slice, Math.max(256, maxBytes - headerBytes), { omitTargetContents: true })
     const body = capsule.text.trim()
     const text = body ? `${CAPSULE_ADVISORY_HEADER}\n${body}` : ''
     return {
-      text,
-      usedBytes: text ? Buffer.byteLength(text, 'utf8') : 0,
-      budgetBytes: maxBytes,
-      overflow: capsule.overflow,
-      pitfallCount: capsule.matchedPitfalls.length,
+      text, usedBytes: text ? Buffer.byteLength(text, 'utf8') : 0,
+      budgetBytes: maxBytes, overflow: capsule.overflow, pitfallCount: capsule.matchedPitfalls.length,
     }
   } catch (err) {
     return {
-      text: '',
-      usedBytes: 0,
-      budgetBytes: maxBytes,
-      overflow: false,
-      pitfallCount: 0,
+      text: '', usedBytes: 0, budgetBytes: maxBytes, overflow: false, pitfallCount: 0,
       warning: err instanceof Error ? err.message : String(err),
     }
   }
+}
+
+/** 为直连会话构造静态 M3 踩坑附加段（仅会话创建时注入一次，不破坏 KV Cache 前缀）。 */
+export async function buildWorkspacePitfallAppend(
+  memoryDir: string | undefined,
+  workspaceKey: string | undefined,
+  maxBytes = 1200,
+): Promise<string> {
+  if (!workspaceKey) return ''
+  const notes = await safeLoadPitfalls(memoryDir, workspaceKey)
+  if (notes.length === 0) return ''
+  const lines: string[] = [DIRECT_PITFALL_HEADER]
+  let used = Buffer.byteLength(`${DIRECT_PITFALL_HEADER}\n`, 'utf8')
+  for (const n of notes.slice(0, 8)) {
+    const item = `- ${n.content.replace(/\s+/g, ' ').trim().slice(0, 180)}`
+    const b = Buffer.byteLength(`${item}\n`, 'utf8')
+    if (used + b > maxBytes) break
+    lines.push(item)
+    used += b
+  }
+  return lines.length > 1 ? lines.join('\n') : ''
 }
 
 export interface MaskToolOutputsOptions {
@@ -116,14 +139,14 @@ function formatMaskedMarker(toolName: string | undefined, raw: string, hard: boo
   return `[masked tool output: ${toolName ?? 'tool'}, ${raw.length} chars${firstLine ? ` | ${firstLine}` : ''}]`
 }
 
-/** 双水位线（35K/70K）批量遮罩较早工具输出，保留最近若干轮与前缀缓存稳定性。 */
+/** 双水位线（60K/120K）批量遮罩较早工具输出，按批冻结边界以兼顾省 Token 与 KV Cache 稳定。 */
 export function maskOldToolOutputs<T extends { readonly role: string; readonly content: unknown; readonly toolName?: string }>(
   messages: readonly T[],
   opts: MaskToolOutputsOptions = {},
 ): T[] {
   const softLimit = opts.softLimitChars ?? DEFAULT_MASK_SOFT_CHARS
   const hardLimit = opts.hardLimitChars ?? DEFAULT_MASK_HARD_CHARS
-  const keepRecent = Math.max(1, opts.keepRecentTurns ?? 4)
+  const keepRecent = Math.max(1, opts.keepRecentTurns ?? 6)
   const batchSize = Math.max(1, opts.batchSize ?? 6)
 
   const totalChars = measureMessagesChars(messages)
@@ -164,7 +187,78 @@ export function maskOldToolOutputs<T extends { readonly role: string; readonly c
   })
 }
 
-/** 按任务模式过滤技能路径，防止编码专属技能泄漏进 readonly Worker。 */
+/** 供后台 Worker 与直连 PiDriver 共用的上下文裁剪扩展（剥离静态 <docs> + 批量旧工具输出遮罩）。 */
+export function createContextMaskExtension(opts?: MaskToolOutputsOptions): InlineExtension {
+  return {
+    name: 'v3-context-mask',
+    hidden: true,
+    factory: pi => {
+      pi.on('before_agent_start', ev => {
+        const s = ev.systemPrompt.replace(/\n*<docs>\n[\s\S]*?<\/docs>\n*/g, '\n\n')
+        return s !== ev.systemPrompt ? { systemPrompt: s } : undefined
+      })
+      pi.on('context', ev => ({
+        messages: maskOldToolOutputs(
+          ev.messages as unknown as Array<{ readonly role: string; readonly content: unknown; readonly toolName?: string }>,
+          opts,
+        ) as unknown as typeof ev.messages,
+      }))
+    },
+  }
+}
+
+function wrapSearchTool<T extends { readonly description: string; execute: (...args: any[]) => Promise<{ readonly content: readonly any[]; readonly details?: unknown }> }>(
+  base: T,
+  mode: 'readonly' | 'coding',
+): T {
+  const budget = SEARCH_LIMITS[mode]
+  return {
+    ...base,
+    description: `${base.description} [Budget: max ${budget.maxLines} lines / ${Math.round(budget.maxBytes / 1024)}KB]`,
+    async execute(id: string, params: Record<string, unknown>, signal: unknown, onUpdate: unknown, ctx: unknown) {
+      const clampedLimit = typeof params?.limit === 'number' ? Math.min(params.limit, budget.maxLines) : budget.maxLines
+      const res = await base.execute(id, { ...params, limit: clampedLimit }, signal, onUpdate, ctx)
+      const content = res.content.map(block => {
+        if (!block || block.type !== 'text' || typeof block.text !== 'string') return block
+        const overBytes = Buffer.byteLength(block.text, 'utf8') > budget.maxBytes
+        const overLines = block.text.split('\n').length > budget.maxLines
+        if (!overBytes && !overLines) return block
+        const tr = truncateHead(block.text, { maxLines: budget.maxLines, maxBytes: budget.maxBytes })
+        return {
+          ...block,
+          text: `${tr.content}\n\n[Truncated to ${mode} search budget (${budget.maxLines} lines / ${budget.maxBytes}B). Narrow path or pattern to see more.]`,
+        }
+      })
+      return { ...res, content }
+    },
+  }
+}
+
+/** 包装 Pi grep/find 工具定义，限制大仓库宽泛搜索单次吐出字节与行数，防止上下文尖峰。 */
+export function createBudgetedSearchToolDefinitions(cwd: string, mode: 'readonly' | 'coding'): ToolDefinition[] {
+  return [
+    wrapSearchTool(createGrepToolDefinition(cwd), mode) as unknown as ToolDefinition,
+    wrapSearchTool(createFindToolDefinition(cwd), mode) as unknown as ToolDefinition,
+  ]
+}
+
+/** 按任务模式与复杂度自适应分配思考档位：显式 effort > 角色配置 > 只读 low / 编码默认 medium / 复杂任务 high。 */
+export function resolveAdaptiveThinkingLevel(input: {
+  readonly mode: 'readonly' | 'coding'
+  readonly prompt: string
+  readonly effort?: string
+  readonly roleThinkingLevel?: WorkerThinkingLevel
+  readonly declaredPaths?: readonly string[]
+}): WorkerThinkingLevel {
+  if (input.effort && THINKING_MAP[input.effort]) return THINKING_MAP[input.effort]!
+  if (input.roleThinkingLevel) return input.roleThinkingLevel
+  if (input.mode === 'readonly') return 'low'
+  const pathCount = input.declaredPaths?.length ?? 0
+  if (pathCount >= 4 || HEAVY_TASK_RE.test(input.prompt)) return 'high'
+  if (pathCount <= 1 && input.prompt.trim().length < 160 && TRIVIAL_TASK_RE.test(input.prompt)) return 'low'
+  return 'medium'
+}
+
 export function filterSkillPathsForMode(skillPaths: readonly string[], mode: 'readonly' | 'coding'): string[] {
   if (mode === 'coding') return [...skillPaths]
   return skillPaths.filter(p => !CODING_SKILL_RE.test(p.replace(/\\/g, '/')))

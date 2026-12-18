@@ -18,7 +18,7 @@ import { createInactivityWatchdog, DEFAULT_IDLE_TIMEOUT_MS, type InactivityWatch
 import type { ProviderManager } from './providers.ts'
 import type { RulingManager } from './rulings.ts'
 import { createBudgetedReadToolDefinition, createSandboxedBashOperations } from './sandbox.ts'
-import { filterSkillPathsForMode, maskOldToolOutputs } from './worker-context.ts'
+import { createBudgetedSearchToolDefinitions, createContextMaskExtension, filterSkillPathsForMode, resolveAdaptiveThinkingLevel } from './worker-context.ts'
 import {
   appendTicketEvent, appendUsageRecordedEvent, awaitQuotaBackoff, createDiffReviewTracker,
   createTaskStreamEmitter, injectCodingCapsule, parseRetryAfterMs,
@@ -89,10 +89,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
     if (ctx.isClosed()) return rec
     const saved = ctx.upsert(rec); ctx.bus.emit('task.cancelled', saved); return saved
   }
-  const maskExt: InlineExtension = { name: 'v3-context-mask', hidden: true, factory: pi => {
-    pi.on('before_agent_start', ev => { const s = ev.systemPrompt.replace(/\n*<docs>\n[\s\S]*?<\/docs>\n*/g, '\n\n'); return s !== ev.systemPrompt ? { systemPrompt: s } : undefined })
-    pi.on('context', ev => ({ messages: maskOldToolOutputs(ev.messages as unknown as Array<{ readonly role: string; readonly content: unknown; readonly toolName?: string }>) as unknown as typeof ev.messages }))
-  } }
+  const maskExt = createContextMaskExtension()
   let activeCleanup: (() => void) | undefined
 
   try {
@@ -159,9 +156,8 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       const sessionId = sm.getSessionId(), sessionFile = sm.getSessionFile()
       patchTask({ ...(sessionId ? { sessionId } : {}), ...(sessionFile ? { sessionFile } : {}) })
       const extraTools = ctx.getExtraWorkerTools?.({ taskId: initial.id, ...(initial.workspaceId ? { workspaceId: initial.workspaceId } : {}), prompt: ctx.prompt, getSessionId: () => sessionId }) ?? []
-      const customTools = [createBudgetedReadToolDefinition(initial.workDir, initial.mode) as unknown as ToolDefinition, ...(sandbox ? [createBashToolDefinition(initial.workDir, { operations: sandbox.operations }) as unknown as ToolDefinition] : []), ...extraTools]
-      const thinkingMap: Record<string, 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'> = { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'xhigh' }
-      const thinkingLevel = (initial.effort ? thinkingMap[initial.effort] : undefined) ?? ('roleConfig' in resolved ? resolved.roleConfig?.thinkingLevel : undefined) ?? 'low'
+      const customTools = [createBudgetedReadToolDefinition(initial.workDir, initial.mode) as unknown as ToolDefinition, ...createBudgetedSearchToolDefinitions(initial.workDir, initial.mode), ...(sandbox ? [createBashToolDefinition(initial.workDir, { operations: sandbox.operations }) as unknown as ToolDefinition] : []), ...extraTools]
+      const thinkingLevel = resolveAdaptiveThinkingLevel({ mode: initial.mode, prompt: initial.prompt, ...(initial.effort ? { effort: initial.effort } : {}), ...('roleConfig' in resolved && resolved.roleConfig?.thinkingLevel ? { roleThinkingLevel: resolved.roleConfig.thinkingLevel } : {}), ...(ctx.declaredPaths ? { declaredPaths: ctx.declaredPaths } : {}) })
       const { session } = await createAgentSession({
         cwd: initial.workDir, agentDir, modelRuntime: ctx.providers.runtime, model: resolved.model, thinkingLevel,
         tools: [...(initial.mode === 'readonly' ? ['read', 'grep', 'find', 'ls', ...(sandbox ? ['bash'] : [])] : ['read', 'edit', 'write', 'grep', 'find', 'ls', 'bash']), ...extraTools.map(t => t.name)],
