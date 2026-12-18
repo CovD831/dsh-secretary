@@ -271,7 +271,7 @@ describe('Pilot dogfood waist fixes (v3)', () => {
       return handlers
     }
 
-    expect(DEFAULT_READONLY_WRAPUP_TURN).toBe(8)
+    expect(DEFAULT_READONLY_WRAPUP_TURN).toBe(12)
 
     const hCustom = mountReadonly(3)
     const turnEnd = hCustom.get('turn_end')!

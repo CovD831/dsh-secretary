@@ -429,5 +429,13 @@ describe('v7 P1 runtime efficiency: context mask, search budget, M3 pitfalls, ad
     const jsDir = mkTmp('v7-ws-js-')
     writeFileSync(join(jsDir, 'package.json'), JSON.stringify({ description: 'Personal secretary backend' }), 'utf8')
     expect(readWorkspaceBrief(jsDir)).toBe('Personal secretary backend')
+
+    // Readonly find annotates (NL) line counts for regular text files while skipping .env*
+    writeFileSync(join(rDir, '.env'), 'SECRET=1\n', 'utf8')
+    const roFind = createBudgetedSearchToolDefinitions(rDir, 'readonly')[1]!
+    const findOut = await roFind.execute('find-1', { pattern: '*' }, undefined, undefined, undefined as never)
+    const findText = (findOut.content[0] as { text?: string })?.text ?? ''
+    expect(findText).toContain('sample.ts (3L)')
+    expect(findText).not.toMatch(/\.env\s*\(\d+L\)/)
   })
 })

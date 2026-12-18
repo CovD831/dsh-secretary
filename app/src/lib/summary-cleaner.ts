@@ -5,6 +5,8 @@ export { buildTraceSteps, formatDuration, formatRelativeTime, formatTaskStatus, 
 const TABLE_SEP_RE = /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/
 const FILLER_PREFIX_RE = /^(?:(?:好的|明白|收到|当然)[，,\s]*)?(?:I['’]?ll\s+[^.!?\n]{2,110}[.!?]|Let\s+me\s+[^.!?\n]{2,110}[.!?]|Now\s+\w+ing\s+[^.!?\n]{2,110}[.!?]|First[,\s]+I['’]?ll\s+[^.!?\n]{2,100}[.!?]|No\s+shell\s+tool\s+is\s+available[^.\n]{0,140}[.!?]|我(?:会|先|来|将)[^。！？\n]{2,70}[。！]|先并行[^。！？\n]{2,60}[。！]|接下来[^。！？\n]{2,60}[。！])\s*/i
 const CONCLUSION_HEAD_RE = /^#{1,4}\s*(?:[一二三四五\d]+[、.\s]*)?(?:结论|总结|核心结论|摘要|概览|TL;DR)\b/i
+const BOILERPLATE_LEAD_RE = /^(?:已完成(?:只读)?(?:检查|排查|核查|扫描|分析)[^。\n]{0,36}[。！]?|未做任何修改[。！]?|只读检查完成[^。\n]{0,30}[。！]?|验证命令[：:]\s*\d+\/\d+\s*通过)(?:\s*(?:未做任何修改[。！]?|回报如下[：:]?|结果如下[：:]?|摘要如下[：:]?|如下[：:]?))*$/i
+const INLINE_CONCLUSION_RE = /^(?:核心)?结论[：:]\s*(.+)$/
 
 export interface StructuredTaskBrief {
   readonly source: 'distilled' | 'structured' | 'error' | 'empty'
@@ -126,12 +128,11 @@ export function extractL1Conclusion(task: TaskRecord): string {
   const brief = task.delivery?.brief?.trim() ?? ''
   if (brief && task.delivery?.briefStatus === 'ready') {
     const cleanBrief = stripFillerPreamble(brief)
-    const briefLines = cleanBrief.split(/\r?\n/).map(l => l.trim()).filter(Boolean)
-    const first = stripInlineMarkdown(briefLines[0] ?? '')
-    const second = stripInlineMarkdown(briefLines[1] ?? '')
-    if (first && first.length <= 16 && /[:：]$/.test(first) && second) {
-      return clipSentence(`${first}${second}`, 108)
-    }
+    const briefLines = cleanBrief.split(/\r?\n/).map(l => stripInlineMarkdown(l)).filter(l => Boolean(l) && !BOILERPLATE_LEAD_RE.test(l))
+    const concLine = briefLines.find(l => INLINE_CONCLUSION_RE.test(l))
+    if (concLine) return clipSentence(concLine, 108)
+    const first = briefLines[0] ?? '', second = briefLines[1] ?? ''
+    if (first && first.length <= 16 && /[:：]$/.test(first) && second) return clipSentence(`${first}${second}`, 108)
     if (first) return clipSentence(first, 108)
   }
 
@@ -142,6 +143,8 @@ export function extractL1Conclusion(task: TaskRecord): string {
   }
 
   const lines = cleaned.split('\n').map(l => l.trim())
+  const inlineConc = lines.slice(0, 6).map(stripInlineMarkdown).find(l => INLINE_CONCLUSION_RE.test(l))
+  if (inlineConc) return clipSentence(inlineConc, 108)
   const concIdx = lines.findIndex(l => CONCLUSION_HEAD_RE.test(l))
   if (concIdx >= 0) {
     for (let i = concIdx + 1; i < lines.length; i += 1) {
@@ -169,6 +172,7 @@ export function extractL1Conclusion(task: TaskRecord): string {
     }
     if (ln.startsWith('>') || ln.startsWith('⚠️') || /^(?:说明|前置说明|注意)[：:]/.test(ln)) continue
     const plain = stripInlineMarkdown(ln)
+    if (BOILERPLATE_LEAD_RE.test(plain)) continue
     if (plain.length >= 8) return clipSentence(plain, 108)
   }
   return clipSentence(fallbackHeading || stripInlineMarkdown(lines[0] ?? ''), 108)

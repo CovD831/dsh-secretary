@@ -160,4 +160,4 @@ const STATIC_CODING_ENV_PROMPT = [
 
 export const buildCodingEnvPrompt = (_workDir?: string): string => STATIC_CODING_ENV_PROMPT
 export const DEFAULT_READ_NUDGE_TURNS: readonly number[] = [10, 16]
-export const DEFAULT_READONLY_WRAPUP_TURN = 8
+export const DEFAULT_READONLY_WRAPUP_TURN = 12

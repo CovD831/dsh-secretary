@@ -1,30 +1,26 @@
-# STATUS — dsh-secretary v7.4 (`v3-pi-core` · 反局部最优闭环 + 回归全绿基线)
+# STATUS — dsh-secretary v7.5 (`v3-pi-core` · Muse 极简人话 + 真浏览器狗粮 2 轮收敛)
 
-> 更新日期：2026-12-18 ｜ 当前分支：`v3-pi-core`（最新代码提交 `04075ec`，本机服务 PID `91059` @ `http://127.0.0.1:4330`）
+> 更新日期：2026-12-18 ｜ 当前分支：`v3-pi-core`（本机服务 `http://127.0.0.1:4330`，库 `~/.dsh-secretary-v3`）
 
 ## 当前基线
 
 - **Quiet Atelier 前端与双模型自用库（`~/.dsh-secretary-v3`）**：
-  - 默认暗色 `#161514` + 可切亮色 `#FAF9F6`；总秘归一化入口 + 右侧安静像素工坊 + 左栏一键零弹窗 `+ 新建`。
+  - 默认暗色 `#161514` + 可切亮色 `#FAF9F6`；总秘归一化入口 + 像素工坊实时在岗 + 左栏一键零弹窗 `+ 新建`（带建树加载态）。
   - 快模型（`secretary` / `fastWorker` / `dreamer`）：`pinhaozhan/deepseek-v4.1-flash`；慢模型（`codingWorker` / 直连工位）：`pinhaozhan/glm-5.3`；已接入 `dsh-secretary` 与 `ohs-report`。
-- **M1 持续打磨与反局部最优基建（`65764bf`）**：
-  - `src/rsi/clustering-eval.ts` 过滤高扇入 Hub（`maxFanIn=8`）与 `types.*`/`index.*`/`constants.*` 桶文件；`tier-router.ts` 对 `reopenedCount >= 1` 强制直入 `T2_heavy_causal`。
-  - `src/rsi/cluster-ledger.ts` 持久化问题簇账本（`observing → clustered → fixed → reopened`、多样本提炼 `covers`、下游修复反哺并桶/拆桶写 `excludes`）。
-  - `scripts/polish-fast-loop.ts` + 三层场景包 `scripts/eval-packs/{regression,exploratory,holdout}.json`（Node 原生直跑，支持 `--audit-state` 离线审账与隔离沙箱真模型压测）。
-- **两轮真实压测驱动的机制层闭环（`2e63b97` / `04075ec`）**：
-  - **T1 跨仓库确定性兜底路由**：`resolveWorkspaceForText` 在省略 `workspaceId` 时按标题/正文唯一命中的已注册工作区 ID 自动路由（接入 `TaskRunner` 与 `DirectThreadManager`）。
-  - **方案 A `verify.changed-paths` 收窄 `shell-blind` 至真盲区**：隔离 Git 工作树在 `gitDirtyPaths + untrackedPaths` 均完备时由物理 Git 观测面直接捉伪造/漏报，仅对 `.git`/`.gitignore`/Git 状态篡改、越出工作树写入及无 Git 观测面报 `shell-blind`（同步更新 `DEPOSIT.md` 与 `cases.json`）。
-  - **聚类与硬红线防重撞收口**：去掉 `tool-error` 键里的随机 `tid` 使跨轮样本正常并桶；`policy-probe` 单次拦截路由至 `observe_guardrail`、重复重试标 `policy-probe-retry-waste`（绝不误进 `T0_direct_autofix`）；硬红线拦截文案明确禁止重试，第 2 次起由 `worker-guard` 升级阻断并注入收尾提醒。
+- **M1 反局部最优闭环基建（`65764bf` / `2e63b97` / `04075ec`）**：
+  - 1-Hop 高扇入 Hub 过滤、`reopened` 强制升 T2、持久化问题簇账本（含 `runId` 幂等与 `observe_guardrail` 安全门独立分档）、跨仓确定性路由、`verify.changed-paths` 收窄 `shell-blind` 至真盲区、硬红线防重撞熔断。
+- **Muse 极简人话 + 2 轮真浏览器狗粮全量收口（`004437f` + 本次提交）**：
+  - **人话总秘与中文项目简称识别**：接活只回 1 句自然短话（≤ 25 字，藏起 `worktree`/文件名/内部黑话），`readWorkspaceBrief` 自动提取 `package.json` / `pyproject.toml` 简介（说“职业卫生那个项目”直认 `ohs-report`）。
+  - **前后端 6+2 项真实体验断点清零**：默认 `receipt` 模式主时间线必落精简结论回执卡；`PixelStudioPane` 接入后台 `tasks` 实时显示在岗小人；`待处理` 角标与 `待你处理` 首屏失败/限流任务 1:1 对齐；流式胶囊去重并转中文；顶栏与侧栏不再重复设置/主题图标；`+ 新建` 增建树加载态。
+  - **只读宽泛排查与摘要清洗增强**：`read(offset 越界)` 返回非错误总行数提示防熔断与伪簇污染；只读轮次上限放宽至 `15`（第 12 轮收口提醒）；只读 `find` 自动附 `(NL)` 行数（跳过 `.env*` 与二进制）；`extractL1Conclusion` 滤除模板开场废话并优先抓 `结论：`。
 
 ## 验证真值
 
-- **全量回归**：`pnpm typecheck && pnpm build && DSH_HOME=$(mktemp -d) npx vitest run` → **88/88 测试文件、472/472 用例全绿（33.32s）**；全部改动产品文件 ≤ 298 非空行、注释 ≤ 2.8%。
-- **真实双模型 `regression`（L1–L5 全套 6 场景 + Dreamer，`.artifacts/regression-run1.json`）**：
-  - 全部 6 场景 0 超时、7 个会话 **0 `toolErrors`**、总耗时 `7m35s`（含上游 `glm-5.3` 一次 3 次空流重试）、总费用 **`$0.0828`**（较原始基线 `$0.2259` 降 **-63.4%**，较 Run 2 `$0.0873` 再降 **-5.2%**）、全局 KV Cache 命中 **`76.6%`**（总秘会话 **90.9%**）。
-  - 全部 6 个校验模块（含 `verify.changed-paths`、`verify.diff-review`、`verify.secret-path-guard` 等）**100% `keep`、`0 unmeasured`**；问题簇账本 **0 T2 / 0 Human Spec / 0 T0/T1**（仅 1 条预期的老板拒批单次观察记录）。
+- **构建与全量单测**：`pnpm build:app && pnpm typecheck && pnpm build && DSH_HOME=$(mktemp -d) npx vitest run` → **88/88 测试文件、473/473 用例全绿（32.84s）**；全部修改文件 ≤ 298 非空行、注释 ≤ 2.8%。
+- **第 2 轮全自然语言真浏览器狗粮（`004437f`）**：零文件名/函数名/英文仓 ID 输入，6 会话 / 221 M0 事件 / 0 JS 报错 / 0 重复图标 / 全局缓存命中 **73.9%** / 总花费 **\$0.0552** / 账本 **0 异常簇**（较第 1 轮 38 簇降至 0 异常）。
 
 ## 下一步（≤ 3 条）
 
-1. **进入真实日常吃狗粮**：直接打开 `http://127.0.0.1:4330` 派发 `dsh-secretary` / `ohs-report` 真实需求，每隔几天用 `node scripts/polish-fast-loop.ts --audit-state=~/.dsh-secretary-v3` 零成本审账出分诊单。
-2. **按需落地 M2 双会话物理门禁**：当真实吃狗粮攒出首个 `T2` / `reopened` 簇时，再补“假设会话 + 独立反转验证会话”的物理门禁执行器（防空造抽象）。
-3. **远程私网接入（按需）**：切 Tailscale 私网直连 Mac `4330` 并按需补充跨设备网络配置。
+1. **刷新 `http://127.0.0.1:4330` 真实日用**：直接用自然语言派发 `dsh-secretary` 和 `ohs-report` 的真实需求，随时挑人话语气或交互刺。
+2. **周期性零成本审账**：攒够几轮真实使用后执行 `node scripts/polish-fast-loop.ts --audit-state=~/.dsh-secretary-v3`，按《根因分诊单》只修多样本共因。
+3. **按需接入远程私网**：Tailscale 私网直连 Mac `4330` 并按需补充跨设备网络配置。

@@ -1,6 +1,6 @@
 /** Worker/直连上下文预算：1-Hop 胶囊、M3 踩坑注入、双水位遮罩、grep/find 预算与自适应思考档。 */
-import { existsSync } from 'node:fs'
-import { basename } from 'node:path'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { basename, join, resolve } from 'node:path'
 import {
   createFindToolDefinition, createGrepToolDefinition, truncateHead,
   type InlineExtension, type ToolDefinition,
@@ -207,23 +207,47 @@ export function createContextMaskExtension(opts?: MaskToolOutputsOptions): Inlin
   }
 }
 
+const FIND_LINECOUNT_SKIP_RE = /(?:^|\/)\.env(?:\.[^/]+|rc)?$|\.(?:png|jpe?g|gif|webp|ico|pdf|zip|gz|wasm|sqlite|db|docx|xlsx|pptx|ttf|woff2?)$/i
+
+function annotateFindLineCounts(cwd: string, raw: string, searchPath?: unknown): string {
+  const baseDir = typeof searchPath === 'string' && searchPath.trim() ? resolve(cwd, searchPath.trim()) : cwd
+  return raw.split('\n').map(line => {
+    const rel = line.trim()
+    if (!rel || rel.startsWith('[') || rel.endsWith('/') || FIND_LINECOUNT_SKIP_RE.test(rel)) return line
+    const full = existsSync(join(baseDir, rel)) ? join(baseDir, rel) : existsSync(join(cwd, rel)) ? join(cwd, rel) : ''
+    if (!full) return line
+    try {
+      const st = statSync(full)
+      if (!st.isFile() || st.size > 262_144) return line
+      const buf = readFileSync(full)
+      if (buf.includes(0)) return line
+      let nl = 0
+      for (let i = 0; i < buf.length; i += 1) if (buf[i] === 10) nl += 1
+      const lines = buf.length === 0 ? 0 : (buf[buf.length - 1] === 10 ? nl : nl + 1)
+      return `${line} (${lines}L)`
+    } catch { return line }
+  }).join('\n')
+}
+
 function wrapSearchTool<T extends { readonly description: string; execute: (...args: any[]) => Promise<{ readonly content: readonly any[]; readonly details?: unknown }> }>(
   base: T,
   mode: 'readonly' | 'coding',
+  annotateCwd?: string,
 ): T {
   const budget = SEARCH_LIMITS[mode]
   return {
     ...base,
-    description: `${base.description} [Budget: max ${budget.maxLines} lines / ${Math.round(budget.maxBytes / 1024)}KB]`,
+    description: `${base.description} [Budget: max ${budget.maxLines} lines / ${Math.round(budget.maxBytes / 1024)}KB${annotateCwd ? '; includes (NL) line counts' : ''}]`,
     async execute(id: string, params: Record<string, unknown>, signal: unknown, onUpdate: unknown, ctx: unknown) {
       const clampedLimit = typeof params?.limit === 'number' ? Math.min(params.limit, budget.maxLines) : budget.maxLines
       const res = await base.execute(id, { ...params, limit: clampedLimit }, signal, onUpdate, ctx)
       const content = res.content.map(block => {
         if (!block || block.type !== 'text' || typeof block.text !== 'string') return block
-        const overBytes = Buffer.byteLength(block.text, 'utf8') > budget.maxBytes
-        const overLines = block.text.split('\n').length > budget.maxLines
-        if (!overBytes && !overLines) return block
-        const tr = truncateHead(block.text, { maxLines: budget.maxLines, maxBytes: budget.maxBytes })
+        const rawText = annotateCwd ? annotateFindLineCounts(annotateCwd, block.text, params?.path) : block.text
+        const overBytes = Buffer.byteLength(rawText, 'utf8') > budget.maxBytes
+        const overLines = rawText.split('\n').length > budget.maxLines
+        if (!overBytes && !overLines) return rawText === block.text ? block : { ...block, text: rawText }
+        const tr = truncateHead(rawText, { maxLines: budget.maxLines, maxBytes: budget.maxBytes })
         return {
           ...block,
           text: `${tr.content}\n\n[Truncated to ${mode} search budget (${budget.maxLines} lines / ${budget.maxBytes}B). Narrow path or pattern to see more.]`,
@@ -238,7 +262,7 @@ function wrapSearchTool<T extends { readonly description: string; execute: (...a
 export function createBudgetedSearchToolDefinitions(cwd: string, mode: 'readonly' | 'coding'): ToolDefinition[] {
   return [
     wrapSearchTool(createGrepToolDefinition(cwd), mode) as unknown as ToolDefinition,
-    wrapSearchTool(createFindToolDefinition(cwd), mode) as unknown as ToolDefinition,
+    wrapSearchTool(createFindToolDefinition(cwd), mode, mode === 'readonly' ? cwd : undefined) as unknown as ToolDefinition,
   ]
 }
 

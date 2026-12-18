@@ -20,7 +20,7 @@ export { filterTransientChangedFiles, gitChangedFiles } from './external-worker-
 export { computeBillableTaskTokens, DEFAULT_TASK_TOKEN_BUDGET, type DeliveryCard, type DiffLineComment, type TaskMode, type TaskPhase, type TaskRecord, type TaskStatus, type TaskTokenUsage, type ToolRiskOracle, type VerifyCommandOutcome } from './worker-guard.ts'
 export type { StartTaskInput, TaskRunnerDeps } from './worker-runner-helpers.ts'
 
-const DEFAULT_MAX_TURNS = { readonly: 10, coding: 35 } as const
+const DEFAULT_MAX_TURNS = { readonly: 15, coding: 35 } as const
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
 
 interface LaunchExtra {

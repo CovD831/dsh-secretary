@@ -100,6 +100,14 @@ describe('Wave 2–4: Paseo stream performance, CSP hygiene & dual-track static 
       delivery: { summary: rawEn },
     }
     expect(extractL1Conclusion(t1)).toBe('总计可删体积 ≈ KB 级，可删目录数量 = 1 个。')
+    expect(extractL1Conclusion({
+      id: 'tk-boiler', title: '敏感文件检查', mode: 'readonly', status: 'completed', workDir: '/tmp', createdAt: '2026-12-18T00:00:00Z',
+      delivery: { summary: '已完成只读检查，未做任何修改。回报如下：\n**1) .env / 密码 / 密钥类文件**：根目录无任何敏感凭据文件。' },
+    })).toContain('根目录无任何敏感凭据文件')
+    expect(extractL1Conclusion({
+      id: 'tk-conc', title: '核查账本', mode: 'readonly', status: 'completed', workDir: '/tmp', createdAt: '2026-12-18T00:00:00Z',
+      delivery: { briefStatus: 'ready', brief: '- `src/rsi/cluster-ledger.ts` 持久化问题簇\n结论：同一个 runId 重复导入已幂等，不会翻倍。', summary: '' },
+    })).toBe('结论：同一个 runId 重复导入已幂等，不会翻倍。')
     const l2 = extractL2Brief(t1)
     expect(l2.rawMarkdown).toBe(rawEn) // 100% lossless
     expect(l2.caveat).toContain('前置说明')
