@@ -1,6 +1,6 @@
 export type DioramaBackdrop = 'transparent' | 'walnut'
 export type ActorStatus = 'idle' | 'working' | 'reviewing' | 'done' | 'needsDecision'
-export type HitActionType = 'open-thread' | 'open-focus' | 'open-memory'
+export type HitActionType = 'open-thread' | 'open-task' | 'open-focus' | 'open-memory'
 
 export interface StudioWorkerItem {
   readonly id: string
@@ -30,6 +30,7 @@ export interface HitBox {
   readonly status?: ActorStatus
   readonly actionType: HitActionType
   readonly threadId?: string
+  readonly taskId?: string
 }
 
 export interface AssetMeta { readonly url: string; readonly w: number; readonly h: number; readonly ax: number; readonly ay: number }

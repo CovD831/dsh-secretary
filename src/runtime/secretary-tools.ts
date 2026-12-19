@@ -12,6 +12,7 @@ import { acceptanceFromRunTask } from './work-item-acceptance.ts'
 import type { WorkItemManager } from './work-items.ts'
 import type { TaskRecord } from './worker-guard.ts'
 import type { TaskRunner } from './workers.ts'
+import { resolveWorkItemForRef } from './worktree-rework-helper.ts'
 
 const HarnessParam = Type.Optional(Type.Union([
   Type.Literal('pi'), Type.Literal('claude'), Type.Literal('codex'),
@@ -175,17 +176,15 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
       }),
       execute: async (_id, params) => {
         const parentFile = host.getSessionFile(), acceptance = acceptanceFromRunTask(params)
-        let createdId: string | undefined
-        let workItemId = params.workItemId
+        let createdId: string | undefined, workItemId = params.workItemId
+        const wi = workItemId ? resolveWorkItemForRef(host.workItems, id => host.tasks.get(id), workItemId) : undefined
         if (!workItemId && (params.doneMeans?.trim() || acceptance) && host.workItems) {
           createdId = host.workItems.create({
-            title: params.title,
-            ...(params.doneMeans?.trim() ? { doneMeans: params.doneMeans.trim() } : {}),
-            ...(acceptance ? { acceptance } : {}),
-            ...(params.workspace ? { workspaceId: params.workspace } : {}),
+            title: params.title, ...(params.doneMeans?.trim() ? { doneMeans: params.doneMeans.trim() } : {}),
+            ...(acceptance ? { acceptance } : {}), ...(params.workspace ? { workspaceId: params.workspace } : {}),
           }).id
           workItemId = createdId
-        } else if (workItemId && acceptance) host.workItems?.updateAcceptance(workItemId, acceptance)
+        } else if (wi && acceptance) host.workItems?.updateAcceptance(wi.id, acceptance)
         let rec: Awaited<ReturnType<typeof host.tasks.start>>
         try {
           rec = await host.tasks.start({
@@ -205,11 +204,12 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
           }
           throw err
         }
+        const outWorkItemId = rec.workItemId ?? workItemId
         host.onTaskDispatched?.(rec.id)
         return {
           content: [{ type: 'text', text: JSON.stringify({
             taskId: rec.id, status: rec.status, mode: 'coding', workDir: rec.workDir, branch: rec.branch, dispatched: true,
-            harness: rec.harness, ...(workItemId ? { workItemId } : {}),
+            harness: rec.harness, ...(outWorkItemId ? { workItemId: outWorkItemId } : {}),
             hint: '已安排后台修改。只用 1 句自然短人话告知老板即可（≤25字，勿复读需求，勿提 worktree/编码任务/锁定改动/文件名）。',
           }) }],
           details: rec,

@@ -1,6 +1,5 @@
 /** 快慢双轨任务调度器：SQLite TaskStore、异步 worktree/prepare、4 段 Diff 复核、steer 与限流恢复。 */
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ApprovalMode } from '../policy.ts'
 import { redactValue } from '../spine/redact.ts'
@@ -14,6 +13,7 @@ import { DEFAULT_TASK_TOKEN_BUDGET, type DiffLineComment, type ReworkCheckpoint,
 import type { ActivePiSessionHandle } from './worker-pi-exec.ts'
 import { buildAcceptanceReworkPrompt, type AcceptanceContract } from './work-item-acceptance.ts'
 import { dispatchTaskWorker, reconcileStaleTasks, type StartTaskInput, type TaskRunnerDeps } from './worker-runner-helpers.ts'
+import { ACTIVE_TASK_STATUSES, assertReworkableWorktreeRecord, buildFollowupReworkLaunch, resolveReusableWorktreeCandidate } from './worktree-rework-helper.ts'
 import { WorkspaceCodingSemaphore } from './workspace-semaphore.ts'
 
 export { filterTransientChangedFiles, gitChangedFiles } from './external-worker-exec.ts'
@@ -95,10 +95,23 @@ export class TaskRunner {
     }
     const ws = resolveWorkspaceForText(settings.workspaces, { explicitId: input.workspaceId, cwd: input.cwd, title: input.title, prompt: input.prompt }), baseWorkDir = input.cwd ?? ws?.repository
     if (!baseWorkDir) throw httpErr(400, '未指定工作目录且尚未在「设置」中配置工作区')
-    if (input.mode === 'coding' && ws) { const iso = checkMandateIsolation('local-write', ws); if (iso.kind === 'deny') throw httpErr(403, iso.blockers.join('; ')) }
-    const id = `tk-${randomUUID().slice(0, 10)}`, createdAt = this.now().toISOString()
     const resolvedEditMode: TaskRecord['editMode'] = input.mode === 'readonly' ? 'readonly' : (input.editMode ?? ws?.editMode ?? 'worktree')
+    const reuse = resolveReusableWorktreeCandidate({ input, ws, workspaces: settings.workspaces, resolvedEditMode, getTask: id => this.get(id), isTaskBusy: id => this.isTaskBusy(id), workItems: this.deps.workItems })
+    const effectiveWs = reuse.task ? (this.resolveWorkspace(reuse.task.workspaceId) ?? ws) : ws
+    if (input.mode === 'coding' && effectiveWs) { const iso = checkMandateIsolation('local-write', effectiveWs); if (iso.kind === 'deny') throw httpErr(403, iso.blockers.join('; ')) }
+    if (reuse.task) {
+      if (input.acceptance && reuse.normalizedWorkItemId) this.deps.workItems?.updateAcceptance(reuse.normalizedWorkItemId, input.acceptance)
+      return this.withTaskReservation(reuse.task.id, async () => {
+        const cur = this.get(reuse.task!.id), busy = Boolean(cur && (this.activeControllers.has(cur.id) || this.codingSemaphore.isQueued(cur.id) || ACTIVE_TASK_STATUSES.has(cur.status)))
+        const latest = assertReworkableWorktreeRecord(cur, reuse.task!.id, busy)
+        const { updated, extra } = buildFollowupReworkLaunch(latest, input, await createReworkCheckpoint(latest, `followup-r${(latest.reworkCount ?? 0) + 1}`), reuse.normalizedWorkItemId)
+        return this.dispatchRework(updated, extra)
+      })
+    }
     if (resolvedEditMode === 'worktree' && !ws) throw httpErr(400, 'worktree 模式需要已注册的 Git 工作区')
+    const id = `tk-${randomUUID().slice(0, 10)}`, createdAt = this.now().toISOString()
+    const rawWi = input.workItemId?.trim()
+    const workItemId = reuse.normalizedWorkItemId ?? (rawWi && !rawWi.startsWith('tk-') && !this.get(rawWi) ? rawWi : undefined)
     const workDir = resolvedEditMode === 'worktree' ? join(this.deps.stateDir, 'worktrees', id) : baseWorkDir
     const branch = resolvedEditMode === 'worktree' ? deriveBranchName(ws!.branchPrefix, id) : undefined
     const phase: TaskPhase = resolvedEditMode === 'worktree' ? 'provisioning' : (input.mode === 'coding' && ws?.prepare?.trim() ? 'preparing' : 'running')
@@ -112,38 +125,29 @@ export class TaskRunner {
       ...(input.spendGateApproved ? { spendGateApproved: true } : {}),
       ...(input.workflowRunId ? { workflowRunId: input.workflowRunId } : {}),
       ...(input.workflowStepId ? { workflowStepId: input.workflowStepId } : {}),
-      ...(input.workItemId ? { workItemId: input.workItemId } : {}), ...(input.retryOf ? { retryOf: input.retryOf } : {}),
+      ...(workItemId ? { workItemId } : {}), ...(input.retryOf ? { retryOf: input.retryOf } : {}),
       ...(input.declaredPaths?.length ? { declaredPaths: input.declaredPaths } : {}), ...(ws ? { workspaceId: ws.id } : {}), ...(branch ? { branch } : {}),
     }
-    if (input.acceptance && input.workItemId) this.deps.workItems?.updateAcceptance(input.workItemId, input.acceptance)
+    if (input.acceptance && workItemId) this.deps.workItems?.updateAcceptance(workItemId, input.acceptance)
     this.upsert(initial); this.appendTicketEvent(`task:started:${id}`, createdAt, id, 'ticket.created', { ticketId: id, mode: input.mode, editMode: resolvedEditMode, workspace: ws?.id, ...(input.retryOf ? { retryOf: input.retryOf } : {}) })
     const launched = this.launchExecution(initial, ws, input)
     this.deps.bus.emit('task.started', launched, createdAt); return launched
   }
 
-  private assertReworkableWorktree(taskId: string): TaskRecord {
-    const cur = this.get(taskId)
-    if (!cur) throw httpErr(404, `未找到任务: ${taskId}`)
-    if (cur.editMode !== 'worktree' || !cur.branch || cur.worktreeMergedAt || cur.worktreeCleanedAt) throw httpErr(400, '仅未合并且未清理的 worktree 任务支持该操作')
-    if (!existsSync(cur.workDir)) throw httpErr(400, '任务 worktree 目录不存在')
-    if (this.isTaskBusy(taskId)) throw httpErr(409, '任务仍在运行或处理中，请等待完成后再操作')
-    return cur
-  }
-
+  private assertReworkableWorktree = (id: string) => assertReworkableWorktreeRecord(this.get(id), id, this.isTaskBusy(id))
   private async withTaskReservation<T>(taskId: string, fn: () => Promise<T>): Promise<T> {
     this.reservedTasks.add(taskId); try { return await fn() } finally { this.reservedTasks.delete(taskId) }
   }
-
+  private dispatchRework(updated: TaskRecord, extra: LaunchExtra): TaskRecord {
+    this.upsert(updated); this.deps.bus.emit('task.updated', updated)
+    return this.launchExecution(updated, this.resolveWorkspace(updated.workspaceId), extra)
+  }
   private launchWorktreeRework(cur: TaskRecord, resumePrompt: string, cp: ReworkCheckpoint, extraComments: readonly DiffLineComment[] = [], isRebase = false): TaskRecord {
     const { endedAt: _e, error: _err, quotaRetryCount: _q, nextRetryAt: _n, ...rest } = cur
     const updated: TaskRecord = { ...rest, ...(extraComments.length ? { comments: [...(cur.comments ?? []), ...extraComments] } : {}), checkpoints: [...(cur.checkpoints ?? []), cp], reworkCount: (cur.reworkCount ?? 0) + 1, status: 'running', phase: 'running' }
-    this.upsert(updated); this.deps.bus.emit('task.updated', updated)
-    return this.launchExecution(updated, this.resolveWorkspace(cur.workspaceId), { resumePrompt, ...(cur.externalSessionId ? { resumeExternalSessionId: cur.externalSessionId } : {}), ...(cur.declaredPaths?.length ? { declaredPaths: cur.declaredPaths } : {}), isRework: true, ...(isRebase ? { isRebase: true } : {}) })
+    return this.dispatchRework(updated, { resumePrompt, ...(cur.externalSessionId ? { resumeExternalSessionId: cur.externalSessionId } : {}), ...(cur.declaredPaths?.length ? { declaredPaths: cur.declaredPaths } : {}), isRework: true, ...(isRebase ? { isRebase: true } : {}) })
   }
-
-  commentAndRework(taskId: string, input: { readonly path: string; readonly line: number; readonly side?: 'old' | 'new'; readonly comment: string }): Promise<TaskRecord> {
-    return this.batchCommentAndRework(taskId, [input])
-  }
+  commentAndRework = (taskId: string, input: { readonly path: string; readonly line: number; readonly side?: 'old' | 'new'; readonly comment: string }) => this.batchCommentAndRework(taskId, [input])
 
   async batchCommentAndRework(taskId: string, comments: readonly { readonly path: string; readonly line: number; readonly side?: 'old' | 'new'; readonly comment: string }[]): Promise<TaskRecord> {
     const cur = this.assertReworkableWorktree(taskId), notes = normalizeBatchComments(comments, this.now().toISOString())
@@ -165,7 +169,7 @@ export class TaskRunner {
   async retryTask(taskId: string, opts: { readonly harness?: WorkerHarnessId } = {}): Promise<TaskRecord> {
     const cur = this.get(taskId)
     if (!cur) throw httpErr(404, `未找到任务: ${taskId}`)
-    if (this.isTaskBusy(taskId) || cur.status === 'running' || cur.status === 'queued' || cur.status === 'waiting_approval' || cur.status === 'waiting_quota') throw httpErr(409, '任务仍在运行中，无法重试')
+    if (this.isTaskBusy(taskId) || ACTIVE_TASK_STATUSES.has(cur.status)) throw httpErr(409, '任务仍在运行中，无法重试')
     return this.start({ mode: cur.mode, title: cur.title, prompt: cur.prompt, retryOf: cur.id, ...(cur.workspaceId ? { workspaceId: cur.workspaceId } : { cwd: cur.workDir }), ...(cur.workItemId ? { workItemId: cur.workItemId } : {}), ...(cur.declaredPaths?.length ? { declaredPaths: cur.declaredPaths } : {}), ...(cur.mode === 'coding' ? { editMode: cur.editMode === 'in-place' ? 'in-place' : 'worktree' } : {}), harness: opts.harness ?? cur.harness })
   }
 
@@ -306,16 +310,12 @@ export class TaskRunner {
   }
 
   private finishCancelled(initial: TaskRecord, prepareOutput?: string): TaskRecord {
-    const safeOut = prepareOutput ? redactValue(prepareOutput).value : undefined
-    const base = { ...(safeOut ? { prepareOutput: safeOut } : {}), status: 'cancelled' as const, phase: undefined, nextRetryAt: undefined, endedAt: this.now().toISOString() }
+    const safeOut = prepareOutput ? redactValue(prepareOutput).value : undefined, base = { ...(safeOut ? { prepareOutput: safeOut } : {}), status: 'cancelled' as const, phase: undefined, nextRetryAt: undefined, endedAt: this.now().toISOString() }
     if (this.closed) return { ...initial, ...base }
-    const cancelled = this.upsert({ ...(this.get(initial.id) ?? initial), ...base })
-    this.deps.bus.emit('task.cancelled', cancelled); return cancelled
+    const cancelled = this.upsert({ ...(this.get(initial.id) ?? initial), ...base }); this.deps.bus.emit('task.cancelled', cancelled); return cancelled
   }
-
   private finishFailed(initial: TaskRecord, error: string, sessionId?: string, sessionFile?: string, tokens?: TaskTokenUsage): TaskRecord {
-    const endedAt = this.now().toISOString()
-    const base = { ...(sessionId ? { sessionId } : {}), ...(sessionFile ? { sessionFile } : {}), ...(tokens ? { tokens } : {}), phase: undefined, nextRetryAt: undefined, activePgid: undefined, endedAt, error }
+    const endedAt = this.now().toISOString(), base = { ...(sessionId ? { sessionId } : {}), ...(sessionFile ? { sessionFile } : {}), ...(tokens ? { tokens } : {}), phase: undefined, nextRetryAt: undefined, activePgid: undefined, endedAt, error }
     if (this.closed) return { ...initial, status: 'failed', ...base }
     const failed = this.upsert({ ...(this.get(initial.id) ?? initial), status: 'failed', ...base })
     this.appendTicketEvent(`task:failed:${initial.id}${initial.reworkCount ? `:r${initial.reworkCount}` : ''}`, endedAt, initial.id, 'ticket.ended', { ticketId: initial.id, outcome: 'failed', error, ...(sessionId ? { sessionId } : {}), ...(tokens ? { tokens } : {}) }, sessionId ? [{ kind: 'event', ref: `session:${sessionId}` }] : [])

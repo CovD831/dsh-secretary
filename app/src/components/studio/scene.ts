@@ -10,7 +10,7 @@ interface SceneActor {
   readonly id: string; readonly role: 'secretary' | 'worker'; readonly u: number; readonly v: number
   readonly facing: 'SE' | 'SW'; readonly suite: EntitySpec; readonly cropH: number; readonly sitSink: number
   readonly zDelta: number; readonly status: ActorStatus; readonly title: string; readonly subtitle: string
-  readonly harness?: string; readonly tag?: string; readonly actionType: 'open-thread' | 'open-focus'
+  readonly harness?: string; readonly tag?: string; readonly actionType: 'open-thread' | 'open-task' | 'open-focus'
   readonly threadId?: string; readonly variantIdx?: number
 }
 
@@ -44,10 +44,11 @@ export function buildActors(plan: RoomPlan, snap: StudioSnapshot): SceneActor[] 
   for (let i = 0; i < w.length && i < seats.length; i++) {
     const seat = seats[i], worker = w[i]
     if (!seat || !worker) continue
+    const actionType = worker.actionType === 'open-focus' || worker.actionType === 'open-task' ? worker.actionType : 'open-thread'
     actors.push({
       ...seat, id: worker.id, role: 'worker', status: worker.status, title: worker.title, subtitle: worker.subtitle,
-      harness: worker.harness, tag: worker.tag, actionType: worker.actionType === 'open-focus' ? 'open-focus' : 'open-thread',
-      threadId: worker.id, variantIdx: i,
+      harness: worker.harness, tag: worker.tag, actionType,
+      threadId: actionType === 'open-thread' ? worker.id : undefined, variantIdx: i,
     })
   }
   return actors
@@ -166,7 +167,7 @@ export function drawDynamicScene(
         }
       },
     })
-    hitBoxes.push({ id: a.id, x: dx - 4 * z, y: dy - 16 * z, w: 40 * z, h: (a.cropH + 20) * z, title: a.title, subtitle: a.subtitle, harness: a.harness, status: a.status, actionType: a.actionType, threadId: a.threadId })
+    hitBoxes.push({ id: a.id, x: dx - 4 * z, y: dy - 16 * z, w: 40 * z, h: (a.cropH + 20) * z, title: a.title, subtitle: a.subtitle, harness: a.harness, status: a.status, actionType: a.actionType, threadId: a.threadId, taskId: a.actionType === 'open-task' ? a.id : undefined })
   }
 
   drawList.sort((a, b) => a.zIndex - b.zIndex)

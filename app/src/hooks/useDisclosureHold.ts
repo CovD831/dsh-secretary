@@ -1,6 +1,6 @@
 /** Paseo 式展开/折叠 Y 轴锚定控制器（Disclosure Hold）+ 智能底部粘滞控制器（Bottom Anchor）。 */
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { computeDisclosureScrollTop, type ScrollAnchorAdjustment } from '../lib/stream-math'
+import { computeDisclosureScrollTop, type ScrollAnchorAdjustment } from '../lib/stream-math.ts'
 
 export { computeDisclosureScrollTop, type ScrollAnchorAdjustment }
 
@@ -27,11 +27,13 @@ interface PendingHold {
   readonly prevScrollTop: number
 }
 
-export function useTimelineScrollController(contentFingerprint: string) {
+export function useTimelineScrollController(contentFingerprint: string, sessionKey?: string, scrollNonce = 0) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const pinnedRef = useRef(true)
   const lastScrollTopRef = useRef(0)
   const pendingHoldRef = useRef<PendingHold | null>(null)
+  const prevSessionKeyRef = useRef(sessionKey)
+  const prevScrollNonceRef = useRef(scrollNonce)
   const [isPinnedBottom, setIsPinnedBottom] = useState(true)
   const [holdVersion, setHoldVersion] = useState(0)
 
@@ -50,10 +52,10 @@ export function useTimelineScrollController(contentFingerprint: string) {
   }, [])
 
   const scrollToBottom = useCallback(() => {
-    const el = containerRef.current
-    if (!el) return
     pinnedRef.current = true
     setIsPinnedBottom(true)
+    const el = containerRef.current
+    if (!el) return
     el.scrollTop = el.scrollHeight
     lastScrollTopRef.current = el.scrollTop
   }, [])
@@ -72,8 +74,27 @@ export function useTimelineScrollController(contentFingerprint: string) {
   }, [])
 
   useLayoutEffect(() => {
-    const hold = pendingHoldRef.current
     const scroller = containerRef.current
+    if (prevSessionKeyRef.current !== sessionKey) {
+      prevSessionKeyRef.current = sessionKey
+      prevScrollNonceRef.current = scrollNonce
+      pendingHoldRef.current = null
+      pinnedRef.current = true
+      setIsPinnedBottom(true)
+      lastScrollTopRef.current = 0
+      if (scroller) {
+        scroller.scrollTop = scroller.scrollHeight
+        lastScrollTopRef.current = scroller.scrollTop
+      }
+      return
+    }
+    if (scrollNonce !== prevScrollNonceRef.current) {
+      prevScrollNonceRef.current = scrollNonce
+      pendingHoldRef.current = null
+      scrollToBottom()
+      return
+    }
+    const hold = pendingHoldRef.current
     if (hold && scroller) {
       pendingHoldRef.current = null
       const nextTop = hold.triggerEl.getBoundingClientRect().top
@@ -89,7 +110,7 @@ export function useTimelineScrollController(contentFingerprint: string) {
       scroller.scrollTop = scroller.scrollHeight
       lastScrollTopRef.current = scroller.scrollTop
     }
-  }, [contentFingerprint, holdVersion])
+  }, [contentFingerprint, holdVersion, sessionKey, scrollNonce, scrollToBottom])
 
   useEffect(() => {
     const scroller = containerRef.current

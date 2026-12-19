@@ -65,7 +65,7 @@ function classifyTask(task: TaskRecord, index: number): RankedThread {
     updatedAt: task.createdAt ?? '',
     index,
     worker: {
-      id: task.id, title: task.title || task.id, harness: task.harness ?? 'pi', actionType: 'open-focus',
+      id: task.id, title: task.title || task.id, harness: task.harness ?? 'pi', actionType: 'open-task',
       status: isWait ? 'needsDecision' : 'working', tag: task.mode === 'readonly' ? '查看' : '开发', subtitle,
     },
   }

@@ -13,6 +13,8 @@ import { groupTimelineItems, TurnCollapseGroup } from './TurnCollapseGroup'
 
 interface TimelineListProps {
   readonly mode: 'thread' | 'secretary'
+  readonly sessionKey?: string
+  readonly scrollNonce?: number
   readonly items: readonly ThreadTimelineItem[]
   readonly feed: readonly FeedEntry[]
   readonly tasks?: readonly TaskRecord[]
@@ -45,7 +47,11 @@ export const TimelineList = memo(function TimelineList(props: TimelineListProps)
     ? `t:${props.items.length}:${lastItem?.id ?? ''}:${lastItem?.kind === 'assistant_message' || lastItem?.kind === 'reasoning' ? lastItem.text.length : ''}`
     : `s:${props.feed.length}:${lastFeed?.id ?? ''}:${props.secretaryStreamText.length}:${props.secretaryTools.length}`
 
-  const { containerRef, handleScroll, holdTrigger, isPinnedBottom, scrollToBottom } = useTimelineScrollController(fingerprint)
+  const { containerRef, handleScroll, holdTrigger, isPinnedBottom, scrollToBottom } = useTimelineScrollController(
+    fingerprint,
+    props.sessionKey,
+    props.scrollNonce,
+  )
   const isEmpty = props.mode === 'thread' ? props.items.length === 0 : (props.feed.length === 0 && !props.secretaryStreamText)
 
   const segments = useMemo(() => (props.mode === 'thread' ? groupTimelineItems(props.items) : []), [props.mode, props.items])

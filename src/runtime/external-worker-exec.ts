@@ -14,7 +14,7 @@ import type { ExternalHarnessId, ExternalTokenUsage } from './cli-adapters/types
 import { runSettleDiffPipeline, type PostHocDepositEntry } from './diff-review-pipeline.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import {
-  evaluateExternalChangedPaths, gitChangedFiles, mergeTokenUsage, runVerifyCommandsInWorkdir, toTaskTokenUsage,
+  evaluateExternalChangedPaths, gitChangedFiles as rawGitChangedFiles, mergeTokenUsage, runVerifyCommandsInWorkdir, toTaskTokenUsage,
 } from './external-worker-helpers.ts'
 import type { AcceptanceGate } from './acceptance-settle.ts'
 import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
@@ -29,9 +29,15 @@ import { protectedGlobs } from './work-item-acceptance.ts'
 import { collectGitDeliveryPatches } from './worktree-delivery.ts'
 
 export {
-  buildDiffCommentReworkPrompt, filterTransientChangedFiles, gitChangedFiles,
-  mergeTokenUsage, runVerifyCommandsInWorkdir, toTaskTokenUsage,
+  buildDiffCommentReworkPrompt, mergeTokenUsage, runVerifyCommandsInWorkdir, toTaskTokenUsage,
 } from './external-worker-helpers.ts'
+
+const TRANSIENT_JUNK_RE = /(?:^|\/)(?:__pycache__|\.(?:pytest|ruff|mypy)_cache)(?:\/|$)|\.py[co]$|(?:^|\/)\.DS_Store$/
+const normTransientPath = (p: string): string => p.trim().replace(/\\/g, '/').replace(/^\.\//, '')
+export const filterTransientChangedFiles = (paths: readonly string[]): string[] =>
+  paths.map(p => p.trim()).filter(p => Boolean(p) && !TRANSIENT_JUNK_RE.test(normTransientPath(p)))
+export const gitChangedFiles = async (cwd: string, baseBranch?: string): Promise<string[]> =>
+  filterTransientChangedFiles(await rawGitChangedFiles(cwd, baseBranch))
 
 const MAX_QUOTA_RETRIES = 3
 
@@ -189,7 +195,8 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
     if (ctx.task.mode === 'coding') {
       const collectState = async () => {
         verifyResults = await runVerifyCommandsInWorkdir(ctx.task.workDir, ctx.verifyCommands, sandbox?.operations, ctx.signal)
-        changedFiles = await gitChangedFiles(ctx.task.workDir); patches = await collectGitDeliveryPatches(ctx.task.workDir)
+        changedFiles = await gitChangedFiles(ctx.task.workDir)
+        patches = (await collectGitDeliveryPatches(ctx.task.workDir)).filter(p => !TRANSIENT_JUNK_RE.test(normTransientPath(p.path)))
         return verifyResults
       }
       await collectState()

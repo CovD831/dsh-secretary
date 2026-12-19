@@ -1,11 +1,12 @@
 /** 吸底拍板裁决条与排队消息条。 */
 import type { ApprovalGrantScope, QueuedMessage, RulingItem } from '../../types'
+import { RulingOptions } from './RulingOptions'
 
 export interface RulingDockProps {
   readonly pendingRulings: readonly RulingItem[]
   readonly queuedMessages: readonly QueuedMessage[]
   readonly queueHeld?: boolean
-  readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
+  readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope, selectedOptionId?: string) => Promise<void>
   readonly onPromoteQueue?: (qid: string) => Promise<void>
   readonly onRemoveQueue?: (qid: string) => Promise<void>
 }
@@ -22,13 +23,17 @@ export function RulingDock(props: RulingDockProps) {
             {topRuling.toolName && <span className="pill mono">{topRuling.toolName}</span>}
           </div>
           {topRuling.inputSummary && <pre className="tool-pre">{topRuling.inputSummary}</pre>}
-          <div className="ruling-dock-actions">
-            <button type="button" className="btn btn-primary btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', false, 'once')}>允许本次</button>
-            {(topRuling.maxGrantScope === 'thread' || topRuling.maxGrantScope === 'persistent') && <button type="button" className="btn btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', false, 'thread')}>本会话允许</button>}
-            {topRuling.maxGrantScope === 'persistent' && <button type="button" className="btn btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', false, 'persistent')}>本工作区永久</button>}
-            <button type="button" className="btn btn-danger btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'reject')}>拒绝</button>
-            <button type="button" className="btn btn-ghost btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', true, 'once')}>记误拦</button>
-          </div>
+          {topRuling.kind !== 'tool_approval' && topRuling.options && topRuling.options.length > 0 ? (
+            <RulingOptions options={topRuling.options} onSelect={optId => void props.onResolveRuling(topRuling.id, 'approve', false, undefined, optId)} />
+          ) : (
+            <div className="ruling-dock-actions">
+              <button type="button" className="btn btn-primary btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', false, 'once')}>允许本次</button>
+              {(topRuling.maxGrantScope === 'thread' || topRuling.maxGrantScope === 'persistent') && <button type="button" className="btn btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', false, 'thread')}>本会话允许</button>}
+              {topRuling.maxGrantScope === 'persistent' && <button type="button" className="btn btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', false, 'persistent')}>本工作区永久</button>}
+              <button type="button" className="btn btn-danger btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'reject')}>拒绝</button>
+              <button type="button" className="btn btn-ghost btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', true, 'once')}>记误拦</button>
+            </div>
+          )}
         </div>
       )}
       {props.queuedMessages.length > 0 && (

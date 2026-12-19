@@ -153,10 +153,16 @@ export const api = {
   reverifyWorkItem: (id: string, taskId?: string) =>
     request<{ workItem: WorkItemRecord; task: TaskRecord }>(`/api/work-items/${encodeURIComponent(id)}/reverify`, { method: 'POST', body: JSON.stringify(taskId ? { taskId } : {}) }),
   listRulings: () => request<{ items?: RulingItem[]; rulings?: RulingItem[] }>('/api/rulings?status=pending').then(r => r.items ?? r.rulings ?? []),
-  resolveRuling: (id: string, decision: 'approve' | 'reject', note?: string, falseBlock?: boolean, grantScope?: ApprovalGrantScope) =>
+  resolveRuling: (id: string, decision: 'approve' | 'reject', note?: string, falseBlock?: boolean, grantScope?: ApprovalGrantScope, selectedOptionId?: string) =>
     request<unknown>(`/api/rulings/${encodeURIComponent(id)}`, {
       method: 'POST',
-      body: JSON.stringify({ decision, ...(note ? { note } : {}), ...(falseBlock ? { falseBlock: true } : {}), ...(grantScope ? { grantScope } : {}) }),
+      body: JSON.stringify({
+        decision,
+        ...(note ? { note } : {}),
+        ...(falseBlock ? { falseBlock: true } : {}),
+        ...(grantScope ? { grantScope } : {}),
+        ...(selectedOptionId ? { selectedOptionId } : {}),
+      }),
     }),
   listGrants: () => request<{ items?: ApprovalGrant[] }>('/api/grants').then(r => r.items ?? []),
   revokeGrant: (id: string) => request<{ ok: boolean; items: ApprovalGrant[] }>(`/api/grants/${encodeURIComponent(id)}`, { method: 'DELETE' }),

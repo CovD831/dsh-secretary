@@ -55,6 +55,7 @@ export function MobileSessionScreen(props: MobileSessionScreenProps) {
   const [sheet, setSheet] = useState<'menu' | 'model' | 'persist' | null>(null)
   const [armedReset, setArmedReset] = useState(false)
   const [showHandoff, setShowHandoff] = useState(false)
+  const [scrollNonce, setScrollNonce] = useState(0)
   const timelineWrapRef = useRef<HTMLDivElement | null>(null)
 
   const th = props.activeThread
@@ -87,11 +88,16 @@ export function MobileSessionScreen(props: MobileSessionScreenProps) {
     return props.onSlashAction(cmd, arg)
   }
 
+  const handleSend: MobileSessionScreenProps['onSend'] = async payload => {
+    setScrollNonce(n => n + 1)
+    await props.onSend(payload)
+  }
+
   const handleRetryError = async () => {
     const lastUser = [...props.timeline].reverse().find(it => it.kind === 'user_message')
     const text = lastUser && lastUser.kind === 'user_message' ? lastUser.text : '请重试上一轮任务并继续完成。'
     const files = lastUser && lastUser.kind === 'user_message' && lastUser.files ? [...lastUser.files] : []
-    await props.onSend({ text, delivery: 'auto', files, attachmentIds: [] })
+    await handleSend({ text, delivery: 'auto', files, attachmentIds: [] })
   }
 
   const handleResetSecretary = async () => {
@@ -168,11 +174,12 @@ export function MobileSessionScreen(props: MobileSessionScreenProps) {
         <>
           <div ref={timelineWrapRef} className="mob-session-timeline">
             <TimelineList
-              mode={th ? 'thread' : 'secretary'} items={props.timeline} feed={props.feed} tasks={props.tasks}
+              mode={th ? 'thread' : 'secretary'} sessionKey={th ? th.id : 'secretary'} scrollNonce={scrollNonce}
+              items={props.timeline} feed={props.feed} tasks={props.tasks}
               threads={props.threads} secretaryStreamText={props.secStream} secretaryTools={props.secTools} hasMore={props.hasMore}
               onLoadMore={props.onLoadMore} onStarterPick={props.onDraftChange}
               onOpenTask={props.onOpenTask} onOpenThread={props.onOpenThread} onOpenFocus={props.onOpenFocus}
-              onSendPlanFeedback={text => props.onSend({ text, delivery: 'auto', files: [], attachmentIds: [] })}
+              onSendPlanFeedback={text => handleSend({ text, delivery: 'auto', files: [], attachmentIds: [] })}
               connectors={props.connectors} onConnectPrompt={props.onConnectPrompt}
             />
           </div>
@@ -194,7 +201,7 @@ export function MobileSessionScreen(props: MobileSessionScreenProps) {
             queuedMessages={th?.queuedMessages ?? []} pendingRulings={props.pendingRulings}
             draftValue={props.draftValue} attachedFiles={attachedFiles}
             onAttachedFilesChange={setAttachedFiles} onDraftChange={props.onDraftChange}
-            onSend={props.onSend} onAbort={props.onAbort}
+            onSend={handleSend} onAbort={props.onAbort}
             onPromoteQueue={qid => (th ? api.promoteQueued(th.id, qid).then(() => undefined) : Promise.resolve())}
             onRemoveQueue={qid => (th ? api.removeQueued(th.id, qid).then(() => undefined) : Promise.resolve())}
             onSlashAction={handleSlash} onResolveRuling={props.onResolveRuling}

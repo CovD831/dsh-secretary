@@ -129,7 +129,7 @@ export class SecretaryHost {
       bus: this.bus, tasks: this.tasks, rulings: this.rulings, workItems: this.workItems,
       briefing: this.briefing, getBriefingMode: () => this.getSettings().briefingMode,
       onTaskDistill: rec => { void this.distiller.distill(rec) },
-      onTaskDream: rec => { if (!this.closed && !this.getSettings().paused && rec.sessionId && this.providers.resolveRoleModel('dreamer', this.getSettings())) void this.dreamer.runNow({ sessionId: rec.sessionId, force: false, runDeep: false, trigger: 'ticket_end', ...(rec.workspaceId ? { defaultWorkspace: rec.workspaceId } : {}) }).catch(() => undefined) },
+      onTaskDream: rec => { if (!this.closed && !this.getSettings().paused && rec.sessionId && this.providers.resolveRoleModel('dreamer', this.getSettings())) this.emitDreamIfUpdated(this.dreamer.runNow({ sessionId: rec.sessionId, force: false, runDeep: false, trigger: 'ticket_end', ...(rec.workspaceId ? { defaultWorkspace: rec.workspaceId } : {}) })) },
       onReceiptContext: id => enqueuePendingTaskContext(this.store, id), isInlineDelivered: id => this.inlineDeliveredTaskIds.has(id), appendFeed: e => this.appendFeed(e),
     })
   }
@@ -141,7 +141,9 @@ export class SecretaryHost {
     try {
       const providers = await ProviderManager.create(stateDir)
       const host = new SecretaryHost(stateDir, release, providers, options)
+      const bootStaleIds = host.tasks.list().filter(t => t.status === 'running' || t.status === 'queued' || t.status === 'waiting_approval' || t.status === 'waiting_quota').map(t => t.id)
       host.tasks.reconcileStaleOnBoot()
+      for (const id of bootStaleIds) { const rec = host.tasks.get(id); if (rec?.status === 'cancelled') host.bus.emit('task.cancelled', rec, rec.endedAt) }
       host.rulings.reconcileStaleOnBoot()
       host.workItems.syncFromState(host.tasks.list(), host.rulings.list())
       await host.memory.init(); await host.ftsIndex.open(); await host.transcriptFts.open()
@@ -205,7 +207,7 @@ export class SecretaryHost {
       ...(this.opts.consumeExtraTurnContext ? { consumeExtraTurnContext: this.opts.consumeExtraTurnContext } : {}),
       getWorkspaces: () => this.getSettings().workspaces,
       getSessionId: () => this.getActiveSecretarySessionId(),
-      onCompactionDream: sid => { if (!this.closed) void this.dreamer.onCompactionEnded(sid).catch(() => undefined) },
+      onCompactionDream: sid => { if (!this.closed) this.emitDreamIfUpdated(this.dreamer.onCompactionEnded(sid)) },
       onTurnRecall: entries => { this.lastTurnRecalled = entries },
       initialWorkspaceSnapshot: initialWsSnapshot, initialResidentSection: initialResident,
     })
@@ -301,8 +303,12 @@ export class SecretaryHost {
       this.activeTurnId = undefined; this.bossChatInFlight = false; this.bossChatAborted = false; this.lastTurnRecalled = []
       this.briefing.onBossTurnFinished()
       const sid = this.getActiveSecretarySessionId()
-      if (!this.closed && sid && this.providers.resolveRoleModel('dreamer', this.getSettings())) void this.dreamer.onSessionIdle(sid).catch(() => undefined)
+      if (!this.closed && sid && this.providers.resolveRoleModel('dreamer', this.getSettings())) this.emitDreamIfUpdated(this.dreamer.onSessionIdle(sid))
     }
+  }
+
+  private emitDreamIfUpdated(p: Promise<{ trigger: string; accepted: number; conflicted: number }>): void {
+    void p.then(r => { if (r.accepted > 0 || r.conflicted > 0) this.bus.emit('memory.updated', { source: 'dream', trigger: r.trigger, accepted: r.accepted, conflicted: r.conflicted }) }).catch(() => undefined)
   }
 
   async distillTask(id: string, force = false) { const rec = this.tasks.get(id); if (!rec) return undefined; await this.distiller.distill(rec, { force }); return this.tasks.get(id) }

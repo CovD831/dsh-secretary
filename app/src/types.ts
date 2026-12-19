@@ -217,8 +217,11 @@ export interface FeedEntry {
   readonly meta?: Record<string, unknown>
 }
 
+export interface RulingOption { readonly id: string; readonly label: string; readonly consequence: string; readonly recommended?: boolean }
+
 export interface RulingItem {
   readonly id: string
+  readonly kind?: 'tool_approval' | 'secretary_ask'
   readonly status: 'pending' | 'resolved' | 'cancelled'
   readonly question: string
   readonly toolName?: string
@@ -230,6 +233,7 @@ export interface RulingItem {
   readonly grantLabel?: string
   readonly maxGrantScope?: ApprovalGrantScope
   readonly appliedGrantScope?: ApprovalGrantScope
+  readonly options?: readonly RulingOption[]
   readonly decision?: 'approve' | 'reject'
   readonly createdAt: string
 }

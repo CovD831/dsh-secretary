@@ -165,6 +165,10 @@ export class MemoryWriter {
         !e.invalidatedBy && (!e.validTo || Date.parse(e.validTo) > nowMs) && e.scope === proposal.scope && normTopic && e.topicKey?.trim() === normTopic && normText(e.statement) !== normStmt)
       const toInvalidate = [...tombHits.filter(c => isActiveVeto(c.entry)), ...activeConflicts].filter((c, i, arr) => arr.findIndex(x => x.entry.id === c.entry.id) === i)
       if (toInvalidate.length > 0 && !isUserAuth) {
+        const proposalMs = Date.parse(proposal.observedAt ?? nowIso)
+        if (isInf && toInvalidate.every(c => (c.entry.sourceType === 'user_direct' || c.entry.sourceType === 'user_ruling') && Date.parse(c.entry.observedAt) >= proposalMs - 2000)) {
+          return reject('topic-superseded-by-user-direct' as WriteRejectReason, '老板已直接更新该主题记忆，跳过巩固转述冲突')
+        }
         const att = await this.appendAttention({ kind: 'conflict', conflictingEntryIds: toInvalidate.map(c => c.entry.id),
           question: `主题 ${normTopic} 同级冲突：现行「${toInvalidate[0]!.entry.statement}」vs 新提议「${proposal.statement.trim()}」`,
           sourceRefs: [...toInvalidate.map(c => c.entry.sourceRef), proposal.sourceRef] }, nowIso, proposal.author)

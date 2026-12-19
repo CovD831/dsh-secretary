@@ -115,7 +115,7 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
 
   const showTopFleet = props.fleetCount > 1 || props.isLoopback === false
   const inboxCount = props.focusBadgeCount + props.attentionTasksCount
-  const inboxActive = props.dockOpen && ['focus', 'tasks', 'swarms', 'workflows'].includes(props.dockTab)
+  const inboxActive = props.dockOpen && props.dockTab === 'focus'
   const connTone = props.conn === 'open' ? 'is-open' : props.conn === 'connecting' ? 'is-warn' : 'is-err'
 
   const renderThreadRow = (th: ThreadRecord) => {
@@ -204,7 +204,7 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
             </div>
           </button>
 
-          <button type="button" className={`nav-row${inboxActive ? ' is-active' : ''}`} onClick={props.onOpenFocus}>
+          <button type="button" className="nav-row" aria-pressed={inboxActive} onClick={props.onOpenFocus}>
             <div className="nav-row-top">
               <span className="nav-row-title"><Bell size={14} /> 待处理</span>
               {inboxCount > 0 && <span className="pill pill-rust tabular">{inboxCount}</span>}

@@ -61,7 +61,7 @@ describe('v6.2 right visual viewport: Pixel Studio + L1 Remote Screen inside Dif
     expect(topbar).not.toContain('Building2')
     expect(app).toContain("'dsh.viewport.mode'")
     expect(app).not.toContain('dsh.studio.open')
-    expect(sidebar).toContain("['focus', 'tasks', 'swarms', 'workflows'].includes(props.dockTab)")
+    expect(sidebar).toContain("props.dockOpen && props.dockTab === 'focus'")
     expect(apiSrc).toContain('getScreenStatus')
     expect(apiSrc).toContain('fetchScreenFrame')
     expect(apiSrc).toContain('resolveAssetUrl')

@@ -120,6 +120,9 @@ export function extractL1Conclusion(task: TaskRecord): string {
   if (task.status === 'failed' || task.status === 'error') {
     return formatTaskError(task.error || task.delivery?.summary || '任务执行失败')
   }
+  if (task.status === 'cancelled' || task.status === 'aborted') {
+    return formatTaskError(task.error || '任务已中断或取消')
+  }
   if (task.status === 'running') return task.phase ? `执行中 · ${task.phase}` : '后台子代理执行中…'
   if (task.status === 'queued' || task.status === 'pending') return '排队等待执行中…'
   if (task.status === 'waiting_approval') return '等待你的审批裁决后继续推进'

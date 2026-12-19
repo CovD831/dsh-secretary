@@ -78,6 +78,8 @@ const ACTION_OR_STATUS_TOOLS = new Set([
 ])
 
 const HALLUCINATED_DISPATCH_RE = /(?:(?<![尚未没不])已(?:直接|立即|经|向老板|为您)?(?:派发|启动|发起|发出|沉淀|提交|启用|停用|删除)(?:生效|.{0,18}(?:编码|只读|侦察|后台|探针|子会话|工位|任务|拍板|决策卡|卡片|规则|模块|Guard|Playbook))|(?:编码|只读|侦察|后台|子会话)?任务(?<![尚未没不])已(?:在|经|向)?[^\n。]{0,20}(?:启动|派发)|(?:立刻|马上|立即)(?:派发?|启动|执行|调用).{0,16}(?:编码|只读|侦察|探针|子会话|任务)|taskId\s*见上)/i
+const NATURAL_ACTION_INTENT_RE = /(?<![尚未没不要让叫别])我(?:这就|先|马上|立刻)?去(?:试|查|翻|看|跑|核对|排查|处理)/
+const NATURAL_DEFERRED_PROMISE_RE = /(?<![没不别])(?:马上|回头|稍后|等会儿?|有结果|跑完|查完|看完).{0,10}(?:告诉|跟你说|汇报|发给?你|叫你|答复)/
 
 const HALLUCINATED_DISPATCH_CORRECTION = '[系统硬校验拦截：你刚才在文字中声称已派发或立即执行任务/子会话/规则/拍板，但本轮实际工具调用次数为 0。严禁口头假派发！请立即真实调用对应工具（thread_dispatch / run_task / run_readonly / module_deposit / ask_boss）；若确不需调用，请撤回并如实说明未执行。]'
 
@@ -85,7 +87,9 @@ const HALLUCINATED_DISPATCH_CORRECTION = '[系统硬校验拦截：你刚才在�
 export function detectHallucinatedDispatch(reply: string, executedTools: ReadonlySet<string>): boolean {
   if (!reply.trim()) return false
   for (const name of executedTools) if (ACTION_OR_STATUS_TOOLS.has(name)) return false
-  return HALLUCINATED_DISPATCH_RE.test(reply)
+  if (HALLUCINATED_DISPATCH_RE.test(reply)) return true
+  const declarative = reply.split(/(?<=[。！？!?\n])/).filter(s => !/[？?]\s*$/.test(s)).join('')
+  return NATURAL_ACTION_INTENT_RE.test(declarative) && NATURAL_DEFERRED_PROMISE_RE.test(declarative)
 }
 
 function summarizeToolPayload(raw: unknown, maxChars: number): string | undefined {

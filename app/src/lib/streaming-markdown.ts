@@ -88,9 +88,65 @@ export function highlightCodeHtml(code: string): string {
   return s.replace(/\u0000H(\d+)\u0000/g, (_, idx) => slots[Number(idx)] ?? '')
 }
 
+const CJK_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff00-\uffef]/u
+const OPEN_PUNCT_RE = /[\p{Ps}\p{Pi}]/u
+const CLOSE_OR_CJK_PUNCT_RE = /[\p{Pe}\p{Pf}\u2000-\u206f\u3000-\u303f\uff00-\uffef]/u
+
 const safeMarked = new Marked({
   gfm: true,
   breaks: true,
+  tokenizer: {
+    emStrong(src, maskedSrc, prevChar = '') {
+      if (src[0] !== '*') return false
+      const lMatch = this.rules.inline.emStrongLDelim.exec(src)
+      if (!lMatch) return undefined
+      const nextChar = lMatch[1] || lMatch[2] || ''
+      const lLength = [...lMatch[0]].length - 1
+      const allowOpen = !nextChar || !prevChar || Boolean(this.rules.inline.punctuation.exec(prevChar))
+        || CJK_CHAR_RE.test(prevChar) || CJK_CHAR_RE.test(nextChar)
+        || (lLength >= 2 && (OPEN_PUNCT_RE.test(nextChar) || nextChar === '`'))
+      if (!allowOpen) return undefined
+
+      let delimTotal = lLength
+      let midDelimTotal = 0
+      const endReg = this.rules.inline.emStrongRDelimAst
+      endReg.lastIndex = 0
+      const tailMasked = maskedSrc.slice(maskedSrc.length - src.length + lLength)
+      let match: RegExpExecArray | null
+      while ((match = endReg.exec(tailMasked)) !== null) {
+        const rDelim = match[1] || match[2] || match[3] || match[4] || match[5] || match[6]
+        if (!rDelim) continue
+        let rLength = [...rDelim].length
+        if (match[3]) {
+          const beforeChar = [...match[0]][0] ?? ''
+          const afterChar = [...tailMasked.slice(match.index + match[0].length)][0] ?? ''
+          const cjkRightFlank = !/\s/.test(beforeChar)
+            && !OPEN_PUNCT_RE.test(beforeChar)
+            && beforeChar !== '/'
+            && beforeChar !== '\\'
+            && (CLOSE_OR_CJK_PUNCT_RE.test(beforeChar) || CJK_CHAR_RE.test(afterChar))
+          if (!cjkRightFlank) { delimTotal += rLength; continue }
+        } else if (match[4]) {
+          delimTotal += rLength
+          continue
+        } else if (match[5] || match[6]) {
+          if (lLength % 3 && !((lLength + rLength) % 3)) { midDelimTotal += rLength; continue }
+        }
+        delimTotal -= rLength
+        if (delimTotal > 0) continue
+        rLength = Math.min(rLength, rLength + delimTotal + midDelimTotal)
+        const lastCharLength = [...match[0]][0]?.length ?? 1
+        const raw = src.slice(0, lLength + match.index + lastCharLength + rLength)
+        if (Math.min(lLength, rLength) % 2) {
+          const inner = raw.slice(1, -1)
+          return { type: 'em', raw, text: inner, tokens: this.lexer.inlineTokens(inner) }
+        }
+        const inner = raw.slice(2, -2)
+        return { type: 'strong', raw, text: inner, tokens: this.lexer.inlineTokens(inner) }
+      }
+      return undefined
+    },
+  },
   renderer: {
     html(token) {
       return escapeHtml(token.raw ?? token.text ?? '')

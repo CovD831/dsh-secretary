@@ -16,7 +16,7 @@ import { useWorkbenchData } from './hooks/useWorkbenchData'
 import { useWorkbenchHotkeys } from './hooks/useWorkbenchHotkeys'
 import { api } from './lib/api'
 import { isLoopbackHostname, removeFleetKey, selectFleetKey, upsertFleetEntry } from './lib/fleet-store'
-import { computeFocusBadge } from './lib/focus-count'
+import { computeInboxTotalBadge } from './lib/focus-count'
 import { runSlashCommand } from './lib/slash-actions'
 import { classifyTaskGroups } from './lib/summary-cleaner'
 import type { ConnectorPromptMeta, EvalProposalItem, SwarmSummaryView, WorkerHarnessId, WorkflowRecipe } from './types'
@@ -79,7 +79,7 @@ export function App() {
   const taskGroups = useMemo(() => classifyTaskGroups(wb.tasks), [wb.tasks])
   const attentionTasks = taskGroups.attention.length
   const activeSwarmsCount = useMemo(() => wb.swarms.filter(s => s.status === 'active').length, [wb.swarms])
-  const focusBadgeCount = useMemo(() => computeFocusBadge({ rulings: wb.rulings, watches: wb.watches, threads: wb.threads, runs: wb.workflowRuns, attentionTasks, memoryAttention: wb.memoryAttention }), [wb.rulings, wb.watches, wb.threads, wb.workflowRuns, attentionTasks, wb.memoryAttention])
+  const totalFocusBadge = useMemo(() => computeInboxTotalBadge({ rulings: wb.rulings, watches: wb.watches, threads: wb.threads, runs: wb.workflowRuns, attentionTasks, memoryAttention: wb.memoryAttention, evalProposals: wb.evalProposals, secBusy: wb.secBusy }), [wb.rulings, wb.watches, wb.threads, wb.workflowRuns, attentionTasks, wb.memoryAttention, wb.evalProposals, wb.secBusy])
 
   const selectChannel = useCallback((id: string) => { setActiveId(id); setMobileSessionOpen(true) }, [])
   const openDockPane = useCallback((tab: DockTabId) => {
@@ -216,7 +216,9 @@ export function App() {
           workflowRuns={wb.workflowRuns} workflows={wb.workflows} workspaces={wb.settings.workspaces}
           swarms={wb.swarms} recentSwarmPosts={wb.recentSwarmPosts} selectedSwarmId={selectedSwarmId}
           selectedTaskId={selectedTaskId} harnesses={wb.harnesses} providers={wb.providers} connectors={wb.connectors}
-          focusBadgeCount={focusBadgeCount} activeSwarmsCount={activeSwarmsCount} draftValue={drafts[activeId] ?? ''}
+          focusBadgeCount={totalFocusBadge} activeSwarmsCount={activeSwarmsCount} draftValue={drafts[activeId] ?? ''}
+          memoryAttention={wb.memoryAttention} evalProposals={wb.evalProposals}
+          onResolveMemoryAttention={wb.resolveMemoryAttention} onAdoptProposal={handleAdoptProposal} onOpenModules={() => setGovTab('modules')}
           onSelectL1Tab={setMobileL1Tab} onOpenSession={selectChannel} onCloseSession={() => setMobileSessionOpen(false)}
           onDraftChange={setActiveDraft} onLoadMore={loadMore} onSend={handleSend} onAbort={handleAbort}
           onSlashAction={handleSlash} onResolveRuling={wb.resolveRuling} onRevokeGrant={wb.revokeGrant}
@@ -234,7 +236,7 @@ export function App() {
         <>
           <Topbar
             activeThread={activeThread} toast={toast} desktopView={desktopView} dockOpen={dockOpen} dockTab={dockTab}
-            theme={theme} focusBadgeCount={focusBadgeCount + attentionTasks} advancedMode={advancedMode} sidebarCollapsed={sidebarCollapsed}
+            theme={theme} focusBadgeCount={totalFocusBadge} advancedMode={advancedMode} sidebarCollapsed={sidebarCollapsed}
             onToggleViewport={toggleVisualViewport} onToggleSidebar={handleToggleSidebar} onChangeDesktopView={setDesktopView}
             onToggleInspector={() => toggleDockTab(activeThread ? 'diff' : 'focus')} onOpenSwarms={() => openDockPane('swarms')}
             onOpenRace={() => openRaceModal()} onOpenPersist={() => setDesktopView('persist')} onToggleTheme={toggleTheme}
@@ -245,7 +247,7 @@ export function App() {
             <ThreadSidebar
               collapsed={sidebarCollapsed} activeId={activeId} dockOpen={dockOpen} dockTab={dockTab} theme={theme}
               advancedMode={advancedMode} conn={wb.conn} fleetLabel={fleetLabel} fleetCount={fleetCount} threads={wb.threads}
-              workspaces={wb.settings.workspaces} pendingRulingsCount={wb.rulings.length} focusBadgeCount={focusBadgeCount}
+              workspaces={wb.settings.workspaces} pendingRulingsCount={wb.rulings.length} focusBadgeCount={totalFocusBadge - attentionTasks}
               attentionTasksCount={attentionTasks} activeSwarmsCount={activeSwarmsCount} secretaryBusy={wb.secBusy} creatingThread={creatingThread}
               isLoopback={mobile.isLoopback} onOpenMobilePair={() => setShowMobilePair(true)} onMobileLogout={() => void mobile.logout()}
               onOpenFleet={() => setShowFleetDrawer(true)} onSelect={selectChannel} onOpenFocus={toggleInboxDock} onOpenNew={quickCreateThread} onOpenCustomNew={openCustomNewThread}
@@ -268,7 +270,7 @@ export function App() {
             <DiffDock
               open={dockOpen} activeTab={dockTab} theme={theme} advancedMode={advancedMode} dreamerRunning={wb.dreamerRunning}
               thread={activeThread} threads={wb.threads} tasks={wb.tasks} rulings={wb.rulings}
-              grants={wb.grants} watches={wb.watches} workspaces={wb.settings.workspaces} focusBadgeCount={focusBadgeCount + attentionTasks}
+              grants={wb.grants} watches={wb.watches} workspaces={wb.settings.workspaces} focusBadgeCount={totalFocusBadge}
               memoryAttention={wb.memoryAttention} evalProposals={wb.evalProposals} secBusy={wb.secBusy}
               onResolveMemoryAttention={wb.resolveMemoryAttention} onAdoptProposal={handleAdoptProposal} onOpenModules={() => setGovTab('modules')}
               workflowRuns={wb.workflowRuns} workItems={wb.workItems} swarms={wb.swarms} recentSwarmPosts={wb.recentSwarmPosts}

@@ -1,6 +1,8 @@
 import { RefreshCw } from 'lucide-react'
 import { useState } from 'react'
-import type { ApprovalGrant, ApprovalGrantScope, RulingItem, TaskRecord, ThreadRecord, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef } from '../../types'
+import { computeInboxTotalBadge } from '../../lib/focus-count'
+import { classifyTaskGroups } from '../../lib/summary-cleaner'
+import type { ApprovalGrant, ApprovalGrantScope, EvalProposalItem, MemoryAttentionView, RulingItem, TaskRecord, ThreadRecord, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef } from '../../types'
 import { FocusInboxPanel } from '../dock/FocusInboxPanel'
 import { TaskDetailPanel } from '../dock/TaskDetailPanel'
 import { TaskListPanel } from '../dock/TaskListPanel'
@@ -18,8 +20,15 @@ interface MobileFocusScreenProps {
   readonly workflowRuns: readonly WorkflowRunRecord[]
   readonly workspaces: readonly WorkspaceDef[]
   readonly selectedTaskId: string | null
+  readonly focusBadgeCount?: number
+  readonly memoryAttention?: readonly MemoryAttentionView[]
+  readonly evalProposals?: readonly EvalProposalItem[]
+  readonly secBusy?: boolean
+  readonly onResolveMemoryAttention?: (id: string, action: 'approve' | 'dismiss') => Promise<void>
+  readonly onAdoptProposal?: (item: EvalProposalItem) => Promise<void>
+  readonly onOpenModules?: () => void
   readonly onSelectTask: (id: string | null) => void
-  readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
+  readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope, selectedOptionId?: string) => Promise<void>
   readonly onRevokeGrant: (id: string) => Promise<void>
   readonly onOpenThread: (threadId: string) => void
   readonly onTaskUpdated: () => void
@@ -32,6 +41,10 @@ interface MobileFocusScreenProps {
 export function MobileFocusScreen(props: MobileFocusScreenProps) {
   const [subTab, setSubTab] = useState<FocusSubTab>('rulings')
   const selectedTask = props.selectedTaskId ? props.tasks.find(t => t.id === props.selectedTaskId) : undefined
+  const focusCount = props.focusBadgeCount ?? computeInboxTotalBadge({
+    rulings: props.rulings, watches: props.watches, threads: props.threads, runs: props.workflowRuns,
+    attentionTasks: classifyTaskGroups(props.tasks).attention.length, memoryAttention: props.memoryAttention, evalProposals: props.evalProposals, secBusy: props.secBusy,
+  })
 
   return (
     <div className="mob-screen">
@@ -56,7 +69,7 @@ export function MobileFocusScreen(props: MobileFocusScreenProps) {
             className={`mob-seg-btn tabular${subTab === 'rulings' ? ' is-active' : ''}`}
             onClick={() => setSubTab('rulings')}
           >
-            待拍板 ({props.rulings.length})
+            待拍板 ({focusCount})
           </button>
           <button
             type="button" role="tab" aria-selected={subTab === 'tasks'}
@@ -85,6 +98,12 @@ export function MobileFocusScreen(props: MobileFocusScreenProps) {
             tasks={props.tasks}
             workflowRuns={props.workflowRuns}
             workspaces={props.workspaces}
+            memoryAttention={props.memoryAttention}
+            evalProposals={props.evalProposals}
+            secBusy={props.secBusy}
+            onResolveMemoryAttention={props.onResolveMemoryAttention}
+            onAdoptProposal={props.onAdoptProposal}
+            onOpenModules={props.onOpenModules}
             onResolveRuling={props.onResolveRuling}
             onRevokeGrant={props.onRevokeGrant}
             onOpenThread={props.onOpenThread}

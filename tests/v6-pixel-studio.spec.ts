@@ -180,7 +180,7 @@ describe('v6-pixel-studio: assets, thread projection, and Canvas2D diorama engin
     })
     expect(withTasks.activeCount).toBe(1)
     expect(withTasks.snapshot.workers).toHaveLength(1)
-    expect(withTasks.snapshot.workers[0]).toMatchObject({ id: 'tk-ro', status: 'working', tag: '查看', actionType: 'open-focus' })
+    expect(withTasks.snapshot.workers[0]).toMatchObject({ id: 'tk-ro', status: 'working', tag: '查看', actionType: 'open-task' })
   })
 
   it('supports transparent vs walnut backdrop, idle auto-pause, hit-test click, and destroy', () => {

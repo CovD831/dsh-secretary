@@ -107,6 +107,7 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
         if (entry.kind === 'delivery' && linkedWatchId) {
           const title = typeof entry.meta?.watchTitle === 'string' && entry.meta.watchTitle ? entry.meta.watchTitle : linkedWatchId
           const brief = typeof entry.meta?.brief === 'string' && entry.meta.brief ? entry.meta.brief : entry.text
+          const isErr = isErrorDelivery(entry)
           return (
             <article key={entry.id} className="delivery-receipt">
               <div className="delivery-receipt-head">
@@ -115,7 +116,7 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
                   {linkedThreadId ? '进入现场' : '查看关注'} <ChevronRight size={13} />
                 </button>
               </div>
-              <div className="delivery-receipt-lead">{brief}</div>
+              <div className="delivery-receipt-lead">{isErr ? summarizeErrorBrief(brief).lead : <StreamingMarkdown text={brief} />}</div>
               <div className="nav-row-meta mono">
                 {typeof entry.meta?.watchKind === 'string' ? <span>{entry.meta.watchKind}</span> : null}
                 {typeof entry.meta?.workspaceId === 'string' && entry.meta.workspaceId ? <span>{entry.meta.workspaceId}</span> : null}
@@ -149,7 +150,7 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
                 </span>
                 <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onOpenThread?.(linkedThreadId)}>进入现场 <ChevronRight size={13} /></button>
               </div>
-              <div className="delivery-receipt-lead">{errBrief ? errBrief.lead : rawBrief}</div>
+              <div className="delivery-receipt-lead">{errBrief ? errBrief.lead : <StreamingMarkdown text={rawBrief} />}</div>
               {errBrief?.hasRaw && <RawDetails label="查看原始错误" raw={rawBrief} />}
               {typeof entry.meta?.workspaceId === 'string' && entry.meta.workspaceId && <div className="nav-row-meta mono"><span>{entry.meta.workspaceId}</span></div>}
             </article>

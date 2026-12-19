@@ -168,6 +168,7 @@ export class MemoryDreamer {
         statement: cand.statement, scope, sourceType: 'inference', sourceRef: batchRef, author: 'consolidator',
         taint: line.taint === 'untrusted' ? 'external_untrusted' : 'clean', resident: false, verbatimQuote: quote, evidenceText: line.text,
         ...(cand.topicKey ? { topicKey: cand.topicKey } : {}), ...(cand.layer === 'm2' && cand.m2Kind ? { m2Kind: cand.m2Kind } : {}),
+        ...(line.at ? { observedAt: line.at } : {}),
         ...(cand.importance !== undefined ? { importance: cand.importance } : {}), ...(cand.triggerKeys?.length ? { triggerKeys: { primary: cand.triggerKeys } } : {}),
       })
       if (res.kind === 'accepted') { accepted += 1; modifiedIds.push(res.entry.id, ...res.supersededIds) }

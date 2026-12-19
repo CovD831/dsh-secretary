@@ -12,6 +12,17 @@ import {
   captureTraceToReplayCase, createDepositReplayEvaluator, createSidecarReplayEvaluator, loadReplayCases, runPairedModuleReplay,
 } from './replay.ts'
 
+const PROPOSAL_CATEGORY_LABELS: Readonly<Record<string, string>> = {
+  'worker.tool_error': '工具执行报错',
+  'worker.tool_blocked': '工具越权拦截',
+  'escalation.ruled': '人工裁决干预',
+  'memory.rejected': '记忆写入冲突',
+  'ticket.circuit_broken': '任务异常熔断',
+  'module.blocked': '护栏拦截',
+  'module.unmeasured': '规则待核验',
+  'authoring.admission_rejected': '规则准入拦截',
+}
+
 export function createEvalRoutes(host: SecretaryHost, modules: ModuleManager, threads?: Pick<DirectThreadManager, 'get'>): ExtraRouteHandler {
   const evalDir = join(host.stateDir, 'eval')
 
@@ -80,7 +91,7 @@ export function createEvalRoutes(host: SecretaryHost, modules: ModuleManager, th
             kind: 'deposit_candidate', autoInstall: false, key: rc.key, rootKind: rc.rootKind,
             evidenceCount: rc.seen, tier: rc.tier.tier, tierReasons: rc.tierReasons,
             loci: rc.loci, sharedLoci: rc.sharedLoci, features: rc.features,
-            summary: `高频摩擦 [${rc.category}] 已出现 ${rc.seen} 次，建议沉淀为声明式规则（Rung 1 提案，严禁自动安装）`,
+            summary: `同类问题（${PROPOSAL_CATEGORY_LABELS[rc.category] ?? rc.category}）已反复出现 ${rc.seen} 次，建议先以只读观察规则试跑`,
           })
         }
       }

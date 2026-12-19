@@ -92,6 +92,9 @@ export function createMemoryRoutes(host: SecretaryHost): ExtraRouteHandler {
       })
       await host.ftsIndex.rebuild().catch(() => undefined)
       host.epochInjector.markResidentDirty()
+      if (report.accepted > 0 || report.conflicted > 0) {
+        host.bus.emit('memory.updated', { source: 'dream', trigger: report.trigger, accepted: report.accepted, conflicted: report.conflicted })
+      }
       sendJson(200, { ok: true, report, dreamer: host.dreamer.status() })
       return true
     }
@@ -106,6 +109,7 @@ export function createMemoryRoutes(host: SecretaryHost): ExtraRouteHandler {
         return true
       }
       const res = await host.memory.transitionAttention({ id, action }, 'user')
+      host.bus.emit('memory.updated', { source: 'attention', attentionId: res.item.id, action, status: res.item.status })
       sendJson(200, { ok: true, ...res })
       return true
     }

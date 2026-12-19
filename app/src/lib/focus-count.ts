@@ -39,6 +39,20 @@ export function computeFocusBadge(src: {
   return src.rulings.length + triggered + attentionThreads + orphanGates + m6Count
 }
 
+export function computeInboxTotalBadge(src: {
+  readonly rulings: readonly RulingItem[]
+  readonly watches: readonly WatchItem[]
+  readonly threads: readonly ThreadRecord[]
+  readonly runs: readonly WorkflowRunRecord[]
+  readonly attentionTasks?: number
+  readonly memoryAttention?: readonly MemoryAttentionView[]
+  readonly evalProposals?: readonly EvalProposalItem[]
+  readonly secBusy?: boolean
+}): number {
+  const proposalCount = selectVisibleProposal(src.evalProposals ?? [], Boolean(src.secBusy)) ? 1 : 0
+  return computeFocusBadge(src) + (src.attentionTasks ?? 0) + proposalCount
+}
+
 export const SNOOZE_MS = 7 * 86_400_000
 
 export const proposalSnoozeKey = (item: EvalProposalItem): string =>

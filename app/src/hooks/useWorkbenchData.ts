@@ -121,6 +121,15 @@ export function useWorkbenchData(
     return () => { live = false }
   }, [activeId, enabled, fleetKey, flashToast])
 
+  const refreshMemoryInbox = useCallback(async () => {
+    const [memRes, propRes] = await Promise.all([
+      govApi.listMemory(false).catch(() => null),
+      govApi.evalProposals(1).catch(() => null),
+    ])
+    if (memRes) { setMemoryAttention((memRes.attention ?? []).filter(a => a.status === 'pending' || a.status === 'asked')); setDreamerRunning(Boolean(memRes.dreamer?.running)) }
+    if (propRes) setEvalProposals([...(propRes.proposals ?? [])])
+  }, [])
+
   useEffect(() => {
     if (!enabled || sseStartSeq === null) return
     return connectSse({
@@ -211,10 +220,12 @@ export function useWorkbenchData(
           if (sw?.id) setSwarms(prev => [sw, ...prev.filter(x => x.id !== sw.id)])
           else if (post?.swarmId) setSwarms(prev => prev.map(x => x.id === post.swarmId ? { ...x, headSeq: Math.max(x.headSeq, post.seq) } : x))
           if (post?.swarmId && typeof post.seq === 'number') setRecentSwarmPosts(prev => [...prev.slice(-39), post])
+        } else if (ev.type === 'memory.updated' || ev.type === 'memory.dream.completed' || ev.type === 'memory.attention.updated') {
+          void refreshMemoryInbox()
         }
       },
     })
-  }, [enabled, fleetKey, sseStartSeq, onSelectActiveId])
+  }, [enabled, fleetKey, sseStartSeq, onSelectActiveId, refreshMemoryInbox])
 
   const loadMoreTimeline = useCallback(async (threadId: string) => {
     if (!nextBeforeSeq || loadingMoreRef.current) return
@@ -233,8 +244,8 @@ export function useWorkbenchData(
     }
   }, [nextBeforeSeq])
 
-  const resolveRuling = useCallback(async (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => {
-    await api.resolveRuling(id, decision, undefined, falseBlock, grantScope)
+  const resolveRuling = useCallback(async (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope, selectedOptionId?: string) => {
+    await api.resolveRuling(id, decision, undefined, falseBlock, grantScope, selectedOptionId)
     setRulings(prev => prev.filter(r => r.id !== id))
   }, [])
 
@@ -243,15 +254,6 @@ export function useWorkbenchData(
     setGrants(res.items)
     flashToast('已撤销快捷授权')
   }, [flashToast])
-
-  const refreshMemoryInbox = useCallback(async () => {
-    const [memRes, propRes] = await Promise.all([
-      govApi.listMemory(false).catch(() => null),
-      govApi.evalProposals(1).catch(() => null),
-    ])
-    if (memRes) { setMemoryAttention((memRes.attention ?? []).filter(a => a.status === 'pending' || a.status === 'asked')); setDreamerRunning(Boolean(memRes.dreamer?.running)) }
-    if (propRes) setEvalProposals([...(propRes.proposals ?? [])])
-  }, [])
 
   const resolveMemoryAttention = useCallback(async (id: string, action: 'approve' | 'dismiss') => {
     await govApi.memoryAttention(id, action)

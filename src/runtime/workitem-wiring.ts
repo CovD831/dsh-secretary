@@ -134,7 +134,7 @@ export function attachHostEventWiring(deps: HostEventWiringDeps): () => void {
       }
     } else if (ev.type === 'ruling.decided') {
       deps.briefing.onRulingDecided(ev.data as RulingRecord)
-    } else if (ev.type === 'task.completed' || ev.type === 'task.failed') {
+    } else if (ev.type === 'task.completed' || ev.type === 'task.failed' || (ev.type === 'task.cancelled' && (ev.data as TaskRecord)?.error?.includes('中断'))) {
       const rec = ev.data as TaskRecord
       if (ev.type === 'task.completed') {
         deps.onTaskDistill?.(rec)
@@ -143,12 +143,16 @@ export function attachHostEventWiring(deps: HostEventWiringDeps): () => void {
       const mode = deps.getBriefingMode?.() ?? 'receipt'
       const makeDeliveryText = () => ev.type === 'task.completed'
         ? `${rec.title || rec.id}：${buildFallbackBrief(rec)}`
-        : `【失败】${rec.title || rec.id}：${rec.error ?? '执行失败'}`
+        : ev.type === 'task.cancelled'
+          ? `【中断】${rec.title || rec.id}：${rec.error}`
+          : `【失败】${rec.title || rec.id}：${rec.error ?? '执行失败'}`
       const emitDeliveryCard = () => deps.appendFeed({
         id: `deliv-${rec.id}-${ev.seq}`, at: ev.at, role: 'system', kind: 'delivery',
         text: makeDeliveryText(), taskId: rec.id, meta: rec as unknown as Record<string, unknown>,
       })
-      if (mode === 'auto') {
+      if (ev.type === 'task.cancelled') {
+        emitDeliveryCard()
+      } else if (mode === 'auto') {
         if (rec.mode === 'coding') emitDeliveryCard()
         deps.briefing.onTaskFinished(rec)
       } else {

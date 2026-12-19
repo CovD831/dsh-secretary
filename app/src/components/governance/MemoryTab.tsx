@@ -137,8 +137,8 @@ export function MemoryTab(props: { readonly onMessage: (msg: string) => void }) 
                   </span>
                 </div>
                 <div className="topbar-group">
-                  <button type="button" className="btn btn-primary btn-xs" onClick={async () => { await govApi.memoryAttention(item.id, 'approve'); await refreshAll(includeInvalidated) }}>确认</button>
-                  <button type="button" className="btn btn-ghost btn-xs" onClick={async () => { await govApi.memoryAttention(item.id, 'dismiss'); await refreshAll(includeInvalidated) }}>忽略</button>
+                  <button type="button" className="btn btn-primary btn-xs" onClick={async () => { await govApi.memoryAttention(item.id, 'approve'); await refreshAll(includeInvalidated) }}>{item.kind === 'conflict' ? '采纳新提议' : '确认'}</button>
+                  <button type="button" className="btn btn-ghost btn-xs" onClick={async () => { await govApi.memoryAttention(item.id, 'dismiss'); await refreshAll(includeInvalidated) }}>{item.kind === 'conflict' ? '保留现行' : '忽略'}</button>
                 </div>
               </div>
             ))}

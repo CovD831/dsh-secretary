@@ -16,6 +16,7 @@ export interface PixelStudioPaneProps {
   readonly focusBadgeCount: number
   readonly dreamerRunning?: boolean
   readonly onOpenThread: (id: string) => void
+  readonly onOpenTask?: (taskId?: string) => void
   readonly onOpenFocus: () => void
   readonly onClose?: () => void
 }
@@ -69,8 +70,9 @@ export function PixelStudioPane(props: PixelStudioPaneProps) {
 
   const handlePick = useCallback((hit: HitBox) => {
     if (hit.actionType === 'open-thread') props.onOpenThread(hit.threadId ?? hit.id)
+    else if (hit.actionType === 'open-task') (props.onOpenTask ?? (() => props.onOpenFocus()))(hit.taskId ?? hit.id)
     else props.onOpenFocus()
-  }, [props.onOpenThread, props.onOpenFocus])
+  }, [props.onOpenThread, props.onOpenTask, props.onOpenFocus])
   const pickRef = useRef(handlePick)
   pickRef.current = handlePick
 

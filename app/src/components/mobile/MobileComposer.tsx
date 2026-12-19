@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import type { ApprovalGrantScope, AttachmentRef, HarnessProbe, ProviderSummary, QueuedMessage, RulingItem, ThreadRecord, WorkflowRecipe } from '../../types'
 import { SLASH_COMMANDS } from '../composer/composer-commands'
+import { RulingOptions } from '../composer/RulingOptions'
 import { MobileAtFileSheet, MobileModelSheet, MobileQuickCommandsSheet } from './MobileComposerSheets'
 
 interface SpeechRecEventLike { readonly results: ArrayLike<{ readonly isFinal: boolean; readonly 0: { readonly transcript: string } }> }
@@ -28,7 +29,7 @@ interface MobileComposerProps {
   readonly onPromoteQueue?: (qid: string) => Promise<void>
   readonly onRemoveQueue?: (qid: string) => Promise<void>
   readonly onSlashAction: (cmd: string, arg: string) => Promise<boolean>
-  readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
+  readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope, selectedOptionId?: string) => Promise<void>
   readonly onThreadUpdated: (th: ThreadRecord) => void
   readonly onToast: (msg: string) => void
 }
@@ -123,13 +124,17 @@ export function MobileComposer(props: MobileComposerProps) {
             {topRuling.toolName && <span className="pill mono">{topRuling.toolName}</span>}
           </div>
           <div className="mob-ruling-q">{topRuling.question}</div>
-          <div className="mob-ruling-actions">
-            <button type="button" className="btn btn-primary" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', false, 'once')}>允许本次</button>
-            {(topRuling.maxGrantScope === 'thread' || topRuling.maxGrantScope === 'persistent') && (
-              <button type="button" className="btn" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', false, 'thread')}>本会话允许</button>
-            )}
-            <button type="button" className="btn btn-danger" onClick={() => void props.onResolveRuling(topRuling.id, 'reject')}>拒绝</button>
-          </div>
+          {topRuling.kind !== 'tool_approval' && topRuling.options && topRuling.options.length > 0 ? (
+            <RulingOptions options={topRuling.options} onSelect={optId => void props.onResolveRuling(topRuling.id, 'approve', false, undefined, optId)} />
+          ) : (
+            <div className="mob-ruling-actions">
+              <button type="button" className="btn btn-primary" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', false, 'once')}>允许本次</button>
+              {(topRuling.maxGrantScope === 'thread' || topRuling.maxGrantScope === 'persistent') && (
+                <button type="button" className="btn" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', false, 'thread')}>本会话允许</button>
+              )}
+              <button type="button" className="btn btn-danger" onClick={() => void props.onResolveRuling(topRuling.id, 'reject')}>拒绝</button>
+            </div>
+          )}
         </div>
       )}
 

@@ -56,6 +56,7 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
   const [diffLoading, setDiffLoading] = useState(false)
   const [diffBanner, setDiffBanner] = useState('')
   const [persistBanner, setPersistBanner] = useState('')
+  const [scrollNonce, setScrollNonce] = useState(0)
 
   const threadRef = useRef(props.activeThread)
   threadRef.current = props.activeThread
@@ -113,6 +114,10 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
   const view = th ? props.desktopView : 'chat'
   const wsId = th?.workspaceId
   const isHomeEmpty = view === 'chat' && (th ? props.timeline.length === 0 : (props.feed.length === 0 && !props.secStream))
+  const handleSend: DesktopSessionStageProps['onSend'] = async payload => {
+    setScrollNonce(n => n + 1)
+    await props.onSend(payload)
+  }
 
   return (
     <main className={`main-stage${isHomeEmpty ? ' is-empty-home' : ''}`}>
@@ -120,6 +125,8 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
         <>
           <TimelineList
             mode={th ? 'thread' : 'secretary'}
+            sessionKey={th ? th.id : 'secretary'}
+            scrollNonce={scrollNonce}
             items={props.timeline}
             feed={props.feed}
             tasks={props.tasks}
@@ -132,7 +139,7 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
             onOpenTask={props.onOpenTask}
             onOpenThread={props.onOpenThread}
             onOpenFocus={props.onOpenFocus}
-            onSendPlanFeedback={text => props.onSend({ text, delivery: 'auto', files: [], attachmentIds: [] })}
+            onSendPlanFeedback={text => handleSend({ text, delivery: 'auto', files: [], attachmentIds: [] })}
             connectors={props.connectors}
             onConnectPrompt={props.onConnectPrompt}
             onOpenMemory={props.onOpenMemory}
@@ -152,7 +159,7 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
             workflows={props.workflows}
             draftValue={props.draftValue}
             onDraftChange={props.onDraftChange}
-            onSend={props.onSend}
+            onSend={handleSend}
             onAbort={props.onAbort}
             onPromoteQueue={props.onPromoteQueue}
             onRemoveQueue={props.onRemoveQueue}

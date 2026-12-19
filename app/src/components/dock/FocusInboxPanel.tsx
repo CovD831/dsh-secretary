@@ -3,8 +3,9 @@ import { Bell, Check, ChevronRight, Plus, RefreshCw, ShieldCheck, ThumbsDown, Th
 import { useState } from 'react'
 import { api } from '../../lib/api'
 import { waitingGates, selectVisibleProposal } from '../../lib/focus-count'
-import { formatTaskError, stripInlineMarkdown } from '../../lib/summary-cleaner'
+import { formatTaskError, formatTaskStatus, stripInlineMarkdown } from '../../lib/summary-cleaner'
 import type { ApprovalGrant, ApprovalGrantScope, EvalProposalItem, MemoryAttentionView, RulingItem, TaskRecord, ThreadRecord, WatchItem, WorkflowRunRecord, WorkspaceDef } from '../../types'
+import { RulingOptions } from '../composer/RulingOptions'
 import { FocusMemoryProposalCards } from './FocusMemoryProposalCards'
 import { WorkflowGateCards, WorkflowRunningRows } from './FocusWorkflowCards'
 
@@ -22,7 +23,7 @@ interface FocusInboxPanelProps {
   readonly onResolveMemoryAttention?: (id: string, action: 'approve' | 'dismiss') => Promise<void>
   readonly onAdoptProposal?: (item: EvalProposalItem) => Promise<void>
   readonly onOpenModules?: () => void
-  readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
+  readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope, selectedOptionId?: string) => Promise<void>
   readonly onRevokeGrant: (id: string) => Promise<void>
   readonly onOpenThread: (threadId: string) => void
   readonly onOpenTask: (taskId: string) => void
@@ -90,6 +91,10 @@ export function FocusInboxPanel(props: FocusInboxPanelProps) {
   }
 
   const openMemoryAttention = (props.memoryAttention ?? []).filter(a => a.status === 'pending' || a.status === 'asked')
+  const formatWsName = (wsId?: string) => {
+    if (!wsId) return ''
+    return props.workspaces.find(w => w.id === wsId)?.repository.split(/[/\\]/).filter(Boolean).pop() || wsId
+  }
   const hasProposal = Boolean(selectVisibleProposal(props.evalProposals ?? [], Boolean(props.secBusy)))
   const emptyAll = plainRulings.length === 0 && gates.length === 0 && runningRuns.length === 0 && props.watches.length === 0 && attentionThreads.length === 0 && runningThreads.length === 0 && attentionTasks.length === 0 && runningTasks.length === 0 && openMemoryAttention.length === 0 && !hasProposal
 
@@ -113,16 +118,20 @@ export function FocusInboxPanel(props: FocusInboxPanelProps) {
               </div>
               <div className="delivery-receipt-lead">{r.question}</div>
               {r.inputSummary && <pre className="tool-pre">{r.inputSummary}</pre>}
-              <div className="ruling-dock-actions">
-                <button type="button" className="btn btn-primary btn-xs" onClick={() => void props.onResolveRuling(r.id, 'approve', false, 'once')}>允许本次</button>
-                {(r.maxGrantScope === 'thread' || r.maxGrantScope === 'persistent') && (
-                  <button type="button" className="btn btn-xs" onClick={() => void props.onResolveRuling(r.id, 'approve', false, 'thread')}>本会话允许</button>
-                )}
-                {r.maxGrantScope === 'persistent' && (
-                  <button type="button" className="btn btn-xs" onClick={() => void props.onResolveRuling(r.id, 'approve', false, 'persistent')}>本工作区永久</button>
-                )}
-                <button type="button" className="btn btn-danger btn-xs" onClick={() => void props.onResolveRuling(r.id, 'reject')}>拒绝</button>
-              </div>
+              {r.kind !== 'tool_approval' && r.options && r.options.length > 0 ? (
+                <RulingOptions options={r.options} onSelect={optId => void props.onResolveRuling(r.id, 'approve', false, undefined, optId)} />
+              ) : (
+                <div className="ruling-dock-actions">
+                  <button type="button" className="btn btn-primary btn-xs" onClick={() => void props.onResolveRuling(r.id, 'approve', false, 'once')}>允许本次</button>
+                  {(r.maxGrantScope === 'thread' || r.maxGrantScope === 'persistent') && (
+                    <button type="button" className="btn btn-xs" onClick={() => void props.onResolveRuling(r.id, 'approve', false, 'thread')}>本会话允许</button>
+                  )}
+                  {r.maxGrantScope === 'persistent' && (
+                    <button type="button" className="btn btn-xs" onClick={() => void props.onResolveRuling(r.id, 'approve', false, 'persistent')}>本工作区永久</button>
+                  )}
+                  <button type="button" className="btn btn-danger btn-xs" onClick={() => void props.onResolveRuling(r.id, 'reject')}>拒绝</button>
+                </div>
+              )}
             </div>
           ))}
         </div>
@@ -170,7 +179,7 @@ export function FocusInboxPanel(props: FocusInboxPanelProps) {
             <div key={th.id} className="gov-row">
               <div className="gov-row-main">
                 <span className="gov-row-title"><span className="pill pill-brass">运行中</span> {th.title}</span>
-                <span className="gov-row-sub mono">{th.workspaceId ?? ''} · {th.harness}</span>
+                <span className="gov-row-sub">{[formatWsName(th.workspaceId), th.harness].filter(Boolean).join(' · ')}</span>
               </div>
               <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onOpenThread(th.id)}>
                 查看 <ChevronRight size={12} />
@@ -182,7 +191,7 @@ export function FocusInboxPanel(props: FocusInboxPanelProps) {
             <div key={tk.id} className="gov-row">
               <div className="gov-row-main">
                 <span className="gov-row-title"><span className="pill pill-brass">后台任务</span> {tk.title}</span>
-                <span className="gov-row-sub mono">{tk.status} · {tk.workspaceId ?? ''}</span>
+                <span className="gov-row-sub">{[formatTaskStatus(tk.status).label, formatWsName(tk.workspaceId)].filter(Boolean).join(' · ')}</span>
               </div>
               <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onOpenTask(tk.id)}>
                 详情 <ChevronRight size={12} />

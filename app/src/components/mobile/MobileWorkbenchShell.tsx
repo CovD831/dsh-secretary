@@ -3,9 +3,9 @@ import { useCallback, useEffect, useRef } from 'react'
 import { useVisualViewportLock } from '../../hooks/useVisualViewportLock'
 import type { ConnState } from '../../lib/sse'
 import type {
-  ApprovalGrant, ApprovalGrantScope, ConnectorPromptMeta, FeedEntry, FleetDeviceEntry, HarnessProbe, MobileNodeIdentityView,
-  ProviderSummary, PublicConnectorView, RelayNodeSummaryView, RulingItem, SwarmPostView, SwarmSummaryView,
-  TaskRecord, ThreadRecord, ThreadTimelineItem, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef,
+  ApprovalGrant, ApprovalGrantScope, ConnectorPromptMeta, EvalProposalItem, FeedEntry, FleetDeviceEntry, HarnessProbe,
+  MemoryAttentionView, MobileNodeIdentityView, ProviderSummary, PublicConnectorView, RelayNodeSummaryView, RulingItem,
+  SwarmPostView, SwarmSummaryView, TaskRecord, ThreadRecord, ThreadTimelineItem, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef,
 } from '../../types'
 import { SwarmBoardPanel } from '../dock/SwarmBoardPanel'
 import type { GovTabId } from '../governance/GovernanceModal'
@@ -54,6 +54,11 @@ interface MobileWorkbenchShellProps {
   readonly focusBadgeCount: number
   readonly activeSwarmsCount: number
   readonly draftValue: string
+  readonly memoryAttention?: readonly MemoryAttentionView[]
+  readonly evalProposals?: readonly EvalProposalItem[]
+  readonly onResolveMemoryAttention?: (id: string, action: 'approve' | 'dismiss') => Promise<void>
+  readonly onAdoptProposal?: (item: EvalProposalItem) => Promise<void>
+  readonly onOpenModules?: () => void
   readonly onSelectL1Tab: (tab: MobileL1Tab) => void
   readonly onOpenSession: (id: string) => void
   readonly onCloseSession: () => void
@@ -62,7 +67,7 @@ interface MobileWorkbenchShellProps {
   readonly onSend: (payload: { text: string; delivery: 'auto' | 'steer' | 'queue' | 'interrupt'; files: string[]; attachmentIds: string[] }) => Promise<void>
   readonly onAbort: () => Promise<void>
   readonly onSlashAction: (cmd: string, arg: string) => Promise<boolean>
-  readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
+  readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope, selectedOptionId?: string) => Promise<void>
   readonly onRevokeGrant: (id: string) => Promise<void>
   readonly onSelectTask: (id: string | null) => void
   readonly onSelectSwarm: (id: string) => void
@@ -213,6 +218,9 @@ export function MobileWorkbenchShell(props: MobileWorkbenchShellProps) {
                       rulings={props.rulings} grants={props.grants} watches={props.watches}
                       threads={props.threads} tasks={props.tasks} workItems={props.workItems}
                       workflowRuns={props.workflowRuns} workspaces={props.workspaces} selectedTaskId={props.selectedTaskId}
+                      focusBadgeCount={props.focusBadgeCount} memoryAttention={props.memoryAttention}
+                      evalProposals={props.evalProposals} secBusy={props.secBusy}
+                      onResolveMemoryAttention={props.onResolveMemoryAttention} onAdoptProposal={props.onAdoptProposal} onOpenModules={props.onOpenModules}
                       onSelectTask={props.onSelectTask} onResolveRuling={props.onResolveRuling} onRevokeGrant={props.onRevokeGrant}
                       onOpenThread={props.onOpenSession} onTaskUpdated={props.onTaskUpdated}
                       onFocusRefresh={props.onFocusRefresh} onWorkflowRefresh={props.onWorkflowRefresh}
