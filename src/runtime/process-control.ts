@@ -1,6 +1,6 @@
 /** 共享进程组控制、不活跃看门狗与 macOS Seatbelt `.env*` 核级阻断原语。 */
 import { readFileSync, realpathSync, statSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 
 export const IS_POSIX = process.platform !== 'win32'
@@ -11,6 +11,34 @@ export const SEATBELT_DENY_ENV_RULES = [
   '(deny file-read* (require-all (regex #"(^|/)\\.env(\\.[^/]+|rc)?$") (require-not (regex #"(^|/)\\.env(\\.[-A-Za-z0-9_]+)*\\.(example|sample|template)$"))))',
   '(deny file-write* (regex #"(^|/)\\.env(\\.[^/]+|rc)?$"))',
 ].join('\n')
+
+function isSafeIsolatedTempDir(isolatedTempDir: string, workDir?: string): string | undefined {
+  const canonTmp = canonicalPath(isolatedTempDir).replace(/\\/g, '/')
+  const canonSysTmp = canonicalPath(tmpdir()).replace(/\\/g, '/')
+  const canonHome = canonicalPath(homedir()).replace(/\\/g, '/')
+  if (!canonTmp || canonTmp === '/' || canonTmp === canonHome || canonTmp === canonSysTmp) return undefined
+  if (/(?:^|\/)(?:connectors|models|\.git)(?:\/|$)/i.test(canonTmp)) return undefined
+  for (const dir of ['.dsh', '.ssh', '.aws', '.pi']) {
+    const sens = `${canonHome}/${dir}`
+    if (canonTmp === sens || canonTmp.startsWith(`${sens}/`)) return undefined
+  }
+  if (workDir) {
+    const canonWork = canonicalPath(workDir).replace(/\\/g, '/')
+    if (canonTmp === canonWork || canonTmp.startsWith(`${canonWork}/`) || canonWork.startsWith(`${canonTmp}/`)) return undefined
+  }
+  if (!canonTmp.startsWith(`${canonSysTmp}/`) && !/\/task-tmp\/[A-Za-z0-9][A-Za-z0-9._-]*$/i.test(canonTmp)) return undefined
+  return canonTmp
+}
+
+export function buildSeatbeltDenyEnvRules(isolatedTempDir?: string, workDir?: string): string {
+  const safeTmp = isolatedTempDir ? isSafeIsolatedTempDir(isolatedTempDir, workDir) : undefined
+  if (!safeTmp) return SEATBELT_DENY_ENV_RULES
+  const escTmp = escapeSbpl(safeTmp)
+  return [
+    `(deny file-read* (require-all (regex #"(^|/)\\.env(\\.[^/]+|rc)?$") (require-not (regex #"(^|/)\\.env(\\.[-A-Za-z0-9_]+)*\\.(example|sample|template)$")) (require-not (subpath "${escTmp}"))))`,
+    `(deny file-write* (require-all (regex #"(^|/)\\.env(\\.[^/]+|rc)?$") (require-not (subpath "${escTmp}"))))`,
+  ].join('\n')
+}
 
 export function canonicalPath(p: string): string {
   const abs = resolve(p)
@@ -133,6 +161,7 @@ export function buildMacOsSandboxProfile(
   workDir: string,
   extraWriteDirs: readonly string[] = [],
   extraDenyReadDirs: readonly string[] = [],
+  isolatedTempDir?: string,
 ): string {
   const realWork = canonicalPath(workDir), home = canonicalPath(homedir())
   const gitRules = resolveWorktreeGitWriteRules(workDir)
@@ -143,7 +172,7 @@ export function buildMacOsSandboxProfile(
   ].join('\n')
   const writeRules = [realWork, ...gitRules.subpaths, ...extraWriteDirs.map(canonicalPath)].map(p => `(subpath "${escapeSbpl(p)}")`).join(' ')
   const litRules = gitRules.literals.map(p => ` (literal "${escapeSbpl(p)}")`).join('')
-  return ['(version 1)', '(allow default)', '(deny file-write*)', `(allow file-write* ${writeRules}${litRules} (literal "/dev/null") (literal "/dev/tty"))`, denyLines, buildSeatbeltDenyEgoRules(home), SEATBELT_DENY_ENV_RULES].join('\n')
+  return ['(version 1)', '(allow default)', '(deny file-write*)', `(allow file-write* ${writeRules}${litRules} (literal "/dev/null") (literal "/dev/tty"))`, denyLines, buildSeatbeltDenyEgoRules(home), buildSeatbeltDenyEnvRules(isolatedTempDir, realWork)].join('\n')
 }
 
 export function buildSandboxChildEnv(

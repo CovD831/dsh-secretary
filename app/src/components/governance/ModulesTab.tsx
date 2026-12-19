@@ -19,6 +19,15 @@ const HOOK_LABELS: Record<string, string> = {
   'pi.extension': '内置能力扩展',
   input: '输入阶段',
   turn_end: '回合结束',
+  'deposit.friction': '经验沉淀提案',
+  'intake.bug-quadruple': '高频问题入单',
+}
+function formatHookLabel(hook: string): string {
+  if (HOOK_LABELS[hook]) return HOOK_LABELS[hook]!
+  if (hook.startsWith('verify.')) return '交付核验门禁'
+  if (hook.startsWith('intake.')) return '问题受理门禁'
+  if (hook.startsWith('deposit.')) return '经验沉淀门禁'
+  return '自定义触发时机'
 }
 
 function consumeExpandAdopt(): { readonly open: boolean; readonly prefill: CreatePrefill | null } {
@@ -32,7 +41,7 @@ function consumeExpandAdopt(): { readonly open: boolean; readonly prefill: Creat
   } catch { return { open: false, prefill: null } }
 }
 
-export function ModulesTab(props: { readonly defaultExpandAdvanced?: boolean; readonly onMessage: (msg: string) => void }) {
+export function ModulesTab(props: { readonly advancedMode?: boolean; readonly defaultExpandAdvanced?: boolean; readonly onMessage: (msg: string) => void }) {
   const [modules, setModules] = useState<LoadedModuleInfo[]>([])
   const [ledger, setLedger] = useState<ModuleLedgerReport | null>(null)
   const [proposals, setProposals] = useState<EvalProposalsResponse | null>(null)
@@ -166,6 +175,8 @@ export function ModulesTab(props: { readonly defaultExpandAdvanced?: boolean; re
       key={`${currentHook ?? 'flat'}:${m.id}`}
       mod={m}
       currentHook={currentHook}
+      advancedMode={props.advancedMode}
+      formatHookLabel={formatHookLabel}
       ledgerRow={ledgerById.get(m.id)}
       detail={inspected[m.id]}
       error={modErrors[m.id]}
@@ -229,7 +240,7 @@ export function ModulesTab(props: { readonly defaultExpandAdvanced?: boolean; re
             <div key={hook} className="hook-group">
               <div className="hook-group-head">
                 <span className="hook-group-title" title={hook === '__unassigned__' ? undefined : hook}>
-                  <span>{hook === '__unassigned__' ? '未声明触发时机' : (HOOK_LABELS[hook] ?? `其他时机 · ${hook}`)}</span>
+                  <span>{hook === '__unassigned__' ? '未声明触发时机' : (HOOK_LABELS[hook] ?? (props.advancedMode ? `${formatHookLabel(hook)} · ${hook}` : formatHookLabel(hook)))}</span>
                 </span>
                 <span className="pill pill-slate tabular">{list.length} 项</span>
               </div>

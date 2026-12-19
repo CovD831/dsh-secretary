@@ -131,7 +131,7 @@ export function TaskDetailPanel(props: {
       )}
 
       {tab === 'diff' && (
-        <TaskDiffTab task={task} path={diffPath} onPath={setDiffPath} onTaskUpdated={props.onTaskUpdated} onToast={props.onToast} />
+        <TaskDiffTab key={task.id} task={task} path={diffPath} onPath={setDiffPath} onTaskUpdated={props.onTaskUpdated} onToast={props.onToast} />
       )}
 
       {tab === 'trace' && <TaskTraceView events={trace} loading={traceLoading} />}

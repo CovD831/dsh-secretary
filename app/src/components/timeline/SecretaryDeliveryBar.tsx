@@ -34,6 +34,7 @@ export function SecretaryDeliveryBar(props: SecretaryDeliveryBarProps) {
   const [mergingKey, setMergingKey] = useState<string | null>(null)
   const [mergedTasks, setMergedTasks] = useState<Record<string, boolean>>({})
   const [mergedThreads, setMergedThreads] = useState<Record<string, boolean>>({})
+  const [mergeErrors, setMergeErrors] = useState<Record<string, string>>({})
 
   const { taskItems, threadItems } = useMemo(() => {
     const attached = props.attachedDeliveries ?? []
@@ -107,17 +108,24 @@ export function SecretaryDeliveryBar(props: SecretaryDeliveryBarProps) {
 
   if (taskItems.length === 0 && threadItems.length === 0) return null
 
+  const clearMergeErr = (key: string) => setMergeErrors(prev => {
+    if (!prev[key]) return prev
+    const next = { ...prev }; delete next[key]; return next
+  })
+
   const runMergeTask = async (taskId: string) => {
     const key = `task:${taskId}`
     if (confirmKey !== key) { setConfirmKey(key); return }
-    setConfirmKey(null); setMergingKey(key)
+    setConfirmKey(null); setMergingKey(key); clearMergeErr(key)
     try {
       await api.mergeTask(taskId)
       setMergedTasks(prev => ({ ...prev, [taskId]: true }))
       props.onTaskUpdated?.()
       props.onToast?.('已合并回主干')
     } catch (err) {
-      props.onToast?.(err instanceof Error ? err.message : String(err))
+      const msg = err instanceof Error ? err.message : String(err)
+      setMergeErrors(prev => ({ ...prev, [key]: msg }))
+      props.onToast?.(msg)
     } finally {
       setMergingKey(null)
     }
@@ -126,14 +134,16 @@ export function SecretaryDeliveryBar(props: SecretaryDeliveryBarProps) {
   const runMergeThread = async (threadId: string) => {
     const key = `thread:${threadId}`
     if (confirmKey !== key) { setConfirmKey(key); return }
-    setConfirmKey(null); setMergingKey(key)
+    setConfirmKey(null); setMergingKey(key); clearMergeErr(key)
     try {
       await api.mergeThread(threadId)
       setMergedThreads(prev => ({ ...prev, [threadId]: true }))
       props.onThreadUpdated?.()
       props.onToast?.('已合并回主干')
     } catch (err) {
-      props.onToast?.(err instanceof Error ? err.message : String(err))
+      const msg = err instanceof Error ? err.message : String(err)
+      setMergeErrors(prev => ({ ...prev, [key]: msg }))
+      props.onToast?.(msg)
     } finally {
       setMergingKey(null)
     }
@@ -189,6 +199,12 @@ export function SecretaryDeliveryBar(props: SecretaryDeliveryBarProps) {
                 </button>
               )}
             </div>
+            {mergeErrors[mKey] && (
+              <div className="banner-err sec-delivery-err" role="alert">
+                <span>{mergeErrors[mKey]}</span>
+                <button type="button" className="btn btn-ghost btn-xs" onClick={() => clearMergeErr(mKey)}>关闭</button>
+              </div>
+            )}
           </div>
         )
       })}
@@ -238,6 +254,12 @@ export function SecretaryDeliveryBar(props: SecretaryDeliveryBarProps) {
                 </>
               )}
             </div>
+            {mergeErrors[mKey] && (
+              <div className="banner-err sec-delivery-err" role="alert">
+                <span>{mergeErrors[mKey]}</span>
+                <button type="button" className="btn btn-ghost btn-xs" onClick={() => clearMergeErr(mKey)}>关闭</button>
+              </div>
+            )}
           </div>
         )
       })}

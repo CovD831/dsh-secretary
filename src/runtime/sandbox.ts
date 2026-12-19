@@ -270,7 +270,7 @@ export function createSandboxedBashOperations(workDir: string, options: Sandboxe
     }
     const spillDir = realTmp ?? tmpdir()
     const writeExtras = [...(realTmp ? [realTmp] : []), ...(options.extraWriteDirs ?? [])]
-    const profile = buildMacOsSandboxProfile(workDir, writeExtras, options.extraDenyReadDirs ?? [])
+    const profile = buildMacOsSandboxProfile(workDir, writeExtras, options.extraDenyReadDirs ?? [], realTmp)
     const shell = options.shellPath ?? '/bin/bash'
     const operations: BashOperations = {
       exec: (command, cwd, opts) => new Promise((resolveExec, rejectExec) => {

@@ -1,7 +1,7 @@
 /** v3 自研秘书主进程核心组合根：物理零执行秘书主会话 + 双轨 Worker + 7 层 Git 记忆 + 无损轨迹 + M0 事件脊。 */
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { lockSync } from 'proper-lockfile'
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type AgentSession, type InlineExtension, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { createJudgementRegistry, type ExtendedJudgementRegistry } from '../judgement/registry.ts'
@@ -95,6 +95,7 @@ export class SecretaryHost {
     this.dreamer = new MemoryDreamer({
       memoryDir: this.memoryDir, persistence: this.traceStore, ftsIndex: this.ftsIndex, transcriptFts: this.transcriptFts, memory: this.memory, appender: this.appender, policy: masterPolicy,
       extractFn: createTextDreamExtractor(this.providers.createTextCompletionFn(() => this.getSettings(), 'dreamer')),
+      getKnownWorkspaces: () => this.getSettings().workspaces.map(w => ({ id: w.id, aliases: [basename(w.repository)] })),
       getCursors: () => this.store.get(KV.governance.dreamCursors) ?? {}, saveCursors: c => this.store.set(KV.governance.dreamCursors, c), now: this.now, onUpdated: ids => { this.epochInjector.markResidentDirty(ids) },
     })
     this.rulings = new RulingManager(this.store, this.appender, this.bus, this.now)

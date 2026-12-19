@@ -4,13 +4,16 @@ import type { TracePersistenceLike } from '../trace/types.ts'
 import type { Ticket } from '../core/model.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import { runDeepConsolidation } from './dreamer-deep.ts'
-import type { DreamExtractorFn } from './dreamer-llm.ts'
+import type { DreamExtractorFn, DreamKnownWorkspace } from './dreamer-llm.ts'
 import type { MemoryFtsIndex } from './fts-index.ts'
 import type { PersistentBotMemoryPolicy } from './policy.ts'
 import { readUnextractedSessionWindow, type SessionWindowSlice } from './session-window.ts'
 import type { TranscriptFtsIndex } from './transcript-fts.ts'
 import type { MemoryScope } from './types.ts'
-import { buildSkippedDreamReport, loadPersistedM1State, normM1Statement, normM1Topic, recordDreamBatchUsage, saveCappedCursors } from './dreamer-helpers.ts'
+import {
+  buildSkippedDreamReport, loadPersistedDirectM3State, loadPersistedM1State, normM1Statement, normM1Topic,
+  recordDreamBatchUsage, resolveKnownWorkspaceKey, saveCappedCursors, shouldDropM2CrossLayerLeak,
+} from './dreamer-helpers.ts'
 import type { MemoryWriter } from './writer.ts'
 
 export interface DreamCursorState {
@@ -43,6 +46,7 @@ export interface MemoryDreamerOptions {
   readonly classifyTrigger?: (text: string) => { taint: 'trusted' | 'untrusted'; triggerId?: string; isBoss?: boolean }
   readonly now: () => Date
   readonly onUpdated?: (modifiedIds: readonly string[]) => void
+  readonly getKnownWorkspaces?: () => readonly DreamKnownWorkspace[]
 }
 
 const IDLE_MIN_LINES = 8
@@ -128,6 +132,7 @@ export class MemoryDreamer {
     readonly candidates: readonly import('./dreamer-llm.ts').DreamExtractCandidate[]
     readonly model: string
     readonly defaultWorkspace?: string
+    readonly knownWorkspaces?: readonly DreamKnownWorkspace[]
     readonly nowIso: string
   }): Promise<{ accepted: number; conflicted: number; rejectedQuotes: number; modifiedIds: string[] }> {
     const batchRef = this.opts.appender.append({
@@ -137,14 +142,18 @@ export class MemoryDreamer {
     })
     const bySeq = new Map(input.slice.lines.map(l => [l.seq, l])), modifiedIds: string[] = []
     const persistedM1 = await loadPersistedM1State(this.opts.memoryDir), seenBatchM1Topics = persistedM1.topicCounts
+    const directM3 = await loadPersistedDirectM3State(this.opts.memoryDir)
     let accepted = 0, conflicted = 0, rejectedQuotes = 0
     for (const cand of input.candidates.slice(0, 8)) {
-      if (!this.opts.policy.writableLayers.includes(cand.layer)) continue
       const line = bySeq.get(cand.sourceSeq), quote = cand.verbatimQuote.trim()
       if (!line || quote.length < 4 || !line.text.includes(quote)) { rejectedQuotes += 1; continue }
-      if (cand.layer === 'm1' && cand.topicKey?.trim() && persistedM1.statements.has(normM1Statement(cand.statement))) continue
+      if (shouldDropM2CrossLayerLeak(cand, line.at, directM3, input.knownWorkspaces)) continue
+      const wsKey = cand.layer === 'm3' ? resolveKnownWorkspaceKey(cand.workspaceKey, input.defaultWorkspace, input.knownWorkspaces) : undefined
+      const effectiveLayer = cand.layer === 'm3' && input.knownWorkspaces?.length && !wsKey ? 'm1' : cand.layer
+      if (!this.opts.policy.writableLayers.includes(effectiveLayer)) continue
+      if (effectiveLayer === 'm1' && cand.topicKey?.trim() && persistedM1.statements.has(normM1Statement(cand.statement))) continue
       let topicKey = cand.topicKey?.trim() || undefined
-      if (cand.layer === 'm1' && topicKey) {
+      if (effectiveLayer === 'm1' && topicKey) {
         const normK = normM1Topic(topicKey)
         let count = (seenBatchM1Topics.get(normK) ?? 0) + 1
         seenBatchM1Topics.set(normK, count)
@@ -155,14 +164,13 @@ export class MemoryDreamer {
           seenBatchM1Topics.set(normM1Topic(topicKey), 1)
         }
       }
-      const wsKey = cand.layer === 'm3' ? safeSlug(cand.workspaceKey ?? input.defaultWorkspace, 'default') : undefined
-      const scope: MemoryScope = cand.layer === 'm3' ? `workspace:${wsKey}` : 'global'
+      const scope: MemoryScope = effectiveLayer === 'm3' ? `workspace:${wsKey}` : 'global'
       const res = await this.opts.memory.propose({
-        layer: cand.layer,
-        ...(cand.layer === 'm1' ? { slug: safeSlug(cand.slug ?? topicKey, 'dream-notes') } : cand.layer === 'm3' ? { workspaceKey: wsKey, slug: safeSlug(cand.slug ?? topicKey, 'pitfalls') } : {}),
+        layer: effectiveLayer,
+        ...(effectiveLayer === 'm1' ? { slug: safeSlug(cand.slug ?? topicKey, 'dream-notes') } : effectiveLayer === 'm3' ? { workspaceKey: wsKey, slug: safeSlug(cand.slug ?? topicKey, 'pitfalls') } : {}),
         statement: cand.statement, scope, sourceType: 'inference', sourceRef: batchRef, author: 'consolidator',
         taint: line.taint === 'untrusted' ? 'external_untrusted' : 'clean', resident: false, verbatimQuote: quote, evidenceText: line.text,
-        ...(topicKey ? { topicKey } : {}), ...(cand.layer === 'm2' && cand.m2Kind ? { m2Kind: cand.m2Kind } : {}),
+        ...(topicKey ? { topicKey } : {}), ...(effectiveLayer === 'm2' && cand.m2Kind ? { m2Kind: cand.m2Kind } : {}),
         ...(line.at ? { observedAt: line.at } : {}),
         ...(cand.importance !== undefined ? { importance: cand.importance } : {}), ...(cand.triggerKeys?.length ? { triggerKeys: { primary: cand.triggerKeys } } : {}),
       })
@@ -220,7 +228,8 @@ export class MemoryDreamer {
       }
       if (firstFromSeq === undefined) firstFromSeq = slice.fromSeq
 
-      const outcome = await this.opts.extractFn({ sessionId: input.sessionId, slice, signal: this.abortCtrl.signal })
+      const knownWorkspaces = this.opts.getKnownWorkspaces?.()
+      const outcome = await this.opts.extractFn({ sessionId: input.sessionId, slice, ...(knownWorkspaces?.length ? { knownWorkspaces } : {}), signal: this.abortCtrl.signal })
       if (!outcome.ok) {
         if (outcome.status === 'unavailable') {
           detail = outcome.reason
@@ -262,7 +271,7 @@ export class MemoryDreamer {
 
       recordDreamBatchUsage(this.opts.appender, input.sessionId, slice, outcome, nowIso)
       extracted += outcome.candidates.length
-      const res = await this.admitBatch({ sessionId: input.sessionId, trigger, slice, candidates: outcome.candidates, model: outcome.model, defaultWorkspace: input.defaultWorkspace, nowIso })
+      const res = await this.admitBatch({ sessionId: input.sessionId, trigger, slice, candidates: outcome.candidates, model: outcome.model, defaultWorkspace: input.defaultWorkspace, ...(knownWorkspaces?.length ? { knownWorkspaces } : {}), nowIso })
       accepted += res.accepted; conflicted += res.conflicted; rejectedQuotes += res.rejectedQuotes; modifiedIds.push(...res.modifiedIds)
       advanceSeq = slice.throughSeq; failCount = 0; lastFailedRange = undefined; batchesProcessed += 1
       cursors[input.sessionId] = { ...cur, lastSeq: advanceSeq, lastRunAt: nowIso, failCount: 0, totalRuns: cur.totalRuns + 1 }

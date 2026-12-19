@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { SpineAppender } from '../spine/types.ts'
 import { listMemoryPages } from './codec.ts'
 import type { DreamCursorState, DreamRunReport } from './dreamer.ts'
-import type { DreamExtractOutcome } from './dreamer-llm.ts'
+import type { DreamExtractCandidate, DreamExtractOutcome, DreamKnownWorkspace } from './dreamer-llm.ts'
 import type { SessionWindowSlice } from './session-window.ts'
 
 const MAX_DREAM_CURSORS = 50
@@ -11,6 +11,72 @@ const M1_SUFFIX_RE = /^(.*)-(\d+)$/
 
 export const normM1Topic = (s: string): string => s.trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, '-')
 export const normM1Statement = (s: string): string => s.trim().replace(/\s+/g, ' ').toLowerCase()
+const safeWsSlug = (raw?: string, fallback = 'default'): string =>
+  (raw ?? '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || fallback
+const META_CANCEL_RULE_RE = /(?:作废|废除|取消|撤销).{0,14}(?:规矩|规则|约定|习惯)|先前.*(?:作废|撤销|取消)/
+
+export interface DirectM3Entry {
+  readonly workspaceKey: string
+  readonly topicKey?: string
+  readonly statement: string
+  readonly observedAtMs: number
+}
+
+export async function loadPersistedDirectM3State(memoryDir: string): Promise<DirectM3Entry[]> {
+  const out: DirectM3Entry[] = []
+  const pages = await listMemoryPages(memoryDir, ['m3']).catch(() => [])
+  for (const p of pages) {
+    if (p.page.layer !== 'm3') continue
+    for (const e of p.page.entries) {
+      if (e.sourceType !== 'user_direct' && e.sourceType !== 'user_ruling') continue
+      const workspaceKey = e.scope.startsWith('workspace:') ? e.scope.slice(10) : ''
+      const ms = Date.parse(e.observedAt)
+      out.push({ workspaceKey, ...(e.topicKey ? { topicKey: e.topicKey } : {}), statement: e.statement, observedAtMs: Number.isFinite(ms) ? ms : 0 })
+    }
+  }
+  return out
+}
+
+export function resolveKnownWorkspaceKey(
+  rawKey: string | undefined,
+  defaultWorkspace: string | undefined,
+  known: readonly DreamKnownWorkspace[] | undefined,
+): string | undefined {
+  if (!known || known.length === 0) return safeWsSlug(rawKey ?? defaultWorkspace, 'default')
+  for (const cand of [rawKey, defaultWorkspace]) {
+    const needle = cand?.trim().toLowerCase()
+    if (!needle || needle === 'default') continue
+    const exact = known.find(w => w.id.toLowerCase() === needle || w.aliases?.some(a => a.trim().toLowerCase() === needle))
+    if (exact) return exact.id
+    if (needle.length >= 2) {
+      const fuzzy = known.find(w => w.id.toLowerCase().includes(needle)
+        || w.aliases?.some(a => { const al = a.trim().toLowerCase(); return al.length >= 2 && (al.includes(needle) || needle.includes(al)) }))
+      if (fuzzy) return fuzzy.id
+    }
+  }
+  return undefined
+}
+
+export function shouldDropM2CrossLayerLeak(
+  cand: DreamExtractCandidate,
+  lineAtIso: string | undefined,
+  directM3: readonly DirectM3Entry[],
+  known: readonly DreamKnownWorkspace[] | undefined,
+): boolean {
+  if (cand.layer !== 'm2') return false
+  const text = `${cand.statement} ${cand.verbatimQuote}`.toLowerCase()
+  const mentionsWs = Boolean(known?.some(w => [w.id, ...(w.aliases ?? [])].some(t => {
+    const k = t.trim().toLowerCase()
+    return k.length >= 2 && text.includes(k)
+  })))
+  const isMetaCancel = META_CANCEL_RULE_RE.test(`${cand.statement} ${cand.verbatimQuote}`)
+  const lineMs = lineAtIso ? Date.parse(lineAtIso) : NaN
+  const hasRecentM3 = directM3.some(m => (cand.topicKey && m.topicKey === cand.topicKey)
+    || (Number.isFinite(lineMs) && m.observedAtMs > 0 && Math.abs(lineMs - m.observedAtMs) <= 10 * 60_000))
+  if (isMetaCancel && (mentionsWs || hasRecentM3)) return true
+  if (mentionsWs && (directM3.length > 0 || /(?:规矩|规则|约定|弹窗|前端|后端|测试|文档|项目)/.test(cand.statement))) return true
+  return false
+}
 
 export async function loadPersistedM1State(memoryDir: string): Promise<{ topicCounts: Map<string, number>; statements: Set<string> }> {
   const topicCounts = new Map<string, number>(), statements = new Set<string>()

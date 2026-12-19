@@ -6,6 +6,7 @@ import { deriveGrantEligibility } from './approval-grants.ts'
 import { classifyCapabilityCommand } from './capabilities.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import type { RulingManager } from './rulings.ts'
+import { isSandboxPermissionError } from './acceptance-freeze.ts'
 import { isProtectedPath } from './work-item-acceptance.ts'
 import { checkReadonlyToolGuard, classifyToolRisk, isHardRedline, SAFE_READ_TOOLS, SHELL_TOOLS } from './sandbox.ts'
 import { isReadonlySshCommand } from './connectors/ssh-exec.ts'
@@ -254,10 +255,16 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
               signal: input.signal,
               timeout: 120,
             })
-            input.verifyResults.push({ command: cmd, exitCode: res.exitCode, outputTail: out.slice(-800) })
+            const tail = out.slice(-800)
+            const finalTail = res.exitCode !== 0 && isSandboxPermissionError(tail) && !tail.includes('[unmeasured:')
+              ? `[unmeasured:sandbox-eperm] ${tail}`.slice(-800)
+              : tail
+            input.verifyResults.push({ command: cmd, exitCode: res.exitCode, outputTail: finalTail })
             if (res.exitCode !== 0) allPassed = false
           }
-          if (!allPassed && !verifyRetried && !input.acceptanceMode) {
+          const failedResults = input.verifyResults.filter(r => r.exitCode !== 0)
+          const onlySandboxPermFailure = failedResults.length > 0 && failedResults.every(r => isSandboxPermissionError(r.outputTail))
+          if (!allPassed && !onlySandboxPermFailure && !verifyRetried && !input.acceptanceMode) {
             verifyRetried = true
             const summary = input.verifyResults.map(r => `$ ${r.command} => exit ${r.exitCode}\n${r.outputTail}`).join('\n---\n')
             return {

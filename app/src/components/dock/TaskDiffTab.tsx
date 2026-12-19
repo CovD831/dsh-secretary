@@ -25,16 +25,22 @@ export function TaskDiffTab(props: {
   const live = isTaskUnmergedWorktree(task)
   const pathRef = useRef(props.path)
   pathRef.current = props.path
+  const activeTaskRef = useRef(task.id)
+  activeTaskRef.current = task.id
 
   const load = useCallback(async () => {
-    setLoading(true)
+    const reqTaskId = task.id
+    setDiff(null); setCheck(null); setArmedRevert(''); setLoading(true)
     try {
-      const d = await api.getTaskDiff(task.id)
+      const d = await api.getTaskDiff(reqTaskId)
+      if (activeTaskRef.current !== reqTaskId) return
       setDiff(d)
       props.onPath(d.files.some(f => f.path === pathRef.current) ? pathRef.current : (d.files[0]?.path ?? ''))
-      setCheck(live ? await api.getTaskMergeCheck(task.id).catch(() => null) : null)
-    } catch (e) { onToast(errMsg(e)) }
-    finally { setLoading(false) }
+      const nextCheck = live ? await api.getTaskMergeCheck(reqTaskId).catch(() => null) : null
+      if (activeTaskRef.current !== reqTaskId) return
+      setCheck(nextCheck)
+    } catch (e) { if (activeTaskRef.current === reqTaskId) onToast(errMsg(e)) }
+    finally { if (activeTaskRef.current === reqTaskId) setLoading(false) }
   }, [task.id, live, onToast, props.onPath])
 
   useEffect(() => { void load() }, [load])

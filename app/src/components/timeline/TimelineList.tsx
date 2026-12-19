@@ -62,7 +62,9 @@ export const TimelineList = memo(function TimelineList(props: TimelineListProps)
   const segments = useMemo(() => (props.mode === 'thread' ? groupTimelineItems(props.items) : []), [props.mode, props.items])
   const [annotatingId, setAnnotatingId] = useState<string | null>(null)
   const idleErr = props.mode === 'thread' && props.thread?.status === 'idle' ? props.thread.lastError?.trim() : ''
-  const showIdleErr = Boolean(idleErr && !props.items.some(it => it.kind === 'error' && it.message.includes(idleErr)))
+  const bootPrefix = '服务重启，上轮执行已中断'
+  const showIdleErr = Boolean(idleErr && !props.items.some(it => it.kind === 'error'
+    && (it.message.includes(idleErr) || (idleErr.startsWith(bootPrefix) && it.message.startsWith(bootPrefix)))))
 
   return (
     <DisclosureProvider value={{ holdTrigger, isPinnedBottom, scrollToBottom }}>

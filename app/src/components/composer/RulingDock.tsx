@@ -11,20 +11,37 @@ export interface RulingDockProps {
   readonly onRemoveQueue?: (qid: string) => Promise<void>
 }
 
+function cleanGateSummary(raw: string): string {
+  return raw.replace(/`/g, '').replace(/[,\s，、;；]+.{0,6}$/, s => (raw.includes('...') || raw.endsWith('…') ? '' : s)).replace(/\.\.\.$/, '…').trim()
+}
+
 export function RulingDock(props: RulingDockProps) {
   const topRuling = props.pendingRulings[0]
   if (!topRuling && props.queuedMessages.length === 0) return null
+  const isWorkflowGate = topRuling?.toolName === 'workflow.gate'
+  const summaryText = topRuling?.inputSummary
+    ? (isWorkflowGate ? cleanGateSummary(topRuling.inputSummary) : topRuling.inputSummary)
+    : ''
   return (
     <>
       {topRuling && (
         <div className="ruling-dock">
           <div className="ruling-dock-top">
             <span>待拍板 ({props.pendingRulings.length}) · {topRuling.question}</span>
-            {topRuling.toolName && <span className="pill mono">{topRuling.toolName}</span>}
+            {isWorkflowGate
+              ? <span className="pill pill-brass">工作流门禁</span>
+              : topRuling.toolName && <span className="pill mono">{topRuling.toolName}</span>}
           </div>
-          {topRuling.inputSummary && <pre className="tool-pre">{topRuling.inputSummary}</pre>}
+          {summaryText && (isWorkflowGate
+            ? <div className="ruling-gate-summary">{summaryText}</div>
+            : <pre className="tool-pre">{summaryText}</pre>)}
           {topRuling.kind !== 'tool_approval' && topRuling.options && topRuling.options.length > 0 ? (
             <RulingOptions options={topRuling.options} onSelect={optId => void props.onResolveRuling(topRuling.id, 'approve', false, undefined, optId)} />
+          ) : isWorkflowGate ? (
+            <div className="ruling-dock-actions">
+              <button type="button" className="btn btn-primary btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve')}>拍板放行</button>
+              <button type="button" className="btn btn-danger btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'reject')}>中止流水线</button>
+            </div>
           ) : (
             <div className="ruling-dock-actions">
               <button type="button" className="btn btn-primary btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', false, 'once')}>允许本次</button>

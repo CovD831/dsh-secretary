@@ -192,12 +192,15 @@ export class ThreadStore {
           this.updateItem(rec.id, { ...item, streaming: false })
         }
       }
-      const lastUserRow = this.store.db.prepare(
-        `SELECT data_json FROM thread_items WHERE thread_id = ? AND kind = 'user_message' ORDER BY seq DESC LIMIT 1`,
-      ).get(rec.id) as { data_json?: string } | undefined
-      let lastOrigin: unknown
-      if (lastUserRow?.data_json) {
-        try { lastOrigin = (JSON.parse(lastUserRow.data_json) as { origin?: unknown }).origin } catch { /* ignore */ }
+      const userRows = this.store.db.prepare(
+        `SELECT data_json FROM thread_items WHERE thread_id = ? AND kind = 'user_message'`,
+      ).all(rec.id) as Array<{ data_json?: string }>
+      let hasSecretaryOrigin = false
+      for (const ur of userRows) {
+        if (!ur.data_json) continue
+        try {
+          if ((JSON.parse(ur.data_json) as { origin?: unknown }).origin === 'secretary') { hasSecretaryOrigin = true; break }
+        } catch { /* ignore */ }
       }
       this.appendItem(rec.id, {
         id: `e-boot-${randomUUID().slice(0, 8)}`,
@@ -213,7 +216,7 @@ export class ThreadStore {
         lastError: '服务重启，上轮执行已中断，已恢复待命（可直接继续对话）',
         updatedAt: nowIso,
       })
-      if (lastOrigin === 'secretary') this.bootInterruptedSecretary.push(updated)
+      if (hasSecretaryOrigin) this.bootInterruptedSecretary.push(updated)
       count += 1
     }
     return count

@@ -52,3 +52,23 @@
 - **损害与代价**: `.artifacts/swarm/archives/` 占用局部本地磁盘空间（受 `keepWaves=10` 上限控制）；高度集中在公共入口壳本身的缺陷需通过同 `category` 或主 `locus` 命中才能合并，极端情况下可能拆分出更多单桶。
 - **证伪单测**: `tests/v7-cluster-ledger.spec.ts`, `tests/v79-iteration-infra.spec.ts`
 - **淘汰条件**: 当 `cluster-ledger` 升级为基于 AST/调用图真根因距离而非文件级 `loci` 集合匹配时，移除静态 `HUB_SHELL_LOCUS_RE` 黑名单（`Simplify`）。
+
+## [MECH-006] Seatbelt 专属隔离 `TMPDIR` 夹具边界与沙箱 `EPERM` 诚实转 `unmeasured`
+- **状态**: active
+- **动作**: Tighten
+- **来源**: Wave 5 Slot 4（`gate-contract:verify-sandbox-env-eperm`）· `src/runtime/process-control.ts` + `src/runtime/acceptance-freeze.ts` + `src/runtime/worker-guard.ts`
+- **根因契约**: `SEATBELT_DENY_ENV_RULES` 对全盘路径一刀切禁写 `.env*`，误杀单测在隔离临时目录创建的假 `.env` 夹具；且 `worker-guard` 将沙箱自身 `EPERM` 当作代码错误注入 `verify_failed`，诱使 Worker 越界修改测试文件。
+- **提升了什么**: 消除单测临时 `.env` 夹具触发的 `EPERM` 死锁与假返工；撞到沙箱内核权限拒绝时诚实归类 `[unmeasured:sandbox-eperm]`，零诱发改测试。
+- **损害与代价**: 仅对严格校验通过的系统临时目录子路径或非工作区/非敏感目录下的单级 `task-tmp/<id>` 放行 `.env` 读写（需保证 `task-tmp/<id>` 不驻留任何真实凭据）；仓库本体、`$HOME` 与公共目录仍维持内核级绝对禁读写。
+- **证伪单测**: `tests/v79-w5-seatbelt-verify.spec.ts`, `tests/stage5a-sandbox-watchdog.spec.ts`
+- **淘汰条件**: 当测试与执行环境全部迁入独立容器/VM 文件系统隔离（无需宿主级 SBPL regex 特判 `.env`）时执行 `Prune`。
+
+## [MECH-007] Dreamer 已知工作区注入与 M3→M2 跨层硬拦截及无归属降级 `m1`
+- **状态**: active
+- **动作**: Tighten
+- **来源**: Wave 5 Slot 4（`code-locus:src/memory/dreamer.ts:m3-leaks-to-m2-global`, `m3-workspace-default-fallback`）· `src/memory/dreamer-llm.ts` + `src/memory/dreamer-helpers.ts` + `src/memory/dreamer.ts`
+- **根因契约**: 总秘跨仓会话未向提炼器传入 `KnownWorkspaces`，`admitBatch` 对缺失或无效 `workspaceKey` 硬写死回退 `'default'` 造出 `m3/default/` 孤岛，且未在准入层阻断已有 `user_direct` M3 规矩或其“作废声明”反手漏进全局 `m2/profile.md`。
+- **提升了什么**: 跨仓 M3 结论精确归属对应工作区（含别名解析），无法归属的条目降级 `m1` 绝不生成 `m3/default/`，且彻底杜绝工作区规矩及作废元陈述污染跨仓全局偏好。
+- **损害与代价**: Dreamer 每次调用多约 40 tokens 已知工作区清单；对尚未注册进 `workspaces` 列表的新项目经验会先落入 `m1` 全局笔记而非自动新建未知 `m3/<slug>/`。
+- **证伪单测**: `tests/v79-w5-dreamer-scope.spec.ts`
+- **淘汰条件**: 若未来废弃静态工作区注册列表并允许任意项目动态建档，则放宽 `resolveKnownWorkspaceKey` 对未知工作区的 `m1` 降级策略（`Simplify`）。

@@ -15,6 +15,17 @@ const DEPOSIT_SECTIONS: ReadonlyArray<readonly [string, string]> = [
   ['exceptions', '例外'],
   ['repairHint', '修复指引'],
 ]
+const FALLBACK_HOOK_LABELS: Record<string, string> = {
+  before_agent_start: '启动前提醒', tool_call: '执行前拦阻', tool_result: '执行后检查',
+  agent_before_settle: '交付前把关', 'pi.extension': '内置能力扩展', input: '输入阶段',
+  turn_end: '回合结束', 'deposit.friction': '经验沉淀提案', 'intake.bug-quadruple': '高频问题入单',
+}
+const defaultHookLabel = (h: string): string => FALLBACK_HOOK_LABELS[h] ?? (h.startsWith('verify.') ? '交付核验门禁' : h.startsWith('intake.') ? '问题受理门禁' : h.startsWith('deposit.') ? '经验沉淀门禁' : '自定义触发时机')
+const cleanModuleProse = (text: string): string => text
+  .replace(/（[^）]*\bRung\s*\d+\b[^）]*）/gi, '')
+  .replace(/\bRung\s*\d+\b/gi, '自动提案阶梯')
+  .replace(/`/g, '')
+  .trim()
 
 function harnessCoverageLabel(m: LoadedModuleInfo): string {
   if (m.runtimeCapability === 'playbook') return '全工位提示词'
@@ -26,6 +37,8 @@ function harnessCoverageLabel(m: LoadedModuleInfo): string {
 export function ModuleCard(props: {
   readonly mod: LoadedModuleInfo
   readonly currentHook?: string
+  readonly advancedMode?: boolean
+  readonly formatHookLabel?: (hook: string) => string
   readonly ledgerRow?: ModuleLedgerRow
   readonly detail?: ModuleInspectResult
   readonly error?: string
@@ -38,7 +51,8 @@ export function ModuleCard(props: {
   readonly onCancelDelete: () => void
   readonly onConfirmDelete: () => void
 }) {
-  const { mod: m, currentHook, ledgerRow: row, detail, error: err } = props
+  const { mod: m, currentHook, advancedMode, ledgerRow: row, detail, error: err } = props
+  const hookText = props.formatHookLabel ?? defaultHookLabel
   const [capText, capPill] = CAP_BADGE[m.runtimeCapability ?? ''] ?? [m.kind, 'pill-slate']
   const canReplay = !m.error && (m.kind === 'sidecar' || (m.kind === 'deposit' && m.runtimeCapability === 'executable'))
   const otherHooks = currentHook ? m.hooks.filter(h => h !== currentHook) : m.hooks
@@ -48,7 +62,7 @@ export function ModuleCard(props: {
       <div className="gov-card-head">
         <div className="gov-row-main">
           <span className="gov-row-title">
-            {m.name}{m.name !== m.id && <> <span className="pill mono">{m.id}</span></>}
+            {m.name}{advancedMode && m.name !== m.id && <> <span className="pill mono">{m.id}</span></>}
             {' '}<span className={`pill ${capPill}`}>{capText}</span>
             {' '}<span className="pill pill-slate">{harnessCoverageLabel(m)}</span>
           </span>
@@ -92,24 +106,26 @@ export function ModuleCard(props: {
           ))}
         </div>
       </div>
-      {m.description && m.description !== m.name && <div className="gov-row-sub">{m.description}</div>}
+      {m.description && m.description !== m.name && (
+        <div className="gov-row-sub">{advancedMode ? m.description : cleanModuleProse(m.description)}</div>
+      )}
       {m.runtimeNote && <div className="gov-row-sub">{m.runtimeNote}</div>}
       {otherHooks.length > 0 && (
-        <div className="gov-card-meta mono">
-          {currentHook ? '同时挂在：' : '挂载点：'}{otherHooks.join(', ')}
+        <div className={`gov-card-meta${advancedMode ? ' mono' : ''}`}>
+          {currentHook ? '同时挂在：' : '挂载点：'}{(advancedMode ? otherHooks : otherHooks.map(hookText)).join('、')}
         </div>
       )}
       {m.error && <div className="banner-err">加载错误：{m.error}</div>}
       {err && <div className="banner-err">{err}</div>}
-      {detail && <ModuleInspectView detail={detail} />}
+      {detail && <ModuleInspectView mod={m} detail={detail} />}
     </div>
   )
 }
 
-function ModuleInspectView(props: { readonly detail: ModuleInspectResult }) {
-  const { detail } = props
+function ModuleInspectView(props: { readonly mod: LoadedModuleInfo; readonly detail: ModuleInspectResult }) {
+  const { mod, detail } = props
   const r = detail.rule
-  const ruleLines: string[] = []
+  const ruleLines: string[] = [`规则标识：${mod.id}${mod.hooks.length ? ` · 原始挂载点：${mod.hooks.join(', ')}` : ''}`]
   if (typeof detail.casesCount === 'number') ruleLines.push(`红绿用例数：${detail.casesCount}`)
   if (r) {
     for (const k of ['kind', 'forbiddenGlobs', 'allowedPrefixes', 'maxChangedFiles', 'forbidPatterns', 'requiredCommands']) {

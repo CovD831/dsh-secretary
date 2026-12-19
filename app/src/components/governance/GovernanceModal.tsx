@@ -91,7 +91,7 @@ export function GovernanceModal(props: {
             />
           )}
 
-          {tab === 'modules' && <ModulesTab defaultExpandAdvanced={props.defaultExpandAdvanced} onMessage={setMsg} />}
+          {tab === 'modules' && <ModulesTab advancedMode={props.advancedMode} defaultExpandAdvanced={props.defaultExpandAdvanced} onMessage={setMsg} />}
 
           {tab === 'connectors' && <ConnectorsTab onMessage={setMsg} />}
 

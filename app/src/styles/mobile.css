@@ -576,6 +576,13 @@
   .modal-card, .modal-card.is-wide, .conn-modal, .mobile-pair-modal, .mobile-fleet-modal, .mobile-qr-modal {
     width: 100%; max-width: 100%; height: auto; max-height: 92dvh;
   }
+  .modal-head { padding: 10px 12px; gap: 6px; min-width: 0; overflow: hidden; }
+  .modal-head .dock-tabs { flex: 1 1 auto; min-width: 0; overflow-x: auto; flex-wrap: nowrap; scrollbar-width: none; }
+  .modal-head .dock-tabs::-webkit-scrollbar { display: none; }
+  .modal-head .dock-tabs .btn { flex: 0 0 auto; white-space: nowrap; }
+  .modal-head .topbar-group { flex: 0 0 auto; flex-shrink: 0; }
+  .modal-body .field .topbar-group { flex-wrap: wrap; }
+  .modal-body .field .topbar-group .input { flex: 1 1 180px; min-width: 0; }
   .field-row, .conn-ssh-grid, .metric-strip { grid-template-columns: 1fr; }
 
   .mob-l1-body, .mob-screen, .mob-tab2-body, .mob-inline-pane {

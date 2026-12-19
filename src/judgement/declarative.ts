@@ -2,12 +2,10 @@ import { confidenceOf } from '../rsi/evaluator.ts'
 import { validateWorkflowSopDeps } from './playbook.ts'
 import { auditRequires, readPath } from './requires.ts'
 import {
-  ISOLATION_CEILINGS,
-  type ActionClass, type ActionName, type AnyGateDef, type AnyStandingOrderDef,
+  ISOLATION_CEILINGS, type ActionClass, type ActionName, type AnyGateDef, type AnyStandingOrderDef,
   type CommandCheckConfig, type DeclarativeRule, type DeclarativeRuleIssue, type DepositManifest,
   type EvaluationReading, type EvaluatorDef, type MandateBinding, type ParamSpec, type PathRulesConfig,
-  type Point, type PredicateOp, type PredicatesConfig, type RegistryEntry, type SignalName, type Verdict,
-  type WorkflowSopConfig,
+  type Point, type PredicateOp, type PredicatesConfig, type RegistryEntry, type SignalName, type Verdict, type WorkflowSopConfig,
 } from './types.ts'
 
 export type { CommandCheckConfig, DeclarativeRule, DeclarativeRuleIssue, PathRulesConfig, PredicateClause, PredicateOp, PredicatesConfig, WorkflowSopConfig, WorkflowSopStep } from './types.ts'
@@ -21,6 +19,11 @@ const COUNTER_ACTION_RE = /^(?:propose|(?:proposal|defect|rule-defect)\.[a-z0-9-
 const ATTACHED_EVALUATORS = new WeakMap<object, (ctx: unknown) => Verdict | Promise<Verdict>>()
 const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v))
 const isStrArr = (v: unknown): v is string[] => Array.isArray(v) && v.every(x => typeof x === 'string' && x.trim() !== '')
+const cleanProseSummary = (prose: string, fallback: string): string => {
+  const raw = prose.trim(), cut = raw.match(/[。\n]/)?.index
+  const s = raw ? (cut !== undefined && cut >= 8 && cut < 160 ? raw.slice(0, cut + 1) : raw.slice(0, 160)).trimEnd() : fallback
+  return (s.match(/`/g)?.length ?? 0) % 2 === 1 ? s.slice(0, s.lastIndexOf('`')).trimEnd() : s
+}
 
 function globToRegex(glob: string): RegExp {
   const body = glob.trim().replace(/\\/g, '/').replace(/^\.\//, '')
@@ -260,7 +263,7 @@ export function compileDeclarativeEntry(manifest: DepositManifest, boundOverride
     const ceiling: ActionClass = manifest.actionClass === 'side-effecting' ? 'local-write' : manifest.actionClass === 'block' ? 'draft' : 'read'
     const mandate: MandateBinding = manifest.mandate ?? { strength: 'explicit', scope: 'workspace:*', ceiling, isolation: ceiling === 'local-write' ? 'I2' : 'I1', policyVersion: 'v1' }
     const order: AnyStandingOrderDef = {
-      kind: 'standing-order', id: manifest.id, version: manifest.version, description: manifest.prose.slice(0, 120) || manifest.id,
+      kind: 'standing-order', id: manifest.id, version: manifest.version, description: cleanProseSummary(manifest.prose, manifest.id),
       trigger: { signal: sig, ...(manifest.trigger?.match ? { match: manifest.trigger.match } : {}) },
       action: { name: act as ActionName, params: (manifest.action?.params ?? {}) as never }, mandate,
       ...(manifest.cooldownMs !== undefined ? { cooldownMs: manifest.cooldownMs } : {}),
@@ -283,13 +286,13 @@ export function compileDeclarativeEntry(manifest: DepositManifest, boundOverride
     }
     return {
       kind: 'gate', id: manifest.id, version: manifest.version, point: (manifest.point ?? 'deposit.friction') as Point,
-      description: manifest.prose.slice(0, 120) || manifest.id, placement: { timing: 'pre', enforce: false }, requires: (manifest.requires ?? []) as never,
+      description: cleanProseSummary(manifest.prose, manifest.id), placement: { timing: 'pre', enforce: false }, requires: (manifest.requires ?? []) as never,
       gate: (ctx: unknown) => { const r = ruleFn(ctx); return r.kind === 'allow' ? { kind: 'allow', produced: { ...(r.produced ?? {}), action: act, mode: 'observe' } } : r },
     } as AnyGateDef
   }
   if (!manifest.point) throw new Error(`gate "${manifest.id}" 缺少 point`)
   return {
-    kind: 'gate', id: manifest.id, version: manifest.version, point: manifest.point, description: manifest.prose.slice(0, 120) || manifest.id,
+    kind: 'gate', id: manifest.id, version: manifest.version, point: manifest.point, description: cleanProseSummary(manifest.prose, manifest.id),
     ...(manifest.side ? { side: manifest.side } : {}), placement: manifest.placement ?? { timing: 'pre', enforce: manifest.enforce ?? true },
     requires: (manifest.requires ?? []) as never, ...(manifest.proof ? { proof: manifest.proof } : {}), gate: ruleFn,
   } as AnyGateDef
