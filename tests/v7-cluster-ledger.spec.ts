@@ -180,4 +180,56 @@ describe('M1 continuous polish infrastructure: hub-filtered 1-hop, reopened T2 e
     expect(routed4.tier).toBe('T1_light_single_pass')
     expect(routed4.reasons[0]).toContain('policy-probe-retry-waste(3)')
   })
+
+  it('prevents shared hub shell loci across different categories from collapsing into one bucket while keeping same-category non-hub locus merges', () => {
+    const mkUiCluster = (key: string, category: string, locus: string, sharedLoci: string[]) => ({
+      key,
+      rootKind: 'code-locus' as const,
+      category,
+      point: 'ui.invariant',
+      attribution: 'wrong_rule' as const,
+      loci: [locus],
+      sharedLoci,
+      workspaces: ['dsh-secretary'],
+      ticketIds: ['tk-ui-1'],
+      distinctDays: ['2026-12-20'],
+      refs: [{ seq: 1, id: key }],
+      explainedSymptoms: [],
+      features: {
+        entryPointCount: 1, oneHopFileCount: 1, sharedLocusCount: sharedLoci.length,
+        deterministicOracle: true, safetyDirection: 'neutral' as const,
+        distinctWorkspaces: 1, distinctTickets: 1, distinctDays: 1, maxRetryCount: 1, explainedSymptomCount: 0,
+      },
+      qualifiesForRung1: true,
+    })
+
+    let ledger = ingestRunClusters(emptyClusterLedger(), {
+      runId: 'w1',
+      clusters: [mkUiCluster('ui:sidebar-dual-active', 'ui.invariant.1', 'dsh-secretary:app/src/components/sidebar/ThreadSidebar.tsx', ['dsh-secretary:app/src/App.tsx', 'dsh-secretary:app/src/components/Topbar.tsx'])],
+    })
+    // Different category sharing App.tsx / Topbar.tsx must NOT be swallowed into the sidebar bucket
+    ledger = ingestRunClusters(ledger, {
+      runId: 'w5-s1',
+      clusters: [mkUiCluster('ui:merge-conflict-toast-truncated', 'ux.flow', 'dsh-secretary:app/src/styles/layout.css', ['dsh-secretary:app/src/App.tsx', 'dsh-secretary:app/src/components/Topbar.tsx'])],
+    })
+    ledger = ingestRunClusters(ledger, {
+      runId: 'w5-s2',
+      clusters: [mkUiCluster('w5-s2-governance-modal-overflow', 'mobile-responsive-overflow', 'dsh-secretary:app/src/components/governance/GovernanceModal.tsx', ['dsh-secretary:app/src/styles/layout.css', 'dsh-secretary:app/src/styles/mobile.css'])],
+    })
+    expect(ledger.buckets).toHaveLength(3)
+
+    // Same category sharing non-hub locus (worktree-delivery.ts) SHOULD merge into one bucket
+    ledger = ingestRunClusters(ledger, {
+      runId: 'w5-a',
+      clusters: [mkUiCluster('code-locus:worktree-a', 'ux.flow', 'dsh-secretary:src/runtime/worktree-delivery.ts', [])],
+    })
+    ledger = ingestRunClusters(ledger, {
+      runId: 'w5-b',
+      clusters: [mkUiCluster('code-locus:worktree-b', 'ux.flow', 'dsh-secretary:src/runtime/git-diff.ts', ['dsh-secretary:src/runtime/worktree-delivery.ts'])],
+    })
+    expect(ledger.buckets).toHaveLength(4)
+    const mergedBucket = ledger.buckets.find(b => b.key === 'code-locus:worktree-a')!
+    expect(mergedBucket.seenCount).toBe(2)
+    expect(mergedBucket.loci).toContain('dsh-secretary:src/runtime/git-diff.ts')
+  })
 })

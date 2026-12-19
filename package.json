@@ -23,7 +23,8 @@
     "dev:app": "cd app && ./node_modules/.bin/vite",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "check": "pnpm typecheck && pnpm test && pnpm build",
+    "check:guards": "node scripts/check-repo-guards.mjs",
+    "check": "pnpm check:guards && pnpm typecheck && pnpm test && pnpm build",
     "eval:memory-live": "node scripts/run-ts.mjs scripts/eval-memory-live.ts"
   },
   "engines": {

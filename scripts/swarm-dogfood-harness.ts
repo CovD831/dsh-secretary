@@ -11,9 +11,10 @@ import { DatabaseSync } from 'node:sqlite'
 import { computeModuleLedger } from '../src/eval/ledger.ts'
 import {
   buildWorkspaceOneHopGraph, clusterProblemEvents, formatTriageMarkdown,
-  ingestRunClusters, loadClusterLedger, readM0Events, saveClusterLedger,
-  type ProblemCluster, type ProblemRootKind,
+  ingestRunClusters, loadClusterLedger, readM0Events, recordFixOutcome, saveClusterLedger,
+  type PartialResolutionSpec, type ProblemCluster, type ProblemRootKind,
 } from '../src/rsi/index.ts'
+import { archiveSandboxArtifacts } from './swarm-dogfood-archive.ts'
 
 interface EnvState {
   readonly wave: number; readonly slot: number; readonly runDir: string; readonly stateDir: string
@@ -155,10 +156,14 @@ if (cmd === 'provision') {
   const env = JSON.parse(readFileSync(resolve(argOf('env')!), 'utf8')) as EnvState
   const findingsPath = argOf('findings') ? resolve(argOf('findings')!) : undefined
   const out = resolve(argOf('out') ?? `.artifacts/swarm/w${env.wave}-s${env.slot}-report.json`)
+  const archiveRoot = resolve(argOf('archive-dir') ?? '.artifacts/swarm/archives')
+  const keepWaves = Number(argOf('keep-waves') ?? 10)
   const findings: UiFinding[] = findingsPath && existsSync(findingsPath) ? JSON.parse(readFileSync(findingsPath, 'utf8')) as UiFinding[] : []
   try { await reqJson(env.baseUrl, '/api/memory/dream', { method: 'POST', body: JSON.stringify({}) }) } catch { /* ignore if offline */ }
   const dbPath = join(env.stateDir, 'state.sqlite')
   const db = existsSync(dbPath) ? new DatabaseSync(dbPath, { readOnly: true }) : undefined
+  let report: Record<string, unknown> | undefined
+  let archiveDir: string | undefined
   try {
     const events = await readM0Events({ ...(db ? { db } : {}), memoryDir: join(env.stateDir, 'memory') })
     const wsMap: Record<string, string> = { 'dsh-secretary': env.dshClone, ...(existsSync(env.ohsClone) ? { 'ohs-report': env.ohsClone } : {}) }
@@ -169,19 +174,45 @@ if (cmd === 'provision') {
     const sessions = summarizeSessions(join(env.stateDir, 'sessions'))
     const totalCost = sessions.reduce((s, x) => s + x.cost, 0), totalIn = sessions.reduce((s, x) => s + x.input, 0), totalCache = sessions.reduce((s, x) => s + x.cacheRead, 0)
     const cacheHitPct = totalIn + totalCache > 0 ? Math.round((totalCache / (totalIn + totalCache)) * 1000) / 10 : 0
-    const report = {
+    report = {
       wave: env.wave, slot: env.slot, runId: `wave${env.wave}-slot${env.slot}`, totalM0Events: events.length,
       clusters: [...m0Clusters, ...uiClusters], m0ClusterCount: m0Clusters.length, uiFindingCount: uiClusters.length,
       findings, moduleLedger, sessions, totalCost, totalIn, totalCache, cacheHitPct,
     }
-    mkdirSync(dirname(out), { recursive: true }); writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`)
-    console.log(JSON.stringify({ runId: report.runId, m0: events.length, m0Clusters: m0Clusters.length, uiFindings: uiClusters.length, cacheHitPct, totalCost }))
   } finally {
     db?.close()
     try { process.kill(env.pid, 'SIGTERM') } catch { /* ignore */ }
     await sleep(300)
+    try {
+      archiveDir = archiveSandboxArtifacts({ wave: env.wave, slot: env.slot, runDir: env.runDir, stateDir: env.stateDir, archiveRoot, keepWaves }).archiveDir
+    } catch (err) {
+      console.warn(`[collect] archive skipped: ${err instanceof Error ? err.message : String(err)}`)
+    }
     rmSync(env.runDir, { recursive: true, force: true })
   }
+  if (report) {
+    const finalReport = { ...report, ...(archiveDir ? { archiveDir } : {}) }
+    mkdirSync(dirname(out), { recursive: true }); writeFileSync(out, `${JSON.stringify(finalReport, null, 2)}\n`)
+    console.log(JSON.stringify({ runId: finalReport['runId'], m0: finalReport['totalM0Events'], m0Clusters: finalReport['m0ClusterCount'], uiFindings: finalReport['uiFindingCount'], cacheHitPct: finalReport['cacheHitPct'], totalCost: finalReport['totalCost'], ...(archiveDir ? { archiveDir } : {}) }))
+  }
+} else if (cmd === 'record-fix') {
+  const ledgerPath = resolve(argOf('ledger') ?? '.artifacts/swarm-dogfood-ledger.json')
+  const fixId = argOf('fix-id') ?? `fix-${Date.now()}`
+  const commit = argOf('commit')
+  const resolvedBucketIds = (argOf('buckets') ?? '').split(',').map(s => s.trim()).filter(Boolean)
+  const partialRaw = process.argv.slice(2).filter(a => a.startsWith('--partial=')).flatMap(a => a.slice(10).split(','))
+  const partialResolutions: PartialResolutionSpec[] = partialRaw.map(s => {
+    const [bucketId = '', excludedCondition = '', ...rest] = s.split('|')
+    return { bucketId: bucketId.trim(), excludedCondition: excludedCondition.trim(), remainingSummary: rest.join('|').trim() || 'remaining partial defect' }
+  }).filter(p => p.bucketId && p.excludedCondition)
+  if (resolvedBucketIds.length === 0 && partialResolutions.length === 0) {
+    console.error('Usage: swarm-dogfood-harness.ts record-fix --buckets=<id1,id2> [--partial=<id|excl|summary>] [--commit=<sha>] [--fix-id=<id>] [--ledger=<path>]')
+    process.exit(2)
+  }
+  const next = recordFixOutcome(loadClusterLedger(ledgerPath), { fixId, ...(commit ? { commit } : {}), resolvedBucketIds, partialResolutions })
+  saveClusterLedger(ledgerPath, next)
+  const activeBuckets = next.buckets.filter(b => !b.mergedInto && b.status !== 'fixed' && b.status !== 'wontfix').length
+  console.log(JSON.stringify({ ok: true, ledgerPath, fixId, resolvedCount: resolvedBucketIds.length, partialCount: partialResolutions.length, activeBuckets }))
 } else if (cmd === 'triage') {
   const wave = Number(argOf('wave') ?? 1)
   const reportPaths = (argOf('reports') ?? '').split(',').map(s => s.trim()).filter(Boolean).map(p => resolve(p))
@@ -200,6 +231,6 @@ if (cmd === 'provision') {
   mkdirSync(dirname(out), { recursive: true }); writeFileSync(out, md)
   console.log(md)
 } else {
-  console.error('Usage: swarm-dogfood-harness.ts <provision|restart|collect|triage> ...')
+  console.error('Usage: swarm-dogfood-harness.ts <provision|restart|collect|record-fix|triage> ...')
   process.exit(2)
 }

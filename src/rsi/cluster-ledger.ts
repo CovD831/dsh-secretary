@@ -73,6 +73,8 @@ export interface RecordFixOutcomeInput {
 }
 
 const uniq = <T>(xs: readonly T[]): T[] => [...new Set(xs)]
+const HUB_SHELL_LOCUS_RE = /(?:^|[/:])(?:App\.tsx|Topbar\.tsx|layout\.css|mobile\.css|types\.ts|api\.ts|index\.ts|server\/app\.ts|http-server\.ts|secretary-host\.ts)$/i
+const nonHub = (xs: readonly string[]) => xs.filter(l => !HUB_SHELL_LOCUS_RE.test(l))
 const slugOf = (s: string): string =>
   s.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 56) || 'bucket'
 
@@ -151,11 +153,14 @@ export function ingestRunClusters(ledger: ClusterLedgerFile, input: IngestRunClu
   const findTarget = (c: ProblemCluster): number => {
     const active = buckets.findIndex(b => !b.mergedInto && b.key === c.key && !matchesAnyExclude(c, b.excludes))
     if (active >= 0) return active
-    if (c.rootKind === 'code-locus' && c.sharedLoci.length > 0) {
-      return buckets.findIndex(b => !b.mergedInto && b.rootKind === 'code-locus' && !matchesAnyExclude(c, b.excludes)
-        && c.sharedLoci.some(l => b.sharedLoci.includes(l) || b.loci.includes(l)))
-    }
-    return -1
+    if (c.rootKind !== 'code-locus') return -1
+    const cLoci = nonHub(c.loci), cShared = nonHub(c.sharedLoci)
+    if (cLoci.length === 0 && cShared.length === 0) return -1
+    return buckets.findIndex(b => {
+      if (b.mergedInto || b.rootKind !== 'code-locus' || b.category !== c.category || matchesAnyExclude(c, b.excludes)) return false
+      const bLoci = nonHub(b.loci), bShared = nonHub(b.sharedLoci)
+      return cLoci.some(l => bLoci.includes(l) || bShared.includes(l)) || cShared.some(l => bLoci.includes(l))
+    })
   }
 
   for (const c of input.clusters) {

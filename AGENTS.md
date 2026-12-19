@@ -40,6 +40,7 @@
 - **角色分权**：总控（`Carbon/Neon High`）只拆精炼任务卡、控边界与合并，不埋头改业务大文件；任务卡边界清晰时，主力并行开发与独立验证默认优先用 `Hydrogen (Low/Medium)` 极速执行（仅复杂跨模块难题或返工升级 `High/XHigh`），工蜂跑在独立 `share` 工作树上，任务卡未列出的文件一律禁改；日常审查用 `Neon (High/XHigh)`，关键契约与里程碑终审点名唤醒 `Opus 5.5 (High)`。
 - **反自报完成**：实现工蜂自报绿灯只算“提请验收”，必须经独立 `Hydrogen (Low/Medium)` 验证官在隔离环境重跑（含撤掉改动变红验证）并由审查官过筛后，总控方可合入并回收工作树。
 - **摩擦入账**：工蜂开发中的真实踩坑，验证属宿主隐性规则的追加进 `.claude/skills/dsh-plugin-dev/SKILL.md`「已知坑」；属通用协作失效的记入候选池，反哺本产品的种子 Deposit 包。
+- **迭代与机制账本纪律**：做问题分诊（`Observing/T0-T1/T2/Human Spec`）或增删改结构性机制前，必读 `.agents/skills/iteration-discipline/SKILL.md`；结构性机制须入账 `docs/MECHANISM-LEDGER.md`，修后用 `swarm-dogfood-harness.ts record-fix` 回写，提交前必跑 `pnpm check:guards`。
 
 ## 4. 沟通与汇报（说人话，给下一步）
 - **像身边的资深搭档一样说人话**：第一句先给明确结论；用通顺直白的中文短句讲清“原本哪儿不对 → 为什么会这样 → 改完什么效果（附 `文件名:行号`）”，禁甩晦涩电报黑话和套话。
