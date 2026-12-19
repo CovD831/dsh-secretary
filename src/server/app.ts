@@ -20,7 +20,6 @@ import { buildSwarmSecretaryTools, buildSwarmWorkerTools, SwarmOrchestrator } fr
 import { WatchManager } from '../runtime/watches.ts'
 import { buildWatchSecretaryTools } from '../runtime/watch-tools.ts'
 import { buildWorkflowSecretaryTools, WorkflowRunner } from '../runtime/workflows/index.ts'
-import { AttachmentStore } from '../runtime/workspace-files.ts'
 import { createBrowserCheckRoutes } from './browser-check-routes.ts'
 import { createConnectorRoutes } from './connector-routes.ts'
 import { createFocusRoutes } from './focus-routes.ts'
@@ -125,7 +124,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     getExtraSecretaryTools: () => [
       ...buildModuleSecretaryTools(() => modules),
       ...buildWorkflowSecretaryTools(() => workflows),
-      ...buildThreadSecretaryTools(() => threads),
+      ...buildThreadSecretaryTools(() => threads, () => host.getPinnedWorkspaceId()),
       ...buildSwarmSecretaryTools(() => swarms),
       ...buildWatchSecretaryTools(() => watches),
       ...buildConnectorSecretaryTools(() => connectors, {
@@ -188,7 +187,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     ...(host.webFetchImpl ? { fetchImpl: host.webFetchImpl } : {}), ...(options.now ? { now: options.now } : {}),
   })
 
-  const attachments = new AttachmentStore(stateDir)
+  const attachments = host.attachments
   threadBridge = new ThreadSupervisorBridge({
     store: host.store,
     appender: host.appender,

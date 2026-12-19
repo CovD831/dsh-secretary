@@ -6,6 +6,7 @@ import type {
   RulingItem, TaskRecord, ThreadRecord, ThreadTimelineItem, WorkerHarnessId, WorkflowRecipe,
 } from '../../types'
 import { ThreadPersistentBar } from '../dock/ThreadPersistentBar'
+import type { ComposerContextProps, ComposerSendPayload } from '../composer/types'
 import { TimelineList } from '../timeline/TimelineList'
 import { MobileComposer } from './MobileComposer'
 import { MobileModelSheet } from './MobileComposerSheets'
@@ -32,6 +33,7 @@ interface MobileSessionScreenProps {
   readonly secTools: ReadonlyArray<{ toolName: string; phase: string }>
   readonly hasMore: boolean
   readonly defaultWorkspaceId?: string
+  readonly composerContext?: ComposerContextProps
   readonly draftValue: string
   readonly onDraftChange: (v: string) => void
   readonly onBack: () => void
@@ -40,7 +42,7 @@ interface MobileSessionScreenProps {
   readonly onOpenThread: (threadId: string) => void
   readonly onOpenFocus: () => void
   readonly onConnectPrompt: (meta: ConnectorPromptMeta) => void
-  readonly onSend: (payload: { text: string; delivery: 'auto' | 'steer' | 'queue' | 'interrupt'; files: string[]; attachmentIds: string[] }) => Promise<void>
+  readonly onSend: (payload: ComposerSendPayload) => Promise<void>
   readonly onAbort: () => Promise<void>
   readonly onSlashAction: (cmd: string, arg: string) => Promise<boolean>
   readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
@@ -196,7 +198,7 @@ export function MobileSessionScreen(props: MobileSessionScreenProps) {
           )}
 
           <MobileComposer
-            mode={th ? 'thread' : 'secretary'} thread={th} workspaceId={wsId}
+            mode={th ? 'thread' : 'secretary'} thread={th} workspaceId={wsId} composerContext={props.composerContext}
             harnesses={props.harnesses} providers={props.providers} workflows={props.workflows}
             busy={busy} canSteer={th ? th.canSteer : true}
             queuedMessages={th?.queuedMessages ?? []} pendingRulings={props.pendingRulings}

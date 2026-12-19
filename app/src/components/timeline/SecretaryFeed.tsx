@@ -6,6 +6,7 @@ import { isAnnotatablePlan } from '../../lib/plan-sections'
 import { extractL1Conclusion, formatDuration, formatTaskStatus } from '../../lib/summary-cleaner'
 import type { ConnectorPromptMeta, FeedEntry, PublicConnectorView, RecalledMemorySummary, TaskRecord, ThreadRecord } from '../../types'
 import { HarnessIcon } from '../HarnessIcon'
+import { BossEntryChips } from './BossEntryChips'
 import { ConnectorPromptCard } from './ConnectorPromptCard'
 import { PlanAnnotator } from './PlanAnnotator'
 import { StreamingMarkdown } from './StreamingMarkdown'
@@ -125,7 +126,7 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
 
         const entry = seg.entry
         if (entry.role === 'boss') {
-          return <article key={entry.id} className="msg-user"><div className="msg-user-text">{entry.text}</div></article>
+          return <article key={entry.id} className="msg-user"><BossEntryChips meta={entry.meta} /><div className="msg-user-text">{entry.text}</div></article>
         }
 
         const linkedTask = entry.taskId ? taskMap.get(entry.taskId) : undefined

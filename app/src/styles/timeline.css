@@ -173,6 +173,8 @@
 .chip-thumb { width: 20px; height: 20px; border-radius: 3px; object-fit: cover; }
 .chip-x { border: none; background: transparent; cursor: pointer; padding: 0 2px; color: var(--ink-muted); font-size: 13px; line-height: 1; }
 .chip-x:hover { color: var(--rust); }
+.chip-link { text-decoration: none; color: var(--slate-blue); }
+.chip-link:hover { text-decoration: underline; }
 
 .composer-input-row { display: flex; align-items: flex-end; padding: 12px 16px 6px; }
 .composer-textarea {
@@ -228,6 +230,45 @@
   cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: var(--text-sm);
 }
 .mention-item:hover, .mention-item.is-selected { background: var(--bg-wash-hover); }
+
+.composer-context-bar { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.composer-pop-anchor { position: relative; display: inline-flex; min-width: 0; }
+.composer-ctx-pill {
+  height: 26px; max-width: 168px; padding: 0 9px; border: 1px solid var(--line-soft); border-radius: var(--r-pill);
+  background: var(--bg-subtle); color: var(--ink-secondary); font-size: var(--text-xs); font-weight: 500;
+  display: inline-flex; align-items: center; gap: 5px; cursor: pointer; white-space: nowrap;
+  transition: background-color 140ms var(--ease), border-color 140ms var(--ease), color 140ms var(--ease);
+}
+.composer-ctx-pill:hover, .composer-ctx-pill.is-open { background: var(--bg-wash-hover); border-color: var(--line-mid); color: var(--ink); }
+.composer-ctx-pill.is-pinned { border-color: var(--brass-line); background: var(--brass-wash); color: var(--brass); }
+.composer-ctx-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-ctx-popover {
+  position: absolute; bottom: calc(100% + 8px); left: 0; width: max-content;
+  min-width: 248px; max-width: min(340px, calc(100vw - 32px)); z-index: 60;
+  background: var(--bg-sheet); border: 1px solid var(--line-mid); border-radius: var(--r-md);
+  box-shadow: var(--shadow-pop); padding: 5px; display: flex; flex-direction: column; gap: 2px;
+}
+.composer-ws-popover { min-width: 292px; max-width: min(380px, calc(100vw - 32px)); }
+.composer-pop-head { padding: 4px 8px 3px; font-size: var(--text-xs); font-weight: 600; color: var(--ink-muted); }
+.composer-pop-item {
+  width: 100%; border: none; background: transparent; border-radius: var(--r-sm); padding: 6px 8px; text-align: left;
+  color: var(--ink); font-size: var(--text-xs); cursor: pointer; display: flex; align-items: center;
+  justify-content: space-between; gap: 8px; min-width: 0; transition: background-color 140ms var(--ease);
+}
+.composer-pop-item:hover:not(:disabled), .composer-pop-item.is-selected { background: var(--bg-wash-hover); }
+.composer-pop-item.is-selected .composer-pop-title { font-weight: 600; }
+.composer-pop-item:disabled { opacity: 0.45; cursor: not-allowed; }
+.composer-pop-title { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-pop-right { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; color: var(--ink-secondary); }
+.composer-pop-accent { color: var(--slate-blue); font-weight: 500; }
+.composer-ws-list { display: flex; flex-direction: column; gap: 2px; max-height: 200px; overflow-y: auto; }
+.composer-ws-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
+.composer-ws-path { font-size: var(--text-xs); color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-ws-quickadd { display: flex; flex-direction: column; gap: 5px; padding: 2px; }
+.composer-ws-quick-actions { display: flex; align-items: center; gap: 4px; }
+.composer-ws-manual-form { display: flex; align-items: center; gap: 6px; padding: 2px 4px; }
+.composer-ws-manual-form .input { flex: 1 1 auto; min-width: 0; }
+.composer-pop-error { padding: 2px 6px; font-size: var(--text-xs); color: var(--rust); line-height: 1.4; }
 
 .memory-whisper { margin-top: 4px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .memory-whisper-trigger {

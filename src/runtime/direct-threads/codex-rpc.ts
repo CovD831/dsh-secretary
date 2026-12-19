@@ -9,6 +9,7 @@ import { canonicalPath } from '../process-control.ts'
 import type { RulingManager } from '../rulings.ts'
 import { classifyToolRisk, isHardRedline } from '../sandbox.ts'
 import { computeBillableTaskTokens, type TaskTokenUsage, type ToolRiskOracle } from '../worker-guard.ts'
+import { formatTextAttachmentsExcerpt } from '../workspace-files.ts'
 import type { DirectTurnCallbacks, DirectTurnInput, ThreadRecord } from './types.ts'
 
 export const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v))
@@ -87,7 +88,8 @@ export class CodexRpcClient {
 
 export function buildCodexUserInput(input: DirectTurnInput): Array<Record<string, unknown>> {
   const prefix = input.files?.length ? `相关文件上下文：\n${input.files.map(f => `- ${f}`).join('\n')}\n\n` : ''
-  const items: Array<Record<string, unknown>> = [{ type: 'text', text: `${prefix}${input.prompt}`, text_elements: [] }]
+  const excerpt = formatTextAttachmentsExcerpt(input.attachments ?? [])
+  const items: Array<Record<string, unknown>> = [{ type: 'text', text: `${prefix}${excerpt ? `${excerpt}\n\n` : ''}${input.prompt}`, text_elements: [] }]
   for (const att of input.attachments ?? []) {
     if (att.path && (!att.mimeType || att.mimeType.startsWith('image/'))) items.push({ type: 'localImage', path: att.path })
   }

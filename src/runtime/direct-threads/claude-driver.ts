@@ -7,6 +7,7 @@ import { cleanupClaudePreToolHook, prepareClaudePreToolHook, type PreparedClaude
 import { spawnSandboxedCli, type SandboxedCliHandle } from '../cli-adapters/sandbox-cli.ts'
 import { EXTERNAL_CAPABILITY_SPEND_PATTERNS, resolveCapabilitySandboxOpts } from '../capabilities.ts'
 import type { ProviderManager } from '../providers.ts'
+import { formatTextAttachmentsExcerpt } from '../workspace-files.ts'
 import { applyClaudeStreamLine, type ClaudePendingTurn } from './claude-parser.ts'
 import { stripProviderModelPrefix, type DirectSessionDriver, type DirectTurnCallbacks, type DirectTurnInput, type DirectTurnResult, type ThreadRecord } from './types.ts'
 
@@ -31,8 +32,10 @@ function buildUserContent(input: DirectTurnInput): Array<Record<string, unknown>
   const prefix = input.files && input.files.length > 0
     ? `相关文件上下文：\n${input.files.map(f => `- ${f}`).join('\n')}\n\n`
     : ''
-  blocks.push({ type: 'text', text: `${prefix}${input.prompt}` })
+  const excerpt = formatTextAttachmentsExcerpt(input.attachments ?? [])
+  blocks.push({ type: 'text', text: `${prefix}${excerpt ? `${excerpt}\n\n` : ''}${input.prompt}` })
   for (const att of input.attachments ?? []) {
+    if (!att.mimeType.startsWith('image/')) continue
     try {
       const data = readFileSync(att.path).toString('base64')
       blocks.push({ type: 'image', source: { type: 'base64', media_type: att.mimeType, data } })

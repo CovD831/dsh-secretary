@@ -14,6 +14,7 @@ import type { RulingManager } from '../rulings.ts'
 import { createBudgetedReadToolDefinition, createSandboxedBashOperations } from '../sandbox.ts'
 import { buildCapabilityPrompt, resolveCapabilitySandboxOpts } from '../capabilities.ts'
 import { buildWorkspacePitfallAppend, createBudgetedSearchToolDefinitions, createContextMaskExtension } from '../worker-context.ts'
+import { formatTextAttachmentsExcerpt } from '../workspace-files.ts'
 import {
   buildCodingEnvPrompt, computeBillableTaskTokens, createWorkerGuardExtension,
   type TaskRecord, type TaskTokenUsage, type ToolRiskOracle,
@@ -59,7 +60,8 @@ function previewText(val: unknown, max = 600): string | undefined {
 
 function formatPromptWithFiles(input: DirectTurnInput): string {
   const head = input.files?.length ? `相关文件上下文：\n${input.files.map(f => `- ${f}`).join('\n')}\n\n` : ''
-  return `${head}${input.prompt}`
+  const excerpt = formatTextAttachmentsExcerpt(input.attachments ?? [])
+  return `${head}${excerpt ? `${excerpt}\n\n` : ''}${input.prompt}`
 }
 
 export class PiDirectDriver implements DirectSessionDriver {
@@ -257,7 +259,7 @@ export class PiDirectDriver implements DirectSessionDriver {
         }
       })
 
-      const images = (input.attachments ?? []).flatMap(att => {
+      const images = (input.attachments ?? []).filter(att => att.mimeType.startsWith('image/')).flatMap(att => {
         try {
           const data = readFileSync(att.path).toString('base64')
           return [{ type: 'image' as const, data, mimeType: att.mimeType }]

@@ -290,7 +290,7 @@ export function useWorkbenchData(
   }, [refreshMemoryInbox])
 
   return {
-    conn, bootstrapped: sseStartSeq !== null, settings, providers, harnesses, threads, setThreads, timeline, hasMore,
+    conn, bootstrapped: sseStartSeq !== null, settings, setSettings, providers, harnesses, threads, setThreads, timeline, hasMore,
     feed, secBusy, setSecBusy, secBusyRef, secStream, setSecStream, secTools, setSecTools,
     tasks, setTasks, rulings, setRulings, grants, setGrants, watches, setWatches,
     workflows, setWorkflows, workflowRuns, setWorkflowRuns, workItems, connectors, setConnectors, connectorPresets,

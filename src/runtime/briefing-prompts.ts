@@ -119,6 +119,12 @@ function summarizeToolPayload(raw: unknown, maxChars: number): string | undefine
   return clean.length <= maxChars ? clean : `${clean.slice(0, maxChars - 1)}…`
 }
 
+export interface PromptImageBlock {
+  readonly type: 'image'
+  readonly data: string
+  readonly mimeType: string
+}
+
 async function runSinglePromptTurn(
   session: AgentSession,
   promptText: string,
@@ -126,6 +132,7 @@ async function runSinglePromptTurn(
   attemptId: string,
   source: 'boss' | 'briefing',
   isAborted: () => boolean,
+  images?: readonly PromptImageBlock[],
 ): Promise<{ readonly reply: string; readonly lastError?: string; readonly executedTools: Set<string> }> {
   let reply = ''
   let lastError: string | undefined
@@ -197,7 +204,7 @@ async function runSinglePromptTurn(
     }
   })
   try {
-    if (!isAborted()) await session.prompt(promptText)
+    if (!isAborted()) await session.prompt(promptText, images?.length ? { images: [...images] } : undefined)
   } finally {
     flushDelta()
     unsub()
@@ -212,8 +219,9 @@ export async function promptSessionStreaming(
   attemptId: string,
   source: 'boss' | 'briefing',
   isAborted: () => boolean,
+  images?: readonly PromptImageBlock[],
 ): Promise<string> {
-  let first = await runSinglePromptTurn(session, promptText, bus, attemptId, source, isAborted)
+  let first = await runSinglePromptTurn(session, promptText, bus, attemptId, source, isAborted, images)
   if (!isAborted() && !first.reply.trim() && first.lastError && source === 'briefing' && TRANSIENT_STREAM_ERR_RE.test(first.lastError)) {
     bus.emit('chat.retry', { attemptId, reason: 'transient_stream_error', source })
     first = await runSinglePromptTurn(session, promptText, bus, attemptId, source, isAborted)

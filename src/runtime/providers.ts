@@ -13,7 +13,7 @@ export type ProviderApiProtocol = 'openai-completions' | 'openai-responses' | 'a
 
 export interface StoredProviderModel {
   readonly id: string; readonly name: string; readonly reasoning?: boolean
-  readonly contextWindow?: number; readonly maxTokens?: number; readonly cost?: ModelCost
+  readonly input?: readonly ('text' | 'image')[]; readonly contextWindow?: number; readonly maxTokens?: number; readonly cost?: ModelCost
 }
 export interface StoredProviderConfig {
   readonly id: string; readonly name: string; readonly api: ProviderApiProtocol

@@ -78,7 +78,7 @@ function buildBoundedInspectPayload(th: ThreadRecord, items: readonly ThreadTime
   return { text: JSON.stringify(minimal), details: minimal }
 }
 
-export function buildThreadSecretaryTools(getThreads: () => DirectThreadManager | undefined) {
+export function buildThreadSecretaryTools(getThreads: () => DirectThreadManager | undefined, getPinnedWorkspaceId?: () => string | undefined) {
   return [
     defineTool({
       name: 'thread_list',
@@ -145,10 +145,11 @@ export function buildThreadSecretaryTools(getThreads: () => DirectThreadManager 
             if (!found) return fail(`未找到子会话: ${params.threadId}`)
             target = found
           } else {
+            const wsId = params.workspace?.trim() || getPinnedWorkspaceId?.()
             target = await mgr.create({
               ...(params.title?.trim() ? { title: params.title.trim() } : {}),
               promptHint: prompt,
-              ...(params.workspace?.trim() ? { workspaceId: params.workspace.trim() } : {}),
+              ...(wsId ? { workspaceId: wsId } : {}),
               ...(params.profileId?.trim() ? { profileId: params.profileId.trim() } : {}),
               ...(params.harness ? { harness: params.harness as WorkerHarnessId } : {}),
             })

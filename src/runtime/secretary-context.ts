@@ -9,7 +9,7 @@ import { redactValue } from '../spine/redact.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import type { StateStore } from '../storage/state-store.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
-import { promptSessionStreaming } from './briefing-prompts.ts'
+import { promptSessionStreaming, type PromptImageBlock } from './briefing-prompts.ts'
 import type { RulingRecord } from './rulings.ts'
 import type { DistillUsageEvent } from './task-distiller.ts'
 import { buildUsageRecordedPayload, type TaskRecord } from './worker-guard.ts'
@@ -249,11 +249,11 @@ function hasQueuedMessages(session: AgentSession): boolean {
 }
 
 export async function runBossChatWithQueueDrain(
-  session: AgentSession, promptText: string, bus: RuntimeEventBus, attemptId: string, isAborted: () => boolean,
+  session: AgentSession, promptText: string, bus: RuntimeEventBus, attemptId: string, isAborted: () => boolean, images?: readonly PromptImageBlock[],
 ): Promise<string> {
   let reply = ''
   try {
-    reply = await promptSessionStreaming(session, promptText, bus, attemptId, 'boss', isAborted)
+    reply = await promptSessionStreaming(session, promptText, bus, attemptId, 'boss', isAborted, images)
     for (let i = 0; i < 3 && !isAborted() && hasQueuedMessages(session); i++) {
       const q = session.clearQueue?.()
       const tailPrompt = [...(q?.steering ?? []), ...(q?.followUp ?? [])].map(s => s.trim()).filter(Boolean).join('\n\n')

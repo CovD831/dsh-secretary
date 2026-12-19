@@ -156,9 +156,14 @@ export class SecretaryHttpServer {
     if (method === 'POST' && p === '/api/chat/abort') { send(200, { ok: await host.abortChat() }); return }
     if (method === 'POST' && p === '/api/chat/reset') { send(200, await host.resetSecretarySession()); return }
     if (method === 'POST' && p === '/api/chat') {
-      const body = await read<{ text?: string }>()
-      if (!body.text?.trim()) { send(400, { error: 'text 不能为空' }); return }
-      send(200, await host.chat(body.text)); return
+      const body = await read<{ text?: unknown; workspaceId?: unknown; files?: unknown; attachmentIds?: unknown }>()
+      if (typeof body.text !== 'string' || !body.text.trim()) { send(400, { error: 'text 不能为空' }); return }
+      const toStrArr = (v: unknown) => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : undefined
+      send(200, await host.chat(body.text, {
+        ...(typeof body.workspaceId === 'string' && body.workspaceId.trim() ? { workspaceId: body.workspaceId.trim() } : {}),
+        ...(body.files !== undefined ? { files: toStrArr(body.files) } : {}),
+        ...(body.attachmentIds !== undefined ? { attachmentIds: toStrArr(body.attachmentIds) } : {}),
+      })); return
     }
     if (method === 'GET' && p === '/api/feed') {
       const limit = Number(url.searchParams.get('limit') ?? 100)

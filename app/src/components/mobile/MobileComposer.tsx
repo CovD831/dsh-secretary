@@ -1,9 +1,11 @@
-import { ArrowUp, AtSign, Camera, ChevronDown, FileCode2, Mic, MicOff, Plus, SlidersHorizontal, Square, X, Zap } from 'lucide-react'
+import { ArrowUp, AtSign, Camera, ChevronDown, FileCode2, FileText, FolderGit2, Laptop, Mic, MicOff, Plus, SlidersHorizontal, Square, X, Zap } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import type { ApprovalGrantScope, AttachmentRef, HarnessProbe, ProviderSummary, QueuedMessage, RulingItem, ThreadRecord, WorkflowRecipe } from '../../types'
 import { SLASH_COMMANDS } from '../composer/composer-commands'
 import { RulingOptions } from '../composer/RulingOptions'
+import { COMPOSER_FILE_ACCEPT, isSupportedUploadFile, type ComposerContextProps, type ComposerSendPayload } from '../composer/types'
+import { MobileWorkspaceSheet } from './MobileComposerContextSheets'
 import { MobileAtFileSheet, MobileModelSheet, MobileQuickCommandsSheet } from './MobileComposerSheets'
 
 interface SpeechRecEventLike { readonly results: ArrayLike<{ readonly isFinal: boolean; readonly 0: { readonly transcript: string } }> }
@@ -22,9 +24,10 @@ interface MobileComposerProps {
   readonly pendingRulings: readonly RulingItem[]
   readonly draftValue: string
   readonly attachedFiles: readonly string[]
+  readonly composerContext?: ComposerContextProps
   readonly onAttachedFilesChange: (fn: (prev: string[]) => string[]) => void
   readonly onDraftChange: (val: string) => void
-  readonly onSend: (payload: { text: string; delivery: 'auto' | 'steer' | 'queue' | 'interrupt'; files: string[]; attachmentIds: string[] }) => Promise<void>
+  readonly onSend: (payload: ComposerSendPayload) => Promise<void>
   readonly onAbort: () => Promise<void>
   readonly onPromoteQueue?: (qid: string) => Promise<void>
   readonly onRemoveQueue?: (qid: string) => Promise<void>
@@ -38,15 +41,18 @@ export function MobileComposer(props: MobileComposerProps) {
   const [attachments, setAttachments] = useState<AttachmentRef[]>([])
   const [uploading, setUploading] = useState(false)
   const [recording, setRecording] = useState(false)
-  const [sheet, setSheet] = useState<'plus' | 'model' | 'quick' | 'at' | null>(null)
+  const [sheet, setSheet] = useState<'plus' | 'model' | 'quick' | 'at' | 'workspace' | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const recRef = useRef<SpeechRecLike | null>(null)
   const baseDraftRef = useRef('')
+  const effectiveWsId = props.mode === 'thread' ? props.workspaceId : props.composerContext?.selectedWorkspaceId
 
   useEffect(() => {
     setAttachments([]); setSheet(null)
     if (recRef.current) { try { recRef.current.abort() } catch { /* ignore */ } recRef.current = null; setRecording(false) }
   }, [props.thread?.id])
+
+  useEffect(() => { props.onAttachedFilesChange(() => []) }, [effectiveWsId, props.onAttachedFilesChange])
 
   useEffect(() => () => { if (recRef.current) { try { recRef.current.abort() } catch { /* ignore */ } recRef.current = null } }, [])
 
@@ -75,17 +81,17 @@ export function MobileComposer(props: MobileComposerProps) {
     } catch { setRecording(false); props.onToast('无法启动语音听写，请检查麦克风权限') }
   }
 
-  const uploadImage = async (file: File) => {
-    if (!file.type.startsWith('image/')) return
+  const uploadAttachment = async (file: File) => {
+    if (!isSupportedUploadFile(file)) { props.onToast('仅支持图片与常见文本/代码文件'); return }
     setUploading(true)
     try {
       const b64 = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader()
         reader.onload = () => resolve(String(reader.result ?? ''))
-        reader.onerror = () => reject(new Error('图片读取失败'))
+        reader.onerror = () => reject(new Error('文件读取失败'))
         reader.readAsDataURL(file)
       })
-      const att = await api.uploadAttachment({ name: file.name || 'photo.png', mimeType: file.type, dataBase64: b64 })
+      const att = await api.uploadAttachment({ name: file.name || 'photo.png', mimeType: file.type || 'text/plain', dataBase64: b64 })
       setAttachments(prev => [...prev, att])
     } catch (e) { props.onToast(e instanceof Error ? e.message : String(e)) }
     finally { setUploading(false) }
@@ -105,7 +111,7 @@ export function MobileComposer(props: MobileComposerProps) {
     const attachmentIds = attachments.map(a => a.id)
     if (!textOverride) { props.onDraftChange(''); props.onAttachedFilesChange(() => []); setAttachments([]) }
     try {
-      await props.onSend({ text, delivery: props.busy ? (props.canSteer ? 'steer' : 'queue') : 'auto', files, attachmentIds })
+      await props.onSend({ text, delivery: props.busy ? (props.canSteer ? 'steer' : 'queue') : 'auto', files, attachmentIds, workspaceId: effectiveWsId })
     } catch (e) {
       if (!textOverride) props.onDraftChange(text)
       props.onToast(e instanceof Error ? e.message : String(e))
@@ -163,7 +169,7 @@ export function MobileComposer(props: MobileComposerProps) {
             ))}
             {attachments.map(a => (
               <span key={a.id} className="chip-pill">
-                <img className="chip-thumb" src={a.url} alt={a.name} /> {a.name}
+                {a.mimeType.startsWith('image/') ? <img className="chip-thumb" src={a.url} alt={a.name} /> : <FileText size={12} />} {a.name}
                 <button type="button" className="chip-x" aria-label={`移除 ${a.name}`} onClick={() => setAttachments(p => p.filter(x => x.id !== a.id))}>×</button>
               </span>
             ))}
@@ -183,15 +189,30 @@ export function MobileComposer(props: MobileComposerProps) {
             <button type="button" className="mob-pod-plus" aria-label="更多输入选项" onClick={() => setSheet('plus')}>
               <Plus size={18} />
             </button>
-            <button type="button" className="mob-pod-pill" onClick={() => { if (props.thread) setSheet('model'); else props.onToast('总秘由系统路由托管，请进入直连工位切换模型') }}>
-              <SlidersHorizontal size={12} />
-              <span className="mono mob-pod-pill-txt">{harnessLabel}</span>
-              <ChevronDown size={12} />
-            </button>
+            {props.composerContext && (
+              <button type="button" className="mob-pod-pill" data-testid="mob-device-btn" onClick={props.composerContext.onOpenFleet}>
+                <Laptop size={12} />
+                <span className="mob-pod-pill-txt">{props.composerContext.fleetLabel}</span>
+                <ChevronDown size={12} />
+              </button>
+            )}
+            {props.mode === 'secretary' && props.composerContext ? (
+              <button type="button" className={`mob-pod-pill${effectiveWsId ? ' is-pinned' : ''}`} data-testid="mob-workspace-btn" onClick={() => setSheet('workspace')}>
+                <FolderGit2 size={12} />
+                <span className="mono mob-pod-pill-txt">{effectiveWsId ?? '自动匹配'}</span>
+                <ChevronDown size={12} />
+              </button>
+            ) : props.thread ? (
+              <button type="button" className="mob-pod-pill" onClick={() => setSheet('model')}>
+                <SlidersHorizontal size={12} />
+                <span className="mono mob-pod-pill-txt">{harnessLabel}</span>
+                <ChevronDown size={12} />
+              </button>
+            ) : null}
             <button type="button" className="mob-pod-pill" onClick={() => setSheet('quick')}>
               <Zap size={12} /> 快捷
             </button>
-            {props.mode === 'thread' && props.workspaceId && (
+            {effectiveWsId && (
               <button type="button" className="mob-pod-pill" onClick={() => setSheet('at')}>
                 <AtSign size={12} /> 文件
               </button>
@@ -215,15 +236,15 @@ export function MobileComposer(props: MobileComposerProps) {
         </div>
       </div>
 
-      <input ref={fileInputRef} type="file" accept="image/*" hidden onChange={e => { const f = e.target.files?.[0]; if (f) void uploadImage(f); e.target.value = '' }} />
+      <input ref={fileInputRef} type="file" accept={COMPOSER_FILE_ACCEPT} hidden onChange={e => { const f = e.target.files?.[0]; if (f) void uploadAttachment(f); e.target.value = '' }} />
 
       {sheet === 'plus' && (
         <div className="mob-sheet-backdrop" onClick={() => setSheet(null)}>
           <div className="mob-sheet" role="dialog" aria-modal="true" aria-label="输入工具" onClick={e => e.stopPropagation()}>
             <div className="mob-sheet-head"><strong className="mob-sheet-title">快捷工具</strong><button type="button" className="btn btn-ghost mob-head-icon-btn" onClick={() => setSheet(null)}><X size={16} /></button></div>
             <div className="mob-sheet-body">
-              <button type="button" className="mob-action-row" onClick={() => { setSheet(null); fileInputRef.current?.click() }}><Camera size={16} /> 拍照 / 上传图片</button>
-              {props.workspaceId && <button type="button" className="mob-action-row" onClick={() => setSheet('at')}><AtSign size={16} /> 引用工作区文件</button>}
+              <button type="button" className="mob-action-row" onClick={() => { setSheet(null); fileInputRef.current?.click() }}><Camera size={16} /> 上传图片或文本文件</button>
+              {effectiveWsId && <button type="button" className="mob-action-row" onClick={() => setSheet('at')}><AtSign size={16} /> 引用工作区文件</button>}
               <button type="button" className="mob-action-row" onClick={() => setSheet('quick')}><Zap size={16} /> 快捷指令与只读命令</button>
               <div className="mob-chip-wrap">
                 {SLASH_COMMANDS.map(c => (
@@ -244,10 +265,13 @@ export function MobileComposer(props: MobileComposerProps) {
         <MobileModelSheet thread={props.thread} harnesses={props.harnesses} providers={props.providers} onClose={() => setSheet(null)} onApplied={props.onThreadUpdated} onToast={props.onToast} />
       )}
       {sheet === 'quick' && (
-        <MobileQuickCommandsSheet workspaceId={props.workspaceId} threadId={props.thread?.id} onClose={() => setSheet(null)} onInsertDraft={t => props.onDraftChange(t)} onSendPrompt={t => submit(t)} onToast={props.onToast} />
+        <MobileQuickCommandsSheet workspaceId={effectiveWsId ?? props.workspaceId} threadId={props.thread?.id} onClose={() => setSheet(null)} onInsertDraft={t => props.onDraftChange(t)} onSendPrompt={t => submit(t)} onToast={props.onToast} />
       )}
-      {sheet === 'at' && props.workspaceId && (
-        <MobileAtFileSheet workspaceId={props.workspaceId} threadId={props.thread?.id} onClose={() => setSheet(null)} onPickFile={f => props.onAttachedFilesChange(p => (p.includes(f) ? p : [...p, f]))} />
+      {sheet === 'at' && effectiveWsId && (
+        <MobileAtFileSheet workspaceId={effectiveWsId} threadId={props.thread?.id} onClose={() => setSheet(null)} onPickFile={f => props.onAttachedFilesChange(p => (p.includes(f) ? p : [...p, f]))} />
+      )}
+      {sheet === 'workspace' && props.composerContext && (
+        <MobileWorkspaceSheet context={props.composerContext} onClose={() => setSheet(null)} />
       )}
     </footer>
   )

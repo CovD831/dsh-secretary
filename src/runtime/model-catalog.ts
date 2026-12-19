@@ -173,7 +173,7 @@ export function hydrateByokModelMetadata(cfg: Pick<StoredProviderConfig, 'id' | 
     id: modelCfg.id,
     name: modelCfg.name || primary?.name || modelCfg.id,
     ...(modelCfg.reasoning !== undefined ? { reasoning: Boolean(modelCfg.reasoning) } : (primary ? { reasoning: primary.reasoning } : {})),
-    input: primary?.input?.length ? [...primary.input] : ['text'],
+    input: modelCfg.input?.length ? [...modelCfg.input] : (primary?.input?.length ? [...primary.input] : ['text']),
     cost, rawContextWindow, contextWindow, softCompactionBudget, maxTokens,
     ...(compat ? { compat } : {}),
     ...(promptCache ? { promptCache } : {}),

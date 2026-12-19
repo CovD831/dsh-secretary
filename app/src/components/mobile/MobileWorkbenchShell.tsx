@@ -8,6 +8,7 @@ import type {
   SwarmPostView, SwarmSummaryView, TaskRecord, ThreadRecord, ThreadTimelineItem, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef,
 } from '../../types'
 import { SwarmBoardPanel } from '../dock/SwarmBoardPanel'
+import type { ComposerContextProps, ComposerSendPayload } from '../composer/types'
 import type { GovTabId } from '../governance/GovernanceModal'
 import { MobileAgentsHome } from './MobileAgentsHome'
 import { MobileFocusScreen } from './MobileFocusScreen'
@@ -55,6 +56,7 @@ interface MobileWorkbenchShellProps {
   readonly focusBadgeCount: number
   readonly activeSwarmsCount: number
   readonly draftValue: string
+  readonly composerContext?: ComposerContextProps
   readonly memoryAttention?: readonly MemoryAttentionView[]
   readonly evalProposals?: readonly EvalProposalItem[]
   readonly onResolveMemoryAttention?: (id: string, action: 'approve' | 'dismiss') => Promise<void>
@@ -65,7 +67,7 @@ interface MobileWorkbenchShellProps {
   readonly onCloseSession: () => void
   readonly onDraftChange: (v: string) => void
   readonly onLoadMore: () => void
-  readonly onSend: (payload: { text: string; delivery: 'auto' | 'steer' | 'queue' | 'interrupt'; files: string[]; attachmentIds: string[] }) => Promise<void>
+  readonly onSend: (payload: ComposerSendPayload) => Promise<void>
   readonly onAbort: () => Promise<void>
   readonly onSlashAction: (cmd: string, arg: string) => Promise<boolean>
   readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope, selectedOptionId?: string) => Promise<void>
@@ -183,7 +185,7 @@ export function MobileWorkbenchShell(props: MobileWorkbenchShellProps) {
           connectors={props.connectors} harnesses={props.harnesses} providers={props.providers} workflows={props.workflows}
           pendingRulings={props.rulings} attentionCount={props.focusBadgeCount} advancedMode={adv}
           secBusy={props.secBusy} secStream={props.secStream} secTools={props.secTools} hasMore={props.hasMore}
-          defaultWorkspaceId={props.workspaces[0]?.id} draftValue={props.draftValue}
+          defaultWorkspaceId={props.workspaces[0]?.id} composerContext={props.composerContext} draftValue={props.draftValue}
           onDraftChange={props.onDraftChange} onBack={props.onCloseSession} onLoadMore={props.onLoadMore}
           onOpenTask={id => { props.onSelectTask(id ?? null); props.onSelectL1Tab('focus'); props.onCloseSession() }}
           onOpenThread={props.onOpenSession}

@@ -32,7 +32,7 @@ export interface SecretaryToolsHost {
   readonly now: () => Date
   readonly inlineReadonlyTimeoutMs?: number
   getSessionFile(): string | undefined
-  getLastBossText(): string
+  getLastBossText(): string; getPinnedWorkspaceId?: () => string | undefined
   onTaskDispatched?: (taskId: string) => void
   onInlineReadonlyDone?: (taskId: string) => void
   appendFeed(entry: {
@@ -135,10 +135,10 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
         harness: HarnessParam, workItemId: Type.Optional(Type.String()), waitInline: Type.Optional(Type.Boolean()),
       }),
       execute: async (_id, params, signal) => {
-        const parentFile = host.getSessionFile()
+        const parentFile = host.getSessionFile(), wsId = params.workspace || host.getPinnedWorkspaceId?.()
         const rec = await host.tasks.start({
           mode: 'readonly', title: params.title, prompt: params.prompt,
-          ...(params.workspace ? { workspaceId: params.workspace } : {}),
+          ...(wsId ? { workspaceId: wsId } : {}),
           ...(params.harness ? { harness: params.harness } : {}),
           ...(params.workItemId ? { workItemId: params.workItemId } : {}),
           ...(parentFile ? { parentSessionFile: parentFile } : {}),
@@ -175,13 +175,13 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
           browserCheck: Type.Optional(Type.Object({ url: Type.String(), captureScreenshot: Type.Optional(Type.Boolean()), assertions: Type.Optional(Type.Array(Type.Union([Type.Object({ kind: Type.Literal('selector_exists'), selector: Type.String() }), Type.Object({ kind: Type.Literal('text_contains'), text: Type.String(), selector: Type.Optional(Type.String()) }), Type.Object({ kind: Type.Literal('no_horizontal_overflow') }), Type.Object({ kind: Type.Literal('title_contains'), text: Type.String() })]))) })) }))), protectedPaths: Type.Optional(Type.Array(Type.String())),
       }),
       execute: async (_id, params) => {
-        const parentFile = host.getSessionFile(), acceptance = acceptanceFromRunTask(params)
+        const parentFile = host.getSessionFile(), acceptance = acceptanceFromRunTask(params), wsId = params.workspace || host.getPinnedWorkspaceId?.()
         let createdId: string | undefined, workItemId = params.workItemId
         const wi = workItemId ? resolveWorkItemForRef(host.workItems, id => host.tasks.get(id), workItemId) : undefined
         if (!workItemId && (params.doneMeans?.trim() || acceptance) && host.workItems) {
           createdId = host.workItems.create({
             title: params.title, ...(params.doneMeans?.trim() ? { doneMeans: params.doneMeans.trim() } : {}),
-            ...(acceptance ? { acceptance } : {}), ...(params.workspace ? { workspaceId: params.workspace } : {}),
+            ...(acceptance ? { acceptance } : {}), ...(wsId ? { workspaceId: wsId } : {}),
           }).id
           workItemId = createdId
         } else if (wi && acceptance) host.workItems?.updateAcceptance(wi.id, acceptance)
@@ -191,7 +191,7 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
             mode: 'coding',
             title: params.title,
             prompt: params.prompt,
-            ...(params.workspace ? { workspaceId: params.workspace } : {}),
+            ...(wsId ? { workspaceId: wsId } : {}),
             ...(params.verifyCommands ? { verifyCommands: params.verifyCommands } : {}),
             ...(params.harness ? { harness: params.harness } : {}),
             ...(params.declaredPaths?.length ? { declaredPaths: params.declaredPaths } : {}),

@@ -1,0 +1,86 @@
+/** 总秘单轮多模态输入与工作区/文件上下文装配（严格保留总秘物理零执行与凭证脱敏）。 */
+import { readFileSync } from 'node:fs'
+import type { WorkspaceDef } from '../workspaces/types.ts'
+import type { ThreadAttachmentRef } from './direct-threads/types.ts'
+import { formatTextAttachmentsExcerpt, type AttachmentStore } from './workspace-files.ts'
+
+export interface SecretaryChatOptions {
+  readonly workspaceId?: string
+  readonly files?: readonly string[]
+  readonly attachmentIds?: readonly string[]
+}
+
+export interface SecretaryImageBlock {
+  readonly type: 'image'
+  readonly data: string
+  readonly mimeType: string
+}
+
+export interface PreparedSecretaryTurn {
+  readonly cleanText: string
+  readonly promptText: string
+  readonly workspaceId?: string
+  readonly images: readonly SecretaryImageBlock[]
+  readonly bossMeta?: Record<string, unknown>
+}
+
+const MAX_FILES_PER_TURN = 20
+
+function sanitizeFiles(rawFiles?: readonly string[]): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of rawFiles ?? []) {
+    if (typeof raw !== 'string') continue
+    if (/[\r\n\0]/.test(raw)) throw Object.assign(new Error('引用文件路径不能包含换行或空字节'), { statusCode: 400 })
+    const clean = raw.trim()
+    if (!clean || seen.has(clean)) continue
+    seen.add(clean)
+    out.push(clean)
+    if (out.length >= MAX_FILES_PER_TURN) break
+  }
+  return out
+}
+
+export function prepareSecretaryChatTurn(input: {
+  readonly text: string
+  readonly opts?: SecretaryChatOptions
+  readonly workspaces: readonly WorkspaceDef[]
+  readonly attachments: AttachmentStore
+}): PreparedSecretaryTurn {
+  const cleanText = input.text.trim()
+  if (!cleanText) throw Object.assign(new Error('消息不能为空'), { statusCode: 400 })
+
+  const reqWs = input.opts?.workspaceId?.trim() || undefined
+  const pinnedWs = reqWs ? input.workspaces.find(w => w.id === reqWs) : undefined
+  if (reqWs && !pinnedWs) throw Object.assign(new Error(`未找到指定工作区：${reqWs}`), { statusCode: 400 })
+
+  const files = sanitizeFiles(input.opts?.files)
+  const attIds = [...new Set((input.opts?.attachmentIds ?? []).map(s => (typeof s === 'string' ? s.trim() : '')).filter(Boolean))]
+  const resolvedAtts = attIds.flatMap(aid => {
+    const found = input.attachments.get(aid)
+    return found ? [found] : []
+  })
+  const attRefs: ThreadAttachmentRef[] = resolvedAtts.map(a => input.attachments.toRef(a))
+  const images: SecretaryImageBlock[] = resolvedAtts.filter(a => a.mimeType.startsWith('image/')).flatMap(a => {
+    try { return [{ type: 'image' as const, data: readFileSync(a.path).toString('base64'), mimeType: a.mimeType }] }
+    catch { return [] }
+  })
+  const textExcerpt = formatTextAttachmentsExcerpt(resolvedAtts)
+
+  const hints: string[] = []
+  if (pinnedWs) hints.push(`[老板本轮指定工作区：${pinnedWs.id} (${pinnedWs.repository})]`)
+  if (files.length > 0) hints.push(`[老板本轮引用文件：\n${files.map(f => `- ${f}`).join('\n')}]`)
+  if (textExcerpt) hints.push(textExcerpt)
+
+  const promptText = hints.length > 0 ? `${hints.join('\n\n')}\n\n${cleanText}` : cleanText
+  const hasMeta = Boolean(pinnedWs || files.length > 0 || attRefs.length > 0)
+  const bossMeta = hasMeta
+    ? {
+        ...(pinnedWs ? { workspaceId: pinnedWs.id } : {}),
+        ...(files.length > 0 ? { files } : {}),
+        ...(attRefs.length > 0 ? { attachments: attRefs } : {}),
+      }
+    : undefined
+
+  return { cleanText, promptText, workspaceId: pinnedWs?.id, images, bossMeta }
+}

@@ -1,11 +1,13 @@
 /** Orca 悬浮输入台：@文件、贴图/附图、/命令、#执行器、语音听写、吸底裁决条与队列控制。 */
-import { ArrowUp, AtSign, ChevronDown, FileCode2, Image as ImageIcon, Mic, MicOff, Paperclip, Slash, Square, Zap } from 'lucide-react'
+import { ArrowUp, AtSign, ChevronDown, FileCode2, FileText, Image as ImageIcon, Mic, MicOff, Paperclip, Slash, Square, Zap } from 'lucide-react'
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
 import { api } from '../../lib/api'
 import type { ApprovalGrantScope, AttachmentRef, QueuedMessage, RulingItem, WorkflowRecipe } from '../../types'
 import { HarnessIcon } from '../HarnessIcon'
 import { HASH_HARNESSES, matchSlashCommands, type PopoverOption } from './composer-commands'
+import { ComposerContextBar } from './ComposerContextBar'
 import { RulingDock } from './RulingDock'
+import { COMPOSER_FILE_ACCEPT, isSupportedUploadFile, type ComposerContextProps, type ComposerSendPayload } from './types'
 
 interface SpeechRecLike {
   lang: string; interimResults: boolean; continuous: boolean
@@ -26,8 +28,9 @@ export interface RichComposerProps {
   readonly pendingRulings: readonly RulingItem[]
   readonly workflows?: readonly WorkflowRecipe[]
   readonly draftValue: string
+  readonly composerContext?: ComposerContextProps
   readonly onDraftChange: (v: string) => void
-  readonly onSend: (payload: { text: string; delivery: 'auto' | 'steer' | 'queue' | 'interrupt'; files: string[]; attachmentIds: string[] }) => Promise<void>
+  readonly onSend: (payload: ComposerSendPayload) => Promise<void>
   readonly onAbort: () => Promise<void>
   readonly onPromoteQueue?: (qid: string) => Promise<void>
   readonly onRemoveQueue?: (qid: string) => Promise<void>
@@ -54,6 +57,7 @@ export function RichComposer(props: RichComposerProps) {
   const searchSeqRef = useRef(0)
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
+  const effectiveWsId = props.mode === 'thread' ? props.workspaceId : props.composerContext?.selectedWorkspaceId
   const closePopover = () => { setPopKind(null); setPopItems([]); setTriggerRange(null) }
   const stopSpeech = (abort = false) => {
     if (recRef.current) { try { if (abort) recRef.current.abort(); else recRef.current.stop() } catch { /* ignore */ } recRef.current = null }
@@ -61,10 +65,12 @@ export function RichComposer(props: RichComposerProps) {
   }
 
   useEffect(() => {
-    setFiles([]); setAttachments([]); closePopover(); stopSpeech(true)
+    setFiles([]); setAttachments([]); closePopover(); stopSpeech(true); setNote('')
     if (searchTimerRef.current) { clearTimeout(searchTimerRef.current); searchTimerRef.current = undefined }
     searchSeqRef.current += 1
   }, [props.threadId])
+
+  useEffect(() => { setFiles([]) }, [effectiveWsId])
 
   useEffect(() => () => { if (searchTimerRef.current) clearTimeout(searchTimerRef.current); stopSpeech(true) }, [])
 
@@ -75,7 +81,7 @@ export function RichComposer(props: RichComposerProps) {
     document.documentElement.style.setProperty('--composer-h', `${Math.max(40, Math.min(180, ta.scrollHeight || 40))}px`)
   }, [props.draftValue])
 
-  const detectTrigger = (val: string, caret: number) => {
+  const detectTrigger = (val: string, caret: number, wsOverride?: string) => {
     if (searchTimerRef.current) { clearTimeout(searchTimerRef.current); searchTimerRef.current = undefined }
     const before = val.slice(0, caret)
     const slashM = /^\/([a-z0-9-]*)$/i.exec(before)
@@ -89,17 +95,18 @@ export function RichComposer(props: RichComposerProps) {
         const q = hashM[1]!.toLowerCase(), m = HASH_HARNESSES.filter(c => c.value.startsWith(q))
         setPopKind(m.length ? 'hash' : null); setPopItems(m); setPopIdx(0); setTriggerRange([caret - q.length - 1, caret]); return
       }
-      const atM = /(?:^|\s)@([^\s@]*)$/.exec(before)
-      if (atM && props.workspaceId) {
-        const q = atM[1]!, seq = ++searchSeqRef.current, wsId = props.workspaceId, tid = props.threadId
-        setPopKind('at'); setTriggerRange([caret - q.length - 1, caret]); setPopIdx(0)
-        searchTimerRef.current = setTimeout(() => {
-          void api.searchFiles(wsId, q, tid)
-            .then(list => { if (searchSeqRef.current === seq) setPopItems(list.map(p => ({ key: p, label: p, hint: '文件', value: p }))) })
-            .catch(() => { if (searchSeqRef.current === seq) setPopItems([]) })
-        }, 120)
-        return
-      }
+    }
+    const atM = /(?:^|\s)@([^\s@]*)$/.exec(before)
+    const targetWs = wsOverride ?? effectiveWsId
+    if (atM && targetWs) {
+      const q = atM[1]!, seq = ++searchSeqRef.current, tid = props.mode === 'thread' ? props.threadId : undefined
+      setPopKind('at'); setTriggerRange([caret - q.length - 1, caret]); setPopIdx(0)
+      searchTimerRef.current = setTimeout(() => {
+        void api.searchFiles(targetWs, q, tid)
+          .then(list => { if (searchSeqRef.current === seq) setPopItems(list.map(p => ({ key: p, label: p, hint: '文件', value: p }))) })
+          .catch(() => { if (searchSeqRef.current === seq) setPopItems([]) })
+      }, 120)
+      return
     }
     closePopover()
   }
@@ -130,9 +137,17 @@ export function RichComposer(props: RichComposerProps) {
   })
 
   const triggerAtButton = () => {
-    if (props.mode !== 'thread' || !props.workspaceId) return
+    let targetWs = effectiveWsId
+    if (!targetWs && props.mode === 'secretary' && props.composerContext?.workspaces.length === 1) {
+      targetWs = props.composerContext.workspaces[0]!.id
+      props.composerContext.onSelectWorkspace(targetWs)
+    }
+    if (!targetWs) {
+      if (props.mode === 'secretary') setNote('请先选择工作区，再 @ 引用文件')
+      return
+    }
     const cur = props.draftValue, next = cur && !/\s$/.test(cur) ? `${cur} @` : `${cur}@`
-    props.onDraftChange(next); detectTrigger(next, next.length); focusAtEnd(next.length)
+    setNote(''); props.onDraftChange(next); detectTrigger(next, next.length, targetWs); focusAtEnd(next.length)
   }
 
   const triggerSlashButton = () => {
@@ -172,29 +187,33 @@ export function RichComposer(props: RichComposerProps) {
     } catch { setRecording(false); setNote('无法启动语音听写，请检查麦克风权限') }
   }
 
-  const uploadImageFile = async (file: File) => {
-    if (!file.type.startsWith('image/')) return
+  const uploadAttachmentFile = async (file: File) => {
+    if (!isSupportedUploadFile(file)) { setNote('仅支持图片与常见文本/代码文件'); return }
     setUploading(true); setNote('')
     try {
       const b64 = await new Promise<string>((resolve, reject) => {
         const r = new FileReader()
-        r.onload = () => resolve(String(r.result ?? '')); r.onerror = () => reject(new Error('图片读取失败'))
+        r.onload = () => resolve(String(r.result ?? '')); r.onerror = () => reject(new Error('文件读取失败'))
         r.readAsDataURL(file)
       })
-      const att = await api.uploadAttachment({ name: file.name || 'paste.png', mimeType: file.type, dataBase64: b64 })
+      const att = await api.uploadAttachment({ name: file.name || 'paste.png', mimeType: file.type || 'text/plain', dataBase64: b64 })
       setAttachments(prev => [...prev, att])
     } catch (err) { setNote(err instanceof Error ? err.message : String(err)) }
     finally { setUploading(false) }
   }
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    if (props.mode !== 'thread') return
-    for (const item of Array.from(e.clipboardData.items)) { if (item.type.startsWith('image/')) { const f = item.getAsFile(); if (f) { e.preventDefault(); void uploadImageFile(f) } } }
+    for (const item of Array.from(e.clipboardData.items)) {
+      if (item.kind === 'file') {
+        const f = item.getAsFile()
+        if (f && isSupportedUploadFile(f)) { e.preventDefault(); void uploadAttachmentFile(f) }
+      }
+    }
   }
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
-    if (props.mode !== 'thread' || !e.dataTransfer.files.length) return; e.preventDefault()
-    for (const f of Array.from(e.dataTransfer.files)) { if (f.type.startsWith('image/')) void uploadImageFile(f) }
+    if (!e.dataTransfer.files.length) return; e.preventDefault()
+    for (const f of Array.from(e.dataTransfer.files)) void uploadAttachmentFile(f)
   }
 
   const submit = async (delivery: 'auto' | 'steer' | 'queue') => {
@@ -211,7 +230,7 @@ export function RichComposer(props: RichComposerProps) {
     }
     const sendFiles = [...files], sendAtts = attachments.map(a => a.id)
     props.onDraftChange(''); setFiles([]); setAttachments([])
-    try { await props.onSend({ text, delivery, files: sendFiles, attachmentIds: sendAtts }) } catch (err) { props.onDraftChange(text); setNote(err instanceof Error ? err.message : String(err)) }
+    try { await props.onSend({ text, delivery, files: sendFiles, attachmentIds: sendAtts, workspaceId: effectiveWsId }) } catch (err) { props.onDraftChange(text); setNote(err instanceof Error ? err.message : String(err)) }
   }
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -229,7 +248,7 @@ export function RichComposer(props: RichComposerProps) {
   }
 
   return (
-    <footer className="composer-area" onDragOver={e => { if (props.mode === 'thread') e.preventDefault() }} onDrop={handleDrop}>
+    <footer className="composer-area" onDragOver={e => e.preventDefault()} onDrop={handleDrop}>
       <RulingDock pendingRulings={props.pendingRulings} queuedMessages={props.queuedMessages} queueHeld={props.queueHeld} onResolveRuling={props.onResolveRuling} onPromoteQueue={props.onPromoteQueue} onRemoveQueue={props.onRemoveQueue} />
       <div className="composer-shell">
         {popKind && popItems.length > 0 && (
@@ -244,7 +263,7 @@ export function RichComposer(props: RichComposerProps) {
         {(files.length > 0 || attachments.length > 0) && (
           <div className="composer-chips">
             {files.map(f => <span key={f} className="chip-pill mono"><FileCode2 size={12} /> {f}<button type="button" className="chip-x" onClick={() => setFiles(p => p.filter(x => x !== f))}>×</button></span>)}
-            {attachments.map(a => <span key={a.id} className="chip-pill"><img className="chip-thumb" src={a.url} alt={a.name} /> {a.name}<button type="button" className="chip-x" onClick={() => setAttachments(p => p.filter(x => x.id !== a.id))}>×</button></span>)}
+            {attachments.map(a => <span key={a.id} className="chip-pill">{a.mimeType.startsWith('image/') ? <img className="chip-thumb" src={a.url} alt={a.name} /> : <FileText size={12} />} {a.name}<button type="button" className="chip-x" onClick={() => setAttachments(p => p.filter(x => x.id !== a.id))}>×</button></span>)}
           </div>
         )}
         <div className="composer-input-row">
@@ -258,23 +277,22 @@ export function RichComposer(props: RichComposerProps) {
             onKeyDown={handleKeyDown} onPaste={handlePaste}
             placeholder={props.mode === 'thread'
               ? (props.busy ? (props.canSteer ? '输出中：Enter 实时插队，⌘Enter 排到下轮，Esc 停止…' : '输出中：Enter 排入下轮队列，Esc 停止…') : '直接下达开发指令… 支持 @引用文件、⌘V 贴图、/命令、#切换执行器')
-              : '和总秘说一声就行…'}
+              : '和总秘说一声就行… 支持指定工作区、@文件、拖拽/⌘V 附件'}
           />
         </div>
         <div className="composer-foot">
           <div className="composer-foot-left">
+            <ComposerContextBar mode={props.mode} context={props.composerContext} />
+            <button type="button" className="composer-tool-btn" data-testid="composer-attach-btn" onClick={() => fileInputRef.current?.click()} disabled={uploading} title="添加图片或文本文件" aria-label="添加附件">{uploading ? <ImageIcon size={14} /> : <Paperclip size={14} />}</button>
+            <input ref={fileInputRef} type="file" accept={COMPOSER_FILE_ACCEPT} hidden onChange={e => { const f = e.target.files?.[0]; if (f) void uploadAttachmentFile(f); e.target.value = '' }} />
             {props.mode === 'thread' && (
-              <>
-                <button type="button" className="composer-tool-btn" onClick={() => fileInputRef.current?.click()} disabled={uploading} title="上传或粘贴图片" aria-label="添加图片">{uploading ? <ImageIcon size={14} /> : <Paperclip size={14} />}</button>
-                <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={e => { const f = e.target.files?.[0]; if (f) void uploadImageFile(f); e.target.value = '' }} />
-                <button type="button" className="composer-harness-btn" onClick={toggleHashPopover} title="切换执行器 (#)">
-                  <HarnessIcon harness={props.harnessId ?? 'pi'} size={13} />
-                  <span>{props.harnessLabel}</span>
-                  <ChevronDown size={12} />
-                </button>
-                {props.workspaceId && <button type="button" className="composer-tool-btn" onClick={triggerAtButton} title="引用工作区文件 (@)" aria-label="引用文件"><AtSign size={14} /></button>}
-              </>
+              <button type="button" className="composer-harness-btn" onClick={toggleHashPopover} title="切换执行器 (#)">
+                <HarnessIcon harness={props.harnessId ?? 'pi'} size={13} />
+                <span>{props.harnessLabel}</span>
+                <ChevronDown size={12} />
+              </button>
             )}
+            {(props.mode === 'secretary' || Boolean(props.workspaceId)) && <button type="button" className="composer-tool-btn" data-testid="composer-at-btn" onClick={triggerAtButton} title="引用工作区文件 (@)" aria-label="引用文件"><AtSign size={14} /></button>}
             <button type="button" className="composer-tool-btn" onClick={triggerSlashButton} title="快捷命令 (/)" aria-label="快捷命令"><Slash size={13} /></button>
             {props.mode === 'thread' && props.workspaceId && <span className="pill pill-slate mono">@{props.workspaceId}</span>}
             {note && <span className="pill pill-rust">{note}</span>}

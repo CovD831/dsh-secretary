@@ -1,28 +1,28 @@
-# STATUS — dsh-secretary v7.6 (`v3-pi-core` · 快慢双环 Swarm 2 轮真浏览器打磨收敛)
+# STATUS — dsh-secretary v7.7 (`v3-pi-core` · 总秘输入框上下文升级：设备 / 工作区快挂 / 附件与 @文件)
 
-> 更新日期：2026-12-19 ｜ 当前分支：`v3-pi-core`（最新提交 `b479463`，本机服务 `http://127.0.0.1:4330`，PID `23275`，库 `~/.dsh-secretary-v3`）
+> 更新日期：2026-12-19 ｜ 当前分支：`v3-pi-core`（本机服务 `http://127.0.0.1:4330`，PID `14685`，库 `~/.dsh-secretary-v3`）
 
 ## 当前基线
 
-- **Quiet Atelier 前端与双模型自用库（`~/.dsh-secretary-v3`）**：
-  - 统一四端角标与 1:1 待办计数（桌面顶栏 / 侧栏 / Dock / 移动端含 M6 待确认与去重 `waiting_approval`）；总秘与直连工位支持 `ask_boss` 多选决策卡、像素工坊点击任务直达详情、返工回执卡独立轮次快照、运行态阶段全中文化，以及移动端 `<768px` 简洁模式收口与 `≥ 44px` 触控热区。
-  - 快模型（`secretary` / `fastWorker` / `dreamer`）：`pinhaozhan/deepseek-v4.1-flash`；慢模型（`codingWorker` / 直连工位）：`pinhaozhan/glm-5.3`；已接入 `dsh-secretary` 与 `ohs-report`。
-- **快慢双环 × 4 路并行真浏览器 Swarm 收敛（`a144f94` + `b479463`）**：
-  - **沙盒与工作流闭环**：macOS Seatbelt 与 `sandbox.ts` 放行根及复合 `.env.<name>.(example|sample|template)` 只读（写与真凭据保持红线拦截），注入 `UV_NO_SYNC=1` + `UV_FROZEN=1` 阻止 `uv` 脏改 `uv.lock`；`run_task` 同 `workItemId`（含 `tk-`/`wi-`）自动续用未合并空闲 worktree；服务重启中断任务自动落 `【中断】` 回执卡。
-  - **记忆与简报精度**：`Dreamer` 巩固跳过同源 `user_direct`/`user_ruling` 改口误报冲突并归一化 `topicKey`（`-`/`_`）；`detectHallucinatedDispatch` 补双子句纯人话空承诺拦截；`thread-briefing.ts` 截断自动防断反引号/粗体；`streaming-markdown.ts` 支持中文标点邻接加粗。
-  - **测试基建**：`scripts/eval-packs/{regression,exploratory,holdout}.json` 全部清洗为 100% 纯自然语言；新增 `scripts/swarm-dogfood-harness.ts` 驱动多端口沙盒与 M0 + 前端 5 大不变量联合建簇分诊。
+- **总秘与直连输入框上下文能力（桌面 + 手机全对齐）**：
+  - **指定操控设备**：输入框底栏直接露出 Fleet 主机切换胶囊（本机 / 已配对远程主机 / 扫码配对 / 管理设备抽屉），不再藏在折叠侧栏深处。
+  - **工作区锁定 + 一键加目录**：总秘输入框默认保持 `自动匹配`，支持锁定指定工作区或通过 `+ 选择本地文件夹为工作区…`（macOS 原生 Finder 弹窗 / 手动路径，`editMode: 'auto'` 自动识别 Git `worktree` 或普通目录 `in-place`）；同时修复 `SettingsWorkspacesPanel` 未读取 `pickDirectory().probe.path` 的旧 Bug。
+  - **全量附件（图片 + 文本/代码）与 `@` 文件引用**：`AttachmentStore` 与 `/api/chat` / `SecretaryHost.chat()` 打通工作区提示、`@` 文件引用、图片多模态直传与文本/代码摘要脱敏注入（严格拒收 `.env`/私钥/`.svg`/二进制，下载加 `CSP sandbox` + `nosniff`），总秘保持物理零执行；锁定的工作区由 `run_readonly` / `run_task` / `thread_dispatch` 确定性继承；老板气泡同步展示工作区与附件芯片。
+- **双模型与前序收敛基线**：
+  - 统一四端角标与 1:1 待办、快慢双环 Swarm 收敛特性（Seatbelt `.env*.(example|sample|template)` / `UV_FROZEN` / worktree 复用 / Dreamer / 简报防幻觉 / `DESIGN.md` Quiet Atelier）均保留且全绿。
 
 ## 验证真值
 
-- **构建与全量单测**：`pnpm build:app && pnpm typecheck && pnpm build && DSH_HOME=$(mktemp -d) npx vitest run` → **97/97 测试文件、509/509 用例全绿（34.20s）**；全部修改/新增产品文件 `≤ 298` 非空行（`App.tsx` 290/295）、注释 `≤ 2.7%`、`app/src/` 零内联样式与硬编码色值。
-- **纯自然语言封印 `holdout` 留出集**：`node scripts/polish-fast-loop.ts --pack=holdout --out=.artifacts/swarm/holdout-final2.json` → **3/3 场景完成（0 超时、0 工具报错）**、KV Cache 命中率 **80.9%**（总秘 **91.1%**）、花费 **\$0.0280**、校验门 **3/3 `keep`**、**0 新增异常簇**（注：前一次运行 `holdout-final.json` 曾因第 3 场景上游超时触发 1 次瞬态超时）。
+- **构建与全量单测**：`pnpm build:app && pnpm typecheck && pnpm build && DSH_HOME=$(mktemp -d) npx vitest run` → **98/98 测试文件、514/514 用例全绿（38.76s，0 跳过）**；全部改写/新增产品文件 `≤ 298` 非空行（`App.tsx` 287/295、`secretary-host.ts` 293/300、`secretary-tools.ts` 298/300）、`app/src/` 零内联样式与新增硬编码色值。
+- **实机浏览器验收（`ego-browser` + `:4330` 与隔离临时后端）**：桌面 Dark/Light（1440×900）与移动端（390×844）零横向溢出；设备切换弹窗、`dsh-secretary` `@` 补全（30 条文件命中）、手动添加普通目录工作区 + `.md` 附件上传发送与气泡芯片回显实测通过。
 
 ## 明确不做 / 观察冻结项
 
-- `ui:secretary-bubble-leaks-internal-task-id`（`deterministic=false`，单样本 LLM 偶发吐词抖动）与 M0 单次只读 `ls`/`grep` 探路噪声保留在 `observing` 观察池，不打脆弱正则补丁。
+- 总秘输入框不放 `#` 执行器切换（遵循确认：执行器选择留在直连工位内部）。
+- 设备菜单先收口在现有多机 Fleet（暂不把单机 SSH 连接器直接混入设备下拉）。
 
 ## 下一步（≤ 3 条）
 
-1. **刷新 `http://127.0.0.1:4330` 实战使用**：用纯自然语言派发 `dsh-secretary` 和 `ohs-report` 真实需求（重点体验像素工坊直达、返工独立回执与多选拍板卡）。
-2. **周期性零成本审账**：积攒多轮真实使用轨迹后运行 `node scripts/polish-fast-loop.ts --audit-state=~/.dsh-secretary-v3`，按《根因分诊单》只修跨轮复现共因。
-3. **复核待观察 M0 工具探路噪声**：若后续真实任务仍出现特定只读 `ls`/`read` 高频报错，再按需补 `T2` 反实验定向治理。
+1. **刷新 `http://127.0.0.1:4330` 体验新版对话框**：可直接点底栏设备名切主机、点工作区锁定项目或直接选本机普通文件夹，并用 `@` / 拖拽附件发给总秘。
+2. **远程或非 macOS 访问加目录**：在非回环访问下弹窗会显示路径输入框，直接粘贴目标主机上的绝对路径即可即时挂载。
+3. **跨端补测（可选）**：如已配对第二台远程主机或手机扫码端，可实机切换 `Fleet` 主机验证远端工作区自动清空与重置切换。

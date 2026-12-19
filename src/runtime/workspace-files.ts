@@ -4,14 +4,18 @@ import { randomUUID } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { basename, extname, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
+import { redactValue } from '../spine/redact.ts'
 import type { WorkspaceDef } from '../workspaces/types.ts'
 import type { ThreadAttachmentRef } from './direct-threads/types.ts'
 
 const execFileAsync = promisify(execFile)
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
 const SENSITIVE_RE = /(?:^|\/)(?:\.env(?:\..+|rc)?|\.ssh|\.aws|\.dsh|\.pi|id_(?:rsa|ed25519|ecdsa))(?=$|\/)/i
+const SENSITIVE_BASENAME_RE = /^(?:\.env(?:\..+)?|\.envrc|id_(?:rsa|ed25519|ecdsa))$/i
 const IGNORED_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', '.next', '.turbo', '__pycache__', '.venv'])
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
+const MAX_TEXT_ATTACHMENT_BYTES = 512 * 1024
+const TEXT_EXT_SET = new Set(['.txt', '.md', '.markdown', '.json', '.csv', '.tsv', '.yaml', '.yml', '.xml', '.log', '.ts', '.tsx', '.js', '.jsx', '.py', '.sh', '.sql', '.css', '.html', '.toml', '.ini'])
 
 const IMAGE_MIME_EXT: Readonly<Record<string, string>> = {
   'image/png': '.png',
@@ -106,19 +110,32 @@ export class AttachmentStore {
 
   saveBase64(input: { readonly name?: string; readonly mimeType: string; readonly dataBase64: string }): StoredAttachment {
     const mimeType = input.mimeType.trim().toLowerCase()
-    const ext = IMAGE_MIME_EXT[mimeType]
-    if (!ext) throw httpErr(400, `仅支持图片附件 (png/jpeg/webp/gif)，收到：${mimeType}`)
+    const rawName = input.name?.trim() ?? ''
+    const extByName = extname(rawName).toLowerCase()
+    if (mimeType === 'image/svg+xml' || extByName === '.svg') throw httpErr(400, '不支持 SVG 附件')
+    const imgExt = IMAGE_MIME_EXT[mimeType]
+    const isText = !imgExt && (TEXT_EXT_SET.has(extByName) || mimeType.startsWith('text/') || mimeType === 'application/json' || mimeType === 'application/xml')
+    if (!imgExt && !isText) {
+      throw httpErr(400, `仅支持图片 (png/jpeg/webp/gif) 与常见文本/代码文件，收到：${mimeType}`)
+    }
+    if (isText && SENSITIVE_BASENAME_RE.test(basename(rawName))) {
+      throw httpErr(400, '安全拦截：禁止上传敏感凭据文件 (.env / 私钥)')
+    }
     const cleanB64 = input.dataBase64.replace(/^data:[^;]+;base64,/, '').trim()
     const buf = Buffer.from(cleanB64, 'base64')
     if (buf.length === 0) throw httpErr(400, '附件内容为空')
-    if (buf.length > MAX_ATTACHMENT_BYTES) throw httpErr(413, '单张图片附件不能超过 8MB')
+    if (imgExt && buf.length > MAX_ATTACHMENT_BYTES) throw httpErr(413, '单张图片附件不能超过 8MB')
+    if (isText && buf.length > MAX_TEXT_ATTACHMENT_BYTES) throw httpErr(413, '单个文本附件不能超过 512KB')
+    if (isText && buf.includes(0)) throw httpErr(400, '暂不支持二进制文件（仅支持图片与常见 UTF-8 文本/代码文件）')
 
+    const ext = imgExt ?? '.txt'
+    const storedMime = imgExt ? mimeType : 'text/plain; charset=utf-8'
     const id = `att-${randomUUID().slice(0, 12)}`
-    const safeName = (input.name?.trim().replace(/[^A-Za-z0-9._\-\u4e00-\u9fa5]/g, '_') || `image${ext}`).slice(0, 80)
+    const safeName = (rawName.replace(/[^A-Za-z0-9._\-\u4e00-\u9fa5]/g, '_') || (imgExt ? `image${ext}` : 'note.txt')).slice(0, 80)
     const filePath = join(this.dir, `${id}${ext}`)
     const metaPath = join(this.dir, `${id}.json`)
     writeFileSync(filePath, buf, { mode: 0o600 })
-    const meta: StoredAttachment = { id, name: safeName, mimeType, size: buf.length, path: filePath, url: `/api/attachments/${id}` }
+    const meta: StoredAttachment = { id, name: safeName, mimeType: storedMime, size: buf.length, path: filePath, url: `/api/attachments/${id}` }
     writeFileSync(metaPath, JSON.stringify(meta), { mode: 0o600 })
     try { chmodSync(filePath, 0o600) } catch { /* ignore */ }
     return meta
@@ -143,9 +160,30 @@ export class AttachmentStore {
     const meta = this.get(id)
     if (!meta) return undefined
     const ext = extname(meta.path).toLowerCase()
-    if (!Object.values(IMAGE_MIME_EXT).includes(ext)) return undefined
+    if (ext !== '.txt' && !Object.values(IMAGE_MIME_EXT).includes(ext)) return undefined
     return { data: readFileSync(meta.path), mimeType: meta.mimeType, name: meta.name }
   }
+}
+
+export function formatTextAttachmentsExcerpt(
+  attachments: readonly { readonly path: string; readonly mimeType: string; readonly name: string }[],
+  perFileChars = 12_000,
+  totalChars = 24_000,
+): string {
+  const parts: string[] = []
+  let remaining = totalChars
+  for (const att of attachments) {
+    if (att.mimeType.startsWith('image/') || remaining <= 0) continue
+    try {
+      const safe = String(redactValue(readFileSync(att.path, 'utf8')).value).trim()
+      if (!safe) continue
+      const cap = Math.min(perFileChars, remaining)
+      const clipped = safe.length > cap ? `${safe.slice(0, cap)}\n…(已截断，原文共 ${safe.length} 字符)` : safe
+      parts.push(`--- ${att.name} ---\n${clipped}`)
+      remaining -= clipped.length
+    } catch { /* ignore unreadable attachment */ }
+  }
+  return parts.length > 0 ? `[附带文本文件内容]\n${parts.join('\n\n')}` : ''
 }
 
 export function assertAllowedOpenPath(targetPath: string, workspaces: readonly WorkspaceDef[], stateDir: string): string {

@@ -7,6 +7,7 @@ import type {
   RulingItem, StructuredDiff, TaskRecord, ThreadRecord, ThreadTimelineItem, WorkflowRecipe,
 } from '../types'
 import { RichComposer } from './composer/RichComposer'
+import type { ComposerContextProps, ComposerSendPayload } from './composer/types'
 import { DiffDockThreadPane } from './dock/DiffDockThreadPane'
 import { ThreadPersistentBar } from './dock/ThreadPersistentBar'
 import { TimelineList } from './timeline/TimelineList'
@@ -29,9 +30,10 @@ interface DesktopSessionStageProps {
   readonly workflows: readonly WorkflowRecipe[]
   readonly connectors: readonly PublicConnectorView[]
   readonly draftValue: string
+  readonly composerContext?: ComposerContextProps
   readonly onDraftChange: (v: string) => void
   readonly onLoadMore: () => void
-  readonly onSend: (payload: { text: string; delivery: 'auto' | 'steer' | 'queue' | 'interrupt'; files: string[]; attachmentIds: string[] }) => Promise<void>
+  readonly onSend: (payload: ComposerSendPayload) => Promise<void>
   readonly onAbort: () => Promise<void>
   readonly onPromoteQueue: (qid: string) => Promise<void>
   readonly onRemoveQueue: (qid: string) => Promise<void>
@@ -149,6 +151,7 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
             mode={th ? 'thread' : 'secretary'}
             threadId={th?.id}
             workspaceId={wsId}
+            composerContext={props.composerContext}
             harnessId={th?.harness}
             harnessLabel={th ? `${th.harness} · ${th.editMode}` : '总秘 (零执行)'}
             busy={th ? (th.status === 'running' || th.status === 'waiting_approval') : props.secBusy}

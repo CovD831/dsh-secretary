@@ -128,11 +128,13 @@ export function createV4Routes(host: SecretaryHost, threads: DirectThreadManager
       if (method === 'GET' && attMatch) {
         const found = attachments.readBytes(safeDecode(attMatch[1]!))
         if (!found) { sendJson(404, { error: '附件不存在' }); return true }
+        const isImg = found.mimeType.startsWith('image/')
         res.writeHead(200, {
-          'content-type': found.mimeType,
+          'content-type': isImg ? found.mimeType : 'text/plain; charset=utf-8',
           'content-length': String(found.data.length),
           'cache-control': 'private, max-age=3600',
           'x-content-type-options': 'nosniff',
+          ...(!isImg ? { 'content-disposition': 'attachment', 'content-security-policy': "default-src 'none'; sandbox" } : {}),
         })
         res.end(found.data)
         return true

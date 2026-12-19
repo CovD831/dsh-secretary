@@ -42,9 +42,17 @@ export function SettingsWorkspacesPanel(props: {
   const pickRepoDir = async () => {
     try {
       const r = await api.pickDirectory()
-      if (r.path) {
-        setWsRepo(r.path)
-        if (!wsId) setWsId(r.path.split('/').filter(Boolean).pop()?.toLowerCase().replace(/[^a-z0-9-]+/g, '-') ?? '')
+      if (r.cancelled) return
+      if (!r.supported || r.busy) { props.onMessage(r.reason ?? '当前环境不支持原生选目录弹窗'); return }
+      const p = r.probe
+      if (p?.path) {
+        setWsRepo(p.path)
+        if (!wsId && p.suggestedId) setWsId(p.suggestedId)
+        if (p.currentBranch) setWsBranch(p.currentBranch)
+        if (p.suggestedEditMode) setWsEditMode(p.suggestedEditMode)
+        if (p.error) props.onMessage(p.error)
+      } else if (r.reason) {
+        props.onMessage(r.reason)
       }
     } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
   }

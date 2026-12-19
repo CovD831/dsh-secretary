@@ -1,6 +1,7 @@
 /** dsh-secretary v5 主指挥台组合根：Orca 现代 ADE 桌面三栏工作台、系统级双主题、移动端与按需右栏。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { DesktopSessionStage, type DesktopSessionView } from './components/DesktopSessionStage'
+import type { ComposerSendPayload } from './components/composer/types'
 import { DiffDock, type DockTabId } from './components/dock/DiffDock'
 import { type GovTabId } from './components/governance/GovernanceModal'
 import { MobileFleetDrawer } from './components/MobileFleetDrawer'
@@ -9,6 +10,7 @@ import { MobileWorkbenchShell, type MobileL1Tab } from './components/mobile/Mobi
 import { ThreadSidebar } from './components/sidebar/ThreadSidebar'
 import { Topbar } from './components/Topbar'
 import { WorkbenchModals } from './components/WorkbenchModals'
+import { useComposerWorkspace } from './hooks/useComposerWorkspace'
 import { useIsMobile } from './hooks/useIsMobile'
 import { useMobileAccess } from './hooks/useMobileAccess'
 import { usePersistentChoice, usePersistentFlag } from './hooks/usePersistentFlag'
@@ -108,7 +110,11 @@ export function App() {
     document.title = `${prefix}${activeThread ? activeThread.title : '总秘'} · dsh-secretary`
   }, [wb.rulings.length, activeThread])
 
-  const handleSend = async (payload: { text: string; delivery: 'auto' | 'steer' | 'queue' | 'interrupt'; files: string[]; attachmentIds: string[] }) => {
+  const fleetLabel = mobile.node?.nodeName || mobile.fleet.activeEntry?.nodeName || (mobile.isLoopback ? '本机' : '工作台')
+  const fleetCount = mobile.fleet.entries.length + (isLoopbackHostname() ? 1 : 0)
+  const composerContext = useComposerWorkspace({ workspaces: wb.settings.workspaces, fleetKey: mobile.fleet.activeKey, bootstrapped: wb.bootstrapped, conn: wb.conn, fleetLabel, isLoopback: mobile.isLoopback, fleetEntries: mobile.fleet.entries, relayNodes: mobile.relayNodes, onSelectFleetKey: selectFleetKey, onSelectRelayNode: mobile.selectRelayNode, onOpenFleet: () => setShowFleetDrawer(true), onOpenMobilePair: () => setShowMobilePair(true), onUpdateWorkspaces: next => wb.setSettings(s => ({ ...s, workspaces: next })), onToast: flashToast })
+
+  const handleSend = async (payload: ComposerSendPayload) => {
     if (activeThread) {
       const res = await api.sendThreadMessage(activeThread.id, payload)
       if (res.note) flashToast(res.note)
@@ -116,7 +122,7 @@ export function App() {
       await api.steerSecretaryChat(payload.text, payload.delivery === 'queue' ? 'followUp' : 'steer')
     } else {
       wb.secBusyRef.current = true; wb.setSecBusy(true)
-      try { await api.sendSecretaryChat(payload.text) }
+      try { await api.sendSecretaryChat(payload.text, { workspaceId: payload.workspaceId ?? composerContext.selectedWorkspaceId, files: payload.files, attachmentIds: payload.attachmentIds }) }
       finally { wb.secBusyRef.current = false; wb.setSecBusy(false); wb.setSecStream(''); wb.setSecTools([]) }
     }
   }
@@ -154,8 +160,6 @@ export function App() {
     flashToast(`已引用 ${token}`)
   }, [flashToast])
 
-  const fleetLabel = mobile.node?.nodeName || mobile.fleet.activeEntry?.nodeName || (mobile.isLoopback ? '本机' : '工作台')
-  const fleetCount = mobile.fleet.entries.length + (isLoopbackHostname() ? 1 : 0)
   const fleetDrawer = showFleetDrawer && (
     <MobileFleetDrawer
       isLoopback={mobile.isLoopback} activeKey={mobile.fleet.activeKey} currentNode={mobile.node}
@@ -180,11 +184,7 @@ export function App() {
   const archiveThread = (id: string) => { void api.updateThread(id, { archived: true }).then(() => { if (activeId === id) setActiveId('secretary') }) }
   const renameThread = (id: string, title: string) => { void api.updateThread(id, { title }).then(th => { wb.setThreads(prev => prev.map(x => x.id === id ? { ...x, title: th.title } : x)); flashToast('已重命名工位') }) }
   const deleteThread = (id: string) => { void api.deleteThread(id) }
-  const handleThreadUpdated = (updated?: typeof activeThread) => {
-    if (updated) wb.setThreads(prev => prev.map(x => (x.id === updated.id ? updated : x)))
-    else void api.listThreads().then(wb.setThreads)
-  }
-
+  const handleThreadUpdated = (updated?: typeof activeThread) => { if (updated) wb.setThreads(prev => prev.map(x => (x.id === updated.id ? updated : x))); else void api.listThreads().then(wb.setThreads) }
   const openCustomNewThread = (wsId?: string) => { setNewWsId(wsId); setShowNew(true) }
   const quickCreateThread = (wsId?: string) => {
     if (creatingThreadRef.current) return
@@ -193,13 +193,10 @@ export function App() {
     creatingThreadRef.current = true; setCreatingThread(true); flashToast('正在准备工作区…')
     void api.createThread({ workspaceId: targetWsId }).then(th => { wb.setThreads(prev => [th, ...prev.filter(x => x.id !== th.id)]); selectChannel(th.id) }).catch(e => flashToast(e instanceof Error ? e.message : String(e))).finally(() => { creatingThreadRef.current = false; setCreatingThread(false) })
   }
-  const openRaceModal = (prefill = '') => { setRacePrefillPrompt(prefill); setShowRace(true) }
-  const openSwarmModal = (prefill = '') => { setSwarmPrefillGoal(prefill); setShowSwarm(true) }
-  const toggleTheme = () => setTheme(t => (t === 'dark' ? 'light' : 'dark'))
+  const openRaceModal = (prefill = '') => { setRacePrefillPrompt(prefill); setShowRace(true) }; const openSwarmModal = (prefill = '') => { setSwarmPrefillGoal(prefill); setShowSwarm(true) }
+  const toggleTheme = () => setTheme(t => (t === 'dark' ? 'light' : 'dark')); const setActiveDraft = (val: string) => setDrafts(prev => ({ ...prev, [activeId]: val }))
   const handleAbort = async () => { if (activeThread) await api.abortThread(activeThread.id); else await api.abortSecretaryChat() }
-  const setActiveDraft = (val: string) => setDrafts(prev => ({ ...prev, [activeId]: val }))
-  const loadMore = () => { if (activeThread) void wb.loadMoreTimeline(activeThread.id) }
-  const refreshWorkflows = () => void api.listWorkflowRuns().then(wb.setWorkflowRuns)
+  const loadMore = () => { if (activeThread) void wb.loadMoreTimeline(activeThread.id) }; const refreshWorkflows = () => void api.listWorkflowRuns().then(wb.setWorkflowRuns)
 
   return (
     <div className="app-shell">
@@ -214,7 +211,7 @@ export function App() {
           workflowRuns={wb.workflowRuns} workflows={wb.workflows} workspaces={wb.settings.workspaces}
           swarms={wb.swarms} recentSwarmPosts={wb.recentSwarmPosts} selectedSwarmId={selectedSwarmId}
           selectedTaskId={selectedTaskId} harnesses={wb.harnesses} providers={wb.providers} connectors={wb.connectors}
-          focusBadgeCount={totalFocusBadge} activeSwarmsCount={activeSwarmsCount} draftValue={drafts[activeId] ?? ''}
+          focusBadgeCount={totalFocusBadge} activeSwarmsCount={activeSwarmsCount} draftValue={drafts[activeId] ?? ''} composerContext={composerContext}
           memoryAttention={wb.memoryAttention} evalProposals={wb.evalProposals}
           onResolveMemoryAttention={wb.resolveMemoryAttention} onAdoptProposal={handleAdoptProposal} onOpenModules={() => setGovTab('modules')}
           onSelectL1Tab={setMobileL1Tab} onOpenSession={selectChannel} onCloseSession={() => setMobileSessionOpen(false)}
@@ -256,7 +253,7 @@ export function App() {
             <DesktopSessionStage
               desktopView={desktopView} activeThread={activeThread} threads={wb.threads} timeline={wb.timeline}
               feed={wb.feed} tasks={wb.tasks} secBusy={wb.secBusy} secStream={wb.secStream} secTools={wb.secTools}
-              hasMore={wb.hasMore} rulings={wb.rulings} workflows={wb.workflows} connectors={wb.connectors}
+              hasMore={wb.hasMore} rulings={wb.rulings} workflows={wb.workflows} connectors={wb.connectors} composerContext={composerContext}
               draftValue={drafts[activeId] ?? ''} onDraftChange={setActiveDraft} onLoadMore={loadMore} onSend={handleSend}
               onAbort={handleAbort} onPromoteQueue={async qid => { if (activeThread) await api.promoteQueued(activeThread.id, qid) }}
               onRemoveQueue={async qid => { if (activeThread) await api.removeQueued(activeThread.id, qid) }}

@@ -175,10 +175,16 @@ export async function normalizeAndValidateWorkspaces(rawList: unknown): Promise<
     if (usedIds.has(id)) throw badRequest(`工作区 ID "${id}" 重复`)
     usedIds.add(id)
 
-    const editMode = item['editMode'] === 'in-place' ? 'in-place' : 'worktree'
+    const rawEdit = item['editMode']
+    let editMode: 'worktree' | 'in-place' = rawEdit === 'in-place' ? 'in-place' : 'worktree'
     let baseBranch = String(item['baseBranch'] ?? '').trim()
+    let probed: DirectoryInspectResult | undefined
+    if (rawEdit === 'auto') {
+      probed = await inspectDirectory(repo)
+      editMode = probed.suggestedEditMode
+    }
     if (editMode === 'worktree') {
-      const probe = await inspectDirectory(repo)
+      const probe = probed ?? await inspectDirectory(repo)
       if (!probe.isGitRepo || !probe.hasCommits) {
         throw badRequest(`工作区 "${id}" 不是有效 Git 仓库（或尚无提交），无法开启 worktree 隔离；可改用 in-place 原地修改`)
       }
@@ -195,7 +201,7 @@ export async function normalizeAndValidateWorkspaces(rawList: unknown): Promise<
         }
       }
     } else if (!baseBranch) {
-      baseBranch = 'main'
+      baseBranch = (probed ?? (rawEdit === 'auto' ? await inspectDirectory(repo) : undefined))?.currentBranch || 'main'
     }
 
     const cowPaths = validateCowPaths(item['cowPaths'], id)

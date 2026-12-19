@@ -1,6 +1,7 @@
 /** 强类型 REST API 客户端：与后端所有路由路径和 JSON 字段（items / entries）100% 对齐。 */
 import { mobileApi, swarmApi } from './api-p1'
 import { buildFleetHeaders, resolveApiUrl } from './fleet-store'
+import type { PickDirectoryResponse } from '../components/composer/types'
 import type {
   AcceptanceItem, AcceptanceReport, AgentProfile, AppSettings, ApprovalGrant, ApprovalGrantScope, AttachmentRef, CapabilityId, ConnectorPreset, ConnectorTestResult, ExternalAppTarget, FeedEntry, GatewayDiscovery,
   HarnessProbe, ImportableSession, MergePreflight, PickRaceOutcome, ProviderSummary, PublicConnectorView, RaceCompareResponse, RulingItem, StartRaceInput, StructuredDiff,
@@ -124,7 +125,16 @@ export const api = {
   // Secretary & Tasks & Rulings (严格对齐 http-server.ts 返回 { items } 契约)
   getFeed: (limit = 150) => request<{ items?: FeedEntry[]; entries?: FeedEntry[]; latestSeq?: number }>(`/api/feed?limit=${limit}`)
     .then(r => ({ items: r.items ?? r.entries ?? [], latestSeq: r.latestSeq ?? 0 })),
-  sendSecretaryChat: (text: string) => request<unknown>('/api/chat', { method: 'POST', body: JSON.stringify({ text }) }),
+  sendSecretaryChat: (text: string, opts?: { workspaceId?: string; files?: string[]; attachmentIds?: string[] }) =>
+    request<unknown>('/api/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        text,
+        ...(opts?.workspaceId ? { workspaceId: opts.workspaceId } : {}),
+        ...(opts?.files?.length ? { files: opts.files } : {}),
+        ...(opts?.attachmentIds?.length ? { attachmentIds: opts.attachmentIds } : {}),
+      }),
+    }),
   steerSecretaryChat: (text: string, mode: 'steer' | 'followUp' = 'steer') => request<unknown>('/api/chat/steer', { method: 'POST', body: JSON.stringify({ text, mode }) }),
   abortSecretaryChat: () => request<{ ok: boolean }>('/api/chat/abort', { method: 'POST', body: '{}' }),
   resetSecretaryChat: () => request<{ ok: boolean }>('/api/chat/reset', { method: 'POST', body: '{}' }),
@@ -191,7 +201,7 @@ export const api = {
   triggerDream: () => request<{ ok: boolean; reason?: string }>('/api/memory/dream', { method: 'POST', body: JSON.stringify({ force: true }) }),
   getWebSearch: () => request<{ enabled: boolean; provider: string; hasApiKey: boolean; baseUrl?: string }>('/api/web-search'),
   saveWebSearch: (body: Record<string, unknown>) => request<unknown>('/api/web-search', { method: 'PUT', body: JSON.stringify(body) }),
-  pickDirectory: () => request<{ path?: string; cancelled?: boolean }>('/api/workspaces/pick', { method: 'POST', body: '{}' }),
+  pickDirectory: () => request<PickDirectoryResponse>('/api/workspaces/pick', { method: 'POST', body: '{}' }),
 
   // Gateways (Magpie / Custom Relay), Profiles & Multi-step Workflows
   discoverGateway: (baseUrl?: string) =>
