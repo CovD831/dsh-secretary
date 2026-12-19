@@ -20,6 +20,7 @@ import {
 
 const execFileAsync = promisify(execFile)
 const normText = (s: string): string => s.trim().toLowerCase().replace(/\s+/g, ' ')
+const normTopicKey = (k?: string): string | undefined => k?.trim().toLowerCase().replace(/[\s_]+/g, '-') || undefined
 const validRef = validSourceRef
 const hasSecret = hasSecretShape
 const reject = makeWriteReject
@@ -146,23 +147,26 @@ export class MemoryWriter {
       }
       const allEntries = (await listMemoryPages(this.dir, ['m1', 'm2', 'm3', 'm4']))
         .filter((p): p is { relPath: string; page: FactPage } => p.page.layer !== 'm6').flatMap(p => p.page.entries.map(entry => ({ relPath: p.relPath, page: p.page, entry })))
-      const normStmt = normText(proposal.statement), normTopic = proposal.topicKey?.trim()
+      const normStmt = normText(proposal.statement), normTopic = normTopicKey(proposal.topicKey)
       const isUserAuth = !isInf && (proposal.sourceType === 'user_direct' || proposal.sourceType === 'user_ruling')
       const isOverride = isUserAuth && proposal.overrideTombstone === true
       const isActiveVeto = (e: MemoryEntry) => e.m2Kind === 'veto' && !e.invalidatedBy && (!e.validTo || Date.parse(e.validTo) > nowMs)
-      const activeTopics = new Set(allEntries.filter(({ entry: e }) => !e.invalidatedBy && e.m2Kind !== 'veto' && (!e.validTo || Date.parse(e.validTo) > nowMs) && e.topicKey?.trim())
-        .map(({ entry: e }) => `${e.scope}::${e.topicKey!.trim()}`))
+      const activeTopics = new Set(allEntries.filter(({ entry: e }) => !e.invalidatedBy && e.m2Kind !== 'veto' && (!e.validTo || Date.parse(e.validTo) > nowMs) && normTopicKey(e.topicKey))
+        .map(({ entry: e }) => `${e.scope}::${normTopicKey(e.topicKey)!}`))
       const tombHits = allEntries.filter(({ entry: e }) => {
         const activeVeto = isActiveVeto(e)
         if (!activeVeto && !e.invalidatedBy) return false
         if (!activeVeto && e.scope !== 'global' && e.scope !== proposal.scope) return false
         const sameStmt = normText(e.statement) === normStmt
-        const deadTopic = Boolean(normTopic && e.topicKey?.trim() === normTopic) && (activeVeto || (e.scope === proposal.scope && !activeTopics.has(`${e.scope}::${normTopic}`)))
+        const deadTopic = Boolean(normTopic && normTopicKey(e.topicKey) === normTopic) && (activeVeto || (e.scope === proposal.scope && !activeTopics.has(`${e.scope}::${normTopic}`)))
         return sameStmt || deadTopic
       })
       if (tombHits.length > 0 && !isOverride) return failAudit('tombstone-blocked', `命中防复活墓碑/否决条目 ${tombHits[0]!.entry.id}`)
+      if (isInf && proposal.layer === 'm2' && targetPage.entries.some(e => !e.invalidatedBy && (!e.validTo || Date.parse(e.validTo) > nowMs) && e.scope === proposal.scope && normText(e.statement) === normStmt)) {
+        return reject('duplicate-active-statement' as WriteRejectReason, '已存在相同有效记忆，跳过重复准入')
+      }
       const activeConflicts = allEntries.filter(({ entry: e }) =>
-        !e.invalidatedBy && (!e.validTo || Date.parse(e.validTo) > nowMs) && e.scope === proposal.scope && normTopic && e.topicKey?.trim() === normTopic && normText(e.statement) !== normStmt)
+        !e.invalidatedBy && (!e.validTo || Date.parse(e.validTo) > nowMs) && e.scope === proposal.scope && normTopic && normTopicKey(e.topicKey) === normTopic && normText(e.statement) !== normStmt)
       const toInvalidate = [...tombHits.filter(c => isActiveVeto(c.entry)), ...activeConflicts].filter((c, i, arr) => arr.findIndex(x => x.entry.id === c.entry.id) === i)
       if (toInvalidate.length > 0 && !isUserAuth) {
         const proposalMs = Date.parse(proposal.observedAt ?? nowIso)

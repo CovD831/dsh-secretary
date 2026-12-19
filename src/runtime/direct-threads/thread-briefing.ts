@@ -55,8 +55,42 @@ function scrub(text: string): string {
   return String(redactValue(text).value).replace(/\r\n/g, '\n').trim()
 }
 
+function findUnclosedMarkdown(s: string): { earliest: number; latestIdx: number; latestLen: number } | undefined {
+  let i = 0, codeLen = 0, codeIdx = -1, boldIdx = -1
+  while (i < s.length) {
+    if (s[i] === '`') {
+      let run = 0
+      while (i + run < s.length && s[i + run] === '`') run += 1
+      if (codeLen === 0) { codeLen = run; codeIdx = i }
+      else if (run === codeLen) { codeLen = 0; codeIdx = -1 }
+      i += run
+      continue
+    }
+    if (codeLen === 0 && s.startsWith('**', i)) {
+      boldIdx = boldIdx === -1 ? i : -1
+      i += 2
+      continue
+    }
+    i += 1
+  }
+  if (codeIdx === -1 && boldIdx === -1) return undefined
+  if (codeIdx === -1) return { earliest: boldIdx, latestIdx: boldIdx, latestLen: 2 }
+  if (boldIdx === -1) return { earliest: codeIdx, latestIdx: codeIdx, latestLen: codeLen }
+  return codeIdx < boldIdx
+    ? { earliest: codeIdx, latestIdx: boldIdx, latestLen: 2 }
+    : { earliest: boldIdx, latestIdx: codeIdx, latestLen: codeLen }
+}
+
 function clip(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, Math.max(1, max - 1))}…`
+  if (text.length <= max) return text
+  let head = text.slice(0, Math.max(1, max - 1))
+  while (true) {
+    const unclosed = findUnclosedMarkdown(head)
+    if (!unclosed) return `${head}…`
+    const trimmed = head.slice(0, unclosed.earliest).trimEnd()
+    if (trimmed) return `${trimmed}…`
+    head = head.slice(0, unclosed.latestIdx) + head.slice(unclosed.latestIdx + unclosed.latestLen)
+  }
 }
 
 function detectNeedsBoss(outcome: DirectTurnOutcome, cleanReply: string): boolean {

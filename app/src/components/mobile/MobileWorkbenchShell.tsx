@@ -21,6 +21,7 @@ interface MobileWorkbenchShellProps {
   readonly sessionOpen: boolean
   readonly conn: ConnState
   readonly theme: 'light' | 'dark'
+  readonly advancedMode?: boolean
   readonly toast: string
   readonly fleetLabel: string
   readonly isLoopback: boolean
@@ -100,11 +101,15 @@ interface MobileWorkbenchShellProps {
 
 export function MobileWorkbenchShell(props: MobileWorkbenchShellProps) {
   useVisualViewportLock()
+  const adv = Boolean(props.advancedMode)
+
+  useEffect(() => {
+    if (!adv && props.l1Tab === 'swarms') props.onSelectL1Tab('focus')
+  }, [adv, props.l1Tab, props.onSelectL1Tab])
 
   const lastWorkTabRef = useRef<'focus' | 'swarms'>('focus')
-  if (props.l1Tab === 'focus' || props.l1Tab === 'swarms') {
-    lastWorkTabRef.current = props.l1Tab
-  }
+  if (props.l1Tab === 'focus' || (adv && props.l1Tab === 'swarms')) lastWorkTabRef.current = props.l1Tab
+  else if (!adv && lastWorkTabRef.current === 'swarms') lastWorkTabRef.current = 'focus'
 
   const pendingQuickRef = useRef<{ text: string; resolve: () => void; reject: (err: unknown) => void } | null>(null)
   const onSendRef = useRef(props.onSend)
@@ -129,7 +134,7 @@ export function MobileWorkbenchShell(props: MobileWorkbenchShellProps) {
   }, [props.onOpenSession, props.activeThread, props.sessionOpen])
 
   const isWorkTab = props.l1Tab === 'focus' || props.l1Tab === 'swarms'
-  const workBadge = props.focusBadgeCount + props.activeSwarmsCount
+  const workBadge = adv ? props.focusBadgeCount + props.activeSwarmsCount : props.focusBadgeCount
 
   const tabs: Array<{
     readonly key: 'agents' | 'work' | 'hosts'
@@ -143,15 +148,30 @@ export function MobileWorkbenchShell(props: MobileWorkbenchShellProps) {
     { key: 'agents', label: '会话', icon: MessageSquare, active: props.l1Tab === 'agents', onClick: () => props.onSelectL1Tab('agents') },
     {
       key: 'work',
-      label: '待办与蜂群',
+      label: adv ? '待办与蜂群' : '待办',
       icon: Bell,
       active: isWorkTab,
       badge: workBadge,
       tone: props.focusBadgeCount > 0 ? 'rust' : 'brass',
-      onClick: () => props.onSelectL1Tab(isWorkTab ? props.l1Tab : lastWorkTabRef.current),
+      onClick: () => props.onSelectL1Tab(adv ? (isWorkTab ? props.l1Tab : lastWorkTabRef.current) : 'focus'),
     },
     { key: 'hosts', label: '主机与设置', icon: Laptop, active: props.l1Tab === 'hosts', onClick: () => props.onSelectL1Tab('hosts') },
   ]
+
+  const focusScreen = (
+    <MobileFocusScreen
+      rulings={props.rulings} grants={props.grants} watches={props.watches}
+      threads={props.threads} tasks={props.tasks} workItems={props.workItems}
+      workflowRuns={props.workflowRuns} workspaces={props.workspaces} selectedTaskId={props.selectedTaskId}
+      focusBadgeCount={props.focusBadgeCount} advancedMode={adv} memoryAttention={props.memoryAttention}
+      evalProposals={props.evalProposals} secBusy={props.secBusy}
+      onResolveMemoryAttention={props.onResolveMemoryAttention} onAdoptProposal={props.onAdoptProposal} onOpenModules={props.onOpenModules}
+      onSelectTask={props.onSelectTask} onResolveRuling={props.onResolveRuling} onRevokeGrant={props.onRevokeGrant}
+      onOpenThread={props.onOpenSession} onTaskUpdated={props.onTaskUpdated}
+      onFocusRefresh={props.onFocusRefresh} onWorkflowRefresh={props.onWorkflowRefresh}
+      onPrecipitateDraft={props.onPrecipitateDraft} onToast={props.onToast}
+    />
+  )
 
   return (
     <div className={`mob-shell${props.sessionOpen ? ' is-session' : ''}`}>
@@ -161,7 +181,7 @@ export function MobileWorkbenchShell(props: MobileWorkbenchShellProps) {
         <MobileSessionScreen
           activeThread={props.activeThread} threads={props.threads} timeline={props.timeline} feed={props.feed} tasks={props.tasks}
           connectors={props.connectors} harnesses={props.harnesses} providers={props.providers} workflows={props.workflows}
-          pendingRulings={props.rulings} attentionCount={props.focusBadgeCount}
+          pendingRulings={props.rulings} attentionCount={props.focusBadgeCount} advancedMode={adv}
           secBusy={props.secBusy} secStream={props.secStream} secTools={props.secTools} hasMore={props.hasMore}
           defaultWorkspaceId={props.workspaces[0]?.id} draftValue={props.draftValue}
           onDraftChange={props.onDraftChange} onBack={props.onCloseSession} onLoadMore={props.onLoadMore}
@@ -181,7 +201,7 @@ export function MobileWorkbenchShell(props: MobileWorkbenchShellProps) {
                 conn={props.conn} fleetLabel={props.fleetLabel} isLoopback={props.isLoopback}
                 activeFleetKey={props.activeFleetKey} fleetEntries={props.fleetEntries} relayNodes={props.relayNodes}
                 threads={props.threads} workspaces={props.workspaces} rulingsCount={props.rulings.length}
-                secretaryBusy={props.secBusy} latestFeed={props.feed[props.feed.length - 1]}
+                secretaryBusy={props.secBusy} latestFeed={props.feed[props.feed.length - 1]} advancedMode={adv}
                 onOpenSession={props.onOpenSession} onQuickSendSecretary={handleQuickSendSecretary}
                 onGoFocus={() => props.onSelectL1Tab('focus')}
                 onSelectFleetKey={props.onSelectFleetKey} onOpenFleet={props.onOpenFleet}
@@ -191,7 +211,7 @@ export function MobileWorkbenchShell(props: MobileWorkbenchShellProps) {
               />
             )}
 
-            {isWorkTab && (
+            {isWorkTab && (adv ? (
               <div className="mob-screen">
                 <div className="mob-tab2-bar">
                   <div className="mob-tab2-seg" role="tablist" aria-label="待办与蜂群切换">
@@ -213,20 +233,7 @@ export function MobileWorkbenchShell(props: MobileWorkbenchShellProps) {
                 </div>
 
                 <div className="mob-tab2-body">
-                  {props.l1Tab === 'focus' && (
-                    <MobileFocusScreen
-                      rulings={props.rulings} grants={props.grants} watches={props.watches}
-                      threads={props.threads} tasks={props.tasks} workItems={props.workItems}
-                      workflowRuns={props.workflowRuns} workspaces={props.workspaces} selectedTaskId={props.selectedTaskId}
-                      focusBadgeCount={props.focusBadgeCount} memoryAttention={props.memoryAttention}
-                      evalProposals={props.evalProposals} secBusy={props.secBusy}
-                      onResolveMemoryAttention={props.onResolveMemoryAttention} onAdoptProposal={props.onAdoptProposal} onOpenModules={props.onOpenModules}
-                      onSelectTask={props.onSelectTask} onResolveRuling={props.onResolveRuling} onRevokeGrant={props.onRevokeGrant}
-                      onOpenThread={props.onOpenSession} onTaskUpdated={props.onTaskUpdated}
-                      onFocusRefresh={props.onFocusRefresh} onWorkflowRefresh={props.onWorkflowRefresh}
-                      onPrecipitateDraft={props.onPrecipitateDraft} onToast={props.onToast}
-                    />
-                  )}
+                  {props.l1Tab === 'focus' && focusScreen}
 
                   {props.l1Tab === 'swarms' && (
                     <div className="mob-screen">
@@ -250,7 +257,7 @@ export function MobileWorkbenchShell(props: MobileWorkbenchShellProps) {
                   )}
                 </div>
               </div>
-            )}
+            ) : focusScreen)}
 
             {props.l1Tab === 'hosts' && (
               <MobileHostsScreen

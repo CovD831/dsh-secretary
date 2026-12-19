@@ -26,6 +26,7 @@ interface MobileSessionScreenProps {
   readonly workflows: readonly WorkflowRecipe[]
   readonly pendingRulings: readonly RulingItem[]
   readonly attentionCount: number
+  readonly advancedMode?: boolean
   readonly secBusy: boolean
   readonly secStream: string
   readonly secTools: ReadonlyArray<{ toolName: string; phase: string }>
@@ -253,7 +254,9 @@ export function MobileSessionScreen(props: MobileSessionScreenProps) {
                   ))}
                 </div>
               )}
-              <button type="button" className="mob-action-row" onClick={() => { setSheet(null); props.onOpenRace() }}><Zap size={16} /> 发起多路赛马</button>
+              {props.advancedMode && (
+                <button type="button" className="mob-action-row" onClick={() => { setSheet(null); props.onOpenRace() }}><Zap size={16} /> 发起多路赛马</button>
+              )}
               <button type="button" className="mob-action-row is-danger" onClick={() => { setSheet(null); props.onArchiveThread(th.id); props.onBack() }}><Archive size={16} /> 归档此工位</button>
             </div>
           </div>

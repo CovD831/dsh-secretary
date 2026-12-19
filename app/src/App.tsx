@@ -16,9 +16,8 @@ import { useWorkbenchData } from './hooks/useWorkbenchData'
 import { useWorkbenchHotkeys } from './hooks/useWorkbenchHotkeys'
 import { api } from './lib/api'
 import { isLoopbackHostname, removeFleetKey, selectFleetKey, upsertFleetEntry } from './lib/fleet-store'
-import { computeInboxTotalBadge } from './lib/focus-count'
+import { computeInboxTotalBadge, countUnruledAttentionTasks } from './lib/focus-count'
 import { runSlashCommand } from './lib/slash-actions'
-import { classifyTaskGroups } from './lib/summary-cleaner'
 import type { ConnectorPromptMeta, EvalProposalItem, SwarmSummaryView, WorkerHarnessId, WorkflowRecipe } from './types'
 
 const VIEWPORT_MODES = ['studio', 'screen'] as const
@@ -76,8 +75,7 @@ export function App() {
   })
 
   const activeThread = useMemo(() => wb.threads.find(t => t.id === activeId), [wb.threads, activeId])
-  const taskGroups = useMemo(() => classifyTaskGroups(wb.tasks), [wb.tasks])
-  const attentionTasks = taskGroups.attention.length
+  const attentionTasks = useMemo(() => countUnruledAttentionTasks(wb.tasks, wb.rulings), [wb.tasks, wb.rulings])
   const activeSwarmsCount = useMemo(() => wb.swarms.filter(s => s.status === 'active').length, [wb.swarms])
   const totalFocusBadge = useMemo(() => computeInboxTotalBadge({ rulings: wb.rulings, watches: wb.watches, threads: wb.threads, runs: wb.workflowRuns, attentionTasks, memoryAttention: wb.memoryAttention, evalProposals: wb.evalProposals, secBusy: wb.secBusy }), [wb.rulings, wb.watches, wb.threads, wb.workflowRuns, attentionTasks, wb.memoryAttention, wb.evalProposals, wb.secBusy])
 
@@ -97,7 +95,7 @@ export function App() {
     setDockOpen(open => { if (open && (dockTab === 'studio' || dockTab === 'screen')) return false; setDockTab(target); return true })
   }, [advancedMode, dockTab, viewportMode])
   const toggleInboxDock = useCallback(() => {
-    setDockOpen(open => { if (open && ['focus', 'tasks', 'swarms', 'workflows'].includes(dockTab)) return false; setDockTab('focus'); return true })
+    setDockOpen(open => { if (open && dockTab === 'focus') return false; setDockTab('focus'); return true })
   }, [dockTab])
   const handleDockTabChange = useCallback((tab: DockTabId) => { setDockTab(tab); if (tab === 'studio' || tab === 'screen') setViewportMode(tab) }, [setViewportMode])
   const handleCloseDock = useCallback(() => { setDockOpen(false) }, [])
@@ -207,7 +205,7 @@ export function App() {
     <div className="app-shell">
       {isMobile ? (
         <MobileWorkbenchShell
-          l1Tab={mobileL1Tab} sessionOpen={mobileSessionOpen} conn={wb.conn} theme={theme} toast={toast}
+          l1Tab={mobileL1Tab} sessionOpen={mobileSessionOpen} conn={wb.conn} theme={theme} toast={toast} advancedMode={advancedMode}
           fleetLabel={fleetLabel} isLoopback={mobile.isLoopback} activeFleetKey={mobile.fleet.activeKey}
           currentNode={mobile.node} fleetEntries={mobile.fleet.entries} relayNodes={mobile.relayNodes}
           activeThread={activeThread} threads={wb.threads} timeline={wb.timeline} hasMore={wb.hasMore}

@@ -49,6 +49,34 @@ function RawDetails({ label, raw }: { readonly label: string; readonly raw: stri
   )
 }
 
+function buildDisplayTask(entry: FeedEntry, linkedTask?: TaskRecord): TaskRecord | undefined {
+  const m = entry.meta
+  const hasSnap = Boolean(m && ('delivery' in m || 'status' in m))
+  if (!hasSnap) return linkedTask
+  const snap = m as Partial<TaskRecord>
+  if (!linkedTask) {
+    if (!entry.taskId || String(snap.status ?? '') === 'error') return undefined
+    return {
+      id: entry.taskId,
+      title: typeof snap.title === 'string' ? snap.title : entry.taskId,
+      mode: snap.mode === 'readonly' ? 'readonly' : 'coding',
+      status: typeof snap.status === 'string' ? snap.status : 'completed',
+      workDir: typeof snap.workDir === 'string' ? snap.workDir : '',
+      createdAt: typeof snap.createdAt === 'string' ? snap.createdAt : entry.at,
+      ...snap,
+    }
+  }
+  return {
+    ...linkedTask,
+    ...snap,
+    title: typeof snap.title === 'string' ? snap.title : linkedTask.title,
+    status: typeof snap.status === 'string' ? snap.status : linkedTask.status,
+    error: 'error' in snap ? snap.error : (typeof snap.status === 'string' ? undefined : linkedTask.error),
+    delivery: 'delivery' in snap ? snap.delivery : (typeof snap.status === 'string' ? undefined : linkedTask.delivery),
+    workspaceId: typeof snap.workspaceId === 'string' ? snap.workspaceId : linkedTask.workspaceId,
+  }
+}
+
 export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedProps) {
   const taskMap = useMemo(() => new Map((props.tasks ?? []).map(t => [t.id, t])), [props.tasks])
   const threadMap = useMemo(() => new Map((props.threads ?? []).map(t => [t.id, t])), [props.threads])
@@ -157,19 +185,20 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
           )
         }
 
-        if (entry.kind === 'delivery' && linkedTask) {
-          const st = formatTaskStatus(linkedTask.status)
-          const dur = formatDuration(linkedTask.delivery?.durationMs)
+        const displayTask = entry.kind === 'delivery' ? buildDisplayTask(entry, linkedTask) : undefined
+        if (entry.kind === 'delivery' && displayTask) {
+          const st = formatTaskStatus(displayTask.status)
+          const dur = formatDuration(displayTask.delivery?.durationMs)
           return (
             <article key={entry.id} className="delivery-receipt">
               <div className="delivery-receipt-head">
-                <span className="topbar-group"><span className={`pill pill-${st.tone}`}>{st.label}</span><strong>{linkedTask.title}</strong></span>
-                <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onOpenTask?.(linkedTask.id)}>查看简报与原文 <ChevronRight size={13} /></button>
+                <span className="topbar-group"><span className={`pill pill-${st.tone}`}>{st.label}</span><strong>{displayTask.title}</strong></span>
+                <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onOpenTask?.(displayTask.id)}>查看简报与原文 <ChevronRight size={13} /></button>
               </div>
-              <div className="delivery-receipt-lead">{extractL1Conclusion(linkedTask)}</div>
+              <div className="delivery-receipt-lead">{extractL1Conclusion(displayTask)}</div>
               <div className="nav-row-meta mono">
-                <span>{linkedTask.workspaceId ?? ''}</span>
-                {linkedTask.delivery?.changedFiles?.length ? <span>改动 {linkedTask.delivery.changedFiles.length} 文件</span> : null}
+                <span>{displayTask.workspaceId ?? ''}</span>
+                {displayTask.delivery?.changedFiles?.length ? <span>改动 {displayTask.delivery.changedFiles.length} 文件</span> : null}
                 {dur && <span>{dur}</span>}
               </div>
             </article>

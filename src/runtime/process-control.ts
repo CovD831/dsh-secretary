@@ -8,7 +8,7 @@ export const DEFAULT_BASH_TIMEOUT_SECONDS = 180
 export const DEFAULT_IDLE_TIMEOUT_MS = { readonly: 90_000, coding: 180_000 } as const
 
 export const SEATBELT_DENY_ENV_RULES = [
-  '(deny file-read* (require-all (regex #"(^|/)\\.env(\\.[^/]+|rc)?$") (require-not (regex #"(^|/)\\.env\\.(example|sample|template)$"))))',
+  '(deny file-read* (require-all (regex #"(^|/)\\.env(\\.[^/]+|rc)?$") (require-not (regex #"(^|/)\\.env(\\.[-A-Za-z0-9_]+)*\\.(example|sample|template)$"))))',
   '(deny file-write* (regex #"(^|/)\\.env(\\.[^/]+|rc)?$"))',
 ].join('\n')
 
@@ -155,6 +155,7 @@ export function buildSandboxChildEnv(
     ...baseEnv,
     PYTHONDONTWRITEBYTECODE: '1',
     UV_NO_SYNC: '1',
+    UV_FROZEN: '1',
     COREPACK_ENABLE_DOWNLOAD_PROMPT: '0',
     pnpm_config_verify_deps_before_run: 'false',
     pnpm_config_manage_package_manager_versions: 'false',

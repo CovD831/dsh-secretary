@@ -19,7 +19,9 @@ export const FILE_WRITE_TOOLS = new Set(['write', 'edit'])
 export const SHELL_TOOLS = new Set(['bash', 'powershell'])
 
 const HARD_REDLINE_PATH_RE = /(?:^|\/)(?:\.dsh|\.pi|\.ssh|\.aws|\.env(?:\.[^/]+|rc)?|id_(?:rsa|ed25519|ecdsa)|[^/]+_ed25519|connectors\/vault\.(?:key|enc))(?=$|\/)/i
-const SAFE_ENV_TEMPLATE_RE = /(?:^|\/)\.env\.(?:example|sample|template)$/i
+const SAFE_ENV_TEMPLATE_RE = /(?:^|\/)\.env(?:\.[A-Za-z0-9_-]+)*\.(?:example|sample|template)$/i
+const ENV_SHELL_TOKEN_RE = /(?:^|[\s"'=/>(<;|&])(\.env(?:rc|(?:\.[a-zA-Z0-9_-]+)*))(?=$|[\s"';|&>)'/])/gi
+const hasUnsafeEnvShellToken = (cmd: string): boolean => [...cmd.matchAll(ENV_SHELL_TOKEN_RE)].some(m => !SAFE_ENV_TEMPLATE_RE.test(m[1]!))
 const EGO_PATH_RE = /(?:\.local\/share\/ego\b|ego\s+lite\.app\b|com\.citrolabs\.ego\.)/i
 const EGO_SHELL_RE = /(?:\bego-browser\b|ego[\s\\]+lite\.app|\.local\/share\/ego\b|com\.citrolabs\.ego\.)/i
 const PROTECTED_PATH_RE = /(?:^|\/)(?:\.git|\.github|\.dsh|\.pi|\.ssh|\.env(?:\.[^/]+|rc)?|.*(?:secret|credential|private[_-]?key|id_rsa|id_ed25519|_ed25519).*|.*\.(?:pem|key))(?=$|\/)/i
@@ -28,7 +30,6 @@ const HARM_SHELL_PATTERNS: readonly [RegExp, string][] = [
   [/\bgit\s+push\b/i, '外部推送 git push'],
   [/\brm\s+-[a-zA-Z]*r[a-zA-Z]*f\b|\brm\s+-[a-zA-Z]*f[a-zA-Z]*r\b/i, '破坏性删除 rm -rf'],
   [/\bgit\s+(?:reset\s+--hard|clean\s+-[a-zA-Z]*f)/i, '破坏性覆写工作树'],
-  [/(?:^|[\s"'=/])\.env(?:\.[a-zA-Z0-9_-]+|rc)?(?=$|[\s"';|&>)])/i, '触碰敏感凭据文件 .env'],
   [/(?:~|\$HOME)\/\.(?:dsh|pi|ssh|aws)\b/, '触碰宿主敏感配置目录'],
   [/\bcurl\b.*(?:-d\b|--data|-X\s*(?:POST|PUT|DELETE))/i, '外部网络写请求'],
   [/\bsudo\b/, '提权命令 sudo'],
@@ -89,7 +90,7 @@ export function isHardRedline(toolName: string, input: unknown, workDir: string)
   if (SHELL_TOOLS.has(toolName)) {
     const cmd = extractCommandArg(input)
     if (EGO_SHELL_RE.test(cmd)) return '禁止在 Worker 沙箱内调用 ego-browser / Ego Lite IPC（防沙箱逃逸与个人态泄露）'
-    if (/(?:^|[\s"'=/>(<;|&])\.env(?:\.[a-zA-Z0-9_-]+|rc)?(?=$|[\s"';|&>)])/i.test(cmd)) return `命令触碰敏感 .env* 凭据文件: ${cmd.slice(0, 120)}`
+    if (hasUnsafeEnvShellToken(cmd)) return `命令触碰敏感 .env* 凭据文件: ${cmd.slice(0, 120)}`
     if (/(?:^|[\s"'=/>(<;|&])(?:~\/|\$HOME\/|\/[^\s"']*\/)?\.(?:dsh|pi|ssh|aws)(?=$|[\s/"';|&>)])/i.test(cmd)) return `命令触碰敏感宿主配置目录: ${cmd.slice(0, 120)}`
     if (/connectors\/vault\.(?:key|enc)\b/i.test(cmd)) return `命令触碰加密连接器凭据库: ${cmd.slice(0, 120)}`
     if (/\bosascript\b.*\bdo\s+shell\s+script\b|\bsandbox-exec\b/i.test(cmd)) return `禁止尝试通过 osascript / sandbox-exec 绕过沙箱: ${cmd.slice(0, 120)}`

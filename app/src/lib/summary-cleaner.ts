@@ -7,6 +7,19 @@ const FILLER_PREFIX_RE = /^(?:(?:好的|明白|收到|当然)[，,\s]*)?(?:I['�
 const CONCLUSION_HEAD_RE = /^#{1,4}\s*(?:[一二三四五\d]+[、.\s]*)?(?:结论|总结|核心结论|摘要|概览|TL;DR)\b/i
 const BOILERPLATE_LEAD_RE = /^(?:已完成(?:只读)?(?:检查|排查|核查|扫描|分析)[^。\n]{0,36}[。！]?|未做任何修改[。！]?|只读检查完成[^。\n]{0,30}[。！]?|验证命令[：:]\s*\d+\/\d+\s*通过)(?:\s*(?:未做任何修改[。！]?|回报如下[：:]?|结果如下[：:]?|摘要如下[：:]?|如下[：:]?))*$/i
 const INLINE_CONCLUSION_RE = /^(?:核心)?结论[：:]\s*(.+)$/
+const PHASE_LABELS: Record<string, string> = {
+  running: '运行中',
+  provisioning: '准备工作区',
+  preparing: '初始化环境',
+  diff_review: '复核变更',
+  distilling: '提炼简报',
+  waiting_quota: '等待配额',
+  verifying: '验证中',
+  settling: '收尾中',
+  reworking: '返工修改',
+  queued: '排队中',
+  paused: '已暂停',
+}
 
 export interface StructuredTaskBrief {
   readonly source: 'distilled' | 'structured' | 'error' | 'empty'
@@ -123,7 +136,11 @@ export function extractL1Conclusion(task: TaskRecord): string {
   if (task.status === 'cancelled' || task.status === 'aborted') {
     return formatTaskError(task.error || '任务已中断或取消')
   }
-  if (task.status === 'running') return task.phase ? `执行中 · ${task.phase}` : '后台子代理执行中…'
+  if (task.status === 'running') {
+    if (!task.phase) return '后台子代理执行中…'
+    const label = PHASE_LABELS[task.phase]
+    return label ? `执行中 · ${label}` : '执行中'
+  }
   if (task.status === 'queued' || task.status === 'pending') return '排队等待执行中…'
   if (task.status === 'waiting_approval') return '等待你的审批裁决后继续推进'
   if (task.status === 'waiting_quota') return '等待模型配额恢复后继续'

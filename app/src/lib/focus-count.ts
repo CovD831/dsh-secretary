@@ -1,5 +1,5 @@
 /** 「需我关注」聚合计数与流水线拍板门提取（纯函数）。 */
-import type { EvalProposalItem, MemoryAttentionView, RulingItem, ThreadRecord, WatchItem, WorkflowRunRecord, WorkflowStepRun } from '../types.ts'
+import type { EvalProposalItem, MemoryAttentionView, RulingItem, TaskRecord, ThreadRecord, WatchItem, WorkflowRunRecord, WorkflowStepRun } from '../types.ts'
 
 export interface GateInfo {
   readonly run: WorkflowRunRecord
@@ -15,6 +15,16 @@ export function waitingGates(runs: readonly WorkflowRunRecord[]): GateInfo[] {
     if (step) out.push({ run, step, rulingId: step.rulingId })
   }
   return out
+}
+
+export function countUnruledAttentionTasks(tasks: readonly TaskRecord[], rulings: readonly RulingItem[]): number {
+  const ruledIds = new Set(
+    rulings.filter(r => r.status === 'pending').map(r => r.taskId).filter((id): id is string => Boolean(id)),
+  )
+  return tasks.filter(t => {
+    if (t.status === 'failed' || t.status === 'error' || t.status === 'waiting_quota') return true
+    return t.status === 'waiting_approval' && !ruledIds.has(t.id)
+  }).length
 }
 
 export function computeFocusBadge(src: {

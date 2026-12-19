@@ -1,7 +1,6 @@
 import { RefreshCw } from 'lucide-react'
-import { useState } from 'react'
-import { computeInboxTotalBadge } from '../../lib/focus-count'
-import { classifyTaskGroups } from '../../lib/summary-cleaner'
+import { useEffect, useState } from 'react'
+import { computeInboxTotalBadge, countUnruledAttentionTasks } from '../../lib/focus-count'
 import type { ApprovalGrant, ApprovalGrantScope, EvalProposalItem, MemoryAttentionView, RulingItem, TaskRecord, ThreadRecord, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef } from '../../types'
 import { FocusInboxPanel } from '../dock/FocusInboxPanel'
 import { TaskDetailPanel } from '../dock/TaskDetailPanel'
@@ -21,6 +20,7 @@ interface MobileFocusScreenProps {
   readonly workspaces: readonly WorkspaceDef[]
   readonly selectedTaskId: string | null
   readonly focusBadgeCount?: number
+  readonly advancedMode?: boolean
   readonly memoryAttention?: readonly MemoryAttentionView[]
   readonly evalProposals?: readonly EvalProposalItem[]
   readonly secBusy?: boolean
@@ -40,10 +40,13 @@ interface MobileFocusScreenProps {
 
 export function MobileFocusScreen(props: MobileFocusScreenProps) {
   const [subTab, setSubTab] = useState<FocusSubTab>('rulings')
+  useEffect(() => {
+    if (!props.advancedMode && subTab === 'workflows') setSubTab('rulings')
+  }, [props.advancedMode, subTab])
   const selectedTask = props.selectedTaskId ? props.tasks.find(t => t.id === props.selectedTaskId) : undefined
   const focusCount = props.focusBadgeCount ?? computeInboxTotalBadge({
     rulings: props.rulings, watches: props.watches, threads: props.threads, runs: props.workflowRuns,
-    attentionTasks: classifyTaskGroups(props.tasks).attention.length, memoryAttention: props.memoryAttention, evalProposals: props.evalProposals, secBusy: props.secBusy,
+    attentionTasks: countUnruledAttentionTasks(props.tasks, props.rulings), memoryAttention: props.memoryAttention, evalProposals: props.evalProposals, secBusy: props.secBusy,
   })
 
   return (
@@ -78,13 +81,15 @@ export function MobileFocusScreen(props: MobileFocusScreenProps) {
           >
             后台任务 ({props.tasks.length})
           </button>
-          <button
-            type="button" role="tab" aria-selected={subTab === 'workflows'}
-            className={`mob-seg-btn tabular${subTab === 'workflows' ? ' is-active' : ''}`}
-            onClick={() => setSubTab('workflows')}
-          >
-            流水线 ({props.workflowRuns.length})
-          </button>
+          {props.advancedMode && (
+            <button
+              type="button" role="tab" aria-selected={subTab === 'workflows'}
+              className={`mob-seg-btn tabular${subTab === 'workflows' ? ' is-active' : ''}`}
+              onClick={() => setSubTab('workflows')}
+            >
+              流水线 ({props.workflowRuns.length})
+            </button>
+          )}
         </div>
       </div>
 
@@ -108,7 +113,7 @@ export function MobileFocusScreen(props: MobileFocusScreenProps) {
             onRevokeGrant={props.onRevokeGrant}
             onOpenThread={props.onOpenThread}
             onOpenTask={id => { props.onSelectTask(id); setSubTab('tasks') }}
-            onOpenWorkflows={() => setSubTab('workflows')}
+            onOpenWorkflows={() => { if (props.advancedMode) setSubTab('workflows') }}
             onRefreshFocus={props.onFocusRefresh}
             onRefreshWorkflows={props.onWorkflowRefresh}
             onToast={props.onToast}
@@ -129,7 +134,7 @@ export function MobileFocusScreen(props: MobileFocusScreenProps) {
           )
         )}
 
-        {subTab === 'workflows' && (
+        {props.advancedMode && subTab === 'workflows' && (
           <WorkflowRunPanel
             runs={props.workflowRuns}
             onOpenTask={id => { props.onSelectTask(id); setSubTab('tasks') }}

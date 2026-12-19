@@ -22,6 +22,7 @@ interface MobileAgentsHomeProps {
   readonly workspaces: readonly WorkspaceDef[]
   readonly rulingsCount: number
   readonly secretaryBusy: boolean
+  readonly advancedMode?: boolean
   readonly latestFeed?: FeedEntry
   readonly onOpenSession: (id: string) => void
   readonly onQuickSendSecretary: (text: string) => Promise<void>
@@ -262,8 +263,12 @@ export function MobileAgentsHome(props: MobileAgentsHomeProps) {
             </div>
             <div className="mob-sheet-body">
               <button type="button" className="mob-action-row" onClick={() => { setShowLaunchSheet(false); props.onOpenNew(activeWsFilter) }}><Plus size={16} /> 新建直连工位</button>
-              <button type="button" className="mob-action-row" onClick={() => { setShowLaunchSheet(false); props.onOpenRace() }}><Zap size={16} /> 多路赛马</button>
-              <button type="button" className="mob-action-row" onClick={() => { setShowLaunchSheet(false); props.onOpenSwarm() }}><Users size={16} /> 组建蜂群</button>
+              {props.advancedMode && (
+                <>
+                  <button type="button" className="mob-action-row" onClick={() => { setShowLaunchSheet(false); props.onOpenRace() }}><Zap size={16} /> 多路赛马</button>
+                  <button type="button" className="mob-action-row" onClick={() => { setShowLaunchSheet(false); props.onOpenSwarm() }}><Users size={16} /> 组建蜂群</button>
+                </>
+              )}
               <button type="button" className="mob-action-row" onClick={() => { setShowLaunchSheet(false); props.onOpenImport() }}><History size={16} /> 导入历史会话</button>
             </div>
           </div>
