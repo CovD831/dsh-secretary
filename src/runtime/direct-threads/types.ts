@@ -242,6 +242,7 @@ export interface DirectTurnCallbacks {
   readonly onSessionMeta: (meta: { readonly sessionId?: string; readonly sessionFile?: string; readonly externalSessionId?: string; readonly provider?: string; readonly model?: string }) => void
   readonly onPgid?: (pgid: number | null) => void
   readonly onAssistantDelta: (delta: string) => void
+  readonly onAssistantMessageEnd?: () => void
   readonly onReasoningDelta: (delta: string) => void
   readonly onToolStart: (tool: { readonly callId: string; readonly name: string; readonly category: ToolCallCategory; readonly summary?: string; readonly inputPreview?: string }) => void
   readonly onToolEnd: (tool: { readonly callId: string; readonly name: string; readonly status: ToolCallStatus; readonly outputPreview?: string; readonly diffPreview?: string; readonly durationMs?: number }) => void
@@ -279,6 +280,7 @@ export interface CreateThreadInput {
   readonly provider?: string; readonly model?: string; readonly effort?: string
   readonly capabilities?: readonly CapabilityId[]; readonly strictIsolation?: boolean
   readonly editMode?: ThreadEditMode; readonly cwd?: string; readonly race?: ThreadRaceMeta; readonly swarm?: ThreadSwarmMeta
+  readonly deferPrepare?: boolean
 }
 
 export interface SendMessageInput {

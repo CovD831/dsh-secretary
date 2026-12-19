@@ -5,6 +5,7 @@ import type { SpineAppender } from '../../spine/types.ts'
 import type { StateStore } from '../../storage/state-store.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
 import { needsDistillation } from '../task-distiller.ts'
+import type { OwedThreadBriefingItem } from '../task-briefing.ts'
 import type { DirectTurnOutcome, ThreadRecord, ThreadSupervisorReport } from './types.ts'
 
 const KV_PENDING_THREAD_REPORTS = 'v4-pending-thread-reports'
@@ -49,6 +50,7 @@ export interface ThreadSupervisorBridgeDeps {
   readonly isClosed?: () => boolean
   readonly timeoutMs?: number
   readonly now?: () => Date
+  readonly onSecretaryReport?: (item: OwedThreadBriefingItem) => void
 }
 
 function scrub(text: string): string {
@@ -151,6 +153,12 @@ export class ThreadSupervisorBridge {
 
   clearPending(): void { this.deps.store.setRaw(KV_PENDING_THREAD_REPORTS, []) }
 
+  removePendingIfTurnMatches(threadId: string, turnId: string): void {
+    const list = this.loadPending()
+    const next = list.filter(e => !(e.threadId === threadId && e.report.turnId === turnId))
+    if (next.length !== list.length) this.deps.store.setRaw(KV_PENDING_THREAD_REPORTS, next)
+  }
+
   recordTurnEnded(rec: ThreadRecord, outcome: DirectTurnOutcome, opts?: { readonly llmDistill?: boolean }): Promise<void> {
     if (this.deps.isClosed?.()) return Promise.resolve()
     const status: ThreadSupervisorReport['status'] = outcome.error ? 'error' : outcome.aborted ? 'aborted' : 'completed'
@@ -169,7 +177,7 @@ export class ThreadSupervisorBridge {
     const allowLlm = opts?.llmDistill ?? this.deps.enableLlmDistill ?? Boolean(this.deps.complete)
     const shouldDistill = allowLlm && Boolean(this.deps.complete) && status === 'completed' && needsDistillation(cleanReply)
     if (!shouldDistill) {
-      this.finalizeSideEffects(rec, initialReport)
+      this.finalizeSideEffects(rec, initialReport, promptPreview)
       return Promise.resolve()
     }
 
@@ -201,7 +209,7 @@ export class ThreadSupervisorBridge {
         if (this.controllers.get(rec.id) === ctrl) this.controllers.delete(rec.id)
         if (this.inflight.get(rec.id) === job) this.inflight.delete(rec.id)
       }
-      if (!this.deps.isClosed?.()) this.finalizeSideEffects(rec, finalReport)
+      if (!this.deps.isClosed?.()) this.finalizeSideEffects(rec, finalReport, promptPreview)
     })()
 
     this.inflight.set(rec.id, job)
@@ -216,7 +224,7 @@ export class ThreadSupervisorBridge {
     })
   }
 
-  private finalizeSideEffects(rec: ThreadRecord, report: ThreadSupervisorReport): void {
+  private finalizeSideEffects(rec: ThreadRecord, report: ThreadSupervisorReport, promptPreview: string): void {
     this.deps.bus.emit('thread.report_ready', { threadId: rec.id, title: rec.title, report }, report.at)
     this.deps.appender.append({
       id: `thread-report:${rec.id}:${report.turnId}`, at: report.at, stream: `thread:${rec.id}`,
@@ -233,6 +241,14 @@ export class ThreadSupervisorBridge {
           harness: rec.harness, origin: report.origin, status: report.status,
           ...(report.needsBoss ? { needsBoss: true } : {}), brief: report.brief,
         },
+      })
+    }
+    if (report.origin === 'secretary' && report.status !== 'aborted') {
+      this.deps.onSecretaryReport?.({
+        threadId: rec.id, title: rec.title, ...(rec.workspaceId ? { workspaceId: rec.workspaceId } : {}),
+        harness: rec.harness, turnId: report.turnId, status: report.status,
+        ...(report.needsBoss ? { needsBoss: true } : {}), brief: report.brief, promptPreview,
+        deliveryFeedId: `th-rep-${rec.id}-${report.turnId}`,
       })
     }
   }

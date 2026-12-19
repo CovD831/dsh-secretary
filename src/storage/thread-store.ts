@@ -1,4 +1,5 @@
 /** 规范化 SQLite threads 与 thread_items 投影存储（WAL 模式、O(1) 单行更新、游标分页与只读投影重建安全）。 */
+import { randomUUID } from 'node:crypto'
 import type { StoredTimelineRow, ThreadRecord, ThreadTimelineItem } from '../runtime/direct-threads/types.ts'
 import { capturePgidIdentity } from '../runtime/long-run-control.ts'
 import { killProcessGroup } from '../runtime/process-control.ts'
@@ -17,10 +18,15 @@ export interface ListTimelineOptions {
 
 export class ThreadStore {
   private readonly now: () => Date
+  private readonly bootInterruptedSecretary: ThreadRecord[] = []
 
   constructor(private readonly store: StateStore, now: () => Date = () => new Date()) {
     this.now = now
     this.initSchema()
+  }
+
+  consumeBootInterruptedSecretaryThreads(): ThreadRecord[] {
+    return this.bootInterruptedSecretary.splice(0)
   }
 
   private initSchema(): void {
@@ -186,14 +192,28 @@ export class ThreadStore {
           this.updateItem(rec.id, { ...item, streaming: false })
         }
       }
-      this.upsertThread({
+      const lastUserRow = this.store.db.prepare(
+        `SELECT data_json FROM thread_items WHERE thread_id = ? AND kind = 'user_message' ORDER BY seq DESC LIMIT 1`,
+      ).get(rec.id) as { data_json?: string } | undefined
+      let lastOrigin: unknown
+      if (lastUserRow?.data_json) {
+        try { lastOrigin = (JSON.parse(lastUserRow.data_json) as { origin?: unknown }).origin } catch { /* ignore */ }
+      }
+      this.appendItem(rec.id, {
+        id: `e-boot-${randomUUID().slice(0, 8)}`,
+        kind: 'error',
+        createdAt: nowIso,
+        message: '服务重启，上轮执行已中断，工位已恢复为待命态（可直接发消息续聊）',
+      })
+      const updated = this.upsertThread({
         ...rec,
         status: 'idle',
         activePgid: undefined,
         activePgidIdentity: undefined,
-        lastError: rec.lastError ?? '服务重启，会话已恢复为待命态（可继续发送消息续聊）',
+        lastError: '服务重启，上轮执行已中断，已恢复待命（可直接继续对话）',
         updatedAt: nowIso,
       })
+      if (lastOrigin === 'secretary') this.bootInterruptedSecretary.push(updated)
       count += 1
     }
     return count

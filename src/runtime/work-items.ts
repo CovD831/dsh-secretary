@@ -138,6 +138,11 @@ export class WorkItemManager {
     })
   }
 
+  /** 返工且未重设验收项时清除无受保护路径的旧验收单，防止陈旧标准或环境 unmeasured 死锁延续。 */
+  clearAcceptance(id: string): WorkItemRecord | undefined {
+    return this.patchItem(id, () => ({ acceptance: undefined, latestAcceptanceReport: undefined, lastFailureFingerprints: undefined }))
+  }
+
   recordAcceptanceReport(id: string, report: AcceptanceReport): WorkItemRecord | undefined {
     return this.patchItem(id, () => ({ latestAcceptanceReport: report, lastFailureFingerprints: report.failureFingerprints }))
   }

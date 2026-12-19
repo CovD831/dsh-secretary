@@ -4,13 +4,15 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import type {
   ApprovalGrantScope, ConnectorPromptMeta, FeedEntry, MergePreflight, PublicConnectorView,
-  RulingItem, StructuredDiff, TaskRecord, ThreadRecord, ThreadTimelineItem, WorkflowRecipe,
+  RulingItem, StructuredDiff, TaskDetailTab, TaskRecord, ThreadRecord, ThreadTimelineItem, WorkflowRecipe,
 } from '../types'
 import { RichComposer } from './composer/RichComposer'
 import type { ComposerContextProps, ComposerSendPayload } from './composer/types'
 import { DiffDockThreadPane } from './dock/DiffDockThreadPane'
 import { ThreadPersistentBar } from './dock/ThreadPersistentBar'
+import { LiveActivityBar } from './timeline/LiveActivityBar'
 import { TimelineList } from './timeline/TimelineList'
+import type { LivePulseItem } from '../hooks/useLiveActivityPulse'
 import { WorkspaceFilesPane } from './WorkspaceFilesPane'
 
 export type DesktopSessionView = 'chat' | 'changes' | 'files' | 'persist'
@@ -40,14 +42,16 @@ interface DesktopSessionStageProps {
   readonly onSlashAction: (cmd: string, arg: string) => Promise<boolean>
   readonly onHashSwitch: (target: string) => Promise<void>
   readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
-  readonly onOpenTask: (taskId?: string) => void
-  readonly onOpenThread: (id: string) => void
+  readonly onOpenTask: (taskId?: string, tab?: TaskDetailTab) => void
+  readonly onOpenThread: (id: string, view?: DesktopSessionView) => void
   readonly onOpenFocus: () => void
   readonly onConnectPrompt: (meta: ConnectorPromptMeta) => void
+  readonly onTaskUpdated?: () => void
   readonly onThreadUpdated: () => void
   readonly onInsertFileRef: (path: string) => void
   readonly onOpenMemory?: () => void
   readonly onTombstoneMemory?: (id: string) => Promise<void>
+  readonly livePulseItems?: readonly LivePulseItem[]
   readonly onToast: (msg: string) => void
 }
 
@@ -126,9 +130,8 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
       {view === 'chat' && (
         <>
           <TimelineList
-            mode={th ? 'thread' : 'secretary'}
-            sessionKey={th ? th.id : 'secretary'}
-            scrollNonce={scrollNonce}
+            mode={th ? 'thread' : 'secretary'} thread={th}
+            sessionKey={th ? th.id : 'secretary'} scrollNonce={scrollNonce}
             items={props.timeline}
             feed={props.feed}
             tasks={props.tasks}
@@ -146,7 +149,11 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
             onConnectPrompt={props.onConnectPrompt}
             onOpenMemory={props.onOpenMemory}
             onTombstoneMemory={props.onTombstoneMemory}
+            onTaskUpdated={props.onTaskUpdated}
+            onThreadUpdated={props.onThreadUpdated}
+            onToast={props.onToast}
           />
+          {!th && <LiveActivityBar items={props.livePulseItems ?? []} onOpenTask={props.onOpenTask} onOpenThread={props.onOpenThread} />}
           <RichComposer
             mode={th ? 'thread' : 'secretary'}
             threadId={th?.id}

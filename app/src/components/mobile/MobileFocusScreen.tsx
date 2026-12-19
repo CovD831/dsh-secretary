@@ -1,7 +1,7 @@
 import { RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { computeInboxTotalBadge, countUnruledAttentionTasks } from '../../lib/focus-count'
-import type { ApprovalGrant, ApprovalGrantScope, EvalProposalItem, MemoryAttentionView, RulingItem, TaskRecord, ThreadRecord, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef } from '../../types'
+import type { ApprovalGrant, ApprovalGrantScope, EvalProposalItem, MemoryAttentionView, RulingItem, TaskDetailTab, TaskRecord, ThreadRecord, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef } from '../../types'
 import { FocusInboxPanel } from '../dock/FocusInboxPanel'
 import { TaskDetailPanel } from '../dock/TaskDetailPanel'
 import { TaskListPanel } from '../dock/TaskListPanel'
@@ -19,6 +19,9 @@ interface MobileFocusScreenProps {
   readonly workflowRuns: readonly WorkflowRunRecord[]
   readonly workspaces: readonly WorkspaceDef[]
   readonly selectedTaskId: string | null
+  readonly subTabReq?: { readonly tab: FocusSubTab; readonly detailTab?: TaskDetailTab; readonly seq: number }
+  readonly canReturnToSession?: boolean
+  readonly onBackToSession?: () => void
   readonly focusBadgeCount?: number
   readonly advancedMode?: boolean
   readonly memoryAttention?: readonly MemoryAttentionView[]
@@ -40,6 +43,9 @@ interface MobileFocusScreenProps {
 
 export function MobileFocusScreen(props: MobileFocusScreenProps) {
   const [subTab, setSubTab] = useState<FocusSubTab>('rulings')
+  useEffect(() => {
+    if (props.subTabReq && props.subTabReq.seq > 0) setSubTab(props.subTabReq.tab)
+  }, [props.subTabReq?.seq, props.subTabReq?.tab])
   useEffect(() => {
     if (!props.advancedMode && subTab === 'workflows') setSubTab('rulings')
   }, [props.advancedMode, subTab])
@@ -125,7 +131,10 @@ export function MobileFocusScreen(props: MobileFocusScreenProps) {
             <TaskDetailPanel
               task={selectedTask}
               workItems={props.workItems}
-              onBack={() => props.onSelectTask(null)}
+              initialTab={props.subTabReq?.detailTab}
+              initialTabSeq={props.subTabReq?.seq}
+              backLabel={props.canReturnToSession ? '返回对话' : undefined}
+              onBack={() => { props.onSelectTask(null); if (props.canReturnToSession && props.onBackToSession) props.onBackToSession() }}
               onTaskUpdated={props.onTaskUpdated}
               onToast={props.onToast}
             />

@@ -141,6 +141,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       return [thCtx, watchCtx].filter(Boolean).join('\n\n')
     },
     onSecretarySessionReset: () => { threadBridge?.clearPending(); watches?.clearPending() },
+    onThreadBriefed: (tid, turnId) => threadBridge?.removePendingIfTurnMatches(tid, turnId),
     getRiskOracle: () => oracle,
   })
 
@@ -195,6 +196,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     enableLlmDistill: false,
     patchReport: (tid, rep) => threads?.patchReport(tid, rep),
     appendFeed: e => host.appendFeed(e),
+    onSecretaryReport: item => host.notifyThreadReport(item),
     isClosed: () => closed,
     ...(options.now ? { now: options.now } : {}),
   })
@@ -217,6 +219,13 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       void persistent?.onTurnEnded(rec, outcome)
       void swarms?.onThreadTurnEnded(rec, outcome)
     },
+    onBootThreadInterrupted: rec => host.appendFeed({
+      id: `th-boot-${rec.id}-${Date.now().toString(36)}`,
+      at: (options.now ?? (() => new Date()))().toISOString(),
+      role: 'system', kind: 'delivery',
+      text: `【中断】${rec.title}：服务重启，原工位执行已中断，已恢复待命（点击可进入现场续聊）。`,
+      meta: { threadId: rec.id, threadTitle: rec.title, harness: rec.harness, status: 'interrupted' },
+    }),
     ...(options.now ? { now: options.now } : {}),
   })
   persistent = new PersistentThreadController({

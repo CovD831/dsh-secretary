@@ -10,13 +10,13 @@ export interface StreamEvent {
 
 export type ConnState = 'connecting' | 'open' | 'reconnecting'
 
-const EVENT_TYPES = [
+export const EVENT_TYPES = [
   'thread.updated', 'thread.item', 'thread.delta', 'thread.deleted', 'thread.report_ready',
   'feed.appended', 'chat.started', 'chat.delta', 'chat.tool', 'chat.steered', 'chat.retry', 'chat.done', 'chat.error', 'chat.aborted',
   'ruling.queued', 'ruling.decided', 'ruling.cancelled', 'grants.updated', 'watch.updated', 'workflow.updated', 'connectors.updated',
-  'workitem.updated',
+  'workitem.updated', 'memory.updated',
   'swarm.updated', 'swarm.posted',
-  'task.started', 'task.updated', 'task.completed', 'task.failed', 'task.cancelled', 'task.phase', 'task.usage',
+  'task.started', 'task.updated', 'task.completed', 'task.failed', 'task.cancelled', 'task.phase', 'task.tool', 'task.usage',
   'settings.updated',
 ] as const
 

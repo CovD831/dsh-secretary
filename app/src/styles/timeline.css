@@ -73,7 +73,7 @@
 .disclosure-trigger:hover { background: var(--bg-wash); color: var(--ink); }
 .disclosure-left { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 auto; overflow: hidden; }
 .disclosure-left > svg, .disclosure-left > span:not(.disclosure-summary) { flex: 0 0 auto; white-space: nowrap; }
-.disclosure-left > strong { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.disclosure-left > strong { flex: 0 0 auto; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .disclosure-trigger > .muted, .disclosure-trigger > .topbar-group { flex: 0 0 auto; white-space: nowrap; }
 .disclosure-summary { color: var(--ink-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--text-xs); min-width: 0; flex: 1 1 auto; }
 .disclosure-body {
@@ -285,3 +285,40 @@
 .memory-whisper-stmt { flex: 1 1 180px; min-width: 0; color: var(--ink-secondary); word-break: break-word; overflow-wrap: anywhere; }
 .memory-whisper-stmt.is-forgotten { color: var(--ink-muted); text-decoration: line-through; }
 .memory-whisper-foot { display: flex; justify-content: flex-end; padding-top: 2px; border-top: 1px solid var(--line-soft); }
+
+/* 总秘汇报底部紧凑交付芯片栏 */
+.sec-delivery-bar { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.sec-delivery-chip {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 6px 10px; border-radius: var(--r-md); border: 1px solid var(--line-soft);
+  background: var(--bg-panel); font-size: var(--text-xs); min-width: 0;
+}
+.sec-delivery-info, .sec-delivery-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.sec-delivery-title { font-weight: 500; color: var(--ink); max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 输入框上方零 Token 实时进度脉冲条 */
+.live-activity-bar {
+  max-width: calc(var(--stage-max-w) + 48px); width: 100%; margin: 0 auto; padding: 0 24px 6px;
+  display: flex; align-items: center; gap: 6px; overflow: hidden; min-width: 0; flex: 0 0 auto;
+}
+.mob-session .live-activity-bar { padding: 4px 10px 2px; max-width: 100%; }
+.live-activity-item {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%;
+  padding: 4px 10px; border-radius: var(--r-pill); border: 1px solid var(--brass-line);
+  background: var(--brass-wash); color: var(--ink-secondary); font-size: var(--text-xs);
+  cursor: pointer; white-space: nowrap; flex: 0 1 auto; overflow: hidden;
+  transition: background-color 140ms var(--ease), border-color 140ms var(--ease), color 140ms var(--ease);
+}
+.live-activity-item:hover { background: var(--bg-wash-hover); border-color: var(--line-mid); color: var(--ink); }
+.live-activity-item > .pulse-dot, .live-activity-sep, .live-activity-time { flex: 0 0 auto; }
+.live-activity-title { font-weight: 500; color: var(--ink); min-width: 0; flex: 0 1 auto; max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+.live-activity-action { color: var(--ink-secondary); min-width: 0; flex: 1 1 auto; max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+.live-activity-sep { color: var(--ink-muted); }
+.live-activity-time { color: var(--brass); }
+.live-activity-more {
+  flex: 0 0 auto; white-space: nowrap; font-size: var(--text-xs); color: var(--ink-muted);
+  padding: 3px 8px; border-radius: var(--r-pill); border: 1px solid var(--line-soft); background: var(--bg-panel);
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-activity-item, .sec-delivery-chip { transition: none; }
+}

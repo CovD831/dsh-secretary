@@ -1,21 +1,32 @@
 /** 统一发送分发 Hook：支持总秘 0ms 乐观上屏、工位直连消息与 steer/followUp 投递。 */
-import { useCallback, type MutableRefObject } from 'react'
+import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import type { ComposerSendPayload } from '../components/composer/types'
-import { api } from '../lib/api'
-import type { ThreadRecord } from '../types'
+import { ApiHttpError, api } from '../lib/api'
+import { insertOptimisticBossEntry, removeOptimisticBossEntry } from '../lib/feed-reducer'
+import type { FeedEntry, ThreadRecord } from '../types'
+
+const REJECT_HTTP_STATUSES = new Set([400, 409, 413, 422])
+
+function isExplicitRejectError(err: unknown): boolean {
+  if (err instanceof ApiHttpError) return REJECT_HTTP_STATUSES.has(err.status)
+  const status = (err as { status?: unknown } | null)?.status
+  return typeof status === 'number' && REJECT_HTTP_STATUSES.has(status)
+}
 
 export interface UseSecretarySendDeps {
   readonly activeThread?: ThreadRecord
   readonly selectedWorkspaceId?: string
   readonly secBusyRef: MutableRefObject<boolean>
+  readonly bossTurnInFlightRef?: MutableRefObject<boolean>
   readonly setSecBusy: (busy: boolean) => void
   readonly setSecStream: (text: string) => void
   readonly setSecTools: (tools: Array<{ toolName: string; phase: string }>) => void
+  readonly setFeed: Dispatch<SetStateAction<FeedEntry[]>>
   readonly flashToast: (msg: string) => void
 }
 
 export function useSecretarySend(deps: UseSecretarySendDeps) {
-  const { activeThread, selectedWorkspaceId, secBusyRef, setSecBusy, setSecStream, setSecTools, flashToast } = deps
+  const { activeThread, selectedWorkspaceId, secBusyRef, bossTurnInFlightRef, setSecBusy, setSecStream, setSecTools, setFeed, flashToast } = deps
 
   return useCallback(async (payload: ComposerSendPayload) => {
     if (activeThread) {
@@ -23,23 +34,55 @@ export function useSecretarySend(deps: UseSecretarySendDeps) {
       if (res.note) flashToast(res.note)
       return
     }
-    if (secBusyRef.current) {
+    if ((bossTurnInFlightRef ?? secBusyRef).current) {
       await api.steerSecretaryChat(payload.text, payload.delivery === 'queue' ? 'followUp' : 'steer')
       return
     }
+    const rand = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().slice(0, 10)
+      : Math.random().toString(36).slice(2, 12)
+    const clientMsgId = `cmsg-${rand}`
+    const workspaceId = payload.workspaceId ?? selectedWorkspaceId
+    const optimistic: FeedEntry = {
+      id: clientMsgId,
+      at: new Date().toISOString(),
+      role: 'boss',
+      kind: 'message',
+      text: payload.text,
+      meta: {
+        optimistic: true,
+        clientMsgId,
+        ...(workspaceId ? { workspaceId } : {}),
+        ...(payload.files.length ? { files: payload.files } : {}),
+      },
+    }
+    setFeed(prev => insertOptimisticBossEntry(prev, optimistic))
     secBusyRef.current = true
+    if (bossTurnInFlightRef) bossTurnInFlightRef.current = true
     setSecBusy(true)
     try {
       await api.sendSecretaryChat(payload.text, {
-        workspaceId: payload.workspaceId ?? selectedWorkspaceId,
+        workspaceId,
         files: payload.files,
         attachmentIds: payload.attachmentIds,
+        clientMsgId,
       })
-    } finally {
       secBusyRef.current = false
+      if (bossTurnInFlightRef) bossTurnInFlightRef.current = false
       setSecBusy(false)
       setSecStream('')
       setSecTools([])
+    } catch (err) {
+      secBusyRef.current = false
+      if (bossTurnInFlightRef) bossTurnInFlightRef.current = false
+      setSecBusy(false)
+      setSecStream('')
+      setSecTools([])
+      if (isExplicitRejectError(err)) {
+        setFeed(prev => removeOptimisticBossEntry(prev, clientMsgId))
+        throw err
+      }
+      flashToast(err instanceof Error ? err.message : '网络异常，请确认消息发送状态')
     }
-  }, [activeThread, selectedWorkspaceId, secBusyRef, setSecBusy, setSecStream, setSecTools, flashToast])
+  }, [activeThread, selectedWorkspaceId, secBusyRef, bossTurnInFlightRef, setSecBusy, setSecStream, setSecTools, setFeed, flashToast])
 }

@@ -24,7 +24,7 @@ function buildDisplayTask(entry: FeedEntry, linkedTask?: TaskRecord): TaskRecord
     if (!entry.taskId || String(snap.status ?? '') === 'error') return undefined
     return {
       id: entry.taskId,
-      title: typeof snap.title === 'string' ? snap.title : entry.taskId,
+      title: typeof snap.title === 'string' && snap.title ? snap.title : '后台任务',
       mode: snap.mode === 'readonly' ? 'readonly' : 'coding',
       status: typeof snap.status === 'string' ? snap.status : 'completed',
       workDir: typeof snap.workDir === 'string' ? snap.workDir : '',
@@ -63,7 +63,7 @@ export function DeliveryReceiptCard(props: {
   const linkedWatchId = typeof entry.meta?.watchId === 'string' ? entry.meta.watchId : undefined
 
   if (entry.kind === 'delivery' && linkedWatchId) {
-    const title = typeof entry.meta?.watchTitle === 'string' && entry.meta.watchTitle ? entry.meta.watchTitle : linkedWatchId
+    const title = typeof entry.meta?.watchTitle === 'string' && entry.meta.watchTitle ? entry.meta.watchTitle : '追踪提醒'
     const brief = typeof entry.meta?.brief === 'string' && entry.meta.brief ? entry.meta.brief : entry.text
     const isErr = isErrorDelivery(entry)
     return (
@@ -86,7 +86,7 @@ export function DeliveryReceiptCard(props: {
   if (entry.kind === 'delivery' && linkedThreadId) {
     const isErr = String(entry.meta?.status ?? 'completed') === 'error'
     const needsBoss = Boolean(entry.meta?.needsBoss)
-    const title = typeof entry.meta?.threadTitle === 'string' && entry.meta.threadTitle ? entry.meta.threadTitle : linkedThreadId
+    const title = typeof entry.meta?.threadTitle === 'string' && entry.meta.threadTitle ? entry.meta.threadTitle : '子会话'
     const liveThread = props.threadMap.get(linkedThreadId)
     const liveHarness = liveThread?.harness ?? (typeof entry.meta?.harness === 'string' && entry.meta.harness ? entry.meta.harness : undefined)
     const rawBrief = getDeliveryRawText(entry)

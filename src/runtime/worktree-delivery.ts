@@ -42,6 +42,47 @@ function badRequest(msg: string, statusCode = 400): Error & { statusCode: number
   return Object.assign(new Error(msg), { statusCode })
 }
 
+function extractGitErrorOutput(err: unknown): string {
+  const e = err as { stdout?: string; stderr?: string }
+  const out = [e?.stdout, e?.stderr].filter(Boolean).join('\n').trim()
+  return out || (err instanceof Error ? err.message : String(err))
+}
+
+/** 将 git rebase/merge 冲突输出整理为简洁人话（剥离 Rebasing 进度与 hint 噪音并提取冲突文件名）。 */
+export function formatGitConflictError(prefix: string, rawStderr: string, behindCount?: number): string {
+  const files: string[] = []
+  const seen = new Set<string>()
+  const addFile = (p?: string) => {
+    const clean = p?.trim().replace(/^"(.*)"$/, '$1')
+    if (clean && !seen.has(clean)) { seen.add(clean); files.push(clean) }
+  }
+  const cleanLines: string[] = []
+  for (const rawLine of rawStderr.split(/\r?\n|\r/)) {
+    const line = rawLine.trim()
+    if (!line || /^(?:Rebasing\s*\(\d+\/\d+\)|hint:|Auto-merging\s|Automatic merge failed|Could not apply\b|error:\s*could not apply\b|Command failed:)/i.test(line)) continue
+    const mIn = /\bMerge conflict in\s+(.+)$/i.exec(line)
+    if (mIn) { addFile(mIn[1]); continue }
+    const mGen = /^CONFLICT\s*\([^)]+\):\s*(.+)$/i.exec(line)
+    if (mGen) {
+      const mPath = /^([^\s]+)(?:\s+(?:deleted|modified|added|renamed)\b|$)/i.exec(mGen[1]!.trim())
+      if (mPath) addFile(mPath[1])
+      continue
+    }
+    cleanLines.push(line)
+  }
+  const lead = behindCount && behindCount > 0 && !prefix.includes('主干')
+    ? `主干已有新提交（领先 ${behindCount} 个）且${prefix}`
+    : prefix
+  if (files.length > 0) {
+    const listed = files.slice(0, 4).join('、') + (files.length > 4 ? ` 等 ${files.length} 个文件` : '')
+    return `${lead}（涉及 ${listed}）；已安全中止并保留原分支，请让总秘基于最新主干重新整理后再合入`
+  }
+  const detail = cleanLines.join(' ').replace(/\s+/g, ' ').trim().slice(0, 140)
+  return detail
+    ? `${lead}；已安全中止并保留原分支（${detail}）`
+    : `${lead}；已安全中止并保留原分支，请让总秘基于最新主干重新整理后再合入`
+}
+
 /** 采集自 fork-point（merge-base）以来的真实 git diff（含已提交改动与未跟踪纯文本新文件兜底）。 */
 export async function collectGitDeliveryPatches(
   cwd: string,
@@ -115,8 +156,7 @@ export async function mergeWorktreeTask(
         rebased = true
       } catch (err) {
         await git(['rebase', '--abort'], task.workDir).catch(() => undefined)
-        const detail = (err as { stderr?: string })?.stderr || (err instanceof Error ? err.message : String(err))
-        throw badRequest(`主干已前进 ${behindCount} 个提交且自动变基冲突，已保留 Worktree：${detail.trim().slice(0, 200)}`, 409)
+        throw badRequest(formatGitConflictError('主干已有新提交且与当前分支修改存在冲突', extractGitErrorOutput(err), behindCount), 409)
       }
     }
 
@@ -160,8 +200,7 @@ export async function mergeWorktreeTask(
       await git(['merge', '--no-edit', branch], repoDir)
     } catch (err) {
       await git(['merge', '--abort'], repoDir).catch(() => undefined)
-      const detail = (err as { stderr?: string })?.stderr || (err instanceof Error ? err.message : String(err))
-      throw badRequest(`合并发生冲突，已自动回滚主仓（未破坏工作树）：${detail.trim().slice(0, 200)}`, 409)
+      throw badRequest(formatGitConflictError('与当前分支修改存在冲突', extractGitErrorOutput(err)), 409)
     }
 
     const mergedCommit = (await git(['rev-parse', '--short', 'HEAD'], repoDir)).trim()

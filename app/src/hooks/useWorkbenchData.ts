@@ -2,17 +2,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import { govApi } from '../lib/api-gov'
-import { mergeFeedEntry } from '../lib/feed-reducer'
 import { connectSse, type ConnState, type StreamEvent } from '../lib/sse'
 import type {
-  AppSettings, ApprovalGrant, ApprovalGrantScope, ConnectorPreset, EvalProposalItem, FeedEntry, GuardDraftPrefill, HarnessProbe,
+  AppSettings, ApprovalGrant, ConnectorPreset, EvalProposalItem, FeedEntry, GuardDraftPrefill, HarnessProbe,
   MemoryAttentionView, ProviderSummary, PublicConnectorView, RulingItem, SwarmPostView, SwarmSummaryView,
   TaskRecord, ThreadRecord, ThreadTimelineItem, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord,
 } from '../types'
+import { createWorkbenchBusHandler } from './workbench-bus-events'
+
+import type { ApprovalGrantScope } from '../types'
 
 export function useWorkbenchData(
   activeId: string, onSelectActiveId: (fn: (cur: string) => string) => void,
   flashToast: (msg: string) => void, enabled = true, fleetKey = '__local__',
+  onPulseBusEvent?: (ev: StreamEvent) => void,
 ) {
   const [conn, setConn] = useState<ConnState>('connecting')
   const [settings, setSettings] = useState<AppSettings>({ workspaces: [] })
@@ -26,6 +29,7 @@ export function useWorkbenchData(
   const [feed, setFeed] = useState<FeedEntry[]>([])
   const [secBusy, setSecBusy] = useState(false)
   const secBusyRef = useRef(false)
+  const bossTurnInFlightRef = useRef(false)
   const [secStream, setSecStream] = useState('')
   const [secTools, setSecTools] = useState<Array<{ toolName: string; phase: string }>>([])
   const [sseStartSeq, setSseStartSeq] = useState<number | null>(null)
@@ -49,11 +53,14 @@ export function useWorkbenchData(
   const loadEpochRef = useRef(0)
   const bootEpochRef = useRef(0)
   const loadingMoreRef = useRef(false)
+  const activeAttemptIdRef = useRef<string | null>(null)
+  const onPulseBusEventRef = useRef(onPulseBusEvent)
+  onPulseBusEventRef.current = onPulseBusEvent
 
   const resetAllState = useCallback(() => {
     setSettings({ workspaces: [] }); setProviders([]); setHarnesses([]); setThreads([])
     setTimeline([]); setHasMore(false); setNextBeforeSeq(undefined)
-    setFeed([]); setSecBusy(false); secBusyRef.current = false; setSecStream(''); setSecTools([])
+    setFeed([]); setSecBusy(false); secBusyRef.current = false; bossTurnInFlightRef.current = false; activeAttemptIdRef.current = null; setSecStream(''); setSecTools([])
     setSseStartSeq(null); setTasks([]); setRulings([]); setGrants([]); setWatches([])
     setWorkflows([]); setWorkflowRuns([]); setWorkItems([]); setConnectors([]); setConnectorPresets([])
     setSwarms([]); setRecentSwarmPosts([]); setMemoryAttention([]); setEvalProposals([]); setDreamerRunning(false)
@@ -87,6 +94,7 @@ export function useWorkbenchData(
     if (memRes) { setMemoryAttention((memRes.attention ?? []).filter(a => a.status === 'pending' || a.status === 'asked')); setDreamerRunning(Boolean(memRes.dreamer?.running)) }
     if (propRes) setEvalProposals([...(propRes.proposals ?? [])])
     secBusyRef.current = Boolean(hl.chatInFlight)
+    bossTurnInFlightRef.current = Boolean(hl.chatInFlight)
     setSecBusy(Boolean(hl.chatInFlight))
     setSseStartSeq(prev => (prev === null ? Math.max(fd.latestSeq, hl.latestSeq) : prev))
     void api.listHarnesses().then(list => { if (bootEpochRef.current === epoch) setHarnesses(list) }).catch(() => undefined)
@@ -136,95 +144,12 @@ export function useWorkbenchData(
     return connectSse({
       initialSeq: sseStartSeq,
       onState: setConn,
-      onEvent: (ev: StreamEvent) => {
-        const d = (ev.data ?? {}) as Record<string, unknown>
-        if (ev.type === 'thread.updated') {
-          const th = ev.data as ThreadRecord
-          setThreads(prev => {
-            const existing = prev.find(x => x.id === th.id)
-            const merged: ThreadRecord = th.diffStat ? th : (existing?.diffStat ? { ...th, diffStat: existing.diffStat } : th)
-            const rest = prev.filter(x => x.id !== th.id)
-            return merged.archivedAt ? rest : [merged, ...rest]
-          })
-        } else if (ev.type === 'thread.deleted') {
-          const id = String(d.id ?? '')
-          setThreads(prev => prev.filter(x => x.id !== id))
-          onSelectActiveId(cur => (cur === id ? 'secretary' : cur))
-        } else if (ev.type === 'thread.item' && d.threadId === activeIdRef.current && d.item) {
-          const item = d.item as ThreadTimelineItem
-          setTimeline(prev => {
-            const idx = prev.findIndex(x => x.id === item.id)
-            if (idx >= 0) { const copy = [...prev]; copy[idx] = item; return copy }
-            return [...prev, item]
-          })
-        } else if (ev.type === 'thread.delta' && d.threadId === activeIdRef.current) {
-          const itemId = String(d.itemId ?? ''), delta = String(d.delta ?? '')
-          setTimeline(prev => prev.map(it => (it.id === itemId && (it.kind === 'assistant_message' || it.kind === 'reasoning') ? { ...it, text: it.text + delta } : it)))
-        } else if (ev.type === 'feed.appended') {
-          const entry = ev.data as FeedEntry
-          setFeed(prev => mergeFeedEntry(prev, entry))
-          if (entry.role === 'secretary') { secBusyRef.current = false; setSecBusy(false); setSecStream(''); setSecTools([]) }
-        } else if (ev.type === 'chat.started') { secBusyRef.current = true; setSecBusy(true); setSecStream(''); setSecTools([]) }
-        else if (ev.type === 'chat.delta') { setSecStream(s => s + String(d.delta ?? '')) }
-        else if (ev.type === 'chat.tool') {
-          const name = String(d.toolName ?? ''), phase = String(d.phase ?? '')
-          if (name && phase === 'start') setSecTools(prev => prev.some(x => x.toolName === name) ? prev : [...prev.slice(-2), { toolName: name, phase }])
-        }
-        else if (ev.type === 'chat.done' || ev.type === 'chat.error' || ev.type === 'chat.aborted') { secBusyRef.current = false; setSecBusy(false); setSecStream(''); setSecTools([]) }
-        else if (ev.type === 'ruling.queued' || ev.type === 'ruling.decided' || ev.type === 'ruling.cancelled') { void api.listRulings().then(setRulings).catch(() => undefined) }
-        else if (ev.type === 'grants.updated') {
-          const items = d.items as ApprovalGrant[] | undefined
-          if (Array.isArray(items)) setGrants(items)
-          else void api.listGrants().then(setGrants).catch(() => undefined)
-        }
-        else if (ev.type === 'watch.updated') {
-          const w = ev.data as WatchItem
-          setWatches(prev => {
-            const rest = prev.filter(x => x.id !== w.id)
-            return (w.status === 'done' || w.status === 'cancelled') ? rest : [w, ...rest]
-          })
-        }
-        else if (ev.type === 'task.started' || ev.type === 'task.updated' || ev.type === 'task.completed' || ev.type === 'task.failed' || ev.type === 'task.cancelled') {
-          if (d.id && (typeof d.prompt === 'string' || typeof d.mode === 'string')) {
-            const rec = ev.data as TaskRecord
-            setTasks(prev => {
-              const idx = prev.findIndex(t => t.id === rec.id)
-              if (idx >= 0) { const copy = [...prev]; copy[idx] = rec; return copy }
-              return [rec, ...prev]
-            })
-          } else {
-            void api.listTasks().then(setTasks).catch(() => undefined)
-          }
-        }
-        else if (ev.type === 'task.text' || ev.type === 'task.tool' || ev.type === 'task.phase' || ev.type === 'task.usage') { /* 增量事件不触发全量列表重拉 */ }
-        else if (ev.type === 'workflow.updated') {
-          const run = ev.data as WorkflowRunRecord
-          setWorkflowRuns(prev => [run, ...prev.filter(r => r.id !== run.id)].slice(0, 60))
-        }
-        else if (ev.type === 'workitem.updated') {
-          const wi = (d.workItem ?? ev.data) as WorkItemRecord
-          if (wi?.id) setWorkItems(prev => [wi, ...prev.filter(x => x.id !== wi.id)])
-        }
-        else if (ev.type === 'settings.updated') { setSettings(ev.data as AppSettings) }
-        else if (ev.type === 'connectors.updated') {
-          const items = (d.items ?? ev.data) as PublicConnectorView[] | undefined
-          if (Array.isArray(items)) setConnectors(items)
-          else void api.listConnectors().then(setConnectors).catch(() => undefined)
-        }
-        else if (ev.type === 'swarm.updated') {
-          const sw = (d.swarm ?? ev.data) as SwarmSummaryView | undefined
-          if (sw?.id) setSwarms(prev => [sw, ...prev.filter(x => x.id !== sw.id)])
-        }
-        else if (ev.type === 'swarm.posted') {
-          const post = (d.post ?? ev.data) as SwarmPostView | undefined
-          const sw = d.swarm as SwarmSummaryView | undefined
-          if (sw?.id) setSwarms(prev => [sw, ...prev.filter(x => x.id !== sw.id)])
-          else if (post?.swarmId) setSwarms(prev => prev.map(x => x.id === post.swarmId ? { ...x, headSeq: Math.max(x.headSeq, post.seq) } : x))
-          if (post?.swarmId && typeof post.seq === 'number') setRecentSwarmPosts(prev => [...prev.slice(-39), post])
-        } else if (ev.type === 'memory.updated' || ev.type === 'memory.dream.completed' || ev.type === 'memory.attention.updated') {
-          void refreshMemoryInbox()
-        }
-      },
+      onEvent: createWorkbenchBusHandler({
+        activeIdRef, activeAttemptIdRef, secBusyRef, bossTurnInFlightRef, onPulseBusEventRef,
+        onSelectActiveId, setSecBusy, setSecStream, setSecTools, setFeed, setThreads, setTimeline,
+        setRulings, setGrants, setWatches, setTasks, setWorkflowRuns, setWorkItems,
+        setSettings, setConnectors, setSwarms, setRecentSwarmPosts, refreshMemoryInbox,
+      }),
     })
   }, [enabled, fleetKey, sseStartSeq, onSelectActiveId, refreshMemoryInbox])
 
@@ -292,7 +217,7 @@ export function useWorkbenchData(
 
   return {
     conn, bootstrapped: sseStartSeq !== null, settings, setSettings, providers, harnesses, threads, setThreads, timeline, hasMore,
-    feed, secBusy, setSecBusy, secBusyRef, secStream, setSecStream, secTools, setSecTools,
+    feed, setFeed, secBusy, setSecBusy, secBusyRef, bossTurnInFlightRef, secStream, setSecStream, secTools, setSecTools,
     tasks, setTasks, rulings, setRulings, grants, setGrants, watches, setWatches,
     workflows, setWorkflows, workflowRuns, setWorkflowRuns, workItems, connectors, setConnectors, connectorPresets,
     swarms, setSwarms, recentSwarmPosts, memoryAttention, evalProposals, dreamerRunning,

@@ -99,6 +99,7 @@ export function makeSilhouette(
   return cv
 }
 
+/** 按 naturalWidth×naturalHeight（含 6 列 192×96 全帧）重着色工人衬衫与头发调色板。 */
 export function makeWorkerVariant(baseImg: HTMLImageElement, idx: number): HTMLCanvasElement | null {
   const spec = WORKER_VARIANTS[idx % WORKER_VARIANTS.length]!
   const w = baseImg.naturalWidth || baseImg.width

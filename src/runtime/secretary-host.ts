@@ -7,7 +7,7 @@ import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsMana
 import { createJudgementRegistry, type ExtendedJudgementRegistry } from '../judgement/registry.ts'
 import { KV } from '../kv.ts'
 import { createSecretaryMemoryPolicy, createTextDreamExtractor, EpochMemoryInjector, MemoryDreamer, MemoryFtsIndex, MemoryWriter, TranscriptFtsIndex, type RecalledMemorySummary } from '../memory/index.ts'
-import { SettingsSchema, type Settings } from '../policy.ts'
+import { migrateStoredSettings, SettingsSchema, type Settings } from '../policy.ts'
 import { createGitShardSink, createSpineAppender, createSpineFlusher, ensureSpineSchema, GitRepoLock, type SpineAppender, type SpineFlusher } from '../spine/index.ts'
 import { StateStore } from '../storage/state-store.ts'
 import { createTraceRecorderExtension, PiSessionTraceStore } from '../trace/index.ts'
@@ -20,7 +20,7 @@ import { ProviderManager } from './providers.ts'
 import { RulingManager } from './rulings.ts'
 import { attachSecretaryUsageTracker, buildStaticSecretaryAppendPrompt, createSecretaryMemoryExtension, executeSecretarySteer, formatWorkspaceSnapshot, runBossChatWithQueueDrain } from './secretary-context.ts'
 import { buildSecretaryTools } from './secretary-tools.ts'
-import { SECRETARY_SYSTEM, type TaskBriefingScheduler } from './task-briefing.ts'
+import { SECRETARY_SYSTEM, type OwedThreadBriefingItem, type TaskBriefingScheduler } from './task-briefing.ts'
 import { prepareSecretaryChatTurn, type SecretaryChatOptions } from './secretary-chat-context.ts'
 import { AttachmentStore } from './workspace-files.ts'
 import type { TaskBriefDistiller } from './task-distiller.ts'
@@ -42,12 +42,11 @@ export interface SecretaryHostOptions {
   readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string; readonly prompt: string; readonly getSessionId: () => string | undefined }) => readonly ToolDefinition[]
   readonly consumeExtraTurnContext?: (maxWaitMs?: number) => Promise<string>
   readonly onSecretarySessionReset?: () => void
+  readonly onThreadBriefed?: (threadId: string, turnId: string) => void
   readonly inlineReadonlyTimeoutMs?: number; readonly webFetchImpl?: typeof fetch
 }
 
-const KV_SETTINGS = 'v3-settings'
-const KV_FEED = 'v3-feed'
-const KV_SECRETARY_SESSION = 'v3-secretary-session'
+const KV_SETTINGS = 'v3-settings', KV_FEED = 'v3-feed', KV_SECRETARY_SESSION = 'v3-secretary-session', KV_BRIEFING_AUTO_MIGRATED = 'v7.8-briefing-auto-migrated'
 
 export class SecretaryHost {
   readonly stateDir: string; readonly memoryDir: string; readonly sessionsDir: string
@@ -61,7 +60,7 @@ export class SecretaryHost {
 
   private readonly now: () => Date; private readonly releaseLock: () => void; private readonly opts: SecretaryHostOptions
   private readonly briefingExec: BriefingExecutor; private readonly briefing: TaskBriefingScheduler; private readonly distiller: TaskBriefDistiller
-  private readonly inlineDeliveredTaskIds = new Set<string>()
+  private readonly inlineDeliveredTaskIds = new Set<string>(); private readonly activeTurnDispatchedIds = new Set<string>(); private activeTurnStatusPolls = 0
   private secretarySession?: AgentSession; private secretarySessionManager?: SessionManager
   private secretaryModelKey = ''; private bossChatInFlight = false; private bossChatAborted = false
   private activeTurnId?: string; private activeTurnWorkspaceId?: string; private lastBossText = ''; private closed = false; private lastTurnRecalled: readonly RecalledMemorySummary[] = []
@@ -73,10 +72,14 @@ export class SecretaryHost {
     mkdirSync(this.memoryDir, { recursive: true }); mkdirSync(this.sessionsDir, { recursive: true })
 
     this.store = new StateStore(join(stateDir, 'state.sqlite'))
-    if (!this.store.getRaw(KV_SETTINGS)) this.store.setRaw(KV_SETTINGS, SettingsSchema.parse(opts.initialSettings ?? {}))
+    const rawSettings = this.store.getRaw(KV_SETTINGS), migrated = Boolean(this.store.getRaw<boolean>(KV_BRIEFING_AUTO_MIGRATED))
+    const mig = rawSettings ? migrateStoredSettings(rawSettings, { alreadyMigrated: migrated, ...(opts.initialSettings?.briefingMode ? { explicitInitialBriefingMode: opts.initialSettings.briefingMode } : {}) }) : undefined
+    if (!rawSettings) { this.store.setRaw(KV_SETTINGS, SettingsSchema.parse(opts.initialSettings ?? {})); this.store.setRaw(KV_BRIEFING_AUTO_MIGRATED, true) }
+    else { if (mig?.didMigrateBriefingAuto) this.store.setRaw(KV_SETTINGS, mig.settings); if (!migrated && !opts.initialSettings?.briefingMode) this.store.setRaw(KV_BRIEFING_AUTO_MIGRATED, true) }
     ensureSpineSchema(this.store.db)
 
     this.bus = new RuntimeEventBus()
+    if (mig?.didMigrateBriefingAuto) this.appendFeed({ id: `sys-v78-briefing-${randomUUID().slice(0, 8)}`, at: this.now().toISOString(), role: 'system', kind: 'message', text: '已升级为完工自动汇报模式（可在「设置 → 模型与路由」随时切回静默回执）。' })
     this.gitLock = new GitRepoLock()
     this.flusher = createSpineFlusher(this.store.db, createGitShardSink({ dir: this.memoryDir, lock: this.gitLock }))
     this.appender = createSpineAppender(this.store, this.flusher)
@@ -106,17 +109,13 @@ export class SecretaryHost {
       ...(opts.getRiskOracle ? { getRiskOracle: opts.getRiskOracle } : {}), now: this.now, workItems: this.workItems,
     })
     const sub = createHostBriefingSubsystem({
-      store: this.store, bus: this.bus, appender: this.appender, providers: this.providers,
-      tasks: this.tasks, rulings: this.rulings, workItems: this.workItems, now: this.now,
-      isClosed: () => this.closed, getSettings: () => this.getSettings(), getBriefingSettings: () => this.getSettings(),
-      isBossChatBusy: () => this.bossChatInFlight,
-      isInlineDelivered: id => this.inlineDeliveredTaskIds.has(id),
-      consumeInlineDelivered: id => this.inlineDeliveredTaskIds.delete(id),
-      ensureSession: () => this.ensureSecretarySession(),
-      getLeafId: () => this.secretarySessionManager?.getLeafId() ?? null,
-      rollbackPreempted: prevLeafId => this.rollbackSessionToLeaf(prevLeafId),
-      abortSession: async () => { await this.secretarySession?.abort() },
-      appendFeed: e => this.appendFeed(e),
+      store: this.store, bus: this.bus, appender: this.appender, providers: this.providers, tasks: this.tasks, rulings: this.rulings, workItems: this.workItems,
+      now: this.now, isClosed: () => this.closed, getSettings: () => this.getSettings(), getBriefingSettings: () => this.getSettings(),
+      isBossChatBusy: () => this.bossChatInFlight, isInlineDelivered: id => this.inlineDeliveredTaskIds.has(id),
+      consumeInlineDelivered: id => this.inlineDeliveredTaskIds.delete(id), ensureSession: () => this.ensureSecretarySession(),
+      getLeafId: () => this.secretarySessionManager?.getLeafId() ?? null, rollbackPreempted: prevLeafId => this.rollbackSessionToLeaf(prevLeafId),
+      abortSession: async () => { await this.secretarySession?.abort() }, appendFeed: e => this.appendFeed(e),
+      ...(opts.onThreadBriefed ? { onThreadBriefed: opts.onThreadBriefed } : {}),
       onTaskDream: rec => { if (!this.closed && !this.getSettings().paused && rec.sessionId && this.providers.resolveRoleModel('dreamer', this.getSettings())) this.emitDreamIfUpdated(this.dreamer.runNow({ sessionId: rec.sessionId, force: false, runDeep: false, trigger: 'ticket_end', ...(rec.workspaceId ? { defaultWorkspace: rec.workspaceId } : {}) })) },
     })
     this.briefingExec = sub.briefingExec; this.briefing = sub.briefing; this.distiller = sub.distiller
@@ -144,16 +143,10 @@ export class SecretaryHost {
   getSettings(): Settings { return SettingsSchema.parse(this.store.getRaw(KV_SETTINGS) ?? {}) }
 
   private buildConfiguredWebTools(ctx?: { readonly taskId?: string; readonly prompt?: string; readonly getSessionId?: () => string | undefined }): ToolDefinition[] {
-    return buildWebTools({
-      configStore: this.webSearch, appender: this.appender, now: this.now, ...(this.webFetchImpl ? { fetchImpl: this.webFetchImpl } : {}),
-      ...(ctx?.taskId ? { taskId: ctx.taskId } : {}), getSessionId: ctx?.getSessionId ?? (() => this.getActiveSecretarySessionId()),
-      getContextText: () => this.lastBossText,
-    })
+    return buildWebTools({ configStore: this.webSearch, appender: this.appender, now: this.now, ...(this.webFetchImpl ? { fetchImpl: this.webFetchImpl } : {}), ...(ctx?.taskId ? { taskId: ctx.taskId } : {}), getSessionId: ctx?.getSessionId ?? (() => this.getActiveSecretarySessionId()), getContextText: () => this.lastBossText })
   }
-
   updateSettings(patch: Partial<Settings>): Settings {
-    const merged = SettingsSchema.parse({ ...this.getSettings(), ...patch })
-    this.store.setRaw(KV_SETTINGS, merged); this.bus.emit('settings.updated', merged); return merged
+    const merged = SettingsSchema.parse({ ...this.getSettings(), ...patch }); this.store.setRaw(KV_SETTINGS, merged); this.bus.emit('settings.updated', merged); return merged
   }
 
   getFeed(limit = 100): FeedEntry[] { const list = this.store.getRaw<FeedEntry[]>(KV_FEED) ?? []; return limit > 0 ? list.slice(-limit) : list }
@@ -193,30 +186,26 @@ export class SecretaryHost {
       epochInjector: this.epochInjector, store: this.store, tasks: this.tasks, rulings: this.rulings,
       waitForPendingDistill: (ids, ms) => this.distiller.waitForPending(ids, ms),
       ...(this.opts.consumeExtraTurnContext ? { consumeExtraTurnContext: this.opts.consumeExtraTurnContext } : {}),
-      getWorkspaces: () => this.getSettings().workspaces,
-      getSessionId: () => this.getActiveSecretarySessionId(),
+      getWorkspaces: () => this.getSettings().workspaces, getSessionId: () => this.getActiveSecretarySessionId(),
       onCompactionDream: sid => { if (!this.closed) this.emitDreamIfUpdated(this.dreamer.onCompactionEnded(sid)) },
-      onTurnRecall: entries => { this.lastTurnRecalled = entries },
-      initialWorkspaceSnapshot: initialWsSnapshot, initialResidentSection: initialResident,
+      onTurnRecall: entries => { this.lastTurnRecalled = entries }, initialWorkspaceSnapshot: initialWsSnapshot, initialResidentSection: initialResident,
     })
 
     const extraExts = this.opts.getExtraExtensions?.({ mode: 'secretary', workDir: this.stateDir }) ?? []
     const loader = new DefaultResourceLoader({
-      cwd: this.stateDir, agentDir, settingsManager: piSettings,
-      noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
-      systemPrompt: SECRETARY_SYSTEM, appendSystemPrompt: staticAppend,
-      extensionFactories: [createTraceRecorderExtension({ appender: this.appender, streamId: 'session:secretary' }), memoryHook, ...extraExts],
+      cwd: this.stateDir, agentDir, settingsManager: piSettings, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+      systemPrompt: SECRETARY_SYSTEM, appendSystemPrompt: staticAppend, extensionFactories: [createTraceRecorderExtension({ appender: this.appender, streamId: 'session:secretary' }), memoryHook, ...extraExts],
     })
     await loader.reload()
 
     const tools = [...buildSecretaryTools({
       memoryDir: this.memoryDir, tasks: this.tasks, rulings: this.rulings, workItems: this.workItems, memory: this.memory,
-      ftsIndex: this.ftsIndex, transcriptFts: this.transcriptFts, epochInjector: this.epochInjector,
-      appender: this.appender, now: this.now,
+      ftsIndex: this.ftsIndex, transcriptFts: this.transcriptFts, epochInjector: this.epochInjector, appender: this.appender, now: this.now,
       ...(this.opts.inlineReadonlyTimeoutMs !== undefined ? { inlineReadonlyTimeoutMs: this.opts.inlineReadonlyTimeoutMs } : {}),
-      getSessionFile: () => this.secretarySessionManager?.getSessionFile(),
-      getLastBossText: () => this.lastBossText, getPinnedWorkspaceId: () => this.activeTurnWorkspaceId,
-      onTaskDispatched: taskId => { if (this.activeTurnId) this.briefing.registerBatchTask(this.activeTurnId, taskId) },
+      getSessionFile: () => this.secretarySessionManager?.getSessionFile(), getLastBossText: () => this.lastBossText,
+      getPinnedWorkspaceId: () => this.activeTurnWorkspaceId, isBriefingInFlight: () => this.briefingExec.isInFlight(),
+      checkActiveTurnStatusPoll: taskId => { this.activeTurnStatusPolls += 1; return { dispatchedInTurn: taskId ? this.activeTurnDispatchedIds.has(taskId) : this.activeTurnDispatchedIds.size > 0, pollCount: this.activeTurnStatusPolls } },
+      onTaskDispatched: taskId => { this.activeTurnDispatchedIds.add(taskId); if (this.activeTurnId) this.briefing.registerBatchTask(this.activeTurnId, taskId) },
       onInlineReadonlyDone: taskId => { if (this.inlineDeliveredTaskIds.size > 200) this.inlineDeliveredTaskIds.clear(); this.inlineDeliveredTaskIds.add(taskId); removePendingTaskContext(this.store, taskId) },
       appendFeed: e => this.appendFeed(e),
     }), ...this.buildConfiguredWebTools(), ...(this.opts.getExtraSecretaryTools?.() ?? [])]
@@ -251,6 +240,8 @@ export class SecretaryHost {
   isChatInFlight(): boolean { return this.bossChatInFlight }
   getPinnedWorkspaceId(): string | undefined { return this.activeTurnWorkspaceId }
 
+  notifyThreadReport(item: OwedThreadBriefingItem): void { if (this.getSettings().briefingMode === 'auto') this.briefing.onThreadReportFinished(item) }
+
   async briefTask(taskId: string): Promise<'done' | 'preempted' | 'skipped'> {
     const rec = this.tasks.get(taskId)
     if (!rec) throw Object.assign(new Error(`未找到任务: ${taskId}`), { statusCode: 404 })
@@ -269,14 +260,17 @@ export class SecretaryHost {
   async chat(text: string, opts?: SecretaryChatOptions): Promise<{ readonly bossEntry: FeedEntry; readonly replyEntry: FeedEntry; readonly sessionId: string; readonly aborted?: boolean }> {
     const prep = prepareSecretaryChatTurn({ text, opts, workspaces: this.getSettings().workspaces, attachments: this.attachments })
     if (this.bossChatInFlight) throw Object.assign(new Error('秘书正在回复中，请稍候或先停止当前回复'), { statusCode: 409 })
+    if (!this.providers.resolveRoleModel('secretary', this.getSettings())) throw Object.assign(new Error('尚未配置可用模型，请先通过「设置」或 PUT /api/providers/:id 添加 BYOK 模型接口'), { statusCode: 400 })
     this.bossChatInFlight = true; this.bossChatAborted = false; this.lastTurnRecalled = []
+    this.activeTurnDispatchedIds.clear(); this.activeTurnStatusPolls = 0
     const attemptId = `att-${randomUUID().slice(0, 8)}`
     this.activeTurnId = `turn-${randomUUID().slice(0, 8)}`; this.activeTurnWorkspaceId = prep.workspaceId
     try {
-      await this.briefingExec.preempt()
-      const session = await this.ensureSecretarySession()
       this.lastBossText = prep.cleanText
       const bossEntry = this.appendFeed({ id: `boss-${randomUUID().slice(0, 10)}`, at: this.now().toISOString(), role: 'boss', kind: 'message', text: prep.cleanText, ...(prep.bossMeta ? { meta: prep.bossMeta } : {}) })
+      await this.briefingExec.preempt()
+      let session: AgentSession
+      try { session = await this.ensureSecretarySession() } catch (err) { this.bus.emit('chat.error', { attemptId, error: err instanceof Error ? err.message : String(err) }); throw err }
       this.bus.emit('chat.started', { attemptId, bossEntryId: bossEntry.id, source: 'boss' })
       let reply = ''
       try { reply = await runBossChatWithQueueDrain(session, prep.promptText, this.bus, attemptId, () => this.bossChatAborted, prep.images) } catch (err) {
@@ -289,6 +283,7 @@ export class SecretaryHost {
       return { bossEntry, replyEntry, sessionId, ...(aborted ? { aborted: true } : {}) }
     } finally {
       this.activeTurnId = undefined; this.activeTurnWorkspaceId = undefined; this.bossChatInFlight = false; this.bossChatAborted = false; this.lastTurnRecalled = []
+      this.activeTurnDispatchedIds.clear(); this.activeTurnStatusPolls = 0
       this.briefing.onBossTurnFinished()
       const sid = this.getActiveSecretarySessionId()
       if (!this.closed && sid && this.providers.resolveRoleModel('dreamer', this.getSettings())) this.emitDreamIfUpdated(this.dreamer.onSessionIdle(sid))

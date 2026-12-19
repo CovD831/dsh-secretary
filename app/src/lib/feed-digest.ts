@@ -3,7 +3,7 @@ import type { FeedEntry } from '../types.ts'
 import { clipSentence, formatTaskError } from './summary-cleaner.ts'
 
 export type FeedSegment =
-  | { readonly kind: 'entry'; readonly entry: FeedEntry }
+  | { readonly kind: 'entry'; readonly entry: FeedEntry; readonly attachedDeliveries?: readonly FeedEntry[] }
   | { readonly kind: 'error_group'; readonly groupKey: string; readonly reason: string; readonly entries: readonly FeedEntry[] }
 
 const URL_RE = /https?:\/\/\S+/gi
@@ -40,6 +40,37 @@ export function summarizeErrorBrief(raw: string): { readonly lead: string; reado
 }
 
 export function digestSecretaryFeed(entries: readonly FeedEntry[]): FeedSegment[] {
+  const deliveryById = new Map<string, FeedEntry>()
+  for (const e of entries) {
+    if (e.kind === 'delivery') deliveryById.set(e.id, e)
+  }
+  const foldedIds = new Set<string>()
+  const attachedByBriefId = new Map<string, FeedEntry[]>()
+  for (const e of entries) {
+    if (e.role !== 'secretary' || e.meta?.briefing !== true || e.meta?.fallback || !Array.isArray(e.meta?.foldsFeedIds)) continue
+    const attached: FeedEntry[] = []
+    for (const fid of e.meta.foldsFeedIds) {
+      if (typeof fid !== 'string' || foldedIds.has(fid)) continue
+      const target = deliveryById.get(fid)
+      if (!target) continue
+      foldedIds.add(fid)
+      attached.push(target)
+    }
+    if (attached.length > 0) attachedByBriefId.set(e.id, attached)
+  }
+
+  const suppressedRulingIds = new Set<string>()
+  for (let i = 0; i < entries.length; i += 1) {
+    const cur = entries[i]!
+    if (cur.role !== 'secretary' || cur.kind !== 'ruling') continue
+    for (let j = i + 1; j < entries.length; j += 1) {
+      const nxt = entries[j]!
+      if (foldedIds.has(nxt.id) || nxt.kind === 'delivery') continue
+      if (nxt.role === 'secretary' && nxt.kind === 'message') suppressedRulingIds.add(cur.id)
+      break
+    }
+  }
+
   const out: FeedSegment[] = []
   let errRun: FeedEntry[] = []
 
@@ -62,11 +93,13 @@ export function digestSecretaryFeed(entries: readonly FeedEntry[]): FeedSegment[
   }
 
   for (const entry of entries) {
+    if (foldedIds.has(entry.id) || suppressedRulingIds.has(entry.id)) continue
     if (isErrorDelivery(entry)) {
       errRun.push(entry)
     } else {
       flushErrors()
-      out.push({ kind: 'entry', entry })
+      const attached = attachedByBriefId.get(entry.id)
+      out.push(attached ? { kind: 'entry', entry, attachedDeliveries: attached } : { kind: 'entry', entry })
     }
   }
   flushErrors()

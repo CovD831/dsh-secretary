@@ -2,7 +2,7 @@
 import { Bell, RefreshCw, X } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { api } from '../../lib/api'
-import type { ApprovalGrant, ApprovalGrantScope, EvalProposalItem, HarnessProbe, MemoryAttentionView, MergePreflight, ProviderSummary, RulingItem, StructuredDiff, SwarmPostView, SwarmSummaryView, TaskRecord, ThreadRecord, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef } from '../../types'
+import type { ApprovalGrant, ApprovalGrantScope, EvalProposalItem, HarnessProbe, MemoryAttentionView, MergePreflight, ProviderSummary, RulingItem, StructuredDiff, SwarmPostView, SwarmSummaryView, TaskDetailTab, TaskRecord, ThreadRecord, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef } from '../../types'
 import { DiffDockThreadPane } from './DiffDockThreadPane'
 import { FocusInboxPanel } from './FocusInboxPanel'
 import { GitHubTrackerPanel } from './GitHubTrackerPanel'
@@ -53,6 +53,8 @@ interface DiffDockProps {
   readonly harnesses: readonly HarnessProbe[]
   readonly providers: readonly ProviderSummary[]
   readonly selectedTaskId: string | null
+  readonly taskDetailTab?: TaskDetailTab
+  readonly taskDetailTabSeq?: number
   readonly onSelectTask: (id: string | null) => void
   readonly onSelectSwarm: (id: string) => void
   readonly onSwarmUpdated: (swarm: SwarmSummaryView) => void
@@ -295,7 +297,8 @@ export function DiffDock(props: DiffDockProps) {
           />
         ) : selectedTask ? (
           <TaskDetailPanel
-            task={selectedTask} workItems={props.workItems} onBack={() => props.onSelectTask(null)}
+            task={selectedTask} workItems={props.workItems} initialTab={props.taskDetailTab}
+            initialTabSeq={props.taskDetailTabSeq} onBack={() => props.onSelectTask(null)}
             onTaskUpdated={props.onTaskUpdated} onToast={props.onToast}
           />
         ) : (

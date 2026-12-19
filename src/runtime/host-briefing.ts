@@ -13,7 +13,7 @@ import { TaskBriefDistiller } from './task-distiller.ts'
 import type { WorkItemManager } from './work-items.ts'
 import type { TaskRecord } from './worker-guard.ts'
 import type { TaskRunner } from './workers.ts'
-import { attachHostEventWiring, createOwedBriefingStore, enqueuePendingTaskContext } from './workitem-wiring.ts'
+import { attachHostEventWiring, createOwedBriefingStore, createOwedThreadBriefingStore, enqueuePendingTaskContext } from './workitem-wiring.ts'
 
 export interface HostBriefingSubsystemDeps {
   readonly store: StateStore
@@ -36,6 +36,7 @@ export interface HostBriefingSubsystemDeps {
   readonly abortSession: () => Promise<void>
   readonly appendFeed: (entry: FeedEntry) => unknown
   readonly onTaskDream: (rec: TaskRecord) => void
+  readonly onThreadBriefed?: (threadId: string, turnId: string) => void
 }
 
 export function createHostBriefingSubsystem(deps: HostBriefingSubsystemDeps): {
@@ -58,12 +59,22 @@ export function createHostBriefingSubsystem(deps: HostBriefingSubsystemDeps): {
   const briefing = new TaskBriefingScheduler({
     getTask: id => deps.tasks.get(id),
     isBossChatBusy: deps.isBossChatBusy,
-    runBriefing: records => {
-      const list = records.filter(r => !deps.consumeInlineDelivered(r.id))
-      return list.length ? briefingExec.run(list) : Promise.resolve('skipped')
+    runBriefing: (records, foldsFeedIds) => {
+      const kept: TaskRecord[] = []
+      const dropped = new Set<string>()
+      for (const r of records) {
+        if (deps.consumeInlineDelivered(r.id)) dropped.add(r.id)
+        else kept.push(r)
+      }
+      if (!kept.length) return Promise.resolve('skipped')
+      const folds = dropped.size === 0 ? foldsFeedIds : foldsFeedIds?.filter(fid => ![...dropped].some(id => fid.startsWith(`deliv-${id}-`)))
+      return briefingExec.run(kept, folds)
     },
+    runThreadBriefing: items => briefingExec.runThreads(items),
+    onThreadBriefed: item => deps.onThreadBriefed?.(item.threadId, item.turnId),
     runRulingFollowup: ruling => briefingExec.runRulingFollowup(ruling),
     owedStore: createOwedBriefingStore(deps.store),
+    threadOwedStore: createOwedThreadBriefingStore(deps.store),
   })
 
   const distiller = new TaskBriefDistiller({
@@ -86,6 +97,12 @@ export function createHostBriefingSubsystem(deps: HostBriefingSubsystemDeps): {
     onReceiptContext: id => enqueuePendingTaskContext(deps.store, id),
     isInlineDelivered: deps.isInlineDelivered,
     appendFeed: deps.appendFeed,
+  })
+
+  deps.bus.subscribe(ev => {
+    if (deps.isClosed() || ev.type !== 'thread.item') return
+    const d = ev.data as { threadId?: string; item?: { kind?: string; origin?: string } } | undefined
+    if (d?.threadId && d.item?.kind === 'user_message' && d.item.origin === 'secretary') briefing.trackThread(d.threadId)
   })
 
   return { briefingExec, briefing, distiller }

@@ -104,6 +104,17 @@ export function isAnnotatablePlan(text: string): boolean {
   return splitMarkdownSections(trimmed).length >= 2
 }
 
+/** 总秘消息仅在非主动简报且具备长文本或清晰多段方案结构时展示「逐段批注」。 */
+export function isSecretaryPlanMessage(text: string, meta?: Record<string, unknown>): boolean {
+  if (meta?.briefing === true) return false
+  const trimmed = text.trim()
+  if (!trimmed) return false
+  if (trimmed.length >= 220) return true
+  return trimmed.length >= 120
+    && /^(?:\s{0,3}#{1,6}\s+\S|(?:[-*+]|\d+\.)\s+)/m.test(trimmed)
+    && splitMarkdownSections(trimmed).length >= 3
+}
+
 /** 将收集的逐段批注格式化为可直接投喂给执行器/Gate 的结构化修订意见。 */
 export function formatPlanFeedback(notes: readonly PlanSectionNote[]): string {
   const valid = notes

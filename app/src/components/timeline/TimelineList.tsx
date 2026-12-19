@@ -3,7 +3,8 @@ import { ArrowDown, ArrowRightLeft, FileCode2, ShieldAlert } from 'lucide-react'
 import { memo, useMemo, useState } from 'react'
 import { DisclosureProvider, useTimelineScrollController } from '../../hooks/useDisclosureHold'
 import { isAnnotatablePlan } from '../../lib/plan-sections'
-import type { ConnectorPromptMeta, FeedEntry, PublicConnectorView, TaskRecord, ThreadRecord, ThreadTimelineItem } from '../../types'
+import type { ConnectorPromptMeta, FeedEntry, PublicConnectorView, TaskDetailTab, TaskRecord, ThreadRecord, ThreadTimelineItem } from '../../types'
+import type { DesktopSessionView } from '../DesktopSessionStage'
 import { HarnessIcon, harnessDisplayName } from '../HarnessIcon'
 import { PlanAnnotator } from './PlanAnnotator'
 import { SecretaryFeed } from './SecretaryFeed'
@@ -13,6 +14,7 @@ import { groupTimelineItems, TurnCollapseGroup } from './TurnCollapseGroup'
 
 interface TimelineListProps {
   readonly mode: 'thread' | 'secretary'
+  readonly thread?: ThreadRecord
   readonly sessionKey?: string
   readonly scrollNonce?: number
   readonly items: readonly ThreadTimelineItem[]
@@ -24,14 +26,17 @@ interface TimelineListProps {
   readonly hasMore?: boolean
   readonly onLoadMore?: () => void
   readonly onStarterPick?: (prompt: string) => void
-  readonly onOpenTask?: (taskId?: string) => void
-  readonly onOpenThread?: (threadId: string) => void
+  readonly onOpenTask?: (taskId?: string, tab?: TaskDetailTab) => void
+  readonly onOpenThread?: (threadId: string, view?: DesktopSessionView) => void
   readonly onOpenFocus?: () => void
   readonly onSendPlanFeedback?: (text: string) => Promise<void> | void
   readonly connectors?: readonly PublicConnectorView[]
   readonly onConnectPrompt?: (prompt: ConnectorPromptMeta) => void
   readonly onOpenMemory?: () => void
   readonly onTombstoneMemory?: (id: string) => Promise<void>
+  readonly onTaskUpdated?: () => void
+  readonly onThreadUpdated?: () => void
+  readonly onToast?: (msg: string) => void
 }
 
 const STARTERS = [
@@ -56,6 +61,8 @@ export const TimelineList = memo(function TimelineList(props: TimelineListProps)
 
   const segments = useMemo(() => (props.mode === 'thread' ? groupTimelineItems(props.items) : []), [props.mode, props.items])
   const [annotatingId, setAnnotatingId] = useState<string | null>(null)
+  const idleErr = props.mode === 'thread' && props.thread?.status === 'idle' ? props.thread.lastError?.trim() : ''
+  const showIdleErr = Boolean(idleErr && !props.items.some(it => it.kind === 'error' && it.message.includes(idleErr)))
 
   return (
     <DisclosureProvider value={{ holdTrigger, isPinnedBottom, scrollToBottom }}>
@@ -73,7 +80,7 @@ export const TimelineList = memo(function TimelineList(props: TimelineListProps)
               <h2>{props.mode === 'secretary' ? '有什么想推进的？' : '开始这段对话'}</h2>
               <p>
                 {props.mode === 'secretary'
-                  ? '直接说目标，总秘自动派发工位，进度在右侧工坊可见。'
+                  ? '直接说目标，总秘自动派发工位，完工主动向你汇报。'
                   : '首条消息自动命名会话，支持 @ 引用文件、贴图与 / 命令。'}
               </p>
               <div className="starter-grid">
@@ -178,6 +185,10 @@ export const TimelineList = memo(function TimelineList(props: TimelineListProps)
             return <div key={item.id} className="banner-info"><ShieldAlert size={14} /> {item.question}</div>
           })}
 
+          {props.mode === 'thread' && showIdleErr && (
+            <div className="handoff-divider" role="status"><ShieldAlert size={14} /><span>{idleErr}</span></div>
+          )}
+
           {props.mode === 'secretary' && (
             <SecretaryFeed
               feed={props.feed}
@@ -193,6 +204,9 @@ export const TimelineList = memo(function TimelineList(props: TimelineListProps)
               onConnectPrompt={props.onConnectPrompt}
               onOpenMemory={props.onOpenMemory}
               onTombstoneMemory={props.onTombstoneMemory}
+              onTaskUpdated={props.onTaskUpdated}
+              onThreadUpdated={props.onThreadUpdated}
+              onToast={props.onToast}
             />
           )}
         </div>

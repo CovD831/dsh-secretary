@@ -8,13 +8,22 @@ import type {
   TaskRecord, TaskTraceEvent, ThreadRecord, ThreadTimelineItem, UpsertConnectorPayload, WatchItem, WorkItemRecord, WorkerHarnessId, WorkflowRecipe, WorkflowRunRecord,
 } from '../types'
 
+export class ApiHttpError extends Error {
+  readonly status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'ApiHttpError'
+    this.status = status
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = buildFleetHeaders(init?.headers as Record<string, string> | undefined)
   if (init?.body !== undefined && !headers['content-type']) headers['content-type'] = 'application/json'
   const res = await fetch(resolveApiUrl(path), { ...init, headers })
   const raw = await res.text()
   const data = raw ? (() => { try { return JSON.parse(raw) } catch { return { error: raw } } })() : {}
-  if (!res.ok) throw new Error(typeof data?.error === 'string' ? data.error : `请求失败 (${res.status})`)
+  if (!res.ok) throw new ApiHttpError(res.status, typeof data?.error === 'string' ? data.error : `请求失败 (${res.status})`)
   return data as T
 }
 
@@ -125,7 +134,7 @@ export const api = {
   // Secretary & Tasks & Rulings (严格对齐 http-server.ts 返回 { items } 契约)
   getFeed: (limit = 150) => request<{ items?: FeedEntry[]; entries?: FeedEntry[]; latestSeq?: number }>(`/api/feed?limit=${limit}`)
     .then(r => ({ items: r.items ?? r.entries ?? [], latestSeq: r.latestSeq ?? 0 })),
-  sendSecretaryChat: (text: string, opts?: { workspaceId?: string; files?: string[]; attachmentIds?: string[] }) =>
+  sendSecretaryChat: (text: string, opts?: { workspaceId?: string; files?: string[]; attachmentIds?: string[]; clientMsgId?: string }) =>
     request<unknown>('/api/chat', {
       method: 'POST',
       body: JSON.stringify({
@@ -133,6 +142,7 @@ export const api = {
         ...(opts?.workspaceId ? { workspaceId: opts.workspaceId } : {}),
         ...(opts?.files?.length ? { files: opts.files } : {}),
         ...(opts?.attachmentIds?.length ? { attachmentIds: opts.attachmentIds } : {}),
+        ...(opts?.clientMsgId ? { clientMsgId: opts.clientMsgId } : {}),
       }),
     }),
   steerSecretaryChat: (text: string, mode: 'steer' | 'followUp' = 'steer') => request<unknown>('/api/chat/steer', { method: 'POST', body: JSON.stringify({ text, mode }) }),

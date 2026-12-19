@@ -2,13 +2,15 @@
 import { ChevronRight } from 'lucide-react'
 import { memo, useMemo, useState } from 'react'
 import { digestSecretaryFeed, getDeliveryRawText } from '../../lib/feed-digest'
-import { isAnnotatablePlan } from '../../lib/plan-sections'
-import type { ConnectorPromptMeta, FeedEntry, PublicConnectorView, RecalledMemorySummary, TaskRecord, ThreadRecord } from '../../types'
+import { isSecretaryPlanMessage } from '../../lib/plan-sections'
+import type { ConnectorPromptMeta, FeedEntry, PublicConnectorView, RecalledMemorySummary, TaskDetailTab, TaskRecord, ThreadRecord } from '../../types'
 import { BossEntryChips } from './BossEntryChips'
 import { ConnectorPromptCard } from './ConnectorPromptCard'
 import { canRenderDeliveryReceipt, DeliveryReceiptCard, RawDetails } from './DeliveryReceiptCard'
 import { PlanAnnotator } from './PlanAnnotator'
+import { SecretaryDeliveryBar } from './SecretaryDeliveryBar'
 import { StreamingMarkdown } from './StreamingMarkdown'
+import type { DesktopSessionView } from '../DesktopSessionStage'
 
 export interface SecretaryFeedProps {
   readonly feed: readonly FeedEntry[]
@@ -16,14 +18,17 @@ export interface SecretaryFeedProps {
   readonly threads?: readonly ThreadRecord[]
   readonly secretaryStreamText: string
   readonly secretaryTools: readonly { readonly toolName: string; readonly phase: string }[]
-  readonly onOpenTask?: (taskId?: string) => void
-  readonly onOpenThread?: (threadId: string) => void
+  readonly onOpenTask?: (taskId?: string, tab?: TaskDetailTab) => void
+  readonly onOpenThread?: (threadId: string, view?: DesktopSessionView) => void
   readonly onOpenFocus?: () => void
   readonly onSendPlanFeedback?: (text: string) => Promise<void> | void
   readonly connectors?: readonly PublicConnectorView[]
   readonly onConnectPrompt?: (prompt: ConnectorPromptMeta) => void
   readonly onOpenMemory?: () => void
   readonly onTombstoneMemory?: (id: string) => Promise<void>
+  readonly onTaskUpdated?: () => void
+  readonly onThreadUpdated?: () => void
+  readonly onToast?: (msg: string) => void
 }
 
 import { cleanSystemFeedText } from '../../lib/feed-digest'
@@ -90,7 +95,8 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
 
         const entry = seg.entry
         if (entry.role === 'boss') {
-          return <article key={entry.id} className="msg-user"><BossEntryChips meta={entry.meta} /><div className="msg-user-text">{entry.text}</div></article>
+          const bossKey = typeof entry.meta?.clientMsgId === 'string' ? entry.meta.clientMsgId : entry.id
+          return <article key={bossKey} className="msg-user"><BossEntryChips meta={entry.meta} /><div className="msg-user-text">{entry.text}</div></article>
         }
 
         const linkedTask = entry.taskId ? taskMap.get(entry.taskId) : undefined
@@ -110,11 +116,16 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
 
         const isSystem = entry.role === 'system'
         const sysClean = isSystem ? cleanSystemFeedText(entry.text) : null
-        const canAnnotate = Boolean(props.onSendPlanFeedback && entry.role === 'secretary' && entry.kind === 'message' && isAnnotatablePlan(entry.text))
+        const canAnnotate = Boolean(props.onSendPlanFeedback && entry.role === 'secretary' && entry.kind === 'message' && isSecretaryPlanMessage(entry.text, entry.meta))
         const isAnnotating = canAnnotate && annotatingId === entry.id
         const promptMeta = entry.meta?.connectorPrompt as ConnectorPromptMeta | undefined
         const recalled = entry.role === 'secretary' && entry.kind === 'message' ? extractRecalledMemories(entry.meta) : []
         const isWhisperOpen = Boolean(openWhispers[entry.id])
+        const hasDeliveryBar = Boolean(
+          seg.attachedDeliveries?.length
+          || (Array.isArray(entry.meta?.sourceTasks) && entry.meta.sourceTasks.length > 0)
+          || (Array.isArray(entry.meta?.sourceThreads) && entry.meta.sourceThreads.length > 0),
+        )
         return (
           <article key={entry.id} className="msg-assistant">
             <div className="msg-meta">
@@ -177,6 +188,19 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
                   </div>
                 )}
               </div>
+            )}
+            {hasDeliveryBar && (
+              <SecretaryDeliveryBar
+                entry={entry}
+                attachedDeliveries={seg.attachedDeliveries}
+                taskMap={taskMap}
+                threadMap={threadMap}
+                onOpenTask={props.onOpenTask}
+                onOpenThread={props.onOpenThread}
+                onTaskUpdated={props.onTaskUpdated}
+                onThreadUpdated={props.onThreadUpdated}
+                onToast={props.onToast}
+              />
             )}
           </article>
         )

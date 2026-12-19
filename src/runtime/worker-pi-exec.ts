@@ -6,11 +6,13 @@ import { evaluateDiffReview } from '../judgement/gates/diff-review.ts'
 import type { ModuleStage } from '../modules/types.ts'
 import type { ApprovalMode, Settings } from '../policy.ts'
 import type { SpineAppender } from '../spine/types.ts'
+import { redactValue } from '../spine/redact.ts'
 import { createTraceRecorderExtension } from '../trace/recorder.ts'
 import { buildCapabilityPrompt, resolveCapabilitySandboxOpts } from './capabilities.ts'
 import { classifyDiffRiskTier, runSettleDiffPipeline, toDiffReviewDelivery, type DiffReviewPipelineResult, type PostHocDepositEntry } from './diff-review-pipeline.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import { collectForkPointChangedFiles, collectForkPointDiffSummary } from './git-diff.ts'
+import { createGitReadonlyToolDefinition } from './git-readonly-tool.ts'
 import type { AcceptanceGate } from './acceptance-settle.ts'
 import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
 import { isQuotaRateLimitError } from './long-run-control.ts'
@@ -24,10 +26,11 @@ import {
   createTaskStreamEmitter, injectCodingCapsule, parseRetryAfterMs,
 } from './worker-exec-shared.ts'
 import {
-  buildCodingEnvPrompt, computeBillableTaskTokens, createWorkerGuardExtension, READONLY_SPEED_PROMPT,
+  buildCodingEnvPrompt, computeBillableTaskTokens, createWorkerGuardExtension,
   TRANSIENT_STREAM_ERR_RE, type DeliveryCard, type TaskMode, type TaskRecord, type TaskTokenUsage,
   type ToolRiskOracle, type VerifyCommandOutcome,
 } from './worker-guard.ts'
+import { READONLY_SPEED_PROMPT } from './worker-runner-helpers.ts'
 import { collectGitDeliveryPatches } from './worktree-delivery.ts'
 
 export {
@@ -57,6 +60,27 @@ export interface ExecutePiTaskContext {
 }
 type StatsTokens = { readonly input: number; readonly output: number; readonly cacheRead: number; readonly cacheWrite: number; readonly total: number }
 const ZERO_STATS: StatsTokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+
+export function summarizePiToolArgs(toolName: string, args: unknown, workDir?: string): string | undefined {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return undefined
+  const rec = args as Record<string, unknown>, name = toolName.toLowerCase(), wd = workDir?.replace(/\/+$/, '')
+  const scrub = (s: string) => {
+    const base = wd && s.includes(wd) ? s.split(`${wd}/`).join('').split(wd).join('.') : s
+    return String(redactValue(base).value).replace(/\/(?:private\/)?var\/folders\/[^/]+\/[^/]+\/T\/[^/]+\//g, '').replace(/\/tmp\/[^/]+\//g, '').replace(/\s+/g, ' ').trim()
+  }
+  if (name === 'git_readonly') {
+    const sub = typeof rec.subcommand === 'string' && rec.subcommand.trim() ? rec.subcommand.trim() : 'status'
+    const tail = (Array.isArray(rec.args) ? rec.args : []).slice(0, 3).map(String).join(' ')
+    const clean = scrub(`git ${sub} ${tail}`)
+    return clean ? clean.slice(0, 90) : undefined
+  }
+  const keys = name === 'bash' ? ['command', 'cmd'] : (name === 'grep' || name === 'find') ? ['pattern', 'path', 'query'] : ['path', 'file_path', 'command', 'pattern', 'query', 'url']
+  let raw = ''
+  for (const k of keys) { if (typeof rec[k] === 'string' && rec[k].trim()) { raw = rec[k].trim(); break } }
+  if (!raw) return undefined
+  const clean = scrub(raw)
+  return !clean ? undefined : (clean.length <= 90 ? clean : `${clean.slice(0, 89)}…`)
+}
 function computeDeltaTokens(cur: StatsTokens, base: StatsTokens, prior: TaskTokenUsage): TaskTokenUsage {
   const input = prior.input + Math.max(0, cur.input - base.input), output = prior.output + Math.max(0, cur.output - base.output)
   const cacheRead = (prior.cacheRead ?? 0) + Math.max(0, cur.cacheRead - base.cacheRead), cacheWrite = (prior.cacheWrite ?? 0) + Math.max(0, cur.cacheWrite - base.cacheWrite), total = prior.total + Math.max(0, cur.total - base.total)
@@ -156,11 +180,12 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       const sessionId = sm.getSessionId(), sessionFile = sm.getSessionFile()
       patchTask({ ...(sessionId ? { sessionId } : {}), ...(sessionFile ? { sessionFile } : {}) })
       const extraTools = ctx.getExtraWorkerTools?.({ taskId: initial.id, ...(initial.workspaceId ? { workspaceId: initial.workspaceId } : {}), prompt: ctx.prompt, getSessionId: () => sessionId }) ?? []
-      const customTools = [createBudgetedReadToolDefinition(initial.workDir, initial.mode) as unknown as ToolDefinition, ...createBudgetedSearchToolDefinitions(initial.workDir, initial.mode), ...(sandbox ? [createBashToolDefinition(initial.workDir, { operations: sandbox.operations }) as unknown as ToolDefinition] : []), ...extraTools]
+      const readonlyGitTool = initial.mode === 'readonly' ? [createGitReadonlyToolDefinition(initial.workDir) as unknown as ToolDefinition] : []
+      const customTools = [createBudgetedReadToolDefinition(initial.workDir, initial.mode) as unknown as ToolDefinition, ...createBudgetedSearchToolDefinitions(initial.workDir, initial.mode), ...readonlyGitTool, ...(sandbox ? [createBashToolDefinition(initial.workDir, { operations: sandbox.operations }) as unknown as ToolDefinition] : []), ...extraTools]
       const thinkingLevel = resolveAdaptiveThinkingLevel({ mode: initial.mode, prompt: initial.prompt, ...(initial.effort ? { effort: initial.effort } : {}), ...('roleConfig' in resolved && resolved.roleConfig?.thinkingLevel ? { roleThinkingLevel: resolved.roleConfig.thinkingLevel } : {}), ...(ctx.declaredPaths ? { declaredPaths: ctx.declaredPaths } : {}) })
       const { session } = await createAgentSession({
         cwd: initial.workDir, agentDir, modelRuntime: ctx.providers.runtime, model: resolved.model, thinkingLevel,
-        tools: [...(initial.mode === 'readonly' ? ['read', 'grep', 'find', 'ls', ...(sandbox ? ['bash'] : [])] : ['read', 'edit', 'write', 'grep', 'find', 'ls', 'bash']), ...extraTools.map(t => t.name)],
+        tools: [...(initial.mode === 'readonly' ? ['read', 'grep', 'find', 'ls', 'git_readonly', ...(sandbox ? ['bash'] : [])] : ['read', 'edit', 'write', 'grep', 'find', 'ls', 'bash']), ...extraTools.map(t => t.name)],
         customTools, resourceLoader: loader, sessionManager: sm, settingsManager: piSettings,
       })
       const baseStats = session.getSessionStats(), baseTokens = baseStats?.tokens ?? ZERO_STATS, baseCost = baseStats?.cost ?? 0
@@ -176,7 +201,10 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
         if (ev.type === 'message_update' && ev.assistantMessageEvent?.type === 'text_delta') { assistantText += ev.assistantMessageEvent.delta; stream.pushText(ev.assistantMessageEvent.delta) }
         else if (ev.type === 'message_end' && ev.message.role === 'assistant') lastModelError = ev.message.stopReason === 'error' ? (ev.message.errorMessage?.trim() || '模型请求异常中断') : undefined
         else if (ev.type === 'auto_retry_end' && !ev.success && ev.finalError) lastModelError = ev.finalError.trim()
-        else if (ev.type === 'tool_execution_start') ctx.bus.emit('task.tool', { id: initial.id, phase: 'start', toolName: ev.toolName, toolCallId: ev.toolCallId })
+        else if (ev.type === 'tool_execution_start') {
+          const summary = summarizePiToolArgs(ev.toolName, ev.args, initial.workDir)
+          ctx.bus.emit('task.tool', { id: initial.id, phase: 'start', toolName: ev.toolName, toolCallId: ev.toolCallId, ...(summary ? { summary } : {}) })
+        }
         else if (ev.type === 'tool_execution_end') {
           ctx.bus.emit('task.tool', { id: initial.id, phase: 'end', toolName: ev.toolName, toolCallId: ev.toolCallId, isError: ev.isError, durationMs: ev.durationMs })
           consecutiveErrors = ev.isError ? consecutiveErrors + 1 : 0

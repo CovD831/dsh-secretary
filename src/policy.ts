@@ -68,7 +68,7 @@ export const WorkspaceDefSchema = z.object({
 export const SettingsSchema = z.object({
   paused: z.boolean().default(false),
   approvalMode: ApprovalModeSchema.default('smart-auto'),
-  briefingMode: BriefingModeSchema.default('receipt'),
+  briefingMode: BriefingModeSchema.default('auto'),
   maxTaskTokens: z.preprocess(
     v => (v === null || v === 0 ? undefined : v),
     z.number().int().positive().optional(),
@@ -100,3 +100,21 @@ export const SettingsSchema = z.object({
 })
 
 export type Settings = z.infer<typeof SettingsSchema>
+
+export function migrateStoredSettings(
+  raw: unknown,
+  opts: { readonly alreadyMigrated: boolean; readonly explicitInitialBriefingMode?: BriefingMode },
+): { readonly settings: Settings; readonly didMigrateBriefingAuto: boolean } {
+  if (
+    !opts.alreadyMigrated
+    && !opts.explicitInitialBriefingMode
+    && typeof raw === 'object'
+    && raw !== null
+    && !Array.isArray(raw)
+    && (raw as Record<string, unknown>).briefingMode === 'receipt'
+  ) {
+    const upgraded = { ...(raw as Record<string, unknown>), briefingMode: 'auto' as const }
+    return { settings: SettingsSchema.parse(upgraded), didMigrateBriefingAuto: true }
+  }
+  return { settings: SettingsSchema.parse(raw ?? {}), didMigrateBriefingAuto: false }
+}

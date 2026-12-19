@@ -10,6 +10,7 @@ import type { PersistentBotMemoryPolicy } from './policy.ts'
 import { readUnextractedSessionWindow, type SessionWindowSlice } from './session-window.ts'
 import type { TranscriptFtsIndex } from './transcript-fts.ts'
 import type { MemoryScope } from './types.ts'
+import { buildSkippedDreamReport, loadPersistedM1State, normM1Statement, normM1Topic, recordDreamBatchUsage, saveCappedCursors } from './dreamer-helpers.ts'
 import type { MemoryWriter } from './writer.ts'
 
 export interface DreamCursorState {
@@ -48,24 +49,8 @@ const IDLE_MIN_LINES = 8
 const IDLE_MIN_CHARS = 4000
 const IDLE_COOLDOWN_MS = 10 * 60_000
 const DEEP_INTERVAL_MS = 20 * 60 * 60_000
-const MAX_DREAM_CURSORS = 50
 const safeSlug = (raw?: string, fallback = 'dream-notes'): string =>
   (raw ?? '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || fallback
-
-function saveCappedCursors(
-  save: (cursors: Record<string, DreamCursorState>) => void,
-  cursors: Record<string, DreamCursorState>,
-  keepId: string,
-): void {
-  const entries = Object.entries(cursors)
-  if (entries.length <= MAX_DREAM_CURSORS) { save(cursors); return }
-  const ranked = entries.map(([k, v], idx) => {
-    const ms = v.lastRunAt ? Date.parse(v.lastRunAt) : 0
-    return { k, v, idx, ms: Number.isFinite(ms) ? ms : 0 }
-  })
-  ranked.sort((a, b) => (b.k === keepId ? 1 : 0) - (a.k === keepId ? 1 : 0) || b.ms - a.ms || b.idx - a.idx)
-  save(Object.fromEntries(ranked.slice(0, MAX_DREAM_CURSORS).map(x => [x.k, x.v])))
-}
 
 /** 负责持久化会话增量做梦：闲置/压缩/定期/手动触发、单飞互斥、防虚构与防失控熔断。 */
 export class MemoryDreamer {
@@ -133,11 +118,7 @@ export class MemoryDreamer {
   }
 
   private skippedReport(sessionId: string, trigger: DreamRunReport['trigger'], seq: number, detail: string, batchesProcessed = 0): DreamRunReport {
-    return {
-      sessionId, trigger, status: 'skipped', fromSeq: seq, throughSeq: seq, batchesProcessed,
-      extracted: 0, accepted: 0, conflicted: 0, rejectedQuotes: 0, promotedM4: 0, demotedResident: 0, deduped: 0,
-      detail, at: this.opts.now().toISOString(),
-    }
+    return buildSkippedDreamReport(sessionId, trigger, seq, detail, this.opts.now().toISOString(), batchesProcessed)
   }
 
   private async admitBatch(input: {
@@ -155,19 +136,33 @@ export class MemoryDreamer {
       payload: { sessionId: input.sessionId, trigger: input.trigger, fromSeq: input.slice.fromSeq, throughSeq: input.slice.throughSeq, model: input.model, extracted: input.candidates.length },
     })
     const bySeq = new Map(input.slice.lines.map(l => [l.seq, l])), modifiedIds: string[] = []
+    const persistedM1 = await loadPersistedM1State(this.opts.memoryDir), seenBatchM1Topics = persistedM1.topicCounts
     let accepted = 0, conflicted = 0, rejectedQuotes = 0
     for (const cand of input.candidates.slice(0, 8)) {
       if (!this.opts.policy.writableLayers.includes(cand.layer)) continue
       const line = bySeq.get(cand.sourceSeq), quote = cand.verbatimQuote.trim()
       if (!line || quote.length < 4 || !line.text.includes(quote)) { rejectedQuotes += 1; continue }
+      if (cand.layer === 'm1' && cand.topicKey?.trim() && persistedM1.statements.has(normM1Statement(cand.statement))) continue
+      let topicKey = cand.topicKey?.trim() || undefined
+      if (cand.layer === 'm1' && topicKey) {
+        const normK = normM1Topic(topicKey)
+        let count = (seenBatchM1Topics.get(normK) ?? 0) + 1
+        seenBatchM1Topics.set(normK, count)
+        if (count > 1) {
+          let nextKey = `${topicKey}-${count}`
+          while (seenBatchM1Topics.has(normM1Topic(nextKey))) nextKey = `${topicKey}-${++count}`
+          topicKey = nextKey
+          seenBatchM1Topics.set(normM1Topic(topicKey), 1)
+        }
+      }
       const wsKey = cand.layer === 'm3' ? safeSlug(cand.workspaceKey ?? input.defaultWorkspace, 'default') : undefined
       const scope: MemoryScope = cand.layer === 'm3' ? `workspace:${wsKey}` : 'global'
       const res = await this.opts.memory.propose({
         layer: cand.layer,
-        ...(cand.layer === 'm1' ? { slug: safeSlug(cand.slug ?? cand.topicKey, 'dream-notes') } : cand.layer === 'm3' ? { workspaceKey: wsKey, slug: safeSlug(cand.slug ?? cand.topicKey, 'pitfalls') } : {}),
+        ...(cand.layer === 'm1' ? { slug: safeSlug(cand.slug ?? topicKey, 'dream-notes') } : cand.layer === 'm3' ? { workspaceKey: wsKey, slug: safeSlug(cand.slug ?? topicKey, 'pitfalls') } : {}),
         statement: cand.statement, scope, sourceType: 'inference', sourceRef: batchRef, author: 'consolidator',
         taint: line.taint === 'untrusted' ? 'external_untrusted' : 'clean', resident: false, verbatimQuote: quote, evidenceText: line.text,
-        ...(cand.topicKey ? { topicKey: cand.topicKey } : {}), ...(cand.layer === 'm2' && cand.m2Kind ? { m2Kind: cand.m2Kind } : {}),
+        ...(topicKey ? { topicKey } : {}), ...(cand.layer === 'm2' && cand.m2Kind ? { m2Kind: cand.m2Kind } : {}),
         ...(line.at ? { observedAt: line.at } : {}),
         ...(cand.importance !== undefined ? { importance: cand.importance } : {}), ...(cand.triggerKeys?.length ? { triggerKeys: { primary: cand.triggerKeys } } : {}),
       })
@@ -265,20 +260,7 @@ export class MemoryDreamer {
         break
       }
 
-      const u = (outcome as { usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; total?: number; costTotal?: number } }).usage
-      if (u && ((u.input ?? 0) > 0 || (u.output ?? 0) > 0 || (u.total ?? 0) > 0)) {
-        const inputTok = u.input ?? 0, outputTok = u.output ?? 0, cacheWrite = u.cacheWrite ?? 0
-        const totalTok = u.total ?? (inputTok + outputTok + (u.cacheRead ?? 0) + cacheWrite)
-        this.opts.appender.append({
-          id: `usage:dreamer:${input.sessionId}:${slice.fromSeq}-${slice.throughSeq}:${randomUUID().slice(0, 8)}`,
-          at: nowIso, stream: 'memory:dream', type: 'usage.recorded', source: { kind: 'system', ref: 'dreamer' }, evidence: [], taint: 'trusted',
-          payload: {
-            taskId: `dream:${input.sessionId}`, mode: 'readonly', role: 'dreamer', model: outcome.model,
-            tokens: { input: inputTok, output: outputTok, total: totalTok, ...(u.cacheRead ? { cacheRead: u.cacheRead } : {}), ...(cacheWrite ? { cacheWrite } : {}) },
-            billableTokens: (inputTok + outputTok + cacheWrite) || totalTok, ...(u.costTotal !== undefined ? { costTotal: u.costTotal } : {}),
-          },
-        })
-      }
+      recordDreamBatchUsage(this.opts.appender, input.sessionId, slice, outcome, nowIso)
       extracted += outcome.candidates.length
       const res = await this.admitBatch({ sessionId: input.sessionId, trigger, slice, candidates: outcome.candidates, model: outcome.model, defaultWorkspace: input.defaultWorkspace, nowIso })
       accepted += res.accepted; conflicted += res.conflicted; rejectedQuotes += res.rejectedQuotes; modifiedIds.push(...res.modifiedIds)

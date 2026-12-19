@@ -286,7 +286,7 @@ describe('W2 frontend bugfixes', () => {
 
   it('Bug 2 (ui:task-detail-running-phase-raw-english): translates all task.phase labels and hides raw English in TaskDetailPanel', async () => {
     const cases: ReadonlyArray<readonly [string, string]> = [
-      ['running', '运行中'],
+      ['running', '后台子代理执行中…'],
       ['provisioning', '准备工作区'],
       ['preparing', '初始化环境'],
       ['diff_review', '复核变更'],

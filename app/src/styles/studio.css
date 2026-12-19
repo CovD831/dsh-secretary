@@ -51,6 +51,7 @@
 }
 .studio-shortcut-row:hover { background: var(--bg-wash-hover); }
 .studio-shortcut-title { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+.studio-shortcut-tag { flex: 0 0 auto; height: 18px; padding: 0 6px; font-size: var(--text-xs); }
 
 .studio-modal-card { width: min(920px, 94vw); }
 .studio-modal-stage { position: relative; width: 100%; height: min(68vh, 520px); overflow: hidden; background: var(--bg-panel); }

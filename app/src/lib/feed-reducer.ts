@@ -1,5 +1,5 @@
 /** 总秘主时间线状态纯归约器（含乐观发送去重、回滚与安全忙态过滤）。 */
-import type { FeedEntry } from '../types'
+import type { FeedEntry } from '../types.ts'
 
 export function mergeFeedEntry(prev: readonly FeedEntry[], entry: FeedEntry): FeedEntry[] {
   if (prev.some(e => e.id === entry.id)) return [...prev]
@@ -28,11 +28,20 @@ export function shouldClearSecBusyOnFeed(entry: FeedEntry): boolean {
   return entry.role === 'secretary' && entry.kind === 'message'
 }
 
+export function shouldIgnoreBriefingTerminalDuringBossSend(
+  bossSendInFlight: boolean,
+  eventData: Record<string, unknown>,
+  activeAttemptId: string | null,
+): boolean {
+  return bossSendInFlight && eventData.source === 'briefing' && (!activeAttemptId || activeAttemptId.startsWith('brf-'))
+}
+
 export function shouldClearSecBusyOnChatTerminal(
   activeAttemptId: string | null,
   eventData: Record<string, unknown>,
 ): boolean {
   const evAttempt = typeof eventData.attemptId === 'string' ? eventData.attemptId : undefined
   if (activeAttemptId && evAttempt && evAttempt !== activeAttemptId) return false
+  if (activeAttemptId && !activeAttemptId.startsWith('brf-') && eventData.source === 'briefing') return false
   return true
 }

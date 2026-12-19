@@ -17,9 +17,16 @@ import { runIsolatedDiffReview, type IsolatedDiffReviewer } from './isolated-ver
 import type { ProviderManager } from './providers.ts'
 import type { RulingManager } from './rulings.ts'
 import { executePiTask, type ActivePiSessionHandle } from './worker-pi-exec.ts'
-import type { TaskMode, TaskRecord, TaskTokenUsage, ToolRiskOracle } from './worker-types.ts'
+import {
+  READONLY_SPEED_PROMPT as BASE_READONLY_SPEED_PROMPT, type TaskMode, type TaskRecord, type TaskTokenUsage, type ToolRiskOracle,
+} from './worker-types.ts'
 import type { WorkItemManager } from './work-items.ts'
 import type { AcceptanceContract } from './work-item-acceptance.ts'
+
+export const READONLY_SPEED_PROMPT = [
+  BASE_READONLY_SPEED_PROMPT,
+  '4. 查询 Git 提交历史、分支、未提交改动或 commit 详情时，优先调用 git_readonly（支持 status / log / diff / show / branch / rev-parse），严禁读取 .git/objects 二进制文件。',
+].join('\n')
 
 export const KV_MODULE_STAGES = 'v3-module-stages'
 

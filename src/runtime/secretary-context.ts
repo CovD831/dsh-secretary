@@ -5,7 +5,6 @@ import { readWorkspaceBrief } from '../workspaces/index.ts'
 import type { EpochMemoryInjector, RecalledMemorySummary } from '../memory/index.ts'
 import type { Settings } from '../policy.ts'
 type WorkspaceEntry = Settings['workspaces'][number]
-import { redactValue } from '../spine/redact.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import type { StateStore } from '../storage/state-store.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
@@ -103,6 +102,13 @@ export function createSecretaryMemoryExtension(deps: SecretaryContextExtensionDe
         const pendingTasks = clipPendingTaskContext(rawPending, maxPendingChars)
         if (pendingTasks) parts.push(pendingTasks)
         if (extraCtx.trim()) parts.push(extraCtx.trim())
+        const unmerged = deps.tasks.list()
+          .filter(t => t.mode === 'coding' && t.editMode === 'worktree' && t.branch && !t.worktreeMergedAt && !t.worktreeCleanedAt && (t.status === 'completed' || t.status === 'failed'))
+          .slice(-3)
+          .reverse()
+        if (unmerged.length > 0) {
+          parts.push(`[待审未合并改动（若老板要求继续调整/修改，调 run_task 务必传入对应 workItemId 复用原分支）]\n${unmerged.map(t => `- ${t.title} | workItemId=${t.workItemId ?? t.id}${t.workspaceId ? ` | ws=${t.workspaceId}` : ''}`).join('\n')}`)
+        }
         if (parts.length === 0) return undefined
 
         return { message: { customType: SECRETARY_TURN_CONTEXT_TYPE, content: `${SECRETARY_TURN_CONTEXT_HEADER}\n${parts.join('\n\n')}`, display: false } }
@@ -260,7 +266,8 @@ export async function runBossChatWithQueueDrain(
       if (!tailPrompt) break
       if (reply.trim()) bus.emit('chat.delta', { attemptId, delta: '\n\n', source: 'boss' })
       const tail = await promptSessionStreaming(session, tailPrompt, bus, attemptId, 'boss', isAborted)
-      if (tail.trim()) reply = reply.trim() ? `${reply}\n\n${tail}` : tail
+      const r = reply.trim(), t = tail.trim()
+      if (t) reply = r ? `${r}\n\n${t}` : t
     }
   } finally {
     if (isAborted()) session.clearQueue?.()
@@ -268,49 +275,4 @@ export async function runBossChatWithQueueDrain(
   return reply
 }
 
-export const DEFAULT_INLINE_READONLY_TIMEOUT_MS = 6_000
-const MAX_INLINE_READONLY_BYTES = 4096
-
-export async function waitForInlineReadonly(
-  tasks: { waitFor?(id: string): Promise<TaskRecord | undefined>; get(id: string): TaskRecord | undefined },
-  taskId: string,
-  timeoutMs = DEFAULT_INLINE_READONLY_TIMEOUT_MS,
-  signal?: AbortSignal,
-): Promise<TaskRecord | undefined> {
-  if (typeof tasks.waitFor !== 'function' || timeoutMs <= 0 || signal?.aborted) return tasks.get(taskId)
-  let timer: ReturnType<typeof setTimeout> | undefined
-  let onAbort: (() => void) | undefined
-  try {
-    const raced = await Promise.race([
-      tasks.waitFor(taskId).catch(() => tasks.get(taskId)),
-      new Promise<'timeout'>(resolve => {
-        timer = setTimeout(() => resolve('timeout'), timeoutMs)
-        timer.unref?.()
-        if (signal) { onAbort = () => resolve('timeout'); signal.addEventListener('abort', onAbort, { once: true }) }
-      }),
-    ])
-    return raced === 'timeout' ? undefined : raced
-  } finally {
-    if (timer) clearTimeout(timer)
-    if (signal && onAbort) signal.removeEventListener('abort', onAbort)
-  }
-}
-
-export function formatInlineReadonlyPayload(rec: TaskRecord): string {
-  const scrub = (s: string | undefined) => (s === undefined ? undefined : String(redactValue(s).value))
-  const clip = (s: string | undefined, max: number) => (!s || s.length <= max ? s : `${s.slice(0, max)}…[truncated]`)
-  const rawSummary = scrub(rec.delivery?.summary?.trim() || rec.delivery?.brief?.trim() || '')
-  const rawErr = scrub(rec.error)
-  const tokens = rec.tokens ?? rec.delivery?.tokens
-  const build = (sMax: number, eMax: number, withTokens: boolean) => JSON.stringify({
-    taskId: rec.id, status: rec.status, inlineFastPath: true,
-    ...(rawSummary ? { summary: clip(rawSummary, sMax) } : {}),
-    ...(rawErr ? { error: clip(rawErr, eMax) } : {}),
-    ...(withTokens && tokens ? { tokens } : {}),
-  })
-  for (const [sMax, eMax, withTokens] of [[3200, 400, true], [1800, 300, true], [900, 200, true], [300, 120, false]] as const) {
-    const json = build(sMax, eMax, withTokens)
-    if (Buffer.byteLength(json, 'utf8') <= MAX_INLINE_READONLY_BYTES) return json
-  }
-  return JSON.stringify({ taskId: rec.id, status: rec.status, inlineFastPath: true, truncated: true })
-}
+export { DEFAULT_INLINE_READONLY_TIMEOUT_MS, formatInlineReadonlyPayload, waitForInlineReadonly } from './secretary-inline-readonly.ts'

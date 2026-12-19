@@ -1,6 +1,6 @@
 /** 治理与配置弹窗：记忆、护栏与习惯、工作流配方、连接器与模型/仓库设置。 */
 import { BookOpen, KeyRound, Settings as SettingsIcon, Shield, SlidersHorizontal, Workflow, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { AppSettings, HarnessProbe, ProviderSummary, WorkflowRecipe } from '../../types'
 import { ConnectorsTab } from './ConnectorsTab'
 import { MemoryTab } from './MemoryTab'
@@ -27,8 +27,15 @@ export function GovernanceModal(props: {
 }) {
   const [tab, setTab] = useState<GovTabId>(props.initialTab)
   const [msg, setMsg] = useState('')
+  const onCloseRef = useRef(props.onClose)
+  onCloseRef.current = props.onClose
 
   useEffect(() => { setMsg('') }, [tab])
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); onCloseRef.current() } }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   return (
     <div className="modal-backdrop" onClick={props.onClose}>

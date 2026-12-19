@@ -7,6 +7,15 @@ export interface StudioProjectionInput {
   readonly rulings: readonly RulingItem[]
   readonly secBusy: boolean
   readonly dreamer?: boolean
+  readonly nowMs?: number
+  readonly lingerMs?: number
+}
+
+export interface StudioFeedItem {
+  readonly worker: StudioWorkerItem
+  readonly source: 'thread' | 'task'
+  readonly threadStatus?: ThreadRecord['status']
+  readonly diffStat?: ThreadRecord['diffStat']
 }
 
 export interface StudioProjectionResult {
@@ -14,49 +23,46 @@ export interface StudioProjectionResult {
   readonly overflowCount: number
   readonly activeCount: number
   readonly attentionCount: number
+  readonly nextExpiryMs?: number
+  readonly feed: readonly StudioFeedItem[]
 }
 
-interface RankedThread {
+interface RankedEntry {
   readonly priority: number
   readonly updatedAt: string
   readonly index: number
-  readonly worker: StudioWorkerItem
+  readonly item: StudioFeedItem
 }
 
-function classifyThread(thread: ThreadRecord, index: number): RankedThread {
+const DEFAULT_LINGER_MS = 25_000
+const UNMERGED_WORKTREE_WINDOW_MS = 24 * 3600_000
+const ACTIVE_TASK_STATUSES = new Set(['running', 'queued', 'waiting_approval', 'waiting_quota'])
+
+function classifyThread(thread: ThreadRecord, index: number): RankedEntry {
   const harness = thread.harness
   const base = { id: thread.id, title: thread.title || thread.id, harness, actionType: 'open-thread' as const }
   const updatedAt = thread.updatedAt ?? ''
+  const wrap = (priority: number, worker: StudioWorkerItem): RankedEntry => ({
+    priority, updatedAt, index, item: { worker, source: 'thread', threadStatus: thread.status, diffStat: thread.diffStat },
+  })
 
   if (thread.status === 'waiting_approval' || Boolean(thread.lastReport?.needsBoss) || thread.status === 'error') {
     const isErr = thread.status === 'error'
     const subtitle = isErr
       ? (thread.lastError?.slice(0, 48) || '执行异常，点击查看')
       : (thread.lastReport?.brief?.slice(0, 48) || '等待老板拍板')
-    return {
-      priority: 0, updatedAt, index,
-      worker: { ...base, status: 'needsDecision', tag: isErr ? '异常' : '拍板', subtitle },
-    }
+    return wrap(0, { ...base, status: 'needsDecision', tag: isErr ? '异常' : '拍板', subtitle })
   }
   if (thread.status === 'running') {
-    return {
-      priority: 1, updatedAt, index,
-      worker: { ...base, status: 'working', tag: harness, subtitle: thread.lastReport?.brief?.slice(0, 48) || '运行中…' },
-    }
+    return wrap(1, { ...base, status: 'working', tag: harness, subtitle: thread.lastReport?.brief?.slice(0, 48) || '运行中…' })
   }
   if (thread.status === 'idle' && thread.diffStat && (thread.diffStat.additions > 0 || thread.diffStat.deletions > 0)) {
-    return {
-      priority: 2, updatedAt, index,
-      worker: { ...base, status: 'done', tag: harness, subtitle: `待审变更 (+${thread.diffStat.additions}/-${thread.diffStat.deletions})` },
-    }
+    return wrap(2, { ...base, status: 'done', tag: harness, subtitle: `待审变更 (+${thread.diffStat.additions}/-${thread.diffStat.deletions})` })
   }
-  return {
-    priority: 3, updatedAt, index,
-    worker: { ...base, status: 'idle', tag: harness, subtitle: thread.status === 'resting' ? '休眠待唤醒' : '空闲待命中' },
-  }
+  return wrap(3, { ...base, status: 'idle', tag: harness, subtitle: thread.status === 'resting' ? '休眠待唤醒' : '空闲待命中' })
 }
 
-function classifyTask(task: TaskRecord, index: number): RankedThread {
+function classifyActiveTask(task: TaskRecord, index: number): RankedEntry {
   const isWait = task.status === 'waiting_approval'
   const subtitle = isWait ? '等待确认' : task.status === 'waiting_quota' ? '接口限流，等待重试…'
     : task.status === 'queued' ? '排队等待中…' : task.mode === 'readonly' ? '后台排查中…' : '后台处理中…'
@@ -64,11 +70,73 @@ function classifyTask(task: TaskRecord, index: number): RankedThread {
     priority: isWait ? 0 : 1,
     updatedAt: task.createdAt ?? '',
     index,
-    worker: {
-      id: task.id, title: task.title || task.id, harness: task.harness ?? 'pi', actionType: 'open-task',
-      status: isWait ? 'needsDecision' : 'working', tag: task.mode === 'readonly' ? '查看' : '开发', subtitle,
+    item: {
+      source: 'task',
+      worker: {
+        id: task.id, title: task.title || task.id, harness: task.harness ?? 'pi', actionType: 'open-task',
+        status: isWait ? 'needsDecision' : 'working', tag: task.mode === 'readonly' ? '查看' : '开发', subtitle,
+      },
     },
   }
+}
+
+function isUnmergedWorktreeTask(task: TaskRecord): boolean {
+  return task.status === 'completed'
+    && task.editMode === 'worktree'
+    && !task.worktreeMergedAt
+    && !task.worktreeCleanedAt
+    && (task.delivery?.changedFiles?.length ?? 0) > 0
+}
+
+function collectSettledTasks(
+  tasks: readonly TaskRecord[],
+  nowMs: number,
+  lingerMs: number,
+  startIdx: number,
+): { entries: RankedEntry[]; nextExpiryMs?: number } {
+  const entries: RankedEntry[] = []
+  let nextExpiryMs: number | undefined
+  const trackExpiry = (exp: number) => {
+    if (nextExpiryMs === undefined || exp < nextExpiryMs) nextExpiryMs = exp
+  }
+  const makeEntry = (
+    task: TaskRecord,
+    idx: number,
+    priority: number,
+    status: ActorStatus,
+    tag: string,
+    subtitle: string,
+  ): RankedEntry => ({
+    priority,
+    updatedAt: task.endedAt ?? task.createdAt ?? '',
+    index: idx,
+    item: {
+      source: 'task',
+      worker: { id: task.id, title: task.title || task.id, harness: task.harness ?? 'pi', actionType: 'open-task', status, tag, subtitle },
+    },
+  })
+
+  for (let i = 0; i < tasks.length; i++) {
+    const t = tasks[i]!
+    if (ACTIVE_TASK_STATUSES.has(t.status)) continue
+    const endedMs = t.endedAt ? Date.parse(t.endedAt) : Number.NaN
+    if (isUnmergedWorktreeTask(t)) {
+      if (!t.endedAt || !Number.isFinite(endedMs) || nowMs - endedMs <= UNMERGED_WORKTREE_WINDOW_MS) {
+        entries.push(makeEntry(t, startIdx + i, 2, 'done', '待审', '有待审变更，点击查看'))
+        if (Number.isFinite(endedMs)) trackExpiry(endedMs + UNMERGED_WORKTREE_WINDOW_MS)
+      }
+      continue
+    }
+    if (!t.endedAt || !Number.isFinite(endedMs) || nowMs - endedMs > lingerMs) continue
+    if (t.status === 'completed') {
+      entries.push(makeEntry(t, startIdx + i, 2, 'done', t.mode === 'readonly' ? '已交卷' : '已完成', '刚完成，点击查看详情'))
+      trackExpiry(endedMs + lingerMs)
+    } else if (t.status === 'failed' || t.status === 'error') {
+      entries.push(makeEntry(t, startIdx + i, 0, 'needsDecision', '异常', t.error?.slice(0, 48) || '执行异常，点击查看'))
+      trackExpiry(endedMs + lingerMs)
+    }
+  }
+  return { entries, nextExpiryMs }
 }
 
 export function projectThreadsToStudio(input: StudioProjectionInput): StudioProjectionResult {
@@ -76,12 +144,16 @@ export function projectThreadsToStudio(input: StudioProjectionInput): StudioProj
   const secretary: ActorStatus = pendingRulings.length > 0 ? 'needsDecision' : input.secBusy ? 'working' : 'idle'
 
   const visible = input.threads.filter(t => !t.archivedAt)
-  const activeTasks = (input.tasks ?? []).filter(
-    t => t.status === 'running' || t.status === 'queued' || t.status === 'waiting_approval' || t.status === 'waiting_quota',
-  )
-  const ranked = [
+  const tasks = input.tasks ?? []
+  const activeTasks = tasks.filter(t => ACTIVE_TASK_STATUSES.has(t.status))
+  const settled = input.nowMs !== undefined
+    ? collectSettledTasks(tasks, input.nowMs, input.lingerMs ?? DEFAULT_LINGER_MS, visible.length + activeTasks.length)
+    : { entries: [], nextExpiryMs: undefined }
+
+  const ranked: RankedEntry[] = [
     ...visible.map((t, i) => classifyThread(t, i)),
-    ...activeTasks.map((t, i) => classifyTask(t, visible.length + i)),
+    ...activeTasks.map((t, i) => classifyActiveTask(t, visible.length + i)),
+    ...settled.entries,
   ]
   ranked.sort((a, b) => {
     if (a.priority !== b.priority) return a.priority - b.priority
@@ -90,9 +162,11 @@ export function projectThreadsToStudio(input: StudioProjectionInput): StudioProj
   })
 
   return {
-    snapshot: { secretary, dreamer: Boolean(input.dreamer), workers: ranked.slice(0, 3).map(item => item.worker) },
-    overflowCount: Math.max(0, (visible.length + activeTasks.length) - 3),
+    snapshot: { secretary, dreamer: Boolean(input.dreamer), workers: ranked.slice(0, 3).map(e => e.item.worker) },
+    overflowCount: Math.max(0, ranked.length - 3),
     activeCount: visible.filter(t => t.status === 'running' || t.status === 'waiting_approval').length + activeTasks.length,
-    attentionCount: ranked.filter(item => item.priority === 0).length,
+    attentionCount: ranked.filter(e => e.priority === 0).length,
+    nextExpiryMs: settled.nextExpiryMs,
+    feed: ranked.map(e => e.item),
   }
 }

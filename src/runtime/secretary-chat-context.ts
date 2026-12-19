@@ -8,6 +8,7 @@ export interface SecretaryChatOptions {
   readonly workspaceId?: string
   readonly files?: readonly string[]
   readonly attachmentIds?: readonly string[]
+  readonly clientMsgId?: string
 }
 
 export interface SecretaryImageBlock {
@@ -72,13 +73,16 @@ export function prepareSecretaryChatTurn(input: {
   if (files.length > 0) hints.push(`[老板本轮引用文件：\n${files.map(f => `- ${f}`).join('\n')}]`)
   if (textExcerpt) hints.push(textExcerpt)
 
+  const rawCid = typeof input.opts?.clientMsgId === 'string' ? input.opts.clientMsgId.replace(/[^\x21-\x7e]/g, '').slice(0, 64) : ''
+  const clientMsgId = rawCid || undefined
   const promptText = hints.length > 0 ? `${hints.join('\n\n')}\n\n${cleanText}` : cleanText
-  const hasMeta = Boolean(pinnedWs || files.length > 0 || attRefs.length > 0)
+  const hasMeta = Boolean(pinnedWs || files.length > 0 || attRefs.length > 0 || clientMsgId)
   const bossMeta = hasMeta
     ? {
         ...(pinnedWs ? { workspaceId: pinnedWs.id } : {}),
         ...(files.length > 0 ? { files } : {}),
         ...(attRefs.length > 0 ? { attachments: attRefs } : {}),
+        ...(clientMsgId ? { clientMsgId } : {}),
       }
     : undefined
 

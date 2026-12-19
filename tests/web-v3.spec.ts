@@ -543,7 +543,7 @@ describe('M5.0 极简 Web 后端补口验收', () => {
     })
     servers.push(srv)
     const mockPort = await new Promise<number>(r => srv.listen(0, '127.0.0.1', () => r((srv.address() as { port: number }).port)))
-    const app = await createBackendApp({ stateDir })
+    const app = await createBackendApp({ stateDir, initialSettings: { briefingMode: 'receipt' } })
     await app.start(0)
     const base = app.server.baseUrl()
     const api = async (method: string, path: string, body?: unknown) => {
@@ -648,7 +648,7 @@ describe('M5.0 极简 Web 后端补口验收', () => {
     })
     servers.push(srv)
     const mockPort = await new Promise<number>(r => srv.listen(0, '127.0.0.1', () => r((srv.address() as { port: number }).port)))
-    const app = await createBackendApp({ stateDir })
+    const app = await createBackendApp({ stateDir, initialSettings: { briefingMode: 'receipt' } })
     await app.start(0)
     const base = app.server.baseUrl()
     const api = async (method: string, path: string, body?: unknown) => {

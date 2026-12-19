@@ -29,8 +29,8 @@ export function TaskBriefTab(props: {
 
       <div className={`task-brief-card${brief.source === 'error' ? ' is-err' : ''}`}>
         <div className="task-brief-head">
-          <span className={`pill ${brief.source === 'distilled' ? 'pill-sage' : brief.source === 'error' ? 'pill-rust' : 'pill-slate'}`}>
-            {brief.source === 'distilled' ? 'AI 提炼简报' : brief.source === 'error' ? '失败归因' : '结构化提炼'}
+          <span className={`pill ${brief.source === 'distilled' ? 'pill-sage' : brief.source === 'error' ? 'pill-rust' : props.isRunning && brief.source === 'empty' ? 'pill-brass' : 'pill-slate'}`}>
+            {brief.source === 'distilled' ? 'AI 提炼简报' : brief.source === 'error' ? '失败归因' : props.isRunning && brief.source === 'empty' ? '实时状态' : '结构化提炼'}
           </span>
           {brief.hasFullReport && (
             <button type="button" className="btn btn-ghost btn-xs" onClick={props.onOpenReport}>阅读完整报告 →</button>

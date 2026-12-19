@@ -3,10 +3,12 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import type {
   ApprovalGrantScope, ConnectorPromptMeta, FeedEntry, HarnessProbe, ProviderSummary, PublicConnectorView,
-  RulingItem, TaskRecord, ThreadRecord, ThreadTimelineItem, WorkerHarnessId, WorkflowRecipe,
+  RulingItem, TaskDetailTab, TaskRecord, ThreadRecord, ThreadTimelineItem, WorkerHarnessId, WorkflowRecipe,
 } from '../../types'
 import { ThreadPersistentBar } from '../dock/ThreadPersistentBar'
 import type { ComposerContextProps, ComposerSendPayload } from '../composer/types'
+import type { LivePulseItem } from '../../hooks/useLiveActivityPulse'
+import { LiveActivityBar } from '../timeline/LiveActivityBar'
 import { TimelineList } from '../timeline/TimelineList'
 import { MobileComposer } from './MobileComposer'
 import { MobileModelSheet } from './MobileComposerSheets'
@@ -38,7 +40,7 @@ interface MobileSessionScreenProps {
   readonly onDraftChange: (v: string) => void
   readonly onBack: () => void
   readonly onLoadMore: () => void
-  readonly onOpenTask: (taskId?: string) => void
+  readonly onOpenTask: (taskId?: string, tab?: TaskDetailTab) => void
   readonly onOpenThread: (threadId: string) => void
   readonly onOpenFocus: () => void
   readonly onConnectPrompt: (meta: ConnectorPromptMeta) => void
@@ -46,9 +48,11 @@ interface MobileSessionScreenProps {
   readonly onAbort: () => Promise<void>
   readonly onSlashAction: (cmd: string, arg: string) => Promise<boolean>
   readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
+  readonly onTaskUpdated?: () => void
   readonly onThreadUpdated: (th?: ThreadRecord) => void
   readonly onOpenRace: () => void
   readonly onArchiveThread: (id: string) => void
+  readonly livePulseItems?: readonly LivePulseItem[]
   readonly onToast: (msg: string) => void
 }
 
@@ -131,7 +135,7 @@ export function MobileSessionScreen(props: MobileSessionScreenProps) {
         <div className="mob-head-stack mob-session-title-wrap">
           <strong className="mob-head-title">{th ? th.title : '总秘频道'}</strong>
           <span className="mob-head-sub mono">
-            {th ? `${th.workspaceId ?? '工作区'} · ${th.branch?.replace(/^sec\//, '') || th.editMode}` : '物理零执行统筹'}
+            {th ? `${th.workspaceId ?? '工作区'} · ${th.branch?.replace(/^sec\//, '') || th.editMode}` : '统筹拆单与跨仓协调'}
           </span>
         </div>
 
@@ -177,15 +181,18 @@ export function MobileSessionScreen(props: MobileSessionScreenProps) {
         <>
           <div ref={timelineWrapRef} className="mob-session-timeline">
             <TimelineList
-              mode={th ? 'thread' : 'secretary'} sessionKey={th ? th.id : 'secretary'} scrollNonce={scrollNonce}
+              mode={th ? 'thread' : 'secretary'} thread={th} sessionKey={th ? th.id : 'secretary'} scrollNonce={scrollNonce}
               items={props.timeline} feed={props.feed} tasks={props.tasks}
               threads={props.threads} secretaryStreamText={props.secStream} secretaryTools={props.secTools} hasMore={props.hasMore}
               onLoadMore={props.onLoadMore} onStarterPick={props.onDraftChange}
               onOpenTask={props.onOpenTask} onOpenThread={props.onOpenThread} onOpenFocus={props.onOpenFocus}
               onSendPlanFeedback={text => handleSend({ text, delivery: 'auto', files: [], attachmentIds: [] })}
               connectors={props.connectors} onConnectPrompt={props.onConnectPrompt}
+              onTaskUpdated={props.onTaskUpdated} onThreadUpdated={() => props.onThreadUpdated()} onToast={props.onToast}
             />
           </div>
+
+          {!th && <LiveActivityBar items={props.livePulseItems ?? []} onOpenTask={props.onOpenTask} onOpenThread={props.onOpenThread} />}
 
           {th?.status === 'error' && (
             <div className="mob-error-rescue">

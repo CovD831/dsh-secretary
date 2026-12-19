@@ -2,24 +2,25 @@
 import { ArrowLeft, Check, Copy } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api'
-import { extractL2Brief, formatDuration, formatRelativeTime, formatTaskStatus, isTaskUnmergedWorktree } from '../../lib/summary-cleaner'
-import type { TaskRecord, TaskTraceEvent, WorkItemRecord } from '../../types'
+import { canMergeTaskWorktree, extractL2Brief, formatDuration, formatRelativeTime, formatTaskStatus } from '../../lib/summary-cleaner'
+import type { TaskDetailTab, TaskRecord, TaskTraceEvent, WorkItemRecord } from '../../types'
 import { StreamingMarkdown } from '../timeline/StreamingMarkdown'
 import { TaskBriefTab } from './TaskBriefTab'
 import { TaskDiffTab } from './TaskDiffTab'
 import { TaskTraceView } from './TaskTraceView'
 
-type DetailTab = 'brief' | 'report' | 'diff' | 'trace'
-
 export function TaskDetailPanel(props: {
   readonly task: TaskRecord
   readonly workItems: readonly WorkItemRecord[]
+  readonly initialTab?: TaskDetailTab
+  readonly initialTabSeq?: number
+  readonly backLabel?: string
   readonly onBack: () => void
   readonly onTaskUpdated: () => void
   readonly onToast: (msg: string) => void
 }) {
   const { task } = props
-  const [tab, setTab] = useState<DetailTab>('brief')
+  const [tab, setTab] = useState<TaskDetailTab>(props.initialTab ?? 'brief')
   const [rawReport, setRawReport] = useState(false)
   const [busyAction, setBusyAction] = useState('')
   const [copied, setCopied] = useState(false)
@@ -27,7 +28,9 @@ export function TaskDetailPanel(props: {
   const [trace, setTrace] = useState<TaskTraceEvent[] | null>(null)
   const [traceLoading, setTraceLoading] = useState(false)
 
-  useEffect(() => { setTab('brief'); setRawReport(false); setDiffPath(''); setTrace(null) }, [task.id])
+  useEffect(() => {
+    setTab(props.initialTab ?? 'brief'); setRawReport(false); setDiffPath(''); setTrace(null)
+  }, [task.id, props.initialTab, props.initialTabSeq])
 
   const loadTrace = useCallback(async () => {
     setTraceLoading(true)
@@ -62,14 +65,14 @@ export function TaskDetailPanel(props: {
     } catch { props.onToast('复制失败，请手动选中复制') }
   }
 
-  const tabBtn = (id: DetailTab, label: string) => (
+  const tabBtn = (id: TaskDetailTab, label: string) => (
     <button type="button" role="tab" aria-selected={tab === id} className={`btn btn-ghost btn-xs${tab === id ? ' is-active' : ''}`} onClick={() => setTab(id)}>{label}</button>
   )
 
   return (
     <div className="task-detail-shell">
       <div className="task-detail-nav">
-        <button type="button" className="btn btn-ghost btn-xs" onClick={props.onBack}><ArrowLeft size={13} /> 返回任务列表</button>
+        <button type="button" className="btn btn-ghost btn-xs" onClick={props.onBack}><ArrowLeft size={13} /> {props.backLabel ?? '返回任务列表'}</button>
         <span className={`pill pill-${st.tone}`}>{st.label}</span>
       </div>
 
@@ -98,7 +101,7 @@ export function TaskDetailPanel(props: {
           brief={brief}
           workItem={workItem}
           isRunning={isRunning}
-          canMerge={isTaskUnmergedWorktree(task)}
+          canMerge={canMergeTaskWorktree(task)}
           busyAction={busyAction}
           runAction={runAction}
           onOpenFile={f => { setDiffPath(f); setTab('diff') }}

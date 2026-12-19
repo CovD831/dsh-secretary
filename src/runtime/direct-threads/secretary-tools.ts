@@ -3,6 +3,7 @@ import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { redactValue } from '../../spine/redact.ts'
 import type { WorkerHarnessId } from '../cli-adapters/types.ts'
+import { hasAssistantPreamble } from '../secretary-preamble.ts'
 import type { DirectThreadManager } from './manager.ts'
 import type { ThreadRecord, ThreadTimelineItem } from './types.ts'
 
@@ -128,7 +129,7 @@ export function buildThreadSecretaryTools(getThreads: () => DirectThreadManager 
         harness: HarnessOptional,
         delivery: Type.Optional(Type.Union([Type.Literal('auto'), Type.Literal('steer'), Type.Literal('queue')])),
       }),
-      execute: async (_id, params) => {
+      execute: async (_id, params, _signal, _onUpdate, ctx) => {
         const fail = (error: string): { content: [{ type: 'text'; text: string }]; details: Record<string, unknown> } => ({
           content: [{ type: 'text', text: JSON.stringify({ ok: false, error }) }],
           details: { ok: false, error },
@@ -152,6 +153,7 @@ export function buildThreadSecretaryTools(getThreads: () => DirectThreadManager 
               ...(wsId ? { workspaceId: wsId } : {}),
               ...(params.profileId?.trim() ? { profileId: params.profileId.trim() } : {}),
               ...(params.harness ? { harness: params.harness as WorkerHarnessId } : {}),
+              deferPrepare: true,
             })
             created = true
           }
@@ -168,10 +170,11 @@ export function buildThreadSecretaryTools(getThreads: () => DirectThreadManager 
                 ok: true, created, threadId: fresh.id, title: fresh.title, harness: fresh.harness,
                 ...(fresh.workspaceId ? { workspaceId: fresh.workspaceId } : {}),
                 workDir: fresh.workDir, appliedDelivery: res.appliedDelivery,
-                hint: '已安排子会话跟进。只用 1 句自然短人话告知老板即可（≤25字，勿复读需求，勿提技术参数）。',
+                hint: '已安排后台执行。若本轮调用工具前你已先开口告知过老板，请勿重复复述，直接结束；若尚未告知，只用 1 句自然短人话告知老板（≤25字，勿复读需求，勿提内部词）。',
               }),
             }],
             details: { ok: true, thread: fresh, outcome: res, created } as Record<string, unknown>,
+            ...(hasAssistantPreamble(ctx) ? { terminate: true } : {}),
           }
         } catch (err) {
           return fail(err instanceof Error ? err.message : String(err))

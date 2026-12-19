@@ -110,6 +110,22 @@ if (cmd === 'provision') {
   mkdirSync(join(stateDir, 'models'), { recursive: true, mode: 0o700 })
   if (existsSync(modelsSrc)) cpSync(modelsSrc, join(stateDir, 'models'), { recursive: true })
   execFileSync('git', ['clone', '--local', '--no-hardlinks', repoRoot, dshClone], { stdio: 'ignore' })
+  const dirty = execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: repoRoot, encoding: 'utf8' })
+  let syncedFiles = 0
+  for (const line of dirty.split(/\r?\n/)) {
+    if (!line.trim()) continue
+    const rawPath = line.slice(3).replace(/^.* -> /, '').replace(/^"|"$/g, '')
+    if (!/^(?:(?:src|app\/src|app\/public|tests|scripts)\/|(?:DESIGN|STATUS)\.md$)/.test(rawPath)) continue
+    const srcAbs = join(repoRoot, rawPath), dstAbs = join(dshClone, rawPath)
+    if (existsSync(srcAbs)) { mkdirSync(dirname(dstAbs), { recursive: true }); cpSync(srcAbs, dstAbs); syncedFiles += 1 }
+    else { rmSync(dstAbs, { force: true }); syncedFiles += 1 }
+  }
+  if (syncedFiles > 0) {
+    execFileSync('git', ['config', 'user.email', 'dogfood@dsh.local'], { cwd: dshClone, stdio: 'ignore' })
+    execFileSync('git', ['config', 'user.name', 'Dogfood'], { cwd: dshClone, stdio: 'ignore' })
+    execFileSync('git', ['add', '-A'], { cwd: dshClone, stdio: 'ignore' })
+    execFileSync('git', ['commit', '-m', 'chore: sync v7.8 working tree snapshot', '--allow-empty'], { cwd: dshClone, stdio: 'ignore' })
+  }
   if (existsSync(join(repoRoot, 'node_modules'))) execFileSync('cp', ['-cR', join(repoRoot, 'node_modules'), join(dshClone, 'node_modules')], { stdio: 'ignore' })
   if (existsSync(join(repoRoot, 'app', 'node_modules'))) execFileSync('cp', ['-cR', join(repoRoot, 'app', 'node_modules'), join(dshClone, 'app', 'node_modules')], { stdio: 'ignore' })
   if (existsSync(ohsRepo)) execFileSync('git', ['clone', '--local', '--no-hardlinks', ohsRepo, ohsClone], { stdio: 'ignore' })
@@ -121,7 +137,7 @@ if (cmd === 'provision') {
     ...(existsSync(ohsClone) ? [{ id: 'ohs-report', repository: ohsClone, baseBranch: 'main', branchPrefix: 'sec/', isolation: 'I2', editMode: 'worktree', maxConcurrentCoding: 2 }] : []),
   ]
   await reqJson(baseUrl, '/api/workspaces', { method: 'PUT', body: JSON.stringify({ workspaces: wsList }) })
-  await reqJson(baseUrl, '/api/settings', { method: 'PATCH', body: JSON.stringify({ approvalMode: 'smart-auto', briefingMode: 'receipt', models: { secretary: { provider: 'pinhaozhan', model: 'deepseek-v4.1-flash' }, fastWorker: { provider: 'pinhaozhan', model: 'deepseek-v4.1-flash' }, codingWorker: { provider: 'pinhaozhan', model: 'glm-5.3' }, dreamer: { provider: 'pinhaozhan', model: 'deepseek-v4.1-flash' } } }) })
+  await reqJson(baseUrl, '/api/settings', { method: 'PATCH', body: JSON.stringify({ approvalMode: 'smart-auto', briefingMode: argOf('briefing') === 'receipt' ? 'receipt' : 'auto', models: { secretary: { provider: 'pinhaozhan', model: 'deepseek-v4.1-flash' }, fastWorker: { provider: 'pinhaozhan', model: 'deepseek-v4.1-flash' }, codingWorker: { provider: 'pinhaozhan', model: 'glm-5.3' }, dreamer: { provider: 'pinhaozhan', model: 'deepseek-v4.1-flash' } } }) })
   const env: EnvState = { wave, slot, runDir, stateDir, dshClone, ohsClone, currentBranch, port, baseUrl, pid }
   mkdirSync(dirname(out), { recursive: true }); writeFileSync(out, `${JSON.stringify(env, null, 2)}\n`)
   console.log(JSON.stringify(env))

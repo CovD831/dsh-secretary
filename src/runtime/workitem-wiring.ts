@@ -3,12 +3,13 @@ import type { BriefingMode } from '../policy.ts'
 import type { StateStore } from '../storage/state-store.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import type { RulingManager, RulingRecord } from './rulings.ts'
-import type { TaskBriefingScheduler } from './task-briefing.ts'
+import type { OwedThreadBriefingItem, TaskBriefingScheduler } from './task-briefing.ts'
 import { buildFallbackBrief } from './task-distiller.ts'
 import type { TaskRecord } from './worker-guard.ts'
 import type { WorkItemManager } from './work-items.ts'
 
 const KV_OWED_BRIEFINGS = 'v3-owed-briefings'
+const KV_OWED_THREAD_BRIEFINGS = 'v7.8-owed-thread-briefings'
 const KV_PENDING_CONTEXT = 'v3-pending-task-context'
 const MAX_PENDING_CONTEXT = 12
 
@@ -19,6 +20,16 @@ export function createOwedBriefingStore(store: StateStore): {
   return {
     load: () => store.getRaw<string[]>(KV_OWED_BRIEFINGS) ?? [],
     save: ids => store.setRaw(KV_OWED_BRIEFINGS, [...ids]),
+  }
+}
+
+export function createOwedThreadBriefingStore(store: StateStore): {
+  readonly load: () => OwedThreadBriefingItem[]
+  readonly save: (items: readonly OwedThreadBriefingItem[]) => void
+} {
+  return {
+    load: () => store.getRaw<OwedThreadBriefingItem[]>(KV_OWED_THREAD_BRIEFINGS) ?? [],
+    save: items => store.setRaw(KV_OWED_THREAD_BRIEFINGS, [...items]),
   }
 }
 
@@ -153,8 +164,9 @@ export function attachHostEventWiring(deps: HostEventWiringDeps): () => void {
       if (ev.type === 'task.cancelled') {
         emitDeliveryCard()
       } else if (mode === 'auto') {
-        if (rec.mode === 'coding') emitDeliveryCard()
-        deps.briefing.onTaskFinished(rec)
+        const deliveryFeedId = rec.mode === 'coding' ? `deliv-${rec.id}-${ev.seq}` : undefined
+        if (deliveryFeedId) emitDeliveryCard()
+        deps.briefing.onTaskFinished(rec, deliveryFeedId)
       } else {
         deps.onReceiptContext?.(rec.id)
         if (!deps.isInlineDelivered?.(rec.id)) emitDeliveryCard()

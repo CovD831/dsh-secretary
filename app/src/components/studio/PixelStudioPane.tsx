@@ -22,15 +22,13 @@ export interface PixelStudioPaneProps {
 }
 
 const STATUS_LABEL: Readonly<Record<string, string>> = {
-  needsDecision: '待处理', working: '运行中', reviewing: '审阅中', done: '待审变更', idle: '空闲',
+  needsDecision: '待处理', working: '运行中', reviewing: '审阅中', done: '已完成', idle: '空闲',
 }
 const DOT_CLS: Readonly<Record<string, string>> = {
-  running: 'pulse-dot is-running', waiting_approval: 'pulse-dot is-approval', resting: 'pulse-dot is-resting', error: 'pulse-dot is-error',
+  running: 'pulse-dot is-running', working: 'pulse-dot is-running',
+  waiting_approval: 'pulse-dot is-approval', needsDecision: 'pulse-dot is-approval',
+  resting: 'pulse-dot is-resting', error: 'pulse-dot is-error',
 }
-const threadRank = (th: ThreadRecord) =>
-  th.status === 'waiting_approval' || th.lastReport?.needsBoss || th.status === 'error' ? 0
-    : th.status === 'running' ? 1
-    : th.status === 'idle' && th.diffStat && (th.diffStat.additions > 0 || th.diffStat.deletions > 0) ? 2 : 3
 
 function StudioHoverBar({ hit }: { readonly hit: HitBox | null }) {
   if (!hit) return null
@@ -55,18 +53,24 @@ export function PixelStudioPane(props: PixelStudioPaneProps) {
   const [hovered, setHovered] = useState<HitBox | null>(null)
   const [modalHovered, setModalHovered] = useState<HitBox | null>(null)
   const [expanded, setExpanded] = useState(false)
+  const [nowTick, setNowTick] = useState(0)
 
   const backdrop: DioramaBackdrop = props.theme === 'dark' ? 'walnut' : 'transparent'
   const projection = useMemo(
-    () => projectThreadsToStudio({ threads: props.threads, tasks: props.tasks, rulings: props.rulings, secBusy: props.secBusy, dreamer: props.dreamerRunning }),
-    [props.threads, props.tasks, props.rulings, props.secBusy, props.dreamerRunning],
+    () => projectThreadsToStudio({
+      threads: props.threads, tasks: props.tasks, rulings: props.rulings, secBusy: props.secBusy, dreamer: props.dreamerRunning, nowMs: Date.now(),
+    }),
+    [props.threads, props.tasks, props.rulings, props.secBusy, props.dreamerRunning, nowTick],
   )
-  const shortcutThreads = useMemo(
-    () => props.threads.filter(t => !t.archivedAt)
-      .sort((a, b) => threadRank(a) - threadRank(b) || (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
-      .slice(0, 6),
-    [props.threads],
-  )
+  const liveFeed = useMemo(() => projection.feed.slice(0, 6), [projection.feed])
+
+  useEffect(() => {
+    const exp = projection.nextExpiryMs
+    if (exp === undefined) return
+    const delay = Math.min(86_400_000, Math.max(16, exp - Date.now() + 2))
+    const timer = window.setTimeout(() => setNowTick(t => t + 1), delay)
+    return () => window.clearTimeout(timer)
+  }, [projection.nextExpiryMs])
 
   const handlePick = useCallback((hit: HitBox) => {
     if (hit.actionType === 'open-thread') props.onOpenThread(hit.threadId ?? hit.id)
@@ -79,7 +83,7 @@ export function PixelStudioPane(props: PixelStudioPaneProps) {
   useEffect(() => {
     const canvas = compactCanvasRef.current
     if (!canvas) return
-    const engine = new DioramaEngine(canvas, { mode: 'compact', zoom: 1, backdrop, onPick: hit => pickRef.current(hit), onHoverChange: setHovered })
+    const engine = new DioramaEngine(canvas, { mode: 'compact', zoom: 1, backdrop, crewMode: true, onPick: hit => pickRef.current(hit), onHoverChange: setHovered })
     compactEngineRef.current = engine
     return () => { engine.destroy(); compactEngineRef.current = null }
   }, [])
@@ -90,7 +94,7 @@ export function PixelStudioPane(props: PixelStudioPaneProps) {
     if (!expanded) { setModalHovered(null); return }
     const canvas = modalCanvasRef.current
     if (!canvas) return
-    const engine = new DioramaEngine(canvas, { mode: 'expanded', zoom: 2, backdrop, onPick: hit => { setExpanded(false); pickRef.current(hit) }, onHoverChange: setModalHovered })
+    const engine = new DioramaEngine(canvas, { mode: 'expanded', zoom: 2, backdrop, crewMode: true, onPick: hit => { setExpanded(false); pickRef.current(hit) }, onHoverChange: setModalHovered })
     engine.update(projection.snapshot)
     modalEngineRef.current = engine
     const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') setExpanded(false) }
@@ -120,17 +124,29 @@ export function PixelStudioPane(props: PixelStudioPaneProps) {
         <StudioHoverBar hit={hovered} />
       </div>
 
-      {shortcutThreads.length > 0 && (
+      {liveFeed.length > 0 && (
         <div className="studio-shortcuts">
-          <div className="studio-shortcuts-head">工位快捷入口</div>
+          <div className="studio-shortcuts-head">现场动态</div>
           <div className="studio-shortcut-list">
-            {shortcutThreads.map(th => {
-              const hasDiff = Boolean(th.diffStat && (th.diffStat.additions > 0 || th.diffStat.deletions > 0))
+            {liveFeed.map(entry => {
+              const w = entry.worker
+              const dotCls = entry.threadStatus
+                ? (DOT_CLS[entry.threadStatus] ?? 'pulse-dot is-idle')
+                : w.tag === '异常' ? 'pulse-dot is-error' : (DOT_CLS[w.status] ?? 'pulse-dot is-idle')
+              const hasDiff = Boolean(entry.diffStat && (entry.diffStat.additions > 0 || entry.diffStat.deletions > 0))
+              const onClick = () => {
+                if (w.actionType === 'open-task') (props.onOpenTask ?? (() => props.onOpenFocus()))(w.id)
+                else props.onOpenThread(w.id)
+              }
               return (
-                <button key={th.id} type="button" className="studio-shortcut-row" onClick={() => props.onOpenThread(th.id)} title={th.title}>
-                  <span className={DOT_CLS[th.status] ?? 'pulse-dot is-idle'} /><HarnessIcon harness={th.harness} size={13} />
-                  <span className="studio-shortcut-title">{th.title || th.id}</span>
-                  {hasDiff && th.diffStat && <span className="diff-stat-chip mono"><span className="diff-stat-add">+{th.diffStat.additions}</span><span className="diff-stat-del">-{th.diffStat.deletions}</span></span>}
+                <button key={`${entry.source}:${w.id}`} type="button" className="studio-shortcut-row" onClick={onClick} title={w.subtitle || w.title}>
+                  <span className={dotCls} /><HarnessIcon harness={w.harness} size={13} />
+                  <span className="studio-shortcut-title">{w.title || w.id}</span>
+                  {hasDiff && entry.diffStat ? (
+                    <span className="diff-stat-chip mono"><span className="diff-stat-add">+{entry.diffStat.additions}</span><span className="diff-stat-del">-{entry.diffStat.deletions}</span></span>
+                  ) : w.tag ? (
+                    <span className="pill studio-shortcut-tag">{w.tag}</span>
+                  ) : null}
                 </button>
               )
             })}

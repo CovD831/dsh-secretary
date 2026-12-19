@@ -337,7 +337,7 @@ describe('Packet B backend & host guards', () => {
     const countBeforeManual = memUpdates.length
     app.host.store.set(KV.governance.dreamCursors, {})
     const manualDream = await fetch(`${baseUrl}/api/memory/dream`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: rec.sessionId, force: true }),
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: done?.sessionId ?? rec.sessionId, force: true }),
     })
     expect(manualDream.status).toBe(200)
     expect(memUpdates.length).toBeGreaterThan(countBeforeManual)

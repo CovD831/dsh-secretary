@@ -74,8 +74,10 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
   const DB_FLUSH_INTERVAL_MS = 500
   const unsubItem = deps.bus.subscribe(ev => {
     if (ev.type === 'thread.item' && ev.data && typeof ev.data === 'object') {
-      const d = ev.data as { threadId?: string; item?: { id?: string } }
-      if (d.threadId === threadId && d.item?.id) lastAppendedItemId = d.item.id
+      const d = ev.data as { threadId?: string; item?: { id?: string; kind?: string; delivery?: unknown } }
+      if (d.threadId === threadId && d.item?.id && !(d.item.kind === 'user_message' && d.item.delivery === 'steer')) {
+        lastAppendedItemId = d.item.id
+      }
     }
   })
 
@@ -99,12 +101,14 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
   }
 
   const sealActiveAssistant = () => {
-    if (assistantItem) {
-      assistantDirty = false
-      appendLocal({ ...assistantItem, streaming: false, updatedAt: deps.now().toISOString() })
-      assistantItem = undefined
-      assistantId = `a-${randomUUID().slice(0, 10)}`
-    }
+    if (!assistantItem) return
+    assistantDirty = false
+    const finalItem: AssistantMessageItem = { ...assistantItem, streaming: false, updatedAt: deps.now().toISOString() }
+    deps.threadStore.updateItem(threadId, finalItem)
+    deps.bus.emit('thread.item', { threadId, seq: 0, item: finalItem })
+    assistantItem = undefined
+    assistantId = `a-${randomUUID().slice(0, 10)}`
+    lastAssistantDbMs = 0
   }
 
   const flushDeltas = () => {
@@ -184,11 +188,12 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
         })
       },
       onAssistantDelta: d => { streamedAssistant += d; deltaBuf += d; scheduleFlush() },
+      onAssistantMessageEnd: () => { if (deps.isClosed()) return; flushDeltas(); sealActiveAssistant() },
       onReasoningDelta: d => { reasonBuf += d; scheduleFlush() },
       onToolStart: t => {
         flushDeltas()
-        flushDirtyItems()
         sealActiveAssistant()
+        flushDirtyItems()
         const existing = toolItems.get(t.callId)
         const item: ToolCallItem = existing
           ? { ...existing, summary: t.summary ?? existing.summary, inputPreview: t.inputPreview ?? existing.inputPreview, updatedAt: deps.now().toISOString() }
@@ -238,13 +243,13 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
 
   if (deps.isClosed()) return
   flushDeltas()
+  sealActiveAssistant()
   flushDirtyItems()
   const endToolStatus: ToolCallItem['status'] = result.aborted ? 'canceled' : result.error ? 'failed' : 'completed'
   for (const tc of toolItems.values()) {
     if (tc.status === 'running') appendLocal({ ...tc, status: endToolStatus, updatedAt: deps.now().toISOString() })
   }
   if (reasoningItem) { reasoningDirty = false; appendLocal({ ...reasoningItem, streaming: false, ...(reasoningStartMs ? { durationMs: Math.max(0, Date.now() - reasoningStartMs) } : {}) }) }
-  if (assistantItem) { assistantDirty = false; appendLocal({ ...assistantItem, streaming: false, updatedAt: deps.now().toISOString() }) }
   const errMsg = result.aborted ? undefined : result.error
   if (errMsg) appendLocal({ id: `err-${randomUUID().slice(0, 8)}`, kind: 'error', createdAt: deps.now().toISOString(), message: errMsg })
   const latest = deps.getThread(threadId)

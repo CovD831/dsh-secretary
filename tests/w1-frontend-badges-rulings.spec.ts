@@ -47,7 +47,7 @@ describe('W1 packet-d: badges, secretary_ask options, focus status & M6 conflict
     const appSrc = readRel('app/src/App.tsx')
     const shellSrc = readRel('app/src/components/mobile/MobileWorkbenchShell.tsx')
     const screenSrc = readRel('app/src/components/mobile/MobileFocusScreen.tsx')
-    const hookSrc = readRel('app/src/hooks/useWorkbenchData.ts')
+    const hookSrc = readRel('app/src/hooks/useWorkbenchData.ts') + '\n' + readRel('app/src/hooks/workbench-bus-events.ts')
 
     expect(appSrc).toContain('computeInboxTotalBadge')
     expect(appSrc).toContain('memoryAttention={wb.memoryAttention}')

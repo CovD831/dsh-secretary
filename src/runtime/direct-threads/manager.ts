@@ -37,7 +37,7 @@ export interface DirectThreadManagerDeps {
   readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string }) => readonly ToolDefinition[]; readonly getRiskOracle?: () => ToolRiskOracle | undefined
   readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined; readonly onTurnEnded?: (rec: ThreadRecord, outcome: DirectTurnOutcome) => void
   readonly onPrepareTurn?: (rec: ThreadRecord, text: string, origin: ThreadTurnOrigin) => { readonly rec: ThreadRecord; readonly prompt: string }
-  readonly onAbortThread?: (rec: ThreadRecord) => ThreadRecord | undefined
+  readonly onAbortThread?: (rec: ThreadRecord) => ThreadRecord | undefined; readonly onBootThreadInterrupted?: (rec: ThreadRecord) => void
   readonly createDriverOverride?: (rec: ThreadRecord) => DirectSessionDriver; readonly interruptWaitMs?: number
   readonly now?: () => Date; readonly homeDir?: string
 }
@@ -54,6 +54,7 @@ export class DirectThreadManager {
     this.now = deps.now ?? (() => new Date())
     this.threadStore = new ThreadStore(deps.store, this.now)
     this.threadStore.reconcileRunningOnBoot()
+    for (const rec of this.threadStore.consumeBootInterruptedSecretaryThreads()) this.deps.onBootThreadInterrupted?.(rec)
     this.idleTimer = setInterval(() => { void this.evictIdleDrivers() }, 60_000)
     this.idleTimer.unref?.()
   }
@@ -100,9 +101,10 @@ export class DirectThreadManager {
     let workDir = baseDir, branch: string | undefined
 
     if (editMode === 'worktree') {
-      const prov = await provisionThreadWorktree({ id, stateDir: this.deps.stateDir, ws, appender: this.deps.appender })
-      workDir = prov.workDir
-      branch = prov.branch
+      const deferPrepare = Boolean(input.deferPrepare && ws?.prepare?.trim())
+      const prov = await provisionThreadWorktree({ id, stateDir: this.deps.stateDir, ws, appender: this.deps.appender, ...(deferPrepare ? { skipPrepare: true } : {}) })
+      workDir = prov.workDir; branch = prov.branch
+      if (deferPrepare && ws?.prepare?.trim()) this.prepares.start(id, { workDir, prepare: ws.prepare, stateDir: this.deps.stateDir })
     }
 
     const nowIso = this.now().toISOString()
@@ -203,6 +205,7 @@ export class DirectThreadManager {
 
     if (busy) {
       if (requested === 'interrupt') {
+        if (this.prepares.abort(threadId)) this.activeRunTokens.delete(threadId)
         await driver.abort()
         const prev = this.activeRunPromises.get(threadId)
         await this.waitWithCap(prev)
@@ -233,17 +236,17 @@ export class DirectThreadManager {
     const prep = this.deps.onPrepareTurn ? this.deps.onPrepareTurn(latestRec, text, origin) : { rec: latestRec, prompt: text }
     const runningRec = this.emitUpdated({ ...prep.rec, title: nextTitle, status: 'running', lastError: undefined, queueHeld: false })
     const runToken = Symbol(threadId); this.activeRunTokens.set(threadId, runToken)
-    const runPromise = executeDirectTurn({
-      rec: runningRec, driver, input: { prompt: prep.prompt, files, attachments: resolvedAtts }, origin,
-      threadStore: this.threadStore, bus: this.deps.bus, appender: this.deps.appender, now: this.now,
-      isClosed: () => this.closed, isCurrentTurn: () => this.activeRunTokens.get(threadId) === runToken,
-      getThread: id => this.get(id), emitUpdated: r => this.emitUpdated(r),
-      appendAndEmit: (tid, it) => this.appendAndEmit(tid, it), onTurnEnded: this.deps.onTurnEnded,
-      onDrainNext: tid => { void this.drainNextQueued(tid) },
-    }).finally(() => {
-      if (this.activeRunPromises.get(threadId) === runPromise) this.activeRunPromises.delete(threadId)
-      if (this.activeRunTokens.get(threadId) === runToken) this.activeRunTokens.delete(threadId)
-    })
+    const runPromise = (async () => {
+      const prepRes = await this.prepares.waitIfPending(threadId)
+      if (this.closed || this.activeRunTokens.get(threadId) !== runToken) return
+      if (prepRes && !prepRes.ok) {
+        const errMsg = prepRes.error ?? 'workspace.prepare 执行失败'
+        this.appendAndEmit(threadId, { id: `e-${randomUUID().slice(0, 10)}`, kind: 'error', createdAt: this.now().toISOString(), message: errMsg })
+        this.deps.onTurnEnded?.(this.emitUpdated({ ...(this.get(threadId) ?? runningRec), status: 'error', lastError: errMsg }), { turnId: `trn-${randomUUID().slice(0, 10)}`, origin, prompt: prep.prompt, assistantText: '', toolSummaries: [], error: errMsg, endedAt: this.now().toISOString() })
+        return
+      }
+      await executeDirectTurn({ rec: runningRec, driver, input: { prompt: prep.prompt, files, attachments: resolvedAtts }, origin, threadStore: this.threadStore, bus: this.deps.bus, appender: this.deps.appender, now: this.now, isClosed: () => this.closed, isCurrentTurn: () => this.activeRunTokens.get(threadId) === runToken, getThread: id => this.get(id), emitUpdated: r => this.emitUpdated(r), appendAndEmit: (tid, it) => this.appendAndEmit(tid, it), onTurnEnded: this.deps.onTurnEnded, onDrainNext: tid => { void this.drainNextQueued(tid) } })
+    })().finally(() => { if (this.activeRunPromises.get(threadId) === runPromise) this.activeRunPromises.delete(threadId); if (this.activeRunTokens.get(threadId) === runToken) this.activeRunTokens.delete(threadId) })
     this.activeRunPromises.set(threadId, runPromise)
     return { ok: true, threadId, appliedDelivery: requested === 'interrupt' ? 'interrupt' : 'direct', item: userItem }
   }
@@ -258,7 +261,8 @@ export class DirectThreadManager {
 
   async abort(threadId: string): Promise<boolean> {
     const cur = this.mustGet(threadId), entry = this.drivers.get(threadId), prev = this.activeRunPromises.get(threadId)
-    const stopped = entry ? await entry.driver.abort() : false
+    const abortedPrepare = this.prepares.abort(threadId); if (abortedPrepare) this.activeRunTokens.delete(threadId)
+    const stopped = (entry ? await entry.driver.abort() : false) || abortedPrepare
     await this.waitWithCap(prev)
     const wedged = prev ? this.activeRunPromises.get(threadId) === prev : Boolean(entry?.driver.isBusy())
     const patched = this.deps.onAbortThread?.(this.get(threadId)!)

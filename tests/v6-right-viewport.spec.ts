@@ -66,7 +66,7 @@ describe('v6.2 right visual viewport: Pixel Studio + L1 Remote Screen inside Dif
     expect(apiSrc).toContain('fetchScreenFrame')
     expect(apiSrc).toContain('resolveAssetUrl')
     expect(apiSrc).toContain('fetchAssetBlob')
-    expect(studio).toContain('工位快捷入口')
+    expect(studio).toContain('现场动态')
     expect(studio).toContain('.slice(0, 6)')
     expect(studio).toContain('onClose?: () => void')
     expect(css).toContain('height: 280px')

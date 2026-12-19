@@ -1,10 +1,13 @@
 /** 前端共享 DTO 契约（与后端 HTTP + SSE 真源保持只读投影一致）。 */
-import type { AcceptanceContract, AcceptanceReport, ApprovalGrantScope, DiffLineComment, ReworkCheckpoint } from './types-focus.ts'
-import type { MemoryAttentionItem } from './types-gov.ts'
+import type { ApprovalGrantScope, DiffLineComment, ReworkCheckpoint } from './types-focus.ts'
 import type { HandoffPackMeta, ThreadRaceMeta, ThreadSwarmMeta } from './types-p1.ts'
+import type { AgentProfile, WorkspaceDef } from './types-collab.ts'
 export * from './types-focus.ts'
 export * from './types-gov.ts'
 export * from './types-p1.ts'
+export * from './types-collab.ts'
+
+export type TaskDetailTab = 'brief' | 'report' | 'diff' | 'trace'
 
 export type WorkerHarnessId = 'pi' | 'claude' | 'codex' | 'omp' | 'dsh' | 'opencode' | 'agy' | 'gemini'
 export type CapabilityId = 'gflow' | 'colab' | 'web' | 'github' | 'cloudflare'
@@ -68,6 +71,7 @@ export interface ThreadRestCondition {
   readonly lastObservation?: string
 }
 
+import type { AcceptanceContract, AcceptanceReport } from './types-focus.ts'
 export interface ThreadPersistentConfig {
   readonly enabled: boolean
   readonly goal?: string
@@ -128,72 +132,6 @@ export type ThreadTimelineItem =
   | { readonly id: string; readonly kind: 'handoff'; readonly createdAt: string; readonly fromHarness: WorkerHarnessId; readonly toHarness: WorkerHarnessId; readonly summary: string; readonly handoffPack?: HandoffPackMeta }
   | { readonly id: string; readonly kind: 'notification'; readonly createdAt: string; readonly level: 'info' | 'warning' | 'error'; readonly message: string }
   | { readonly id: string; readonly kind: 'error'; readonly createdAt: string; readonly message: string }
-
-export interface ImportableSession {
-  readonly provider: 'claude' | 'codex'
-  readonly sessionId: string
-  readonly cwd?: string
-  readonly workspaceId?: string
-  readonly title: string
-  readonly model?: string
-  readonly gitBranch?: string
-  readonly updatedAt: string
-  readonly messageCount: number
-}
-
-export interface WorkspaceDef {
-  readonly id: string
-  readonly repository: string
-  readonly baseBranch: string
-  readonly branchPrefix?: string
-  readonly editMode?: 'worktree' | 'in-place'
-  readonly approvalMode?: 'always-ask' | 'smart-auto' | 'full-trust'
-  readonly prepare?: string
-  readonly cowPaths?: readonly string[]
-  readonly verifyCommands?: readonly string[]
-  readonly maxConcurrentCoding?: number
-}
-
-export interface ProviderSummary {
-  readonly id: string
-  readonly name?: string
-  readonly api?: string
-  readonly baseUrl?: string
-  readonly keyConfigured?: boolean
-  readonly keyMasked?: string
-  readonly models: readonly { readonly id: string; readonly name?: string }[]
-}
-
-export interface HarnessProbe {
-  readonly id: WorkerHarnessId
-  readonly label: string
-  readonly available: boolean
-  readonly version?: string
-  readonly reason?: string
-  readonly detectedConfig?: { readonly model?: string; readonly effort?: string; readonly availableModels?: readonly string[] }
-}
-
-export interface AgentProfile {
-  readonly label?: string
-  readonly harness: WorkerHarnessId
-  readonly provider?: string
-  readonly model?: string
-  readonly effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
-  readonly capabilities?: readonly CapabilityId[]
-  readonly strictIsolation?: boolean
-  readonly fallbackProfile?: string
-}
-
-export interface GatewayDiscovery {
-  readonly ok: boolean
-  readonly kind: 'magpie' | 'custom'
-  readonly origin: string
-  readonly apiBaseUrl: string
-  readonly reachable: boolean
-  readonly source: string
-  readonly models: readonly { readonly id: string; readonly name: string }[]
-  readonly error?: string
-}
 
 export interface AppSettings {
   readonly approvalMode?: 'always-ask' | 'smart-auto' | 'full-trust'
@@ -256,6 +194,7 @@ export interface TaskDelivery {
   readonly tokens?: TokenUsage
   readonly costTotal?: number
   readonly sandboxMode?: string
+  readonly diffReview?: { readonly kind: 'allow' | 'deny' | 'unmeasured'; readonly cause?: string; readonly harness: string }
   readonly acceptanceReport?: AcceptanceReport
 }
 
@@ -290,36 +229,3 @@ export interface TaskTraceEvent {
   readonly type: string
   readonly data?: Record<string, unknown>
 }
-
-export interface StructuredDiffFile {
-  readonly path: string
-  readonly status: 'A' | 'M' | 'D' | 'R'
-  readonly additions: number
-  readonly deletions: number
-  readonly patch: string
-  readonly truncated: boolean
-  readonly previousPath?: string
-}
-
-export interface StructuredDiff {
-  readonly forkPoint: string | null
-  readonly baseBranch: string | null
-  readonly totalAdditions: number
-  readonly totalDeletions: number
-  readonly files: readonly StructuredDiffFile[]
-}
-
-export interface MergePreflight {
-  readonly ok: boolean
-  readonly canMerge: boolean
-  readonly curBranch: string
-  readonly baseBranch: string
-  readonly mainDirty: boolean
-  readonly ahead: number
-  readonly behind: number
-  readonly conflicts: readonly string[]
-  readonly blockers: readonly string[]
-}
-export interface RecalledMemorySummary { readonly id: string; readonly layer: string; readonly statement: string; readonly source: 'triggered' | 'retrieved' }
-export type MemoryAttentionKind = 'ruling' | 'conflict' | 'verification' | 'deposit-proposal'
-export interface MemoryAttentionView extends MemoryAttentionItem { readonly kind?: MemoryAttentionKind | string; readonly question?: string; readonly updatedAt?: string }

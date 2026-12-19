@@ -37,7 +37,7 @@ export function SettingsRoutingPanel(props: {
   const [confirmProv, setConfirmProv] = useState<string | null>(null)
 
   const [approvalMode, setApprovalMode] = useState(props.settings.approvalMode ?? 'smart-auto')
-  const [briefingMode, setBriefingMode] = useState(props.settings.briefingMode ?? 'receipt')
+  const [briefingMode, setBriefingMode] = useState(props.settings.briefingMode ?? 'auto')
   const [maxTaskTokens, setMaxTaskTokens] = useState(props.settings.maxTaskTokens ? String(props.settings.maxTaskTokens) : '')
   const [roleModels, setRoleModels] = useState<Record<string, string>>(() => {
     const init: Record<string, string> = {}
@@ -139,8 +139,8 @@ export function SettingsRoutingPanel(props: {
         <label className="field">
           <span className="field-label">子进程完工汇报方式</span>
           <select className="select" value={briefingMode} onChange={e => setBriefingMode(e.target.value as 'receipt' | 'auto')}>
-            <option value="receipt">右侧汇报台自动展开 + 静默同步上下文（推荐）</option>
-            <option value="auto">完工后自动流式简报</option>
+            <option value="auto">完工后总秘主动大白话汇报（推荐）</option>
+            <option value="receipt">仅在右侧工坊与交付条展示回执</option>
           </select>
         </label>
         <div className="field-row">

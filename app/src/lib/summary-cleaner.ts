@@ -137,7 +137,7 @@ export function extractL1Conclusion(task: TaskRecord): string {
     return formatTaskError(task.error || '任务已中断或取消')
   }
   if (task.status === 'running') {
-    if (!task.phase) return '后台子代理执行中…'
+    if (!task.phase || task.phase === 'running') return '后台子代理执行中…'
     const label = PHASE_LABELS[task.phase]
     return label ? `执行中 · ${label}` : '执行中'
   }
@@ -288,6 +288,14 @@ export function extractL2Brief(task: TaskRecord): StructuredTaskBrief {
 
 export function isTaskUnmergedWorktree(t: TaskRecord): boolean {
   return t.status === 'completed' && t.editMode === 'worktree' && Boolean(t.branch) && !t.worktreeMergedAt && !t.worktreeCleanedAt
+}
+
+export function canMergeTaskWorktree(t: TaskRecord): boolean {
+  if (isTaskUnmergedWorktree(t)) return true
+  const rep = t.delivery?.acceptanceReport
+  return t.status === 'failed' && t.editMode === 'worktree' && Boolean(t.branch) && !t.worktreeMergedAt && !t.worktreeCleanedAt
+    && (t.delivery?.changedFiles?.length ?? 0) > 0 && rep?.haltedReason === 'unmeasured'
+    && !(rep.tamperBlockers?.length) && t.delivery?.diffReview?.kind !== 'deny'
 }
 
 export function classifyTaskGroups(tasks: readonly TaskRecord[]): TaskGroups {

@@ -14,11 +14,11 @@ import type { RulingManager } from '../rulings.ts'
 import { createBudgetedReadToolDefinition, createSandboxedBashOperations } from '../sandbox.ts'
 import { buildCapabilityPrompt, resolveCapabilitySandboxOpts } from '../capabilities.ts'
 import { buildWorkspacePitfallAppend, createBudgetedSearchToolDefinitions, createContextMaskExtension } from '../worker-context.ts'
-import { formatTextAttachmentsExcerpt } from '../workspace-files.ts'
 import {
   buildCodingEnvPrompt, computeBillableTaskTokens, createWorkerGuardExtension,
   type TaskRecord, type TaskTokenUsage, type ToolRiskOracle,
 } from '../worker-guard.ts'
+import { formatPromptWithFiles, isRec, previewText, summarizeToolArgs } from './pi-driver-helpers.ts'
 import {
   classifyToolCategory, type DirectSessionDriver, type DirectTurnCallbacks,
   type DirectTurnInput, type DirectTurnResult, type ThreadRecord,
@@ -36,32 +36,6 @@ export interface PiDirectDriverDeps {
   readonly getExtraExtensions?: (ctx: { readonly mode: 'coding'; readonly taskId: string; readonly workDir: string }) => readonly InlineExtension[]
   readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string }) => readonly ToolDefinition[]
   readonly getRiskOracle?: () => ToolRiskOracle | undefined
-}
-
-const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v))
-
-function summarizeToolArgs(args: unknown): string | undefined {
-  if (!isRec(args)) return undefined
-  for (const k of ['command', 'cmd', 'path', 'file_path', 'pattern', 'query', 'url']) {
-    if (typeof args[k] === 'string' && args[k].trim()) return args[k].trim().slice(0, 140)
-  }
-  return undefined
-}
-
-function previewText(val: unknown, max = 600): string | undefined {
-  if (typeof val === 'string') return val.trim().slice(0, max) || undefined
-  if (!isRec(val)) return undefined
-  if (Array.isArray(val.content)) {
-    const joined = val.content.map(c => (isRec(c) && typeof c.text === 'string' ? c.text : '')).filter(Boolean).join('\n').trim()
-    if (joined) return joined.slice(0, max)
-  }
-  try { return JSON.stringify(val).slice(0, max) } catch { return undefined }
-}
-
-function formatPromptWithFiles(input: DirectTurnInput): string {
-  const head = input.files?.length ? `相关文件上下文：\n${input.files.map(f => `- ${f}`).join('\n')}\n\n` : ''
-  const excerpt = formatTextAttachmentsExcerpt(input.attachments ?? [])
-  return `${head}${excerpt ? `${excerpt}\n\n` : ''}${input.prompt}`
 }
 
 export class PiDirectDriver implements DirectSessionDriver {
@@ -217,6 +191,7 @@ export class PiDirectDriver implements DirectSessionDriver {
     this.currentSignal = ctrl.signal
     this.currentCallbacks = callbacks
     let assistantText = ''
+    let needMessageGap = false
     const toolStartedAt = new Map<string, number>()
     let unsub: (() => void) | undefined
 
@@ -227,11 +202,18 @@ export class PiDirectDriver implements DirectSessionDriver {
         if (ev.type === 'message_update') {
           const ae = ev.assistantMessageEvent
           if (ae.type === 'text_delta' && ae.delta) {
+            if (needMessageGap) {
+              if (assistantText.trim().length > 0) assistantText += '\n\n'
+              needMessageGap = false
+            }
             assistantText += ae.delta
             callbacks.onAssistantDelta(ae.delta)
           } else if (ae.type === 'thinking_delta' && ae.delta) {
             callbacks.onReasoningDelta(ae.delta)
           }
+        } else if (ev.type === 'message_end' && (ev as { message?: { role?: unknown } }).message?.role === 'assistant') {
+          callbacks.onAssistantMessageEnd?.()
+          needMessageGap = true
         } else if (ev.type === 'tool_execution_start') {
           const cid = ev.toolCallId || `tc-${Date.now()}`
           toolStartedAt.set(cid, Date.now())

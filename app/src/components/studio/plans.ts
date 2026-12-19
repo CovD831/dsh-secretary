@@ -64,8 +64,8 @@ export const DIORAMA_ASSETS: Readonly<Record<string, AssetMeta>> = {
   wall_painting: { url: '/studio/office-diorama/wall_painting.png', w: 72, h: 56, ax: 36, ay: 50 },
   door_wood: { url: '/studio/office-diorama/door_wood.png', w: 40, h: 64, ax: 20, ay: 58 },
   clock_wall: { url: '/studio/office/clock_wall.png', w: 32, h: 32, ax: 16, ay: 24 },
-  char_secretary: { url: '/studio/office/char_secretary.png', w: 128, h: 96, ax: 16, ay: 44 },
-  char_worker: { url: '/studio/office/char_worker.png', w: 128, h: 96, ax: 16, ay: 44 },
+  char_secretary: { url: '/studio/office/char_secretary.png', w: 192, h: 96, ax: 16, ay: 44 },
+  char_worker: { url: '/studio/office/char_worker.png', w: 192, h: 96, ax: 16, ay: 44 },
 }
 
 export interface GridPoint { readonly u: number; readonly v: number }

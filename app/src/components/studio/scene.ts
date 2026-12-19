@@ -1,10 +1,42 @@
 import { drawActorTag, drawBubble, drawWallSeg, type ToScreenFn } from './draw.ts'
 import { STUDIO_PALETTE } from './palette.ts'
-import { DIORAMA_ASSETS, type ActorStatus, type DioramaBackdrop, type EntitySpec, type HitBox, type RoomPlan, type StudioSnapshot, type WallSeg } from './plans.ts'
+import { DIORAMA_ASSETS, type ActorStatus, type DioramaBackdrop, type EntitySpec, type HitBox, type RoomPlan, type StudioSnapshot, type StudioWorkerItem, type WallSeg } from './plans.ts'
 import { makeSilhouette, SHADOW_PAD, sharedAssets } from './sprites.ts'
 
 export const TILE_W = 32
 export const TILE_H = 16
+
+export interface SeatAssignmentOptions {
+  readonly crewMode?: boolean
+  readonly seatOf?: ReadonlyMap<string, number>
+}
+
+export interface ActorMotionOverride {
+  readonly id: string
+  readonly u: number
+  readonly v: number
+  readonly facing: 'SE' | 'SW'
+  readonly walking: boolean
+  readonly clickable: boolean
+  readonly leaving?: boolean
+  readonly worker?: StudioWorkerItem
+  readonly variantIdx?: number
+}
+
+export interface SceneRenderOptions extends SeatAssignmentOptions {
+  readonly overrides?: ReadonlyMap<string, ActorMotionOverride>
+  readonly extraActors?: readonly ActorMotionOverride[]
+}
+
+interface SeatSpec {
+  readonly suite: EntitySpec
+  readonly u: number
+  readonly v: number
+  readonly facing: 'SE' | 'SW'
+  readonly cropH: number
+  readonly sitSink: number
+  readonly zDelta: number
+}
 
 interface SceneActor {
   readonly id: string; readonly role: 'secretary' | 'worker'; readonly u: number; readonly v: number
@@ -12,7 +44,14 @@ interface SceneActor {
   readonly zDelta: number; readonly status: ActorStatus; readonly title: string; readonly subtitle: string
   readonly harness?: string; readonly tag?: string; readonly actionType: 'open-thread' | 'open-task' | 'open-focus'
   readonly threadId?: string; readonly variantIdx?: number
+  readonly walking?: boolean; readonly clickable?: boolean; readonly leaving?: boolean
 }
+
+const CREW_DEFAULTS: readonly (StudioWorkerItem | null)[] = [
+  { id: 'crew-builder', title: '研发工程师', harness: 'pi', status: 'idle', tag: '', subtitle: '安静待命 · 负责代码实现与修改', actionType: 'open-focus' },
+  { id: 'crew-scout', title: '调研探员', harness: 'pi', status: 'idle', tag: '', subtitle: '安静待命 · 负责项目梳理与排查', actionType: 'open-focus' },
+  null,
+]
 
 function drawImg(ctx: CanvasRenderingContext2D, img: CanvasImageSource | undefined, x: number, y: number, w: number, h: number, mirror = false): void {
   if (!img) return
@@ -21,28 +60,54 @@ function drawImg(ctx: CanvasRenderingContext2D, img: CanvasImageSource | undefin
   ctx.drawImage(img, 0, 0, Math.round(w), Math.round(h)); ctx.restore()
 }
 
-export function buildActors(plan: RoomPlan, snap: StudioSnapshot): SceneActor[] {
+export function resolveSeatCoords(plan: RoomPlan): readonly (SeatSpec | null)[] {
+  const devDesk = plan.entities.find(e => e.id === 'dev-cluster')
+  const collab = plan.entities.find(e => e.id === 'review-table')
+  return [
+    devDesk ? { suite: devDesk, u: devDesk.u + 0.67, v: devDesk.v - 1.87, facing: 'SW', cropH: 48, sitSink: -2, zDelta: -3 } : null,
+    collab ? { suite: collab, u: collab.u - 1.45, v: collab.v - 0.10, facing: 'SE', cropH: 29, sitSink: 0, zDelta: 1 } : null,
+    collab ? { suite: collab, u: collab.u + 0.35, v: collab.v - 1.90, facing: 'SW', cropH: 29, sitSink: 0, zDelta: 1 } : null,
+  ]
+}
+
+export function assignWorkerSeats(workers: readonly StudioWorkerItem[], opts?: SeatAssignmentOptions): Array<StudioWorkerItem | null> {
+  if (!opts?.crewMode && !opts?.seatOf) return [workers[0] ?? null, workers[1] ?? null, workers[2] ?? null]
+  const slots: Array<StudioWorkerItem | null> = [null, null, null]
+  const placed = new Set<string>()
+  if (opts.seatOf) {
+    for (const worker of workers) {
+      const s = opts.seatOf.get(worker.id)
+      if (s !== undefined && s >= 0 && s < 3 && slots[s] === null) {
+        slots[s] = worker; placed.add(worker.id)
+      }
+    }
+  }
+  for (const worker of workers) {
+    if (placed.has(worker.id)) continue
+    const isReadonly = worker.tag === '查看' || worker.tag === '已交卷'
+    const order = opts.crewMode ? (isReadonly ? [1, 2, 0] : [0, 2, 1]) : [0, 1, 2]
+    const open = order.find(idx => slots[idx] === null)
+    if (open !== undefined) { slots[open] = worker; placed.add(worker.id) }
+  }
+  return slots
+}
+
+export function buildActors(plan: RoomPlan, snap: StudioSnapshot, opts?: SeatAssignmentOptions): SceneActor[] {
   const actors: SceneActor[] = []
   const secDesk = plan.entities.find(e => e.id === 'sec-desk')
   if (secDesk) {
     const secStatus = snap.secretary || 'idle'
-    const secSub = secStatus === 'needsDecision' ? '有待拍板事项，点击进入待处理' : secStatus === 'working' ? '正在整理回复或简报' : '随时待命 · 物理零执行'
+    const secSub = secStatus === 'needsDecision' ? '有待拍板事项，点击进入待处理' : secStatus === 'working' ? '正在整理回复或简报' : '随时待命 · 统筹协调'
     actors.push({
       id: 'secretary', role: 'secretary', u: secDesk.u - 0.52, v: secDesk.v + 1.0, facing: 'SE', suite: secDesk,
       cropH: 48, sitSink: 2, zDelta: -3, status: secStatus, title: '私人工程秘书', subtitle: secSub,
       harness: 'secretary', actionType: 'open-focus',
     })
   }
-  const devDesk = plan.entities.find(e => e.id === 'dev-cluster')
-  const collab = plan.entities.find(e => e.id === 'review-table')
-  const seats = [
-    devDesk ? { suite: devDesk, u: devDesk.u + 0.67, v: devDesk.v - 1.87, facing: 'SW' as const, cropH: 48, sitSink: -2, zDelta: -3 } : null,
-    collab ? { suite: collab, u: collab.u - 1.45, v: collab.v - 0.10, facing: 'SE' as const, cropH: 29, sitSink: 0, zDelta: 1 } : null,
-    collab ? { suite: collab, u: collab.u + 0.35, v: collab.v - 1.90, facing: 'SW' as const, cropH: 29, sitSink: 0, zDelta: 1 } : null,
-  ]
-  const w = snap.workers ?? []
-  for (let i = 0; i < w.length && i < seats.length; i++) {
-    const seat = seats[i], worker = w[i]
+  const seats = resolveSeatCoords(plan)
+  const slots = assignWorkerSeats(snap.workers ?? [], opts)
+  for (let i = 0; i < seats.length; i++) {
+    const seat = seats[i], worker = slots[i] ?? (opts?.crewMode ? CREW_DEFAULTS[i] ?? null : null)
     if (!seat || !worker) continue
     const actionType = worker.actionType === 'open-focus' || worker.actionType === 'open-task' ? worker.actionType : 'open-thread'
     actors.push({
@@ -99,6 +164,7 @@ export function drawStaticLayer(sctx: CanvasRenderingContext2D, cssW: number, cs
 export function drawDynamicScene(
   ctx: CanvasRenderingContext2D, plan: RoomPlan, snapshot: StudioSnapshot, z: number, elapsedMs: number,
   toScreen: ToScreenFn, hoveredId: string | null, outlines: Map<string, HTMLCanvasElement | null>,
+  sceneOpts?: SceneRenderOptions,
 ): HitBox[] {
   const imgs = sharedAssets.images, drawList: Array<{ zIndex: number; draw: () => void }> = [], hitBoxes: HitBox[] = []
 
@@ -146,28 +212,52 @@ export function drawDynamicScene(
     }
   }
 
-  const actors = buildActors(plan, snapshot)
+  const actors = buildActors(plan, snapshot, sceneOpts).map(a => {
+    const ov = sceneOpts?.overrides?.get(a.id)
+    return ov ? { ...a, u: ov.u, v: ov.v, facing: ov.facing, walking: ov.walking, clickable: ov.clickable, leaving: ov.leaving } : a
+  })
+  const fallbackSuite = resolveSeatCoords(plan)[2]?.suite ?? plan.entities[0]
+  if (fallbackSuite && sceneOpts?.extraActors) {
+    for (const ex of sceneOpts.extraActors) {
+      const w = ex.worker
+      actors.push({
+        id: ex.id, role: 'worker', u: ex.u, v: ex.v, facing: ex.facing, suite: fallbackSuite,
+        cropH: 48, sitSink: 0, zDelta: 1, status: w?.status ?? 'idle', title: w?.title ?? '', subtitle: w?.subtitle ?? '',
+        harness: w?.harness, tag: w?.tag, actionType: 'open-focus', variantIdx: ex.variantIdx ?? 2,
+        walking: ex.walking, clickable: ex.clickable, leaving: ex.leaving,
+      })
+    }
+  }
+
   for (const a of actors) {
     const sheet: CanvasImageSource | undefined = a.role === 'secretary' ? imgs.char_secretary : (sharedAssets.variants[a.variantIdx ?? 0] ?? imgs.char_worker)
     if (!sheet) continue
     const row = a.facing === 'SW' ? 1 : 0, active = a.status !== 'idle' && a.status !== 'done'
-    const col = active ? (Math.floor(elapsedMs / 460 + (a.variantIdx ?? 0)) % 2 === 0 ? 3 : 0) : 3
-    const bob = active && Math.floor(elapsedMs / 520 + (a.variantIdx ?? 0)) % 2 === 1 ? z : 0
-    const p = toScreen(a.u + 0.5, a.v + 0.5), dx = Math.round(p.x - 16 * z), dy = Math.round(p.y - 44 * z + a.sitSink * z) + bob
-    const footY = Math.round(toScreen(a.suite.u + a.suite.size[0], a.suite.v + a.suite.size[1]).y) - Math.round(3 * z) + a.zDelta
-    const frame = { x: col * 32, y: row * 48, w: 32, h: a.cropH }, key = `${a.id}:${col}:${row}:${a.cropH}`
+    const col = a.walking
+      ? (Math.floor(elapsedMs / 180) % 2 === 0 ? 1 : 2)
+      : active ? (Math.floor(elapsedMs / 320 + (a.variantIdx ?? 0)) % 2 === 0 ? 4 : 5) : 3
+    const cropH = a.walking ? 48 : a.cropH
+    const sitSink = a.walking ? 0 : a.sitSink
+    const p = toScreen(a.u + 0.5, a.v + 0.5), dx = Math.round(p.x - 16 * z), dy = Math.round(p.y - 44 * z + sitSink * z)
+    const footY = a.walking
+      ? Math.round(p.y)
+      : Math.round(toScreen(a.suite.u + a.suite.size[0], a.suite.v + a.suite.size[1]).y) - Math.round(3 * z) + a.zDelta
+    const frame = { x: col * 32, y: row * 48, w: 32, h: cropH }, key = `${a.id}:${col}:${row}:${cropH}`
+    const clickable = a.clickable !== false
     drawList.push({
       zIndex: footY,
       draw: () => {
-        ctx.drawImage(sheet, frame.x, frame.y, frame.w, frame.h, dx, dy, 32 * z, a.cropH * z)
-        if (hoveredId === a.id) {
+        ctx.drawImage(sheet, frame.x, frame.y, frame.w, frame.h, dx, dy, 32 * z, cropH * z)
+        if (clickable && hoveredId === a.id) {
           let ol = outlines.get(key)
           if (ol === undefined) { ol = makeSilhouette(sheet, frame); outlines.set(key, ol) }
-          if (ol) ctx.drawImage(ol, dx - z, dy - z, (32 + 2) * z, (a.cropH + 2) * z)
+          if (ol) ctx.drawImage(ol, dx - z, dy - z, (32 + 2) * z, (cropH + 2) * z)
         }
       },
     })
-    hitBoxes.push({ id: a.id, x: dx - 4 * z, y: dy - 16 * z, w: 40 * z, h: (a.cropH + 20) * z, title: a.title, subtitle: a.subtitle, harness: a.harness, status: a.status, actionType: a.actionType, threadId: a.threadId, taskId: a.actionType === 'open-task' ? a.id : undefined })
+    if (clickable) {
+      hitBoxes.push({ id: a.id, x: dx - 4 * z, y: dy - 16 * z, w: 40 * z, h: (cropH + 20) * z, title: a.title, subtitle: a.subtitle, harness: a.harness, status: a.status, actionType: a.actionType, threadId: a.threadId, taskId: a.actionType === 'open-task' ? a.id : undefined })
+    }
   }
 
   drawList.sort((a, b) => a.zIndex - b.zIndex)
@@ -184,9 +274,9 @@ export function drawDynamicScene(
   ctx.restore()
 
   for (const a of actors) {
-    if (a.status === 'idle') continue
+    if (a.status === 'idle' || a.leaving) continue
     const p = toScreen(a.u + 0.5, a.v + 0.5)
-    drawBubble(ctx, p.x, p.y - 56 * z + a.sitSink * z, a.status, elapsedMs, z)
+    drawBubble(ctx, p.x, p.y - 56 * z + (a.walking ? 0 : a.sitSink) * z, a.status, elapsedMs, z)
     if (a.tag) drawActorTag(ctx, p.x, p.y, a.tag, a.status, z)
   }
   return hitBoxes
