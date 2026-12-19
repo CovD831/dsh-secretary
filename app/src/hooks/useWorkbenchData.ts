@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import { govApi } from '../lib/api-gov'
+import { mergeFeedEntry } from '../lib/feed-reducer'
 import { connectSse, type ConnState, type StreamEvent } from '../lib/sse'
 import type {
   AppSettings, ApprovalGrant, ApprovalGrantScope, ConnectorPreset, EvalProposalItem, FeedEntry, GuardDraftPrefill, HarnessProbe,
@@ -161,7 +162,7 @@ export function useWorkbenchData(
           setTimeline(prev => prev.map(it => (it.id === itemId && (it.kind === 'assistant_message' || it.kind === 'reasoning') ? { ...it, text: it.text + delta } : it)))
         } else if (ev.type === 'feed.appended') {
           const entry = ev.data as FeedEntry
-          setFeed(prev => (prev.some(e => e.id === entry.id) ? prev : [...prev, entry]))
+          setFeed(prev => mergeFeedEntry(prev, entry))
           if (entry.role === 'secretary') { secBusyRef.current = false; setSecBusy(false); setSecStream(''); setSecTools([]) }
         } else if (ev.type === 'chat.started') { secBusyRef.current = true; setSecBusy(true); setSecStream(''); setSecTools([]) }
         else if (ev.type === 'chat.delta') { setSecStream(s => s + String(d.delta ?? '')) }

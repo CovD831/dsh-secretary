@@ -8,10 +8,9 @@ import type { CapabilityId, Settings } from '../../policy.ts'
 import type { SpineAppender } from '../../spine/types.ts'
 import type { StateStore } from '../../storage/state-store.ts'
 import { ThreadStore } from '../../storage/thread-store.ts'
-import { checkMandateIsolation, provisionWorktree, resolveWorkspaceForText, type WorkspaceDef } from '../../workspaces/index.ts'
+import { resolveWorkspaceForText, type WorkspaceDef } from '../../workspaces/index.ts'
 import type { WorkerHarnessId } from '../cli-adapters/types.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
-import { runWorkspacePrepare } from '../long-run-control.ts'
 import { resolveAgentProfile } from '../profiles.ts'
 import type { ProviderManager } from '../providers.ts'
 import type { RulingManager } from '../rulings.ts'
@@ -19,6 +18,7 @@ import { listImportableSessions, readImportableSessionTimeline, type ImportableS
 import type { ToolRiskOracle } from '../worker-guard.ts'
 import type { AttachmentStore } from '../workspace-files.ts'
 import { buildStructuredHandoffPack } from './handoff-pack.ts'
+import { provisionThreadWorktree, ThreadPrepareCoordinator } from './provision-helper.ts'
 import { createDirectSessionDriver, executeDirectTurn } from './turn-executor.ts'
 import type {
   CreateThreadInput, DirectSessionDriver, DirectTurnOutcome, QueuedThreadMessage, SendMessageInput, SendMessageOutcome,
@@ -47,6 +47,7 @@ export class DirectThreadManager {
   private readonly drivers = new Map<string, { driver: DirectSessionDriver; lastActiveMs: number }>()
   private readonly activeRunPromises = new Map<string, Promise<void>>()
   private readonly activeRunTokens = new Map<string, symbol>()
+  private readonly prepares = new ThreadPrepareCoordinator()
   private readonly now: () => Date; private readonly idleTimer: ReturnType<typeof setInterval>; private closed = false
 
   constructor(private readonly deps: DirectThreadManagerDeps) {
@@ -99,13 +100,9 @@ export class DirectThreadManager {
     let workDir = baseDir, branch: string | undefined
 
     if (editMode === 'worktree') {
-      if (!ws) throw httpErr(400, 'worktree 模式需要已注册的 Git 工作区')
-      const iso = checkMandateIsolation('local-write', ws)
-      if (iso.kind === 'deny') throw httpErr(403, iso.blockers.join('; '))
-      workDir = join(this.deps.stateDir, 'worktrees', id)
-      const prov = await provisionWorktree({ ticketId: id, workspace: ws, executionName: id, targetDir: workDir, appender: this.deps.appender })
+      const prov = await provisionThreadWorktree({ id, stateDir: this.deps.stateDir, ws, appender: this.deps.appender })
+      workDir = prov.workDir
       branch = prov.branch
-      if (ws.prepare?.trim()) await runWorkspacePrepare({ workDir, prepare: ws.prepare, stateDir: this.deps.stateDir }).catch(() => undefined)
     }
 
     const nowIso = this.now().toISOString()
@@ -318,7 +315,7 @@ export class DirectThreadManager {
   }
 
   async close(): Promise<void> {
-    this.closed = true; clearInterval(this.idleTimer)
+    this.closed = true; clearInterval(this.idleTimer); this.prepares.abortAll()
     const all = [...this.drivers.values()], runs = [...this.activeRunPromises.values()]
     this.drivers.clear(); await Promise.allSettled(all.map(e => e.driver.dispose()))
     if (runs.length) await this.waitWithCap(Promise.allSettled(runs).then(() => undefined), 1500)

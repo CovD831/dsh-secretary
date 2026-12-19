@@ -1,7 +1,6 @@
 /** dsh-secretary v5 主指挥台组合根：Orca 现代 ADE 桌面三栏工作台、系统级双主题、移动端与按需右栏。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { DesktopSessionStage, type DesktopSessionView } from './components/DesktopSessionStage'
-import type { ComposerSendPayload } from './components/composer/types'
 import { DiffDock, type DockTabId } from './components/dock/DiffDock'
 import { type GovTabId } from './components/governance/GovernanceModal'
 import { MobileFleetDrawer } from './components/MobileFleetDrawer'
@@ -14,6 +13,7 @@ import { useComposerWorkspace } from './hooks/useComposerWorkspace'
 import { useIsMobile } from './hooks/useIsMobile'
 import { useMobileAccess } from './hooks/useMobileAccess'
 import { usePersistentChoice, usePersistentFlag } from './hooks/usePersistentFlag'
+import { useSecretarySend } from './hooks/useSecretarySend'
 import { useWorkbenchData } from './hooks/useWorkbenchData'
 import { useWorkbenchHotkeys } from './hooks/useWorkbenchHotkeys'
 import { api } from './lib/api'
@@ -114,18 +114,15 @@ export function App() {
   const fleetCount = mobile.fleet.entries.length + (isLoopbackHostname() ? 1 : 0)
   const composerContext = useComposerWorkspace({ workspaces: wb.settings.workspaces, fleetKey: mobile.fleet.activeKey, bootstrapped: wb.bootstrapped, conn: wb.conn, fleetLabel, isLoopback: mobile.isLoopback, fleetEntries: mobile.fleet.entries, relayNodes: mobile.relayNodes, onSelectFleetKey: selectFleetKey, onSelectRelayNode: mobile.selectRelayNode, onOpenFleet: () => setShowFleetDrawer(true), onOpenMobilePair: () => setShowMobilePair(true), onUpdateWorkspaces: next => wb.setSettings(s => ({ ...s, workspaces: next })), onToast: flashToast })
 
-  const handleSend = async (payload: ComposerSendPayload) => {
-    if (activeThread) {
-      const res = await api.sendThreadMessage(activeThread.id, payload)
-      if (res.note) flashToast(res.note)
-    } else if (wb.secBusyRef.current) {
-      await api.steerSecretaryChat(payload.text, payload.delivery === 'queue' ? 'followUp' : 'steer')
-    } else {
-      wb.secBusyRef.current = true; wb.setSecBusy(true)
-      try { await api.sendSecretaryChat(payload.text, { workspaceId: payload.workspaceId ?? composerContext.selectedWorkspaceId, files: payload.files, attachmentIds: payload.attachmentIds }) }
-      finally { wb.secBusyRef.current = false; wb.setSecBusy(false); wb.setSecStream(''); wb.setSecTools([]) }
-    }
-  }
+  const handleSend = useSecretarySend({
+    activeThread,
+    selectedWorkspaceId: composerContext.selectedWorkspaceId,
+    secBusyRef: wb.secBusyRef,
+    setSecBusy: wb.setSecBusy,
+    setSecStream: wb.setSecStream,
+    setSecTools: wb.setSecTools,
+    flashToast,
+  })
 
   const handleSlash = (cmd: string, arg: string) => runSlashCommand(cmd, arg, {
     activeThread, defaultWorkspaceId: wb.settings.workspaces[0]?.id, workflows: wb.workflows,

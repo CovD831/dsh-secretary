@@ -13,19 +13,21 @@ import { StateStore } from '../storage/state-store.ts'
 import { createTraceRecorderExtension, PiSessionTraceStore } from '../trace/index.ts'
 import { registerWorkspaceGcGate } from '../workspaces/gc.ts'
 import { RuntimeEventBus } from './event-bus.ts'
+import type { BriefingExecutor } from './briefing-executor.ts'
+import { createHostBriefingSubsystem } from './host-briefing.ts'
 import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
 import { ProviderManager } from './providers.ts'
 import { RulingManager } from './rulings.ts'
-import { appendDistillUsageEvent, attachSecretaryUsageTracker, buildStaticSecretaryAppendPrompt, createSecretaryMemoryExtension, executeSecretarySteer, formatWorkspaceSnapshot, runBossChatWithQueueDrain } from './secretary-context.ts'
+import { attachSecretaryUsageTracker, buildStaticSecretaryAppendPrompt, createSecretaryMemoryExtension, executeSecretarySteer, formatWorkspaceSnapshot, runBossChatWithQueueDrain } from './secretary-context.ts'
 import { buildSecretaryTools } from './secretary-tools.ts'
-import { BriefingExecutor, SECRETARY_SYSTEM, TaskBriefingScheduler } from './task-briefing.ts'
+import { SECRETARY_SYSTEM, type TaskBriefingScheduler } from './task-briefing.ts'
 import { prepareSecretaryChatTurn, type SecretaryChatOptions } from './secretary-chat-context.ts'
 import { AttachmentStore } from './workspace-files.ts'
-import { TaskBriefDistiller } from './task-distiller.ts'
+import type { TaskBriefDistiller } from './task-distiller.ts'
 import { WorkItemManager } from './work-items.ts'
 import { TaskRunner, type TaskMode, type ToolRiskOracle } from './workers.ts'
 import { buildWebTools, WebSearchConfigStore } from './web-tools.ts'
-import { attachHostEventWiring, clearPendingTaskContext, createOwedBriefingStore, enqueuePendingTaskContext, removePendingTaskContext } from './workitem-wiring.ts'
+import { clearPendingTaskContext, removePendingTaskContext } from './workitem-wiring.ts'
 
 export interface FeedEntry {
   readonly id: string; readonly at: string; readonly role: 'boss' | 'secretary' | 'system'; readonly kind: 'message' | 'delivery' | 'ruling' | 'memory'
@@ -103,30 +105,21 @@ export class SecretaryHost {
       getExtraWorkerTools: ctx => [...this.buildConfiguredWebTools(ctx), ...(opts.getExtraWorkerTools?.(ctx) ?? [])],
       ...(opts.getRiskOracle ? { getRiskOracle: opts.getRiskOracle } : {}), now: this.now, workItems: this.workItems,
     })
-    this.briefingExec = new BriefingExecutor({
-      bus: this.bus, now: this.now, isClosed: () => this.closed,
-      hasSecretaryModel: () => Boolean(this.providers.resolveRoleModel('secretary', this.getSettings())),
-      ensureSession: () => this.ensureSecretarySession(), getLeafId: () => this.secretarySessionManager?.getLeafId() ?? null,
+    const sub = createHostBriefingSubsystem({
+      store: this.store, bus: this.bus, appender: this.appender, providers: this.providers,
+      tasks: this.tasks, rulings: this.rulings, workItems: this.workItems, now: this.now,
+      isClosed: () => this.closed, getSettings: () => this.getSettings(), getBriefingSettings: () => this.getSettings(),
+      isBossChatBusy: () => this.bossChatInFlight,
+      isInlineDelivered: id => this.inlineDeliveredTaskIds.has(id),
+      consumeInlineDelivered: id => this.inlineDeliveredTaskIds.delete(id),
+      ensureSession: () => this.ensureSecretarySession(),
+      getLeafId: () => this.secretarySessionManager?.getLeafId() ?? null,
       rollbackPreempted: prevLeafId => this.rollbackSessionToLeaf(prevLeafId),
-      abortSession: async () => { await this.secretarySession?.abort() }, appendFeed: e => this.appendFeed(e),
-    })
-    this.briefing = new TaskBriefingScheduler({
-      getTask: id => this.tasks.get(id), isBossChatBusy: () => this.bossChatInFlight,
-      runBriefing: records => {
-        const list = records.filter(r => !this.inlineDeliveredTaskIds.delete(r.id))
-        return list.length ? this.briefingExec.run(list) : Promise.resolve('skipped')
-      },
-      runRulingFollowup: ruling => this.briefingExec.runRulingFollowup(ruling),
-      owedStore: createOwedBriefingStore(this.store),
-    })
-    this.distiller = new TaskBriefDistiller({ complete: this.providers.createTextCompletionFn(() => this.getSettings(), 'fastWorker'), getTask: id => this.tasks.get(id), patchTask: (id, p) => this.tasks.patchRecord(id, p), isClosed: () => this.closed, onUsage: ev => appendDistillUsageEvent(this.appender, ev, this.tasks.get(ev.taskId), this.now().toISOString()) })
-    attachHostEventWiring({
-      bus: this.bus, tasks: this.tasks, rulings: this.rulings, workItems: this.workItems,
-      briefing: this.briefing, getBriefingMode: () => this.getSettings().briefingMode,
-      onTaskDistill: rec => { void this.distiller.distill(rec) },
+      abortSession: async () => { await this.secretarySession?.abort() },
+      appendFeed: e => this.appendFeed(e),
       onTaskDream: rec => { if (!this.closed && !this.getSettings().paused && rec.sessionId && this.providers.resolveRoleModel('dreamer', this.getSettings())) this.emitDreamIfUpdated(this.dreamer.runNow({ sessionId: rec.sessionId, force: false, runDeep: false, trigger: 'ticket_end', ...(rec.workspaceId ? { defaultWorkspace: rec.workspaceId } : {}) })) },
-      onReceiptContext: id => enqueuePendingTaskContext(this.store, id), isInlineDelivered: id => this.inlineDeliveredTaskIds.has(id), appendFeed: e => this.appendFeed(e),
     })
+    this.briefingExec = sub.briefingExec; this.briefing = sub.briefing; this.distiller = sub.distiller
   }
 
   static async create(options: SecretaryHostOptions): Promise<SecretaryHost> {
