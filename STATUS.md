@@ -1,27 +1,24 @@
-# STATUS — dsh-secretary v7.9.3 (`v3-pi-core` · Wave 5.1 尾项与 T2 跨层泄露收口)
+# STATUS — dsh-secretary v7.9.4 (`v3-pi-core` · OpenHuman 4 卡工程吸收与前缀缓存巩固)
 
-> 更新日期：2026-12-20 ｜ 当前分支：`v3-pi-core`（`c4b8f09` → `dc5ef39` → `904da4e`；本地 `:4330` 守护进程 PID `42048` 已基于最新构建重启生效）
+> 更新日期：2026-12-20 ｜ 当前分支：`v3-pi-core`（`904da4e` / `17fd119` → `66ba078` → `53c97c2`）｜ 守护进程：`127.0.0.1:4330`（PID `78437`）
 
 ## 当前基线
-
-- **Dreamer M3→M1/M2 跨层门禁收紧（`904da4e` · `MECH-007` 强化）**：
-  - [`src/memory/dreamer.ts`](src/memory/dreamer.ts) 先执行已知工作区解析与未知/`default` M3→`m1` 降级，再调用 [`src/memory/dreamer-helpers.ts`](src/memory/dreamer-helpers.ts) 的 `shouldDropGlobalCrossLayerLeak` 对 `m1/m2` 双层拦截；结合 `directM3` 逐字/双字重叠率与中文项目/规矩词特征，不依赖目录英文别名即可阻断工作区规则与作废陈述逃逸到全局 `m1/` 或 `m2/profile.md`。同步在 [`dreamer-llm.ts`](src/memory/dreamer-llm.ts) 提示词明确 `m1/m3` 边界。
-- **Wave 5.1 3 项 UI 人话尾项收敛（`904da4e`）**：
-  - 为全部 14 个内置 [`deposits/*/DEPOSIT.md`](deposits/verify-changed-paths/DEPOSIT.md) 补齐中文一级 `# 标题`，简洁模式默认展示中文名，`详情` / 高级模式保留原始 ID。
-  - [`RulingDock.tsx`](app/src/components/composer/RulingDock.tsx) 复用 `stripInlineMarkdown` 并清除残余 `**`，消除工作流门禁摘要字面粗体符。
-  - [`MemoryTab.tsx`](app/src/components/governance/MemoryTab.tsx)（保持 `<= 295` 非空行红线）新增 `renderStatement` 将 `` `...` `` 渲染为行内 `<code>` 并剥离 `**`。
+- **Card 1（P0 · 前缀缓存巩固，`66ba078`）**：`src/trace/recorder.ts` 新增 8 字符 `systemHash`/`toolsHash`；新增 `scripts/audit-prefix-cache.ts`（复盘 `w6-s1` 检出 `toolDrift=5`、`wasteTok=13298`）；`MECH-002` 简化（`BriefingExecutor` 冻结 `tools[]` 不再 hide/restore `task_status`，保留运行时 `isBriefingInFlight()` 拒绝与提示词护栏）。
+- **Card 2（P0 · 沙箱 spill 脱敏与只读放行，`66ba078`）**：`src/runtime/sandbox.ts` 在 `spill()` 落盘前用 `redactValue` 脱敏（含首段 `head` 与增量块）；`checkReadonlyToolGuard` 与 `worker-guard.ts`/`worker-pi-exec.ts` 允许编码工位只读 `read`/`grep` 自身 `taskTempDir`，`isHardRedline` 仍硬拦截。
+- **Card 3（P1 · `MECH-008` 工作流草稿门禁，`53c97c2`）**：`workflow_save` 创建的配方强制 `enabled: false, draftedBy: 'agent'`；`WorkflowRunner.start` 拒绝未启用草稿并返回 HTTP `403`；新增 `POST /api/workflows/:id/enabled` 与治理台 `待启用草稿` 徽章/`启用` 按钮（旧无 `enabled` 自定义配方保持兼容）。
+- **Card 4（P1 · 提醒去重与只读诊断，`53c97c2`）**：`secretary-context.ts` 对 `[待审未合并改动]` 做快照去重（`session_compact` 重置）；新增零计费只读 `src/runtime/doctor.ts`（`static`/`connect` 两档）、`GET /api/doctor` 与 `secretary doctor`。
 
 ## 验证真值
-
-- **守卫、构建与全量单测（`904da4e` 同源产物）**：`pnpm check:guards` 通过（`prodFiles=377 / 61315 行`，`test+scripts=54.4%`）；`pnpm build:app && pnpm typecheck && pnpm build` 退出码 `0`；`DSH_HOME=$(mktemp -d) npx vitest run` **112/112 文件、576/576 用例全过（0 失败、0 跳过）**。
-- **分诊回写与 `:4330` 线上核验**：`swarm-dogfood-harness.ts record-fix` 已核销 4 项 Wave 5.1 问题簇（`activeBuckets=21`）；`http://127.0.0.1:4330` 运行健康（PID `42048`），`/api/modules` 实测 `14/14` 内置沉淀包全部返回干净中文标题且零加载报错。
+- **全仓单测**：`DSH_HOME=$(mktemp -d) npx vitest run` → **113 files / 580 passed（0 failed, 0 skipped）**（含 `tests/v79-openhuman-absorption.spec.ts` 与 `tests/v79-p5-wave4-convergence.spec.ts`）。
+- **构建与静态护栏**：`pnpm build:app && pnpm typecheck && pnpm build` 退出码 `0`；`pnpm check:guards` 退出码 `0`（`prodFiles=378 (61518 lines)`，测试脚本比 `54.9%`，`docs/MECHANISM-LEDGER.md` 含 `MECH-001`–`MECH-008` 通过）。
+- **活体只读诊断（PID `78437`）**：`node lib/cli.js doctor --tier=connect`（`ok: 8, warn: 0, fail: 0`）、`GET /api/doctor`（`ok: 6, warn: 0, fail: 0`）、`GET /api/doctor?tier=connect`（`ok: 8, warn: 0, fail: 0`）均返回 `ok: true`。
 
 ## 明确不做项
-
-- `triage` 中 `ohs-report` 外部样本仓环境缺失失败簇不在本仓强改或洗白；未触碰 `~/.dsh` 与远端 `git push`。
+- 拒绝新增 `read_tool_output` 工具 schema、拒绝重写 `sandbox.ts` 为 `shell_process` 后台让渡架构。
+- 拒绝引入独立工作流产物卸载子系统（避免过度抽象）。
+- `doctor` 严禁增加任何付费 `live` 探针或 `--fix` 自动写修复开关。
 
 ## 下一步（≤ 3 条）
-
-1. **按需跑一次轻量真机验证（Dreamer M1 防逃逸 + 治理弹窗三处文案）**或直接进入日常真实使用观察。
-2. **确认符合预期后执行远端分支推送（`v3-pi-core`）**。
-3. **如需自动化回归历史问题，可在 [`scripts/swarm-dogfood-harness.ts`](scripts/swarm-dogfood-harness.ts) 增补 `--seed-commit=<sha>` 历史盲测播种器**。
+1. 在新工作树/无头环境运行一轮实景压测或前端烟测，验证运行时前缀零漂移（`tools_drift=0`）、`spill()` 日志只读回溯与 AI 工作流草稿启用交互。
+2. 对新跑出的真实会话 trace 运行 `node scripts/audit-prefix-cache.ts` 做前后缓存命中对比验证。
+3. 核对并收口 `v3-pi-core` 分支未端事项，准备进入合并评审。
