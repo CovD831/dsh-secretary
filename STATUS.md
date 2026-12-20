@@ -1,23 +1,21 @@
-# STATUS — dsh-secretary v7.9.4 (`v3-pi-core` · OpenHuman 4 卡吸收与 Wave 8 烟测收敛)
+# STATUS — dsh-secretary v7.9.5 (`v3-pi-core` · Skill 分层发现与 Pi 1.8.0 原生 MCP)
 
-> 更新日期：2026-12-20 ｜ 当前分支：`v3-pi-core`（`66ba078` → `53c97c2` → `4396197`）｜ 守护进程：`127.0.0.1:4330`（PID `55578`）
+> 更新日期：2026-12-20 ｜ 当前分支：`v3-pi-core`（`6199276` → `f2dcf91`）｜ 守护进程：`127.0.0.1:4330`（PID `56506`）
 
 ## 当前基线
-- **Card 1（P0 · 前缀缓存巩固，`66ba078`）**：`recorder.ts` 写入 `systemHash`/`toolsHash`；`scripts/audit-prefix-cache.ts` 离线归因分叉；`MECH-002` 简化冻结 `tools[]`，保留 `isBriefingInFlight()` 拦截。
-- **Card 2（P0 · 沙箱 spill 脱敏与只读放行，`66ba078`）**：`sandbox.ts` 在 `spill()` 落盘前通过 `redactValue` 脱敏；允许编码工位只读 `read`/`grep` 自身 `taskTempDir`，`isHardRedline` 仍硬拦截。
-- **Card 3 + T1 同步修复（`MECH-008`，`53c97c2` + `4396197`）**：`workflow_save` 强制 `enabled: false, draftedBy: 'agent'`，未启用调用返回 `403`；`4396197` 补齐 `WorkflowRunner.setRecipeEnabled` 并推送 `workflow.recipes.updated` SSE，修复新草稿需 reload 才显示的问题（`cl-ui-workflow-recipes-stale-after-agent-save` 已 `record-fix`）。
-- **Card 4（P1 · 去重与只读诊断，`53c97c2`）**：`secretary-context.ts` 对 `[待审未合并改动]` 做快照去重；`src/runtime/doctor.ts` 提供 `static`/`connect` 两档零计费只读体检。
+- **v7.9.5 Skill 统一闭环（`MECH-009`，`6199276` + `f2dcf91`）**：`SkillRegistry` 按 `工作区(.agents/.claude) > 托管(<stateDir>/skills+modules) > 显式导入` 发现与开关，零盲扫宿主主目录（仅按需 `discoverHostSkills`）；一致注入 `TaskRunner` 与 `PiDirectDriver`（总秘维持 `noSkills: true`），经 `extraReadDirs` 放行只读读取已授权 Skill 而保留 `isHardRedline`；前端位于治理台「模块」→「技能 (Skills)」。
+- **v7.9.5 Pi 1.8.0 原生 MCP（`MECH-010`，`6199276` + `f2dcf91`）**：零新 npm 依赖复用 `createMcpExtension`/`createToolSearchExtension`/`createCodemodeExtension`，隔离于 `<stateDir>/mcp.json`（`0o600`、默认 `deferred` 防前缀膨胀、拒绝 legacy `sse`、显式导入默认 `enabled: false`、视图与回显密钥脱敏）；`guardExt` 置于 MCP 扩展前拦截只读写工具/审批写操作并脱敏 `tool_result`，退出干净关闭子进程；前端位于治理台「连接器」→「MCP 服务」。
+- **v7.9.4 基线保留（`66ba078` → `4396197`）**：前缀缓存审计与 `toolsHash`/`systemHash`、沙箱 `spill()` 脱敏、`MECH-008` 工作流草稿门禁与 `workflow.recipes.updated` SSE、`[待审未合并改动]` 去重与 `doctor.ts` 只读体检（新增 `skills/discovered`、`mcp/configured`）。
 
 ## 验证真值
-- **全仓单测**：`DSH_HOME=$(mktemp -d) npx vitest run` → **113 files / 581 passed（0 failed, 0 skipped）**（含 `Card 3 SSE sync` 红绿回归）。
-- **构建与护栏**：`pnpm build:app && pnpm typecheck && pnpm build` 退出码 `0`；`pnpm check:guards` 退出码 `0`（`prodFiles=378 (61524 lines)`，测试脚本比 `55.0%`，`MECH-001`–`MECH-008` 通过）。
-- **Wave 8 实景烟测（`w8-s1`）**：全 4 会话 `toolDrift=0 / sysDrift=0 / wasteTok=0`，总秘 9 轮命中 **`85.8%`**（对照 Wave 6 `74.6% / toolDrift=5 / wasteTok=13298`）；`[待审未合并改动` 跨轮仅注入 **1 次**；AI 草稿启用前 `403`、启用后门禁跑通；`spill()` 触发 `29253` 字符落盘且零误拦（工人未对 `cmd-*.log` 发起 `read`/`grep`，该放行由单测覆盖）。
-- **活体体检（PID `55578`）**：`GET /api/doctor?tier=connect` 返回 `ok: true`（`ok: 8, warn: 0, fail: 0`）。
+- **全仓单测**：`DSH_HOME=$(mktemp -d) npx vitest run` → **114 files / 585 passed（0 failed, 0 skipped）**（含 `tests/v79-skills-mcp.spec.ts` 真 Node JSON-RPC stdio MCP + `tool_search` + `guardExt` 拦截/脱敏/零僵尸回收）。
+- **构建与护栏**：`pnpm build:app && pnpm typecheck && pnpm build` 退出码 `0`；`pnpm check:guards` 退出码 `0`（`prodFiles=384 (62624 lines)`，测试脚本比 `54.5%`，`MECH-001`–`MECH-010` 通过）。
+- **活体体检（PID `56506`）**：`GET /api/doctor?tier=connect` 返回 `ok: true`（`ok: 10, warn: 0, fail: 0`）；`GET /api/skills` 发现本仓 3 个 Skill；`GET /api/mcp/servers` 隔离返回 `[]`。
 
 ## 明确不做项
-- 拒绝新增 `read_tool_output` 工具 schema、拒绝重写 `sandbox.ts` 为 `shell_process` 后台让渡、拒绝工作流产物卸载子系统、`doctor` 严禁付费 `live` 探针与 `--fix`。
+- 严禁启动盲扫 `~/.claude` / `~/.pi` / `~/.agents`；严禁读写 `~/.dsh` / `~/.pi` 凭据文件；拒绝 legacy SSE MCP；拒绝总秘挂载 Worker Skill 或 MCP。
 
 ## 下一步（≤ 3 条）
-1. 在日常浏览器打开 `:4330` 让总秘新存一条工作流草稿，不刷页面打开治理台目视终验 `workflow.recipes.updated` 即时同步（修复 `4396197` 后尚未重跑真浏览器 Wave）。
-2. 按 `.artifacts/swarm/w8-triage.md` 优先推进既有 `T2_heavy_causal` 活跃问题簇（如 `cl-tool-error-ohs-report-bash`）或梳理 `v3-pi-core` 合并前清单。
+1. 在浏览器 `:4330`「治理台 → 模块 / 连接器」按需导入真实 Skill 与低风险只读 MCP（如 `context7`），验证 `deferred` 按需检索端到端体验。
+2. 推进 `.artifacts/swarm/w8-triage.md` 既有 `T2_heavy_causal` 活跃问题簇或梳理 `v3-pi-core` 合并前验收清单。
 3. 合并前复跑全仓单测与 `pnpm check:guards` 终验。
