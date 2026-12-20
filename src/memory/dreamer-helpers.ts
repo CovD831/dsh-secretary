@@ -14,11 +14,29 @@ export const normM1Statement = (s: string): string => s.trim().replace(/\s+/g, '
 const safeWsSlug = (raw?: string, fallback = 'default'): string =>
   (raw ?? '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || fallback
 const META_CANCEL_RULE_RE = /(?:作废|废除|取消|撤销).{0,14}(?:规矩|规则|约定|习惯)|先前.*(?:作废|撤销|取消)/
+const PROJECT_SCOPE_RE = /(?:项目|仓库|代码库|工作区|前端|后端|源码|组件|弹窗|单测|脚本|工作树|分支)/
+const PROJECT_RULE_RE = /(?:规矩|规则(?!治理|引擎|模块|系统)|规范|约定|红线|禁令|必须|严禁|禁止|不得|一律|默认支持|不能|不可)/
+const normLeakText = (s: string): string => s.toLowerCase().replace(/[\s，。；：、！？“”‘’「」『』（）()【】[\]`"'.,;:!?-]+/g, '')
+
+function sharesBigramOverlap(a: string, b: string): boolean {
+  const toBigrams = (t: string): Set<string> => {
+    const res = new Set<string>()
+    for (let i = 0; i < t.length - 1; i++) res.add(t.slice(i, i + 2))
+    return res
+  }
+  const setA = toBigrams(a), setB = toBigrams(b)
+  const minSize = Math.min(setA.size, setB.size)
+  if (minSize < 6) return false
+  let shared = 0
+  for (const bg of setA) if (setB.has(bg)) shared += 1
+  return shared >= 6 && shared / minSize >= 0.45
+}
 
 export interface DirectM3Entry {
   readonly workspaceKey: string
   readonly topicKey?: string
   readonly statement: string
+  readonly verbatimQuote?: string
   readonly observedAtMs: number
 }
 
@@ -31,7 +49,13 @@ export async function loadPersistedDirectM3State(memoryDir: string): Promise<Dir
       if (e.sourceType !== 'user_direct' && e.sourceType !== 'user_ruling') continue
       const workspaceKey = e.scope.startsWith('workspace:') ? e.scope.slice(10) : ''
       const ms = Date.parse(e.observedAt)
-      out.push({ workspaceKey, ...(e.topicKey ? { topicKey: e.topicKey } : {}), statement: e.statement, observedAtMs: Number.isFinite(ms) ? ms : 0 })
+      out.push({
+        workspaceKey,
+        ...(e.topicKey ? { topicKey: e.topicKey } : {}),
+        statement: e.statement,
+        ...(e.verbatimQuote ? { verbatimQuote: e.verbatimQuote } : {}),
+        observedAtMs: Number.isFinite(ms) ? ms : 0,
+      })
     }
   }
   return out
@@ -57,24 +81,37 @@ export function resolveKnownWorkspaceKey(
   return undefined
 }
 
-export function shouldDropM2CrossLayerLeak(
+export function shouldDropGlobalCrossLayerLeak(
   cand: DreamExtractCandidate,
+  effectiveLayer: 'm1' | 'm2' | 'm3',
   lineAtIso: string | undefined,
   directM3: readonly DirectM3Entry[],
   known: readonly DreamKnownWorkspace[] | undefined,
 ): boolean {
-  if (cand.layer !== 'm2') return false
-  const text = `${cand.statement} ${cand.verbatimQuote}`.toLowerCase()
+  if (effectiveLayer !== 'm1' && effectiveLayer !== 'm2') return false
+  const rawFull = `${cand.statement} ${cand.verbatimQuote}`, lowerFull = rawFull.toLowerCase()
   const mentionsWs = Boolean(known?.some(w => [w.id, ...(w.aliases ?? [])].some(t => {
     const k = t.trim().toLowerCase()
-    return k.length >= 2 && text.includes(k)
+    return k.length >= 2 && lowerFull.includes(k)
   })))
-  const isMetaCancel = META_CANCEL_RULE_RE.test(`${cand.statement} ${cand.verbatimQuote}`)
+  const hasProjectScope = mentionsWs || PROJECT_SCOPE_RE.test(rawFull)
+  const isMetaCancel = META_CANCEL_RULE_RE.test(rawFull)
   const lineMs = lineAtIso ? Date.parse(lineAtIso) : NaN
   const hasRecentM3 = directM3.some(m => (cand.topicKey && m.topicKey === cand.topicKey)
     || (Number.isFinite(lineMs) && m.observedAtMs > 0 && Math.abs(lineMs - m.observedAtMs) <= 10 * 60_000))
-  if (isMetaCancel && (mentionsWs || hasRecentM3)) return true
-  if (mentionsWs && (directM3.length > 0 || /(?:规矩|规则|约定|弹窗|前端|后端|测试|文档|项目)/.test(cand.statement))) return true
+  const cStmt = normLeakText(cand.statement), cQuote = normLeakText(cand.verbatimQuote)
+  const candTopic = cand.topicKey ? normM1Topic(cand.topicKey) : ''
+  const overlapsDirectM3 = directM3.some(m => {
+    if (candTopic && m.topicKey && normM1Topic(m.topicKey) === candTopic) return true
+    const mStmt = normLeakText(m.statement), mQuote = m.verbatimQuote ? normLeakText(m.verbatimQuote) : ''
+    if (cQuote.length >= 6 && (mStmt.includes(cQuote) || (mQuote.length >= 6 && (mQuote.includes(cQuote) || cQuote.includes(mQuote))))) return true
+    if (cStmt.length >= 6 && mStmt.length >= 6 && (mStmt.includes(cStmt) || cStmt.includes(mStmt) || (mQuote.length >= 6 && cStmt.includes(mQuote)))) return true
+    return sharesBigramOverlap(cStmt, mStmt)
+  })
+  if (isMetaCancel && (hasProjectScope || hasRecentM3)) return true
+  if (overlapsDirectM3) return true
+  if (hasProjectScope && PROJECT_RULE_RE.test(rawFull)) return true
+  if (effectiveLayer === 'm2' && mentionsWs && (directM3.length > 0 || /(?:规矩|规则(?!治理|引擎|模块|系统)|约定|弹窗|前端|后端|测试|文档|项目)/.test(cand.statement))) return true
   return false
 }
 

@@ -1,5 +1,6 @@
 /** 吸底拍板裁决条与排队消息条。 */
 import type { ApprovalGrantScope, QueuedMessage, RulingItem } from '../../types'
+import { stripInlineMarkdown } from '../../lib/summary-cleaner'
 import { RulingOptions } from './RulingOptions'
 
 export interface RulingDockProps {
@@ -12,7 +13,8 @@ export interface RulingDockProps {
 }
 
 function cleanGateSummary(raw: string): string {
-  return raw.replace(/`/g, '').replace(/[,\s，、;；]+.{0,6}$/, s => (raw.includes('...') || raw.endsWith('…') ? '' : s)).replace(/\.\.\.$/, '…').trim()
+  const stripped = stripInlineMarkdown(raw).replace(/\*\*/g, '').replace(/`/g, '')
+  return stripped.replace(/[,\s，、;；]+.{0,6}$/, s => (raw.includes('...') || raw.endsWith('…') ? '' : s)).replace(/\.\.\.$/, '…').trim()
 }
 
 export function RulingDock(props: RulingDockProps) {

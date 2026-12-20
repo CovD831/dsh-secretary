@@ -12,7 +12,7 @@ import type { TranscriptFtsIndex } from './transcript-fts.ts'
 import type { MemoryScope } from './types.ts'
 import {
   buildSkippedDreamReport, loadPersistedDirectM3State, loadPersistedM1State, normM1Statement, normM1Topic,
-  recordDreamBatchUsage, resolveKnownWorkspaceKey, saveCappedCursors, shouldDropM2CrossLayerLeak,
+  recordDreamBatchUsage, resolveKnownWorkspaceKey, saveCappedCursors, shouldDropGlobalCrossLayerLeak,
 } from './dreamer-helpers.ts'
 import type { MemoryWriter } from './writer.ts'
 
@@ -147,9 +147,9 @@ export class MemoryDreamer {
     for (const cand of input.candidates.slice(0, 8)) {
       const line = bySeq.get(cand.sourceSeq), quote = cand.verbatimQuote.trim()
       if (!line || quote.length < 4 || !line.text.includes(quote)) { rejectedQuotes += 1; continue }
-      if (shouldDropM2CrossLayerLeak(cand, line.at, directM3, input.knownWorkspaces)) continue
       const wsKey = cand.layer === 'm3' ? resolveKnownWorkspaceKey(cand.workspaceKey, input.defaultWorkspace, input.knownWorkspaces) : undefined
       const effectiveLayer = cand.layer === 'm3' && input.knownWorkspaces?.length && !wsKey ? 'm1' : cand.layer
+      if (shouldDropGlobalCrossLayerLeak(cand, effectiveLayer, line.at, directM3, input.knownWorkspaces)) continue
       if (!this.opts.policy.writableLayers.includes(effectiveLayer)) continue
       if (effectiveLayer === 'm1' && cand.topicKey?.trim() && persistedM1.statements.has(normM1Statement(cand.statement))) continue
       let topicKey = cand.topicKey?.trim() || undefined

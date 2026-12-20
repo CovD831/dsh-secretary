@@ -19,6 +19,10 @@ const fmtTime = (iso?: string) => {
   const d = new Date(iso)
   return Number.isNaN(d.getTime()) ? '' : d.toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
+function renderStatement(text: string) {
+  const parts = text.replace(/\*\*([^*]+)\*\*/g, '$1').split(/`([^`\n]+)`/g)
+  return parts.length === 1 ? parts[0]!.replace(/`/g, '') : parts.map((p, i) => (i % 2 === 1 ? <code key={i} className="mono">{p}</code> : p.replace(/`/g, '')))
+}
 
 export function MemoryTab(props: { readonly onMessage: (msg: string) => void }) {
   const [data, setData] = useState<MemoryListResponse | null>(null)
@@ -198,7 +202,7 @@ export function MemoryTab(props: { readonly onMessage: (msg: string) => void }) 
                       )}
                     </div>
                   </div>
-                  <div className="gov-row-title">{e.statement}</div>
+                  <div className="gov-row-title">{renderStatement(e.statement)}</div>
                   {e.verbatimQuote && <div className="gov-row-sub">原话引证：「{e.verbatimQuote}」</div>}
                   {invalidated && e.invalidationReason && <div className="gov-row-sub">撤销原因：{e.invalidationReason}</div>}
                 </div>
@@ -279,7 +283,7 @@ export function MemoryTab(props: { readonly onMessage: (msg: string) => void }) 
                 {recallRes.entries.slice(0, 8).map(e => (
                   <div key={e.id} className="gov-row">
                     <div className="gov-row-main">
-                      <span className="gov-row-title"><span className="pill" title={e.layer}>{LAYER_LABELS[e.layer] ?? e.layer}</span> {e.statement}</span>
+                      <span className="gov-row-title"><span className="pill" title={e.layer}>{LAYER_LABELS[e.layer] ?? e.layer}</span> {renderStatement(e.statement)}</span>
                       <span className="gov-row-sub mono">{e.scope ?? 'global'} · {e.pagePath ?? e.id}</span>
                     </div>
                   </div>

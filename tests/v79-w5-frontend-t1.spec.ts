@@ -34,7 +34,7 @@ describe('Wave 5 Card C: Frontend T1 fixes (RulingDock, DeliveryBar conflict ban
         id: 'rl-wf-1',
         question: '[/w5-smoke · 老板确认] 是否确认分析结论？',
         toolName: 'workflow.gate',
-        inputSummary: '当前仓库 `dsh-secretary` 脚本在 `package.json` 内运行，截断测试..., C',
+        inputSummary: '当前仓库 `dsh-secretary` 是**个人智能秘书 / RSI 运行时**，脚本在 `package.json` 内运行，**截断测试..., C',
         status: 'pending',
         createdAt: '2026-12-20T00:00:00Z',
       }],
@@ -46,6 +46,8 @@ describe('Wave 5 Card C: Frontend T1 fixes (RulingDock, DeliveryBar conflict ban
     expect(text).not.toContain('记误拦')
     expect(text).not.toContain('允许本次')
     expect(text).not.toContain('`')
+    expect(text).not.toContain('**')
+    expect(text).toContain('个人智能秘书 / RSI 运行时')
     expect(text).toContain('工作流门禁')
     expect(text).toContain('拍板放行')
     expect(text).toContain('中止流水线')
@@ -136,5 +138,32 @@ describe('Wave 5 Card C: Frontend T1 fixes (RulingDock, DeliveryBar conflict ban
     expect(css).toContain('overflow-x: auto')
     expect(css).toContain('.modal-head .topbar-group')
     expect(css).toContain('flex-shrink: 0')
+  })
+
+  it('5. MemoryTab renders inline backticks as <code> and strips bold ** markers cleanly', async () => {
+    const { govApi } = await loadMod<{ govApi: Record<string, (...args: unknown[]) => Promise<unknown>> }>('app/src/lib/api-gov.ts')
+    vi.spyOn(govApi, 'listMemory').mockResolvedValue({
+      entries: [{
+        id: 'mem-m3-1',
+        layer: 'm3',
+        scope: 'workspace:ohs-report',
+        statement: '职业卫生项目（ohs-report）跑测试统一用 Python 自带 **unittest**：`PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v`。',
+        observedAt: '2026-12-20T03:06:00.000Z',
+        sourceType: 'inference',
+      }],
+      attention: [],
+      dreamer: { running: false, cursors: {} },
+    })
+    vi.spyOn(govApi, 'memoryMetrics').mockResolvedValue({ repeatQuestionRate: 0, totalQuestions: 0, repeatQuestions: 0, falseRecallCount: 0, weeklyCorrectedMemories: 0 })
+    vi.spyOn(govApi, 'memoryHistory').mockResolvedValue({ items: [] })
+    const { MemoryTab } = await loadMod<{ MemoryTab: unknown }>('app/src/components/governance/MemoryTab.tsx')
+    const host = await mount(React.createElement(MemoryTab, { onMessage: () => {} }))
+    await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    const text = host.textContent ?? ''
+    expect(text).toContain('PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v')
+    expect(text).toContain('unittest')
+    expect(text).not.toContain('`')
+    expect(text).not.toContain('**')
+    expect([...host.querySelectorAll('code')].some(c => c.textContent?.includes('PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v'))).toBe(true)
   })
 })

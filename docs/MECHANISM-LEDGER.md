@@ -63,12 +63,12 @@
 - **证伪单测**: `tests/v79-w5-seatbelt-verify.spec.ts`, `tests/stage5a-sandbox-watchdog.spec.ts`
 - **淘汰条件**: 当测试与执行环境全部迁入独立容器/VM 文件系统隔离（无需宿主级 SBPL regex 特判 `.env`）时执行 `Prune`。
 
-## [MECH-007] Dreamer 已知工作区注入与 M3→M2 跨层硬拦截及无归属降级 `m1`
+## [MECH-007] Dreamer 已知工作区注入与 M3→M1/M2 跨层硬拦截及无归属降级 `m1`
 - **状态**: active
 - **动作**: Tighten
-- **来源**: Wave 5 Slot 4（`code-locus:src/memory/dreamer.ts:m3-leaks-to-m2-global`, `m3-workspace-default-fallback`）· `src/memory/dreamer-llm.ts` + `src/memory/dreamer-helpers.ts` + `src/memory/dreamer.ts`
-- **根因契约**: 总秘跨仓会话未向提炼器传入 `KnownWorkspaces`，`admitBatch` 对缺失或无效 `workspaceKey` 硬写死回退 `'default'` 造出 `m3/default/` 孤岛，且未在准入层阻断已有 `user_direct` M3 规矩或其“作废声明”反手漏进全局 `m2/profile.md`。
-- **提升了什么**: 跨仓 M3 结论精确归属对应工作区（含别名解析），无法归属的条目降级 `m1` 绝不生成 `m3/default/`，且彻底杜绝工作区规矩及作废元陈述污染跨仓全局偏好。
-- **损害与代价**: Dreamer 每次调用多约 40 tokens 已知工作区清单；对尚未注册进 `workspaces` 列表的新项目经验会先落入 `m1` 全局笔记而非自动新建未知 `m3/<slug>/`。
+- **来源**: Wave 5 Slot 4 · Wave 5.1 Slot 2 复发（`cl-code-locus-src-memory-dreamer.ts-m3-leaks-to-m2-global`）· `src/memory/dreamer-llm.ts` + `src/memory/dreamer-helpers.ts` + `src/memory/dreamer.ts`
+- **根因契约**: 总秘跨仓会话未向提炼器传入 `KnownWorkspaces`，`admitBatch` 对缺失或无效 `workspaceKey` 硬写死回退 `'default'` 造出 `m3/default/` 孤岛；且早先 `shouldDropM2CrossLayerLeak` 仅拦截 `m2`、过度依赖英文目录名 `aliases` 命中，并在 `m3->m1` 降级前判定，致使工作区规矩及作废声明逃逸进全局 `m1/`（被已作废旧规则反向污染跨仓 `recall`）。现改为降级后以 `shouldDropGlobalCrossLayerLeak` 对 `m1/m2` 双层统一阻断（结合 `directM3` 逐字/双字重合与中文项目/规矩特征词）。
+- **提升了什么**: 跨仓 M3 结论精确归属对应工作区（含别名解析），无法归属的条目降级 `m1` 绝不生成 `m3/default/`，且彻底阻断工作区规矩及作废元陈述逃逸到全局 `m1/` 或 `m2/profile.md`。
+- **损害与代价**: Dreamer 每次调用多约 40 tokens 已知工作区清单；对尚未注册进 `workspaces` 列表的新项目经验会先落入 `m1` 全局笔记而非自动新建未知 `m3/<slug>/`；同时对带显著项目规范/强制口吻却错标为 `m1` 的陈述会略微增加误丢概率（纯架构描述与全局 `m2` 偏好放行不受影响）。
 - **证伪单测**: `tests/v79-w5-dreamer-scope.spec.ts`
-- **淘汰条件**: 若未来废弃静态工作区注册列表并允许任意项目动态建档，则放宽 `resolveKnownWorkspaceKey` 对未知工作区的 `m1` 降级策略（`Simplify`）。
+- **淘汰条件**: 若未来废弃静态工作区注册列表并允许任意项目动态建档，且 Dreamer 具备完整 M3↔M1 同一语义覆盖账本时简化此启发式拦截（`Simplify`）。

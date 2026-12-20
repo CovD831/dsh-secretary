@@ -144,4 +144,39 @@ describe('Wave 5 Card D: Boot interruption receipt/dedup & Guardrails plain-talk
     const tickCount = (((noPeriod as { description?: string }).description ?? '').match(/`/g) ?? []).length
     expect(tickCount % 2).toBe(0)
   })
+
+  it('5. All 14 builtin deposits expose plain-Chinese titles (name !== id) and render cleanly in ModuleCard', async () => {
+    const dir = mkTmp('w51-builtin-mods-')
+    const app = await createBackendApp({ stateDir: join(dir, 'state'), includeBuiltinDeposits: true })
+    try {
+      const builtins = app.modules.list().filter(m => m.builtin && m.kind === 'deposit')
+      expect(builtins).toHaveLength(14)
+      for (const m of builtins) {
+        expect(m.error).toBeUndefined()
+        expect(m.name).not.toBe(m.id)
+        expect(m.name).not.toMatch(/^(?:verify|intake|outward|replay|friction|ticket)\.[a-z0-9-]+$/i)
+      }
+      const changedPathsMod = builtins.find(m => m.id === 'verify.changed-paths')!
+      const { ModuleCard } = await loadMod<{ ModuleCard: unknown }>('app/src/components/governance/ModuleCard.tsx')
+      const defaultHost = await mount(React.createElement(ModuleCard, {
+        mod: changedPathsMod, currentHook: 'tool_call', detail: undefined, replayBusy: false, confirmDelete: false,
+        onStageChange: () => {}, onToggleInspect: () => {}, onReplay: () => {},
+        onAskDelete: () => {}, onCancelDelete: () => {}, onConfirmDelete: () => {},
+      }))
+      const defText = defaultHost.textContent ?? ''
+      expect(defText).toContain('变更路径越界拦截')
+      expect(defText).not.toContain('verify.changed-paths')
+
+      const advHost = await mount(React.createElement(ModuleCard, {
+        mod: changedPathsMod, currentHook: 'tool_call', advancedMode: true, detail: undefined, replayBusy: false, confirmDelete: false,
+        onStageChange: () => {}, onToggleInspect: () => {}, onReplay: () => {},
+        onAskDelete: () => {}, onCancelDelete: () => {}, onConfirmDelete: () => {},
+      }))
+      const advText = advHost.textContent ?? ''
+      expect(advText).toContain('变更路径越界拦截')
+      expect(advText).toContain('verify.changed-paths')
+    } finally {
+      await app.close()
+    }
+  })
 })
