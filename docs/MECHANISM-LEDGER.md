@@ -82,3 +82,23 @@
 - **损害与代价**: 总秘代拟新配方后老板需在治理弹窗多点一次「启用」（或经编辑保存）方可运行。
 - **证伪单测**: `tests/v79-openhuman-absorption.spec.ts`
 - **淘汰条件**: 若未来工作流运行本身全部强制过每步静态动作图白名单签名与零副作用预览审批且不再区分草稿态，可合并简化（`Simplify`）。
+
+## [MECH-009] 分层 Skill 注册与只读工作区目录白名单（`SkillRegistry` + `extraReadDirs`）
+- **状态**: active
+- **动作**: Add
+- **来源**: v7.9.5 Skill 能力闭环 · 对标 Orca 分层发现与零盲扫原则，补齐 Worker/直连线程一致性与只读模式读取外部 Skill 的沙箱断链
+- **根因契约**: 此前只有托管 Module 与默认扫描挂载 `additionalSkillPaths`，且 `PiDirectDriver` 完全缺失 Skill 注入，且 `readonly` Worker 受工作区路径白名单拦截无法读取外部已导入/托管 `SKILL.md`。现由 `SkillRegistry`（`v4-skill-config`）统一按「工作区 `.agents/skills` / `.claude/skills` > 托管 `<stateDir>/skills` + 模块 Skill > 显式导入目录」优先级发现与开关，严禁启动盲扫 `~/.claude`/`~/.agents`/`~/.codex`（仅通过 `discoverHostSkills` 只读枚举供按需导入），双运行时一致注入且总秘维持 `noSkills: true`；同时将合法 Skill 根目录传入 `worker-guard.ts` -> `checkReadonlyToolGuard(..., extraReadDirs)`，在 `isHardRedline` 绝对生效的前提下允许只读读取已授权 Skill 文件。
+- **提升了什么**: 打通 `TaskRunner` 与 `PiDirectDriver` 的 Skill 一致性，解决托管/导入 Skill 在只读调研任务下触发路径沙箱误杀的问题，兼顾零启动扫描泄露风险。
+- **损害与代价**: 治理界面与后端新增 `SkillRegistry` 状态存储及 `/api/skills*` 管理端点；若导入超大规模外部 Skill 目录，需依赖 `enabled` 开关按需裁剪提示词上下文体积。
+- **证伪单测**: `tests/v79-skills-mcp.spec.ts`
+- **淘汰条件**: 若宿主 Pi 引擎原生支持统一 Workspace/Managed Skill 策略文件与细粒度外部只读 Capability 声明，可收敛掉自研 `SkillRegistry` 包装层（`Simplify`）。
+
+## [MECH-010] 零新增依赖原生 MCP（Pi 1.8.0）与 `guardExt` 前置拦截/脱敏
+- **状态**: active
+- **动作**: Add
+- **来源**: v7.9.5 MCP 能力闭环 · 复用已安装的 `@earendil-works/pi-coding-agent@1.8.0` 内置 `createMcpExtension` / `createToolSearchExtension` / `createCodemodeExtension`
+- **根因契约**: 为在不引入额外第三方 SDK 且不触碰 `~/.pi` 的前提下支持 stdio / streamable HTTP MCP 工具，由 `McpRegistry` 维护隔离的 `<stateDir>/mcp.json`（`0o600` 权限、密钥掩码展示、拒绝 legacy `sse`、默认 `exposure: 'deferred'` 以防全量 schema 膨胀破坏 KV Cache）；导入本机 `claude`/`cursor`/`codex`/`pi` 配置一律以 `enabled: false, exposure: 'deferred'` 落盘。运行时注入 `credentials: NOOP_CREDS` 并强制将 `guardExt` 置于 `...mcp.extensions` 之前注册，`readonly` 模式按前缀拦截非只读 MCP 工具与 `codemode`，`coding` 模式过 `RulingManager` 审批，并在 `tool_result` 对 `mcp__*`/`read_mcp_resource`/`codemode` 输出执行 `redactValue` 脱敏，会话退出通过 `session_shutdown` 关闭子进程句柄。
+- **提升了什么**: 零新依赖复用 Pi 原生 `tool_search`/`codemode` 降低上下文冗余，同时以 `guardExt` 前置排序与结果脱敏守住只读边界与凭据防泄露红线。
+- **损害与代价**: MCP 启用数量大于 0 时会话生命周期需在 `bindExtensions` 与 `finally` 阶段等待子进程清理；`doctor.ts` 连通检查及治理弹窗新增 MCP 体检与管理项。
+- **证伪单测**: `tests/v79-skills-mcp.spec.ts`
+- **淘汰条件**: 若上游 Pi 将 MCP 工具风控、凭据隔离与按需暴露策略完全内建到 `createAgentSession` 配置项中，可移除 `guardExt` 外部包装与部分 `McpRegistry` 胶水（`Simplify`）。

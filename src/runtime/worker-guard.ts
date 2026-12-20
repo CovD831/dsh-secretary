@@ -7,6 +7,7 @@ import { classifyCapabilityCommand } from './capabilities.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import type { RulingManager } from './rulings.ts'
 import { isSandboxPermissionError } from './acceptance-freeze.ts'
+import { classifyMcpToolRisk } from './mcp-registry.ts'
 import { isProtectedPath } from './work-item-acceptance.ts'
 import { checkReadonlyToolGuard, classifyToolRisk, isHardRedline, SAFE_READ_TOOLS, SHELL_TOOLS } from './sandbox.ts'
 import { isReadonlySshCommand } from './connectors/ssh-exec.ts'
@@ -76,8 +77,10 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
       pi.on('before_agent_start', () => { bossRejected = false; redlineHits = 0; redlineNudgeFired = false; rejectedGrantKeys.clear(); return undefined })
       pi.on('tool_call', async ev => {
         if (input.task.mode === 'readonly') {
-          const blocked = checkReadonlyToolGuard(ev.toolName, ev.input, input.task.workDir, false)
+          const blocked = checkReadonlyToolGuard(ev.toolName, ev.input, input.task.workDir, false, input.extraReadDirs)
           if (blocked) return wrapReadGuardBlock(blocked)
+          const mcpRisk = classifyMcpToolRisk(ev.toolName)
+          if (mcpRisk) return mcpRisk.allowedInReadonly ? undefined : { block: true, reason: mcpRisk.reason ?? `只读模式禁止执行 ${ev.toolName}` }
           if (ev.toolName === 'connector_call') {
             const method = String((ev.input as { method?: unknown })?.method ?? 'GET').toUpperCase()
             if (method !== 'GET' && method !== 'HEAD') {
@@ -113,7 +116,8 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
         }
         // connector_* / thread_rest / post_message / read_board 内置校验，此处不重复弹审批
         if (ev.toolName === 'connector_call' || ev.toolName === 'connector_ssh' || ev.toolName === 'connector_exec_env' || ev.toolName === 'thread_rest' || ev.toolName === 'post_message' || ev.toolName === 'read_board') return undefined
-        const risk = classifyToolRisk(ev.toolName, ev.input, input.task.workDir)
+        const mcpRisk = classifyMcpToolRisk(ev.toolName)
+        const risk = mcpRisk ? { risk: mcpRisk.risk, rawScore: mcpRisk.rawScore, ...(mcpRisk.reason ? { reason: mcpRisk.reason } : {}) } : classifyToolRisk(ev.toolName, ev.input, input.task.workDir)
         const hard = isHardRedline(ev.toolName, ev.input, input.task.workDir)
         const capSpend = ev.toolName === 'bash' || ev.toolName === 'powershell'
           ? classifyCapabilityCommand(typeof (ev.input as { command?: unknown })?.command === 'string' ? (ev.input as { command: string }).command : '')
@@ -184,6 +188,17 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
 
       pi.on('tool_result', ev => {
         if (!ev.isError && (ev.toolName === 'edit' || ev.toolName === 'write')) hasEdited = true
+        if ((ev.toolName.startsWith('mcp__') || ev.toolName === 'read_mcp_resource' || ev.toolName === 'codemode') && Array.isArray(ev.content)) {
+          let changed = false
+          const nextContent = ev.content.map(c => {
+            if (c && c.type === 'text' && typeof c.text === 'string') {
+              const clean = String(redactValue(c.text).value)
+              if (clean !== c.text) { changed = true; return { ...c, text: clean } }
+            }
+            return c
+          })
+          if (changed) return { content: nextContent }
+        }
         if (ev.toolName === 'edit' && ev.details && typeof ev.details === 'object' && 'patch' in ev.details) {
           const p = String((ev.details as { patch?: unknown }).patch ?? '')
           const targetPath = String((ev.input as { path?: unknown }).path ?? '')

@@ -1,6 +1,6 @@
 /** Pi 内置长会话直连驱动：常驻 AgentSession，完整复用 Seatbelt、Deposit 扩展、审批门禁与实时 steer。 */
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import {
   createAgentSession, createBashToolDefinition, DefaultResourceLoader, SessionManager, SettingsManager,
   type AgentSession, type InlineExtension, type ToolDefinition,
@@ -10,6 +10,7 @@ import type { SpineAppender } from '../../spine/types.ts'
 import { createTraceRecorderExtension } from '../../trace/recorder.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
 import type { ProviderManager } from '../providers.ts'
+import { resolveSessionMcpWiring, shutdownSessionExtensions } from '../mcp-registry.ts'
 import type { RulingManager } from '../rulings.ts'
 import { createBudgetedReadToolDefinition, createSandboxedBashOperations } from '../sandbox.ts'
 import { buildCapabilityPrompt, resolveCapabilitySandboxOpts } from '../capabilities.ts'
@@ -34,6 +35,7 @@ export interface PiDirectDriverDeps {
   readonly rulings: RulingManager
   readonly getSettings: () => Settings
   readonly getExtraExtensions?: (ctx: { readonly mode: 'coding'; readonly taskId: string; readonly workDir: string }) => readonly InlineExtension[]
+  readonly getExtraSkillPaths?: (ctx: { readonly workDir: string; readonly mode: 'coding' }) => readonly string[]
   readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string }) => readonly ToolDefinition[]
   readonly getRiskOracle?: () => ToolRiskOracle | undefined
 }
@@ -113,6 +115,8 @@ export class PiDirectDriver implements DirectSessionDriver {
       workspaceId: this.deps.thread.workspaceId, workDir: this.deps.thread.workDir, editMode: this.deps.thread.editMode,
       prompt: '', createdAt: this.deps.thread.createdAt,
     }
+    const skillPaths = this.deps.getExtraSkillPaths?.({ workDir: this.deps.thread.workDir, mode: 'coding' }) ?? []
+    const guardReadDirs = [taskTempDir, ...skillPaths.map(p => (p.endsWith('.md') ? dirname(p) : p))]
     const guardExt = createWorkerGuardExtension({
       task: pseudoTask,
       approvalMode,
@@ -123,9 +127,11 @@ export class PiDirectDriver implements DirectSessionDriver {
       rulings: this.deps.rulings,
       patches: [],
       verifyResults: [],
+      extraReadDirs: guardReadDirs,
       setStatus: status => { this.currentCallbacks?.onWaitingApproval?.(status === 'waiting_approval') },
       ...(this.deps.getRiskOracle ? { getRiskOracle: this.deps.getRiskOracle } : {}),
     })
+    const mcp = resolveSessionMcpWiring(this.deps.stateDir, 'coding')
     const extraExts = this.deps.getExtraExtensions?.({ mode: 'coding', taskId: this.deps.thread.id, workDir: this.deps.thread.workDir }) ?? []
     const piSettings = SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: true, maxRetries: 2 }, cacheWarming: 'off' })
     const loader = new DefaultResourceLoader({
@@ -136,6 +142,7 @@ export class PiDirectDriver implements DirectSessionDriver {
       noSkills: true,
       noPromptTemplates: true,
       noThemes: true,
+      ...(skillPaths.length ? { additionalSkillPaths: [...skillPaths] } : {}),
       systemPrompt: '你是运行在本地受控工作区的工程协作助手，具备文件读写、搜索与终端执行能力。请先查证再修改，简洁直接汇报结果与文件路径。',
       appendSystemPrompt: [buildCodingEnvPrompt(this.deps.thread.workDir), ...(capPrompt ? [capPrompt] : []), ...(pitfallPrompt ? [pitfallPrompt] : [])],
       extensionFactories: [
@@ -143,6 +150,7 @@ export class PiDirectDriver implements DirectSessionDriver {
         createContextMaskExtension(),
         guardExt,
         ...extraExts,
+        ...mcp.extensions,
       ],
     })
     await loader.reload()
@@ -165,12 +173,13 @@ export class PiDirectDriver implements DirectSessionDriver {
       model: resolved.model,
       thinkingLevel: (this.deps.thread.effort === 'max' ? 'xhigh' : this.deps.thread.effort as 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | undefined)
         ?? ('roleConfig' in resolved ? resolved.roleConfig?.thinkingLevel : undefined) ?? 'medium',
-      tools: ['read', 'edit', 'write', 'grep', 'find', 'ls', 'bash', ...extraTools.map(t => t.name)],
+      tools: ['read', 'edit', 'write', 'grep', 'find', 'ls', 'bash', ...extraTools.map(t => t.name), ...mcp.extraToolNames],
       customTools,
       resourceLoader: loader,
       sessionManager: sm,
       settingsManager: piSettings,
     })
+    if (mcp.enabledCount > 0) await session.bindExtensions({})
     this.session = session
     this.sessionManager = sm
     this.modelKey = key
@@ -291,7 +300,7 @@ export class PiDirectDriver implements DirectSessionDriver {
   async dispose(): Promise<void> {
     this.disposed = true
     this.activeAbort?.abort()
-    this.session?.dispose()
+    if (this.session) { await shutdownSessionExtensions(this.session); this.session.dispose() }
     this.session = undefined
     this.sessionManager = undefined
     try { rmSync(join(this.deps.stateDir, 'task-tmp', this.deps.thread.id), { recursive: true, force: true }) } catch { /* ignore */ }

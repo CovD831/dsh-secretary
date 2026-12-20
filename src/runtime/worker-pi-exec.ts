@@ -1,6 +1,6 @@
 /** Pi Worker 执行内核：立即建会话文件、Budgeted Read、35K/70K 观测遮罩、胶囊注入、限流退避续跑、4 段 Diff 复核与实时节流 SSE。 */
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
-import { isAbsolute, join, relative } from 'node:path'
+import { dirname, isAbsolute, join, relative } from 'node:path'
 import { createAgentSession, createBashToolDefinition, DefaultResourceLoader, SessionManager, SettingsManager, type InlineExtension, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { evaluateDiffReview } from '../judgement/gates/diff-review.ts'
 import type { ModuleStage } from '../modules/types.ts'
@@ -16,27 +16,18 @@ import { createGitReadonlyToolDefinition } from './git-readonly-tool.ts'
 import type { AcceptanceGate } from './acceptance-settle.ts'
 import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
 import { isQuotaRateLimitError } from './long-run-control.ts'
+import { resolveSessionMcpWiring, shutdownSessionExtensions } from './mcp-registry.ts'
 import { createInactivityWatchdog, DEFAULT_IDLE_TIMEOUT_MS, type InactivityWatchdog } from './process-control.ts'
 import type { ProviderManager } from './providers.ts'
 import type { RulingManager } from './rulings.ts'
 import { createBudgetedReadToolDefinition, createSandboxedBashOperations } from './sandbox.ts'
 import { createBudgetedSearchToolDefinitions, createContextMaskExtension, filterSkillPathsForMode, resolveAdaptiveThinkingLevel } from './worker-context.ts'
-import {
-  appendTicketEvent, appendUsageRecordedEvent, awaitQuotaBackoff, createDiffReviewTracker,
-  createTaskStreamEmitter, injectCodingCapsule, parseRetryAfterMs,
-} from './worker-exec-shared.ts'
-import {
-  buildCodingEnvPrompt, computeBillableTaskTokens, createWorkerGuardExtension,
-  TRANSIENT_STREAM_ERR_RE, type DeliveryCard, type TaskMode, type TaskRecord, type TaskTokenUsage,
-  type ToolRiskOracle, type VerifyCommandOutcome,
-} from './worker-guard.ts'
+import { appendTicketEvent, appendUsageRecordedEvent, awaitQuotaBackoff, createDiffReviewTracker, createTaskStreamEmitter, injectCodingCapsule, parseRetryAfterMs } from './worker-exec-shared.ts'
+import { buildCodingEnvPrompt, computeBillableTaskTokens, createWorkerGuardExtension, TRANSIENT_STREAM_ERR_RE, type DeliveryCard, type TaskMode, type TaskRecord, type TaskTokenUsage, type ToolRiskOracle, type VerifyCommandOutcome } from './worker-guard.ts'
 import { READONLY_SPEED_PROMPT } from './worker-runner-helpers.ts'
 import { collectGitDeliveryPatches } from './worktree-delivery.ts'
 
-export {
-  appendUsageRecordedEvent, awaitQuotaBackoff, createDiffReviewTracker,
-  createTaskStreamEmitter, injectCodingCapsule, parseRetryAfterMs, type TaskStreamEmitter,
-} from './worker-exec-shared.ts'
+export { appendUsageRecordedEvent, awaitQuotaBackoff, createDiffReviewTracker, createTaskStreamEmitter, injectCodingCapsule, parseRetryAfterMs, type TaskStreamEmitter } from './worker-exec-shared.ts'
 
 const MAX_CONSECUTIVE_TOOL_ERRORS = 5, MAX_QUOTA_RETRIES = 3
 const TRANSIENT_JUNK_RE = /(?:^|\/)__pycache__(?:\/|$)|\.py[co]$|(?:^|\/)\.DS_Store$/
@@ -54,7 +45,7 @@ export interface ExecutePiTaskContext {
   readonly onBackgroundReview?: (p: Promise<void>) => void; readonly runDiffReview: IsolatedDiffReviewer
   readonly acceptanceGate?: AcceptanceGate; readonly hasAcceptanceRubric?: boolean; readonly protectedPaths?: readonly string[]
   readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer; readonly hasAcceptanceRubric?: boolean }) => readonly InlineExtension[]
-  readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: () => readonly string[]; readonly getRiskOracle?: () => ToolRiskOracle | undefined
+  readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: (ctx?: { readonly workDir: string; readonly mode: TaskMode }) => readonly string[]; readonly getRiskOracle?: () => ToolRiskOracle | undefined
   readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string; readonly prompt: string; readonly getSessionId: () => string | undefined }) => readonly ToolDefinition[]
   readonly registerPiSession: (taskId: string, session: ActivePiSessionHandle) => void; readonly unregisterPiSession: (taskId: string) => void
 }
@@ -114,7 +105,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
     const saved = ctx.upsert(rec); ctx.bus.emit('task.cancelled', saved); return saved
   }
   const maskExt = createContextMaskExtension()
-  let activeCleanup: (() => void) | undefined
+  let activeCleanup: (() => void) | undefined, activeShutdown: Promise<void> | undefined
 
   try {
     while (true) {
@@ -127,10 +118,12 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
           })
         : undefined
       let activeWatchdog: InactivityWatchdog | undefined
+      const extraSkillPaths = filterSkillPathsForMode(ctx.getExtraSkillPaths?.({ workDir: initial.workDir, mode: initial.mode }) ?? [], initial.mode)
+      const guardReadDirs = [...(taskTempDir ? [taskTempDir] : []), ...extraSkillPaths.map(p => (p.endsWith('.md') ? dirname(p) : p))]
       const guardExt = createWorkerGuardExtension({
         task: initial, approvalMode: ctx.approvalMode, verifyCommands: ctx.verifyCommands, ...(sandbox ? { sandboxOps: sandbox.operations } : {}),
         signal: ctx.signal, bus: ctx.bus, rulings: ctx.rulings, patches, verifyResults, ...(ctx.acceptanceGate ? { acceptanceMode: true } : {}), ...(ctx.protectedPaths?.length ? { protectedPaths: ctx.protectedPaths } : {}),
-        ...(taskTempDir ? { extraReadDirs: [taskTempDir] } : {}),
+        ...(guardReadDirs.length ? { extraReadDirs: guardReadDirs } : {}),
         setStatus: status => { ctx.upsert({ ...curTask(), status }); if (status === 'waiting_approval') activeWatchdog?.pause(); else if (status === 'running') activeWatchdog?.touch() },
         ...(ctx.getRiskOracle ? { getRiskOracle: ctx.getRiskOracle } : {}),
       })
@@ -164,14 +157,14 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       const hasSettle = extraExts.length > 0 || (initial.mode === 'coding' && ctx.verifyCommands.length > 0)
       const mkSettleHook = (name: string, fn: () => void): InlineExtension => ({ name, hidden: true, factory: pi => { pi.on('agent_before_settle', () => { fn(); return undefined }) } })
       const piSettings = SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: false }, cacheWarming: 'off' })
-      const extraExtPaths = [...(ctx.getExtraExtensionPaths?.() ?? [])], extraSkillPaths = filterSkillPathsForMode(ctx.getExtraSkillPaths?.() ?? [], initial.mode)
+      const extraExtPaths = [...(ctx.getExtraExtensionPaths?.() ?? [])], mcp = resolveSessionMcpWiring(ctx.stateDir, initial.mode)
       const loader = new DefaultResourceLoader({
         cwd: initial.workDir, agentDir, settingsManager: piSettings, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
         ...(extraExtPaths.length ? { additionalExtensionPaths: extraExtPaths } : {}), ...(extraSkillPaths.length ? { additionalSkillPaths: extraSkillPaths } : {}),
         appendSystemPrompt: initial.mode === 'readonly'
           ? [READONLY_SPEED_PROMPT, ...(capPrompt ? [capPrompt] : [])]
           : [buildCodingEnvPrompt(initial.workDir), ...(capPrompt ? [capPrompt] : [])],
-        extensionFactories: [...(hasSettle ? [mkSettleHook('v3-settle-pause', () => activeWatchdog?.pause())] : []), createTraceRecorderExtension({ appender: ctx.appender, streamId: `ticket:${initial.id}` }), maskExt, ...extraExts, guardExt, ...(hasSettle ? [mkSettleHook('v3-settle-resume', () => { if (!ctx.signal.aborted) activeWatchdog?.touch() })] : [])],
+        extensionFactories: [...(hasSettle ? [mkSettleHook('v3-settle-pause', () => activeWatchdog?.pause())] : []), createTraceRecorderExtension({ appender: ctx.appender, streamId: `ticket:${initial.id}` }), maskExt, ...extraExts, guardExt, ...mcp.extensions, ...(hasSettle ? [mkSettleHook('v3-settle-resume', () => { if (!ctx.signal.aborted) activeWatchdog?.touch() })] : [])],
       })
       await loader.reload()
       const savedFile = curTask().sessionFile
@@ -186,9 +179,10 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       const thinkingLevel = resolveAdaptiveThinkingLevel({ mode: initial.mode, prompt: initial.prompt, ...(initial.effort ? { effort: initial.effort } : {}), ...('roleConfig' in resolved && resolved.roleConfig?.thinkingLevel ? { roleThinkingLevel: resolved.roleConfig.thinkingLevel } : {}), ...(ctx.declaredPaths ? { declaredPaths: ctx.declaredPaths } : {}) })
       const { session } = await createAgentSession({
         cwd: initial.workDir, agentDir, modelRuntime: ctx.providers.runtime, model: resolved.model, thinkingLevel,
-        tools: [...(initial.mode === 'readonly' ? ['read', 'grep', 'find', 'ls', 'git_readonly', ...(sandbox ? ['bash'] : [])] : ['read', 'edit', 'write', 'grep', 'find', 'ls', 'bash']), ...extraTools.map(t => t.name)],
+        tools: [...(initial.mode === 'readonly' ? ['read', 'grep', 'find', 'ls', 'git_readonly', ...(sandbox ? ['bash'] : [])] : ['read', 'edit', 'write', 'grep', 'find', 'ls', 'bash']), ...extraTools.map(t => t.name), ...mcp.extraToolNames],
         customTools, resourceLoader: loader, sessionManager: sm, settingsManager: piSettings,
       })
+      if (mcp.enabledCount > 0) await session.bindExtensions({})
       const baseStats = session.getSessionStats(), baseTokens = baseStats?.tokens ?? ZERO_STATS, baseCost = baseStats?.cost ?? 0
       let promptActive = false
       const syncUsage = () => { const st = session.getSessionStats(); totUsage = computeDeltaTokens(st?.tokens ?? ZERO_STATS, baseTokens, priorUsage); totCost = priorCost + Math.max(0, (st?.cost ?? 0) - baseCost) }
@@ -217,7 +211,8 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
           if (breakerReason) void session.abort()
         }
       })
-      const cleanupSession = activeCleanup = () => { if (!disposed) { disposed = true; watchdog.stop(); ctx.signal.removeEventListener('abort', onAbort); ctx.unregisterPiSession(initial.id); session.dispose() } }
+      let mcpShutdownPromise: Promise<void> | undefined; activeShutdown = undefined
+      const cleanupSession = activeCleanup = () => { if (!disposed) { disposed = true; watchdog.stop(); ctx.signal.removeEventListener('abort', onAbort); ctx.unregisterPiSession(initial.id); if (mcp.enabledCount > 0) activeShutdown = mcpShutdownPromise = shutdownSessionExtensions(session).finally(() => session.dispose()); else session.dispose() } }
       let thrownErr: unknown
       promptActive = true
       try {
@@ -229,7 +224,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       syncUsage()
       const errText = lastModelError ?? (thrownErr ? (thrownErr instanceof Error ? thrownErr.message : String(thrownErr)) : undefined)
       if (!breakerReason && !ctx.signal.aborted && !ctx.isClosed() && errText && isQuotaRateLimitError(errText) && quotaRetryCount < MAX_QUOTA_RETRIES) {
-        cleanupSession(); stream.flushText()
+        cleanupSession(); if (mcpShutdownPromise) await mcpShutdownPromise; stream.flushText()
         const wait = await awaitQuotaBackoff({ retryCount: quotaRetryCount, retryAfterMs: parseRetryAfterMs(errText), baseMs: ctx.quotaBackoffBaseMs, maxMs: ctx.quotaBackoffMaxMs, signal: ctx.signal, bus: ctx.bus, stream, now: ctx.now, upsertPatch: p => patchTask({ ...p, sessionId, ...(sessionFile ? { sessionFile } : {}), tokens: totUsage }) })
         quotaRetryCount = wait.nextCount
         if (!wait.resumed || ctx.signal.aborted || ctx.isClosed()) return cancelOut(sessionId, sessionFile)
@@ -252,10 +247,10 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
         })
         syncUsage()
         if (!diffRes.aborted && diffRes.lastResult) diffTracker.recordSync(diffRes.lastResult)
-        if (diffRes.aborted) { cleanupSession(); stream.flushText(); return cancelOut(sessionId, sessionFile) }
+        if (diffRes.aborted) { cleanupSession(); if (mcpShutdownPromise) await mcpShutdownPromise; stream.flushText(); return cancelOut(sessionId, sessionFile) }
         if (!diffRes.ok) { if (ctx.acceptanceGate) reviewBlockers.push(diffRes.error ?? 'Diff 复核未通过'); else breakerReason = diffRes.error ?? 'Diff 复核未通过' }
       }
-      cleanupSession(); stream.flushText(); stream.emitUsage(totUsage, totCost)
+      cleanupSession(); if (mcpShutdownPromise) await mcpShutdownPromise; stream.flushText(); stream.emitUsage(totUsage, totCost)
       const endedAt = ctx.now().toISOString()
       if (ctx.isClosed()) return cancelOut(sessionId, sessionFile)
       const recordUsage = (outcome: string) => appendUsageRecordedEvent(ctx.appender, { task: curTask(), tokens: totUsage, model: modelId, costTotal: totCost, durationMs: Date.now() - t0, sessionRef: `session:${sessionId}`, outcome }, endedAt)
@@ -292,7 +287,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
     activeCleanup?.(); stream.flushText(); const cur = curTask()
     return (ctx.isClosed() || ctx.signal.aborted) ? cancelOut(cur.sessionId ?? '', cur.sessionFile) : ctx.finishFailed(cur, err instanceof Error ? err.message : String(err), cur.sessionId, cur.sessionFile, totUsage)
   } finally {
-    activeCleanup?.(); ctx.unregisterPiSession(initial.id); stream.dispose()
+    activeCleanup?.(); if (activeShutdown) await activeShutdown; ctx.unregisterPiSession(initial.id); stream.dispose()
     if (taskTempDir) { try { rmSync(taskTempDir, { recursive: true, force: true }) } catch { /* ignore */ } }
   }
 }
