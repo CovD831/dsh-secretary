@@ -1,0 +1,93 @@
+/** Skill 与 MCP 管理面前端强类型客户端（对齐 /api/skills* 与 /api/mcp* 路由）。 */
+import { buildFleetHeaders, resolveApiUrl } from './fleet-store'
+
+export type SkillSourceKind = 'workspace' | 'managed' | 'imported'
+export type McpExposure = 'codemode' | 'deferred' | 'direct' | 'hidden'
+export type HostMcpOrigin = 'claude' | 'cursor' | 'codex' | 'pi'
+
+export interface DiscoveredSkillView {
+  readonly name: string
+  readonly description: string
+  readonly dir: string
+  readonly filePath: string
+  readonly source: SkillSourceKind
+  readonly enabled: boolean
+  readonly disableModelInvocation: boolean
+}
+
+export interface HostSkillCandidate {
+  readonly name: string
+  readonly description: string
+  readonly dir: string
+  readonly origin: 'agents' | 'claude'
+  readonly alreadyImported: boolean
+}
+
+export interface PublicMcpServerView {
+  readonly name: string
+  readonly transport: 'stdio' | 'http'
+  readonly command?: string
+  readonly args?: readonly string[]
+  readonly cwd?: string
+  readonly url?: string
+  readonly envMasked: Readonly<Record<string, string>>
+  readonly headersMasked: Readonly<Record<string, string>>
+  readonly description?: string
+  readonly enabled: boolean
+  readonly exposure: McpExposure
+  readonly timeout?: number
+}
+
+export interface HostMcpCandidate {
+  readonly name: string
+  readonly origin: HostMcpOrigin
+  readonly transport: 'stdio' | 'http'
+  readonly summary: string
+  readonly alreadyConfigured: boolean
+}
+
+export interface McpUpsertPayload {
+  readonly type?: 'stdio' | 'http' | 'streamable-http'
+  readonly command?: string
+  readonly args?: readonly string[]
+  readonly env?: Readonly<Record<string, string>>
+  readonly url?: string
+  readonly headers?: Readonly<Record<string, string>>
+  readonly description?: string
+  readonly enabled?: boolean
+  readonly exposure?: McpExposure
+}
+
+async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = buildFleetHeaders(init?.headers as Record<string, string> | undefined)
+  if (init?.body !== undefined && !headers['content-type']) headers['content-type'] = 'application/json'
+  const res = await fetch(resolveApiUrl(path), { ...init, headers })
+  const raw = await res.text()
+  const data = raw ? (() => { try { return JSON.parse(raw) } catch { return { error: raw } } })() : {}
+  if (!res.ok) throw new Error(typeof data?.error === 'string' ? data.error : `请求失败 (${res.status})`)
+  return data as T
+}
+
+export const apiExt = {
+  listSkills: (workspaceId?: string) =>
+    req<{ skills: DiscoveredSkillView[]; workspaces: Array<{ id: string; repository: string }> }>(
+      workspaceId ? `/api/skills?workspaceId=${encodeURIComponent(workspaceId)}` : '/api/skills',
+    ),
+  discoverHostSkills: () => req<{ candidates: HostSkillCandidate[] }>('/api/skills/discover'),
+  importSkillDir: (dir: string) => req<{ skill: DiscoveredSkillView }>('/api/skills/import', { method: 'POST', body: JSON.stringify({ dir }) }),
+  setSkillEnabled: (name: string, enabled: boolean) =>
+    req<{ config: unknown }>(`/api/skills/${encodeURIComponent(name)}/enabled`, { method: 'POST', body: JSON.stringify({ enabled }) }),
+  removeImportedSkill: (dir: string) =>
+    req<{ ok: boolean }>(`/api/skills/imported?dir=${encodeURIComponent(dir)}`, { method: 'DELETE' }),
+
+  listMcpServers: () => req<{ servers: PublicMcpServerView[]; errors: string[] }>('/api/mcp/servers'),
+  saveMcpServer: (name: string, body: McpUpsertPayload) =>
+    req<{ server: PublicMcpServerView; servers: PublicMcpServerView[]; errors: string[] }>(`/api/mcp/servers/${encodeURIComponent(name)}`, { method: 'PUT', body: JSON.stringify(body) }),
+  setMcpEnabled: (name: string, enabled: boolean) =>
+    req<{ server: PublicMcpServerView; servers: PublicMcpServerView[]; errors: string[] }>(`/api/mcp/servers/${encodeURIComponent(name)}/enabled`, { method: 'POST', body: JSON.stringify({ enabled }) }),
+  deleteMcpServer: (name: string) =>
+    req<{ ok: boolean; servers: PublicMcpServerView[]; errors: string[] }>(`/api/mcp/servers/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  discoverHostMcp: () => req<{ candidates: HostMcpCandidate[] }>('/api/mcp/discover'),
+  importHostMcp: (name: string, origin: HostMcpOrigin) =>
+    req<{ server: PublicMcpServerView; servers: PublicMcpServerView[]; errors: string[] }>('/api/mcp/import', { method: 'POST', body: JSON.stringify({ name, origin }) }),
+}

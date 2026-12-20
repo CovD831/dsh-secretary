@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { LoadedModuleInfo } from '../modules/types.ts'
 import type { Settings } from '../policy.ts'
+import { inspectMcpConfigForDoctor } from './mcp-registry.ts'
 import { isOsSandboxAvailable } from './sandbox.ts'
 
 export type DoctorTier = 'static' | 'connect'
@@ -33,6 +34,7 @@ export interface RunDoctorInput {
   readonly providerCount?: number
   readonly modules?: readonly Pick<LoadedModuleInfo, 'id' | 'builtin' | 'error'>[]
   readonly connectorsCount?: number
+  readonly skillsCount?: number
   readonly daemonUrl?: string
   readonly fetchImpl?: typeof fetch
   readonly depositsDir?: string
@@ -65,6 +67,24 @@ function readDiskProviderCount(stateDir: string): number {
   } catch {
     return 0
   }
+}
+
+function countSkillDirs(root: string): number {
+  if (!existsSync(root)) return 0
+  try {
+    return readdirSync(root, { withFileTypes: true })
+      .filter(d => (d.isDirectory() || d.isSymbolicLink()) && existsSync(join(root, d.name, 'SKILL.md')))
+      .length
+  } catch { return 0 }
+}
+
+function countStaticSkills(stateDir: string, workspaces: Settings['workspaces']): number {
+  let n = countSkillDirs(join(stateDir, 'skills'))
+  for (const w of workspaces) {
+    n += countSkillDirs(join(w.repository, '.agents', 'skills'))
+    n += countSkillDirs(join(w.repository, '.claude', 'skills'))
+  }
+  return n
 }
 
 function checkBuiltinDeposits(
@@ -123,6 +143,9 @@ export async function runDoctorChecks(input: RunDoctorInput): Promise<DoctorRepo
 
   checks.push(checkBuiltinDeposits(input.modules, input.depositsDir))
 
+  const skillsCount = input.skillsCount ?? countStaticSkills(input.stateDir, workspaces)
+  checks.push({ id: 'skills/discovered', tier: 'static', status: 'ok', detail: `已发现 ${skillsCount} 个有效 Skill（按 工作区 > 托管 > 导入 分层加载）` })
+
   if (tier === 'connect') {
     const base = (input.daemonUrl ?? 'http://127.0.0.1:4330').replace(/\/+$/, '')
     const doFetch = input.fetchImpl ?? fetch
@@ -137,6 +160,11 @@ export async function runDoctorChecks(input: RunDoctorInput): Promise<DoctorRepo
 
     const connCount = input.connectorsCount ?? 0
     checks.push({ id: 'connectors/configured', tier: 'connect', status: 'ok', detail: `已挂载 ${connCount} 个外部连接器配置（只读统计，未发起计费或写调用）` })
+
+    const mcpStat = inspectMcpConfigForDoctor(input.stateDir)
+    checks.push(mcpStat.errors.length > 0
+      ? { id: 'mcp/configured', tier: 'connect', status: 'fail', detail: `MCP 配置解析失败: ${mcpStat.errors[0]}`, fixHint: '检查 stateDir/mcp.json 格式' }
+      : { id: 'mcp/configured', tier: 'connect', status: 'ok', detail: `已配置 ${mcpStat.enabled} 个启用 / ${mcpStat.disabled} 个停用 MCP 服务（只读统计，未启动子进程）` })
   }
 
   const summary = {

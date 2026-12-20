@@ -243,7 +243,7 @@ describe('v7.9.4 OpenHuman 4-Card Absorption', () => {
     })
     expect(existsSync(missingState)).toBe(false)
     expect(staticRep.checks.map(c => c.id)).toEqual([
-      'env/state-dir', 'env/git', 'sandbox/seatbelt', 'providers/configured', 'workspaces/repos', 'modules/builtins',
+      'env/state-dir', 'env/git', 'sandbox/seatbelt', 'providers/configured', 'workspaces/repos', 'modules/builtins', 'skills/discovered',
     ])
     expect(staticRep.checks.find(c => c.id === 'env/state-dir')?.status).toBe('warn')
 

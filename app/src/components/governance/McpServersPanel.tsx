@@ -1,0 +1,230 @@
+/** 受控 MCP 服务配置与本机发现面板：隔离于 <stateDir>/mcp.json、默认 deferred 检索、零明文展示。 */
+import { Plus, Search, Trash2 } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { apiExt, type HostMcpCandidate, type McpExposure, type PublicMcpServerView } from '../../lib/api-ext'
+
+const EXPOSURE_LABELS: Record<McpExposure, string> = {
+  deferred: '按需检索 (推荐)',
+  codemode: '代码桥接 (codemode)',
+  direct: '直接声明',
+  hidden: '隐藏',
+}
+
+export function McpServersPanel(props: { readonly onMessage: (msg: string) => void }) {
+  const [servers, setServers] = useState<PublicMcpServerView[]>([])
+  const [errors, setErrors] = useState<string[]>([])
+  const [candidates, setCandidates] = useState<HostMcpCandidate[] | null>(null)
+  const [showAdd, setShowAdd] = useState(false)
+  const [transport, setTransport] = useState<'stdio' | 'http'>('stdio')
+  const [srvName, setSrvName] = useState('')
+  const [command, setCommand] = useState('')
+  const [argsText, setArgsText] = useState('')
+  const [url, setUrl] = useState('')
+  const [bearerToken, setBearerToken] = useState('')
+  const [description, setDescription] = useState('')
+  const [exposure, setExposure] = useState<McpExposure>('deferred')
+  const [confirmDel, setConfirmDel] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const refresh = useCallback(async () => {
+    try {
+      const res = await apiExt.listMcpServers()
+      setServers(res.servers); setErrors(res.errors)
+    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
+  }, [props.onMessage])
+
+  useEffect(() => { void refresh() }, [refresh])
+
+  const handleSaveNew = async () => {
+    const clean = srvName.trim()
+    if (!clean) { props.onMessage('请填写 MCP 服务名称'); return }
+    setBusy(true)
+    try {
+      const args = argsText.trim() ? argsText.trim().split(/\s+/) : []
+      const res = await apiExt.saveMcpServer(clean, {
+        type: transport === 'stdio' ? 'stdio' : 'streamable-http',
+        ...(transport === 'stdio' ? { command: command.trim(), args } : {
+          url: url.trim(),
+          ...(bearerToken.trim() ? { headers: { Authorization: `Bearer ${bearerToken.trim()}` } } : {}),
+        }),
+        ...(description.trim() ? { description: description.trim() } : {}),
+        exposure,
+        enabled: true,
+      })
+      setServers(res.servers); setErrors(res.errors); setShowAdd(false)
+      setSrvName(''); setCommand(''); setArgsText(''); setUrl(''); setBearerToken(''); setDescription('')
+      props.onMessage(`已保存 MCP 服务「${res.server.name}」（默认暴露模式：${res.server.exposure}）`)
+    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
+    finally { setBusy(false) }
+  }
+
+  const handleExposure = async (s: PublicMcpServerView, next: McpExposure) => {
+    setBusy(true)
+    try {
+      const res = await apiExt.saveMcpServer(s.name, { exposure: next })
+      setServers(res.servers); props.onMessage(`已更新 MCP 服务「${s.name}」暴露策略为 ${EXPOSURE_LABELS[next]}`)
+    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
+    finally { setBusy(false) }
+  }
+
+  const handleToggle = async (s: PublicMcpServerView) => {
+    setBusy(true)
+    try {
+      const res = await apiExt.setMcpEnabled(s.name, !s.enabled)
+      setServers(res.servers); props.onMessage(`${s.enabled ? '已停用' : '已启用'} MCP 服务「${s.name}」`)
+    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
+    finally { setBusy(false) }
+  }
+
+  const handleDelete = async (name: string) => {
+    setBusy(true)
+    try {
+      const res = await apiExt.deleteMcpServer(name)
+      setServers(res.servers); setConfirmDel(null)
+      props.onMessage(`已删除 MCP 服务「${name}」`)
+    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
+    finally { setBusy(false) }
+  }
+
+  const handleDiscover = async () => {
+    setBusy(true)
+    try {
+      const res = await apiExt.discoverHostMcp()
+      setCandidates(res.candidates)
+      props.onMessage(`在本机 Claude/Cursor/Codex/Pi 配置中发现 ${res.candidates.length} 个候选 MCP 服务`)
+    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
+    finally { setBusy(false) }
+  }
+
+  const handleImportCandidate = async (c: HostMcpCandidate) => {
+    setBusy(true)
+    try {
+      const res = await apiExt.importHostMcp(c.name, c.origin)
+      setServers(res.servers)
+      setCandidates(prev => prev?.map(x => x.name === c.name && x.origin === c.origin ? { ...x, alreadyConfigured: true } : x) ?? null)
+      props.onMessage(`已将「${c.name}」导入为待启用草稿（默认 deferred 按需检索），确认无误后点启用`)
+    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
+    finally { setBusy(false) }
+  }
+
+  return (
+    <div className="gov-section">
+      <div className="gov-section-head">
+        <span className="field-label">受控 MCP 服务（隔离于 stateDir/mcp.json · 默认 deferred 防前缀膨胀 · 写操作需审批）</span>
+        <div className="topbar-group">
+          <button type="button" className="btn btn-xs" disabled={busy} onClick={() => void handleDiscover()}>
+            <Search size={12} /> 发现本机 MCP
+          </button>
+          <button type="button" className="btn btn-primary btn-xs" onClick={() => setShowAdd(v => !v)}>
+            <Plus size={12} /> 新增 MCP 服务
+          </button>
+        </div>
+      </div>
+
+      {errors.length > 0 && <div className="banner-err">{errors.join('；')}</div>}
+
+      {showAdd && (
+        <div className="gov-card">
+          <div className="field-row">
+            <input className="input mono" value={srvName} onChange={e => setSrvName(e.target.value)} placeholder="服务标识（如 context7）" />
+            <select className="select" value={transport} onChange={e => setTransport(e.target.value === 'http' ? 'http' : 'stdio')}>
+              <option value="stdio">本地 stdio 子进程</option>
+              <option value="http">远程 Streamable HTTP</option>
+            </select>
+          </div>
+          {transport === 'stdio' ? (
+            <div className="field-row">
+              <input className="input mono" value={command} onChange={e => setCommand(e.target.value)} placeholder="command（如 npx）" />
+              <input className="input mono" value={argsText} onChange={e => setArgsText(e.target.value)} placeholder="args（空格分隔）" />
+            </div>
+          ) : (
+            <div className="field-row">
+              <input className="input mono" value={url} onChange={e => setUrl(e.target.value)} placeholder="https://example.com/mcp" />
+              <input className="input mono" type="password" value={bearerToken} onChange={e => setBearerToken(e.target.value)} placeholder="Bearer Token（可选，脱敏落盘）" />
+            </div>
+          )}
+          <div className="field-row">
+            <input className="input" value={description} onChange={e => setDescription(e.target.value)} placeholder="一句话用途说明（供 tool_search 检索）" />
+            <select className="select" value={exposure} onChange={e => setExposure(e.target.value as McpExposure)}>
+              {(Object.keys(EXPOSURE_LABELS) as McpExposure[]).map(k => <option key={k} value={k}>{EXPOSURE_LABELS[k]}</option>)}
+            </select>
+          </div>
+          <div className="topbar-group">
+            <button type="button" className="btn btn-primary btn-xs" disabled={busy} onClick={() => void handleSaveNew()}>保存服务</button>
+            <button type="button" className="btn btn-ghost btn-xs" onClick={() => setShowAdd(false)}>取消</button>
+          </div>
+        </div>
+      )}
+
+      {candidates && (
+        <div className="gov-card">
+          <div className="gov-card-head">
+            <strong className="gov-section-title">本机已安装的 MCP 候选（导入后默认禁用）</strong>
+            <button type="button" className="btn btn-ghost btn-xs" onClick={() => setCandidates(null)}>收起</button>
+          </div>
+          {candidates.length === 0 ? (
+            <div className="muted">~/.claude.json、~/.cursor/mcp.json、~/.codex/config.toml 与 ~/.pi/agent/mcp.json 中未发现候选服务。</div>
+          ) : (
+            <div className="gov-list">
+              {candidates.map(c => (
+                <div key={`${c.origin}:${c.name}`} className="gov-row">
+                  <div className="gov-row-main">
+                    <span className="gov-row-title">
+                      <span className="pill pill-slate mono">{c.origin}</span>
+                      <span className="pill mono">{c.name}</span>
+                      <span className="pill">{c.transport.toUpperCase()}</span>
+                    </span>
+                    <span className="gov-row-sub mono">{c.summary}</span>
+                  </div>
+                  <button type="button" className="btn btn-xs btn-primary" disabled={busy || c.alreadyConfigured} onClick={() => void handleImportCandidate(c)}>
+                    {c.alreadyConfigured ? '已接入' : '导入为草稿'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="gov-list">
+        {servers.length === 0 ? (
+          <div className="muted">尚未接入任何 MCP 服务。默认推荐使用 deferred 按需检索模式，避免无关工具 Schema 撑爆上下文。</div>
+        ) : servers.map(s => (
+          <div key={s.name} className="gov-row">
+            <div className="gov-row-main">
+              <span className="gov-row-title">
+                <span className={`pill ${s.transport === 'http' ? 'pill-sage' : 'pill-slate'}`}>{s.transport.toUpperCase()}</span>
+                <span className="pill mono">{s.name}</span>
+                {!s.enabled && <span className="pill pill-brass">待启用 / 已停用</span>}
+              </span>
+              <span className="gov-row-sub mono">
+                {s.transport === 'http' ? s.url : [s.command, ...(s.args ?? [])].join(' ')}
+                {Object.keys(s.headersMasked).length > 0 ? ` · headers: [${Object.keys(s.headersMasked).join(', ')}]` : ''}
+                {Object.keys(s.envMasked).length > 0 ? ` · env: [${Object.keys(s.envMasked).join(', ')}]` : ''}
+              </span>
+              {s.description && <span className="gov-row-sub">{s.description}</span>}
+            </div>
+            <div className="topbar-group">
+              <select className="select select-sm" aria-label={`暴露策略 ${s.name}`} disabled={busy} value={s.exposure} onChange={e => void handleExposure(s, e.target.value as McpExposure)}>
+                {(Object.keys(EXPOSURE_LABELS) as McpExposure[]).map(k => <option key={k} value={k}>{EXPOSURE_LABELS[k]}</option>)}
+              </select>
+              <button type="button" className="btn btn-xs btn-ghost" disabled={busy} onClick={() => void handleToggle(s)}>
+                {s.enabled ? '停用' : '启用'}
+              </button>
+              {confirmDel === s.name ? (
+                <>
+                  <button type="button" className="btn btn-danger btn-xs" disabled={busy} onClick={() => void handleDelete(s.name)}>确认删除</button>
+                  <button type="button" className="btn btn-ghost btn-xs" onClick={() => setConfirmDel(null)}>取消</button>
+                </>
+              ) : (
+                <button type="button" className="btn btn-ghost btn-xs" aria-label={`删除 ${s.name}`} onClick={() => setConfirmDel(s.name)}>
+                  <Trash2 size={12} />
+                </button>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}

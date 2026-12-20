@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import type { ConnectorKind, ConnectorPreset, PublicConnectorView } from '../../types'
 import { ConnectorConnectModal, type ConnectorConnectInitial } from './ConnectorConnectModal'
+import { McpServersPanel } from './McpServersPanel'
 
 const KIND_BADGE: Record<ConnectorKind, { label: string; cls: string }> = {
   http: { label: 'API', cls: 'pill-slate' },
@@ -32,6 +33,7 @@ export function ConnectorsTab(props: { readonly onMessage: (msg: string) => void
   const [modal, setModal] = useState<ConnectorConnectInitial | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [subTab, setSubTab] = useState<'connectors' | 'mcp'>('connectors')
 
   useEffect(() => {
     void Promise.all([api.listConnectorPresets(), api.listConnectors()])
@@ -68,7 +70,13 @@ export function ConnectorsTab(props: { readonly onMessage: (msg: string) => void
   const quickPresets = presets.filter(p => p.id !== 'custom')
 
   return (
-    <>
+    <div className="gov-section">
+      <div className="topbar-group">
+        <button type="button" className={`btn btn-xs${subTab === 'connectors' ? ' btn-primary' : ' btn-ghost'}`} onClick={() => setSubTab('connectors')}>安全卡</button>
+        <button type="button" className={`btn btn-xs${subTab === 'mcp' ? ' btn-primary' : ' btn-ghost'}`} onClick={() => setSubTab('mcp')}>MCP 服务</button>
+      </div>
+      {subTab === 'mcp' ? <McpServersPanel onMessage={props.onMessage} /> : (
+      <>
       <div className="field">
         <span className="field-label">
           快捷接入（AES-256-GCM 本地加密落盘 · 模型上下文零明文 · 写操作受三档审批保护）
@@ -192,6 +200,8 @@ export function ConnectorsTab(props: { readonly onMessage: (msg: string) => void
           onConnected={(_c, nextItems, testMsg) => { setItems(nextItems); setModal(null); props.onMessage(testMsg) }}
         />
       )}
-    </>
+      </>
+      )}
+    </div>
   )
 }

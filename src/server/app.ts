@@ -15,14 +15,17 @@ import {
 import { NotificationDispatcher } from '../runtime/notifications.ts'
 import { PatrolScheduler, runSandboxedPrecheck } from '../runtime/patrol-scheduler.ts'
 import { isOsSandboxAvailable } from '../runtime/sandbox.ts'
+import { McpRegistry } from '../runtime/mcp-registry.ts'
 import { runDoctorChecks } from '../runtime/doctor.ts'
 import { SecretaryHost } from '../runtime/secretary-host.ts'
+import { SkillRegistry } from '../runtime/skill-registry.ts'
 import { buildSwarmSecretaryTools, buildSwarmWorkerTools, SwarmOrchestrator } from '../runtime/swarms/index.ts'
 import { WatchManager } from '../runtime/watches.ts'
 import { buildWatchSecretaryTools } from '../runtime/watch-tools.ts'
 import { buildWorkflowSecretaryTools, WorkflowRunner } from '../runtime/workflows/index.ts'
 import { createBrowserCheckRoutes } from './browser-check-routes.ts'
 import { createConnectorRoutes } from './connector-routes.ts'
+import { createExtensibilityRoutes } from './extensibility-routes.ts'
 import { createFocusRoutes } from './focus-routes.ts'
 import { createGitHubRoutes } from './github-routes.ts'
 import { SecretaryHttpServer } from './http-server.ts'
@@ -64,6 +67,8 @@ export interface BackendApp {
   readonly threadBridge: ThreadSupervisorBridge
   readonly watches: WatchManager
   readonly connectors: ConnectorGateway
+  readonly skills: SkillRegistry
+  readonly mcp: McpRegistry
   readonly notifier: NotificationDispatcher
   readonly workflows: WorkflowRunner
   readonly modules: ModuleManager
@@ -104,6 +109,8 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   let threadBridge: ThreadSupervisorBridge | undefined
   let watches: WatchManager | undefined
   let connectors: ConnectorGateway | undefined
+  let skills: SkillRegistry | undefined
+  const mcp = new McpRegistry({ stateDir })
   let closed = false
 
   const host = await SecretaryHost.create({
@@ -111,17 +118,10 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     ...(options.initialSettings ? { initialSettings: options.initialSettings } : {}),
     ...(options.now ? { now: options.now } : {}),
     getExtraExtensions: ctx => modules
-      ? modules.buildBindings({
-        mode: ctx.mode,
-        ...(ctx.taskId ? { taskId: ctx.taskId } : {}),
-        workDir: ctx.workDir,
-        ...(ctx.declaredPaths ? { declaredPaths: ctx.declaredPaths } : {}),
-        ...(ctx.taskPrompt !== undefined ? { taskPrompt: ctx.taskPrompt } : {}),
-        ...(ctx.runDiffReview ? { runDiffReview: ctx.runDiffReview } : {}),
-      }).inlineExtensions
+      ? modules.buildBindings({ mode: ctx.mode, ...(ctx.taskId ? { taskId: ctx.taskId } : {}), workDir: ctx.workDir, ...(ctx.declaredPaths ? { declaredPaths: ctx.declaredPaths } : {}), ...(ctx.taskPrompt !== undefined ? { taskPrompt: ctx.taskPrompt } : {}), ...(ctx.runDiffReview ? { runDiffReview: ctx.runDiffReview } : {}) }).inlineExtensions
       : [],
     getExtraExtensionPaths: () => modules ? modules.buildBindings({ mode: 'coding' }).tsExtensionPaths : [],
-    getExtraSkillPaths: () => modules ? modules.buildBindings({ mode: 'coding' }).skillPaths : [],
+    getExtraSkillPaths: ctx => ctx && skills ? skills.resolveForSession({ workDir: ctx.workDir, mode: ctx.mode }).skillPaths : (modules ? modules.buildBindings({ mode: 'coding' }).skillPaths : []),
     getExtraSecretaryTools: () => [
       ...buildModuleSecretaryTools(() => modules),
       ...buildWorkflowSecretaryTools(() => workflows),
@@ -149,6 +149,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   modules = new ModuleManager({ moduleDirs, builtinModuleDirs, store: host.store, appender: host.appender, ...(options.now ? { now: options.now } : {}) })
   oracle = new RuleDecisionOracle({ store: host.store, appender: host.appender, ...(options.now ? { now: options.now } : {}) })
   await modules.reload()
+  skills = new SkillRegistry({ stateDir, store: host.store, getModuleSkillPaths: () => modules?.buildBindings({ mode: 'coding' }).skillPaths ?? [] })
 
   const patrol = new PatrolScheduler({
     stateDir,
@@ -205,6 +206,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     stateDir, sessionsDir: host.sessionsDir, store: host.store, appender: host.appender, bus: host.bus,
     providers: host.providers, rulings: host.rulings, attachments, getSettings: () => host.getSettings(),
     getExtraExtensions: ctx => modules ? modules.buildBindings({ mode: ctx.mode, taskId: ctx.taskId, workDir: ctx.workDir }).inlineExtensions : [],
+    getExtraSkillPaths: ctx => skills ? skills.resolveForSession({ workDir: ctx.workDir, mode: ctx.mode }).skillPaths : [],
     getExtraWorkerTools: ctx => [...buildConnectorWorkerTools(() => connectors, { ...ctx, ...(ctx?.taskId ? { workDir: threads?.get(ctx.taskId)?.workDir } : {}) }), ...buildPersistentWorkerTools(() => persistent, ctx), ...buildSwarmWorkerTools(() => swarms, ctx)],
     getRiskOracle: () => oracle,
     getPreToolPolicy: () => extractPreToolGuardPolicy(modules ? modules.list().flatMap(m => {
@@ -282,11 +284,12 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       createConnectorRoutes(connectors), createBrowserCheckRoutes(host), createScreenRoutes(host),
       createGitHubRoutes(host, threads, connectors), createNotificationRoutes(notifier),
       createWorkflowRoutes(host, workflows, threads),
+      createExtensibilityRoutes({ skills: skills!, mcp, getSettings: () => host.getSettings() }),
       async (req, _res, url, _readJson, sendJson) => {
         if (req.method?.toUpperCase() !== 'GET' || url.pathname !== '/api/doctor') return false
         const t = url.searchParams.get('tier')
         if (t !== null && t !== 'static' && t !== 'connect') { sendJson(400, { error: 'tier 仅支持 static 或 connect' }); return true }
-        sendJson(200, await runDoctorChecks({ tier: t ?? 'static', stateDir, workspaces: host.getSettings().workspaces, providerCount: host.providers.listProviders().length, modules: modules!.list(), connectorsCount: connectors?.listPublic().length ?? 0, ...(server.port() > 0 ? { daemonUrl: `http://127.0.0.1:${server.port()}` } : {}), ...(host.webFetchImpl ? { fetchImpl: host.webFetchImpl } : {}), ...(options.now ? { now: options.now } : {}) }))
+        sendJson(200, await runDoctorChecks({ tier: t ?? 'static', stateDir, workspaces: host.getSettings().workspaces, providerCount: host.providers.listProviders().length, modules: modules!.list(), connectorsCount: connectors?.listPublic().length ?? 0, skillsCount: skills!.listForWorkspace(host.getSettings().workspaces[0]?.repository).length, ...(server.port() > 0 ? { daemonUrl: `http://127.0.0.1:${server.port()}` } : {}), ...(host.webFetchImpl ? { fetchImpl: host.webFetchImpl } : {}), ...(options.now ? { now: options.now } : {}) }))
         return true
       },
       createWebStaticRoute(options.webDir ? { webDir: options.webDir } : undefined),
@@ -295,7 +298,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   })
 
   return {
-    host, threads, races, swarms, threadBridge, watches, connectors, notifier, workflows, modules, oracle, patrol, mobileAuth, mobileWan, server,
+    host, threads, races, swarms, threadBridge, watches, connectors, skills, mcp, notifier, workflows, modules, oracle, patrol, mobileAuth, mobileWan, server,
     start: async (port = 0) => {
       const bound = await server.start(port, mobileAuth.isEnabled() ? '0.0.0.0' : '127.0.0.1')
       patrol.start()

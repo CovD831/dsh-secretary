@@ -10,6 +10,7 @@ import type {
 import { ModuleCard } from './ModuleCard'
 import { ModuleCreateForm, type CreatePrefill } from './ModuleCreateForm'
 import { ModulesEvalPanel } from './ModulesEvalPanel'
+import { SkillsPanel } from './SkillsPanel'
 
 const HOOK_LABELS: Record<string, string> = {
   before_agent_start: '启动前提醒',
@@ -58,6 +59,7 @@ export function ModulesTab(props: { readonly advancedMode?: boolean; readonly de
   const [detailsOpen, setDetailsOpen] = useState(() => Boolean(props.defaultExpandAdvanced) || initialAdopt.open)
   const [prefill, setPrefill] = useState<CreatePrefill | null>(() => initialAdopt.prefill)
   const [busyReload, setBusyReload] = useState(false)
+  const [subTab, setSubTab] = useState<'modules' | 'skills'>('modules')
 
   useEffect(() => { if (props.defaultExpandAdvanced) setDetailsOpen(true) }, [props.defaultExpandAdvanced])
 
@@ -193,6 +195,12 @@ export function ModulesTab(props: { readonly advancedMode?: boolean; readonly de
 
   return (
     <div className="gov-section">
+      <div className="topbar-group">
+        <button type="button" className={`btn btn-xs${subTab === 'modules' ? ' btn-primary' : ' btn-ghost'}`} onClick={() => setSubTab('modules')}>护栏与沉淀</button>
+        <button type="button" className={`btn btn-xs${subTab === 'skills' ? ' btn-primary' : ' btn-ghost'}`} onClick={() => setSubTab('skills')}>技能 (Skills)</button>
+      </div>
+      {subTab === 'skills' ? <SkillsPanel onMessage={props.onMessage} /> : (
+      <>
       <div className="gov-section-head">
         <div className="topbar-group">
           <button type="button" className={`btn btn-xs${viewMode === 'hooks' ? ' btn-primary' : ' btn-ghost'}`} onClick={() => setViewMode('hooks')}>
@@ -283,6 +291,8 @@ export function ModulesTab(props: { readonly advancedMode?: boolean; readonly de
           />
         </div>
       </details>
+      </>
+      )}
     </div>
   )
 }
