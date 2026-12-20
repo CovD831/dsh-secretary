@@ -123,6 +123,17 @@ export function WorkflowRecipesTab(props: {
     } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
   }
 
+  const enableRecipe = async (id: string) => {
+    setBusy(true); props.onMessage('')
+    try {
+      await api.setWorkflowEnabled(id, true)
+      props.onMessage(`已启用工作流 /${id}`)
+      props.onRefresh()
+    } catch (e) {
+      props.onMessage(e instanceof Error ? e.message : String(e))
+    } finally { setBusy(false) }
+  }
+
   const runRecipe = async (id: string) => {
     if (!runInput.trim()) { props.onMessage('请先填写本次工作流要处理的任务/问题'); return }
     setBusy(true); props.onMessage('')
@@ -208,13 +219,19 @@ export function WorkflowRecipesTab(props: {
               <span className="gov-row-title">
                 <span className="pill mono">/{r.id}</span> {r.name}
                 {r.builtin && <span className="pill pill-slate">{r.overridden ? '已定制' : '内置'}</span>}
+                {r.enabled === false && <span className="pill pill-brass">待启用草稿</span>}
               </span>
               <span className="gov-row-sub">
                 {r.description || `${r.steps.length} 步`} · 步骤：{r.steps.map(s => String(s.label ?? s.id ?? '')).join(' → ')}
               </span>
             </div>
             <div className="topbar-group">
-              <button type="button" className="btn btn-primary btn-xs" disabled={busy} onClick={() => void runRecipe(r.id)}>
+              {r.enabled === false && (
+                <button type="button" className="btn btn-primary btn-xs" disabled={busy} onClick={() => void enableRecipe(r.id)}>
+                  启用
+                </button>
+              )}
+              <button type="button" className={r.enabled === false ? 'btn btn-ghost btn-xs' : 'btn btn-primary btn-xs'} disabled={busy || r.enabled === false} onClick={() => void runRecipe(r.id)}>
                 <Play size={12} /> 运行
               </button>
               <button type="button" className="btn btn-ghost btn-xs" onClick={() => openEditor(r)}>编辑</button>

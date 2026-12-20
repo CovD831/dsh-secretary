@@ -15,6 +15,7 @@ import {
 import { NotificationDispatcher } from '../runtime/notifications.ts'
 import { PatrolScheduler, runSandboxedPrecheck } from '../runtime/patrol-scheduler.ts'
 import { isOsSandboxAvailable } from '../runtime/sandbox.ts'
+import { runDoctorChecks } from '../runtime/doctor.ts'
 import { SecretaryHost } from '../runtime/secretary-host.ts'
 import { buildSwarmSecretaryTools, buildSwarmWorkerTools, SwarmOrchestrator } from '../runtime/swarms/index.ts'
 import { WatchManager } from '../runtime/watches.ts'
@@ -281,6 +282,13 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       createConnectorRoutes(connectors), createBrowserCheckRoutes(host), createScreenRoutes(host),
       createGitHubRoutes(host, threads, connectors), createNotificationRoutes(notifier),
       createWorkflowRoutes(host, workflows, threads),
+      async (req, _res, url, _readJson, sendJson) => {
+        if (req.method?.toUpperCase() !== 'GET' || url.pathname !== '/api/doctor') return false
+        const t = url.searchParams.get('tier')
+        if (t !== null && t !== 'static' && t !== 'connect') { sendJson(400, { error: 'tier 仅支持 static 或 connect' }); return true }
+        sendJson(200, await runDoctorChecks({ tier: t ?? 'static', stateDir, workspaces: host.getSettings().workspaces, providerCount: host.providers.listProviders().length, modules: modules!.list(), connectorsCount: connectors?.listPublic().length ?? 0, ...(server.port() > 0 ? { daemonUrl: `http://127.0.0.1:${server.port()}` } : {}), ...(host.webFetchImpl ? { fetchImpl: host.webFetchImpl } : {}), ...(options.now ? { now: options.now } : {}) }))
+        return true
+      },
       createWebStaticRoute(options.webDir ? { webDir: options.webDir } : undefined),
     ],
     ...(options.onError ? { onError: options.onError } : {}),

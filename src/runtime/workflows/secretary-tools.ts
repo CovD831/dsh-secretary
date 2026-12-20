@@ -16,6 +16,7 @@ export function buildWorkflowSecretaryTools(getWorkflows: () => WorkflowRunner |
         if (!wf) return { content: [{ type: 'text', text: JSON.stringify({ recipes: [] }) }], details: { count: 0 } }
         const recipes = wf.listRecipes().map(r => ({
           id: r.id, slash: `/${r.id}`, name: r.name, description: r.description, builtin: Boolean(r.builtin),
+          enabled: r.enabled !== false, ...(r.draftedBy ? { draftedBy: r.draftedBy } : {}),
           steps: r.steps.map(s => ({ id: s.id, kind: s.kind, label: s.label ?? s.id })),
         }))
         return { content: [{ type: 'text', text: JSON.stringify({ recipes }) }], details: { count: recipes.length } }
@@ -60,8 +61,11 @@ export function buildWorkflowSecretaryTools(getWorkflows: () => WorkflowRunner |
         if (!wf) return { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: '工作流引擎未就绪' }) }], details: {} }
         try {
           const parsed = WorkflowRecipeSchema.parse(JSON.parse(params.recipeJson))
-          const saved = wf.saveRecipe(parsed)
-          return { content: [{ type: 'text', text: JSON.stringify({ ok: true, id: saved.id, slash: `/${saved.id}`, path: saved.filePath }) }], details: saved }
+          const saved = wf.saveRecipe(parsed, { forceDisabledAgentDraft: true })
+          return {
+            content: [{ type: 'text', text: JSON.stringify({ ok: true, id: saved.id, slash: `/${saved.id}`, path: saved.filePath, enabled: false, draftedBy: 'agent', hint: '已保存为待启用草稿，需老板在「工作流配方」确认启用后方可运行' }) }],
+            details: saved,
+          }
         } catch (err) {
           return { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }) }], details: {} }
         }

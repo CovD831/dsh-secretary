@@ -60,6 +60,7 @@ export interface SecretaryContextExtensionDeps {
 export function createSecretaryMemoryExtension(deps: SecretaryContextExtensionDeps): InlineExtension {
   let lastWsSnapshot = deps.initialWorkspaceSnapshot ?? formatWorkspaceSnapshot(deps.getWorkspaces())
   let lastResidentSnapshot = (deps.initialResidentSection ?? deps.epochInjector.residentSection()).trim()
+  let lastUnmergedSnapshot = ''
   let pendingCompactionContext = ''
   const waitCapMs = deps.distillWaitMs ?? PENDING_DISTILL_WAIT_MS
   const maxPendingChars = deps.maxPendingChars ?? MAX_PENDING_TASK_CONTEXT_CHARS
@@ -106,9 +107,11 @@ export function createSecretaryMemoryExtension(deps: SecretaryContextExtensionDe
           .filter(t => t.mode === 'coding' && t.editMode === 'worktree' && t.branch && !t.worktreeMergedAt && !t.worktreeCleanedAt && (t.status === 'completed' || t.status === 'failed'))
           .slice(-3)
           .reverse()
-        if (unmerged.length > 0) {
-          parts.push(`[待审未合并改动（若老板要求继续调整/修改，调 run_task 务必传入对应 workItemId 复用原分支）]\n${unmerged.map(t => `- ${t.title} | workItemId=${t.workItemId ?? t.id}${t.workspaceId ? ` | ws=${t.workspaceId}` : ''}`).join('\n')}`)
+        const curUnmergedSnapshot = unmerged.map(t => `- ${t.title} | workItemId=${t.workItemId ?? t.id}${t.workspaceId ? ` | ws=${t.workspaceId}` : ''}`).join('\n')
+        if (curUnmergedSnapshot && curUnmergedSnapshot !== lastUnmergedSnapshot) {
+          parts.push(`[待审未合并改动（若老板要求继续调整/修改，调 run_task 务必传入对应 workItemId 复用原分支）]\n${curUnmergedSnapshot}`)
         }
+        lastUnmergedSnapshot = curUnmergedSnapshot
         if (parts.length === 0) return undefined
 
         return { message: { customType: SECRETARY_TURN_CONTEXT_TYPE, content: `${SECRETARY_TURN_CONTEXT_HEADER}\n${parts.join('\n\n')}`, display: false } }
@@ -127,6 +130,7 @@ export function createSecretaryMemoryExtension(deps: SecretaryContextExtensionDe
           workspaces: workspaces.map(w => ({ id: w.id, baseBranch: w.baseBranch })),
         })
         lastWsSnapshot = formatWorkspaceSnapshot(workspaces)
+        lastUnmergedSnapshot = ''
         const nextResident = comp.residentText.trim()
         const compParts = [comp.anchorText]
         if (nextResident && nextResident !== lastResidentSnapshot) compParts.push(nextResident)

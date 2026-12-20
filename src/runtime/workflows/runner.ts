@@ -48,7 +48,7 @@ export class WorkflowRunner {
 
   listRecipes() { return this.wfStore.listRecipes() }
   getRecipe(id: string) { return this.wfStore.getRecipe(id) }
-  saveRecipe(input: Parameters<WorkflowStore['saveRecipe']>[0]) { return this.wfStore.saveRecipe(input) }
+  saveRecipe(input: Parameters<WorkflowStore['saveRecipe']>[0], opts?: Parameters<WorkflowStore['saveRecipe']>[1]) { return this.wfStore.saveRecipe(input, opts) }
   deleteRecipe(id: string) { return this.wfStore.deleteRecipe(id) }
   listRuns(limit = 50) { return this.wfStore.listRuns(limit) }
   getRun(id: string) { return this.wfStore.getRun(id) }
@@ -94,6 +94,7 @@ export class WorkflowRunner {
   async start(input: StartWorkflowRunInput): Promise<WorkflowRunRecord> {
     const recipe = this.wfStore.getRecipe(input.recipeId)
     if (!recipe) throw httpErr(404, `未找到工作流配方：/${input.recipeId}`)
+    if (recipe.enabled === false) throw httpErr(403, `工作流 /${recipe.id} 为待启用草稿，请老板在「工作流配方」启用后再运行`)
     const trimmedInput = input.input.trim()
     if (!trimmedInput) throw httpErr(400, '工作流输入内容不能为空')
 

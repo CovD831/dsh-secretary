@@ -153,12 +153,28 @@ export class WorkflowStore {
     return BUILTIN_MAP.get(clean)
   }
 
-  saveRecipe(input: WorkflowRecipeInput): WorkflowRecipe {
+  saveRecipe(input: WorkflowRecipeInput, opts?: { readonly forceDisabledAgentDraft?: boolean }): WorkflowRecipe {
     const valid = WorkflowRecipeSchema.parse(input)
+    const toPersist: WorkflowRecipeInput = opts?.forceDisabledAgentDraft
+      ? { ...valid, enabled: false, draftedBy: 'agent' }
+      : valid
     mkdirSync(this.workflowsDir, { recursive: true })
-    const fp = join(this.workflowsDir, `${valid.id}.json`)
-    writeFileSync(fp, JSON.stringify(valid, null, 2) + '\n', 'utf8')
-    return { ...valid, builtin: BUILTIN_MAP.has(valid.id), overridden: BUILTIN_MAP.has(valid.id), filePath: fp }
+    const fp = join(this.workflowsDir, `${toPersist.id}.json`)
+    writeFileSync(fp, JSON.stringify(toPersist, null, 2) + '\n', 'utf8')
+    return { ...toPersist, builtin: BUILTIN_MAP.has(toPersist.id), overridden: BUILTIN_MAP.has(toPersist.id), filePath: fp }
+  }
+
+  setRecipeEnabled(id: string, enabled: boolean): WorkflowRecipe {
+    const existing = this.getRecipe(id)
+    if (!existing) throw Object.assign(new Error(`未找到工作流配方：/${id}`), { statusCode: 404 })
+    return this.saveRecipe({
+      id: existing.id,
+      name: existing.name,
+      description: existing.description,
+      steps: [...existing.steps],
+      enabled,
+      ...(existing.draftedBy ? { draftedBy: existing.draftedBy } : {}),
+    })
   }
 
   deleteRecipe(id: string): { readonly deleted: boolean; readonly restoredBuiltin: boolean } {

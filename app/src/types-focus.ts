@@ -7,6 +7,8 @@ export interface WorkflowRecipe {
   readonly description: string
   readonly builtin?: boolean
   readonly overridden?: boolean
+  readonly enabled?: boolean
+  readonly draftedBy?: 'boss' | 'agent'
   readonly steps: readonly Record<string, unknown>[]
 }
 

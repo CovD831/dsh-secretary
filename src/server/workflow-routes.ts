@@ -133,6 +133,16 @@ export function createWorkflowRoutes(
         return true
       }
 
+      const wfEnableTrigger = /^\/api\/workflows\/([^/]+)\/enabled$/.exec(path)
+      if (method === 'POST' && wfEnableTrigger) {
+        const recipeId = safeDecode(wfEnableTrigger[1]!).trim().toLowerCase()
+        if (!WORKFLOW_ID_RE.test(recipeId)) throw httpErr(400, `非法工作流 ID: ${recipeId}`)
+        const b = await readJson<Record<string, unknown>>()
+        if (typeof b.enabled !== 'boolean') throw httpErr(400, 'enabled 必须为布尔值')
+        sendJson(200, { recipe: workflows.wfStore.setRecipeEnabled(recipeId, b.enabled) })
+        return true
+      }
+
       const wfRunTrigger = /^\/api\/workflows\/([^/]+)\/run$/.exec(path)
       if (method === 'POST' && wfRunTrigger) {
         const recipeId = safeDecode(wfRunTrigger[1]!)
@@ -159,7 +169,7 @@ export function createWorkflowRoutes(
         }
         if (method === 'PUT') {
           const b = await readJson<Record<string, unknown>>()
-          const parsed = WorkflowRecipeSchema.parse({ ...b, id })
+          const parsed = WorkflowRecipeSchema.parse({ ...b, id, enabled: b.enabled === undefined ? true : b.enabled })
           sendJson(200, { recipe: workflows.saveRecipe(parsed) })
           return true
         }

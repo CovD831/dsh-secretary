@@ -13,15 +13,15 @@
 - **证伪单测**: `tests/v79-p1-git-readonly-preempt.spec.ts`
 - **淘汰条件**: 当未来只读子代理沙箱本身支持安全受限的 `git` 只读命令直通、且无需单独工具封装即可保持同等脱敏与耗时时，执行 `Prune`。
 
-## [MECH-002] 简报期间模型侧隐藏 `task_status` 与 45s 聚合防抢占
+## [MECH-002] 简报期间冻结工具前缀并由运行期 `task_status` 门禁 + 45s 聚合防抢占
 - **状态**: active
-- **动作**: Tighten
-- **来源**: commit `672134d` · Wave 3/4 Slot 1（`ui:briefing-still-exposes-task-status-and-mismatches-chips`）
-- **根因契约**: 自动简报共用 `secretarySession`，此前仅在工具 `execute()` 返回 `{skipped: true}` 而未在请求侧隐藏 `task_status` 声明，导致模型在抢占重放期误调 `task_status` 并输出与交付芯片错位的安抚语。
-- **提升了什么**: Wave 4 复测简报抢占实现 `0` 次 HTTP 409，简报正文与交付芯片恢复严格对齐。
-- **损害与代价**: 简报执行器需在 `finally` 恢复会话工具列表（耦合 `BriefingExecutor` 与工具可见性）；批次聚合窗 `45s` 使多任务连续完工时的主动简报存在有界延迟。
-- **证伪单测**: `tests/v79-p5-wave4-convergence.spec.ts`, `tests/v79-p1-git-readonly-preempt.spec.ts`
-- **淘汰条件**: 当简报切换为完全独立的无工具只读合成通道（不再复用交互式 `secretarySession`）时，移除该隐藏恢复胶水（`Prune`）。
+- **动作**: Simplify
+- **来源**: commit `672134d` · Wave 3/4 Slot 1 → Wave 6/7 轨迹前缀审计（`28→27→28` 工具漂移致首轮缓存命中率跌至 `12.9% / 60.2%`）
+- **根因契约**: 早先 `BriefingExecutor` 在简报期间通过 `setActiveToolsByName` 从模型侧隐藏并在 `finally` 恢复 `task_status`。实测 Wave 6/7 `trace_provider_req` 显示，工具定义阵列位于 KV-Cache 最前端，增删工具会在每次简报进出击穿整条前缀缓存（单次白烧 3K–6.3K 非缓存 Token）。现撤销动态改表，改为冻结 `tools[]` 前缀，仅靠 `secretary-tools.ts` 的 `isBriefingInFlight()` 运行期拦截 + `buildTaskBriefingPrompt` 强约束 + `45s` 批次聚合防抢占。
+- **提升了什么**: 消除简报进出时的 KV-Cache 前缀分叉与无谓重建费，同时保持 `task_status` 零跨任务轮询与简报正文/交付芯片严格对齐。
+- **损害与代价**: 若极少数情况下模型在简报轮忽略系统通知执意调用 `task_status`，会被运行期拦截返回 `{ skipped: true }` 并多花一轮短响应延迟（不泄露他任务状态）；批次聚合窗 `45s` 仍使连续完工任务简报存在有界延迟。
+- **证伪单测**: `tests/v79-p5-wave4-convergence.spec.ts`, `tests/v79-p1-git-readonly-preempt.spec.ts`, `tests/v79-openhuman-absorption.spec.ts`
+- **淘汰条件**: 当简报切换为完全独立会话实例（不复用交互式 `secretarySession` 前缀）时，移除 `isBriefingInFlight()` 拦截胶水（`Prune`）。
 
 ## [MECH-003] M2/M3 `topicKey` 改口覆盖与 Dreamer 跨批 M1 播种去重
 - **状态**: active
@@ -72,3 +72,13 @@
 - **损害与代价**: Dreamer 每次调用多约 40 tokens 已知工作区清单；对尚未注册进 `workspaces` 列表的新项目经验会先落入 `m1` 全局笔记而非自动新建未知 `m3/<slug>/`；同时对带显著项目规范/强制口吻却错标为 `m1` 的陈述会略微增加误丢概率（纯架构描述与全局 `m2` 偏好放行不受影响）。
 - **证伪单测**: `tests/v79-w5-dreamer-scope.spec.ts`
 - **淘汰条件**: 若未来废弃静态工作区注册列表并允许任意项目动态建档，且 Dreamer 具备完整 M3↔M1 同一语义覆盖账本时简化此启发式拦截（`Simplify`）。
+
+## [MECH-008] AI 起草工作流默认禁用（`enabled=false`）与老板显式启用门
+- **状态**: active
+- **动作**: Add
+- **来源**: 吸收 OpenHuman `workflows.md` 安全语义 · 消除 `workflow_save` 直接落盘即刻可执行的权限缺口
+- **根因契约**: 此前 `workflow_save` 允许总秘草拟含 `coding`/`worktree`/`capabilities` 的多步流水线并立即处于可执行状态，缺乏与 `module_deposit`（宪法 D5）对齐的显式人批启用门。现规定经 Agent 工具落盘的配方强制写入 `enabled: false, draftedBy: 'agent'`，`WorkflowRunner.start` 对未启用配方返回 HTTP `403`，仅当老板在前端「工作流配方」或 `POST /api/workflows/:id/enabled` 显式启用（或 UI 保存）后才允许执行。
+- **提升了什么**: 阻断 AI 在对话中自动编排高权限工作流后未经审阅即直接触发执行或诱导斜杠误点；存量磁盘旧配方（无 `enabled` 字段）默认视为已启用，兼容平滑零破坏。
+- **损害与代价**: 总秘代拟新配方后老板需在治理弹窗多点一次「启用」（或经编辑保存）方可运行。
+- **证伪单测**: `tests/v79-openhuman-absorption.spec.ts`
+- **淘汰条件**: 若未来工作流运行本身全部强制过每步静态动作图白名单签名与零副作用预览审批且不再区分草稿态，可合并简化（`Simplify`）。

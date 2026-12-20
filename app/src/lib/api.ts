@@ -225,6 +225,8 @@ export const api = {
   listWorkflows: () => request<{ recipes: WorkflowRecipe[] }>('/api/workflows').then(r => r.recipes ?? []),
   saveWorkflow: (id: string, recipe: Omit<WorkflowRecipe, 'builtin' | 'overridden'>) =>
     request<{ recipe: WorkflowRecipe }>(`/api/workflows/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(recipe) }).then(r => r.recipe),
+  setWorkflowEnabled: (id: string, enabled: boolean) =>
+    request<{ recipe: WorkflowRecipe }>(`/api/workflows/${encodeURIComponent(id)}/enabled`, { method: 'POST', body: JSON.stringify({ enabled }) }).then(r => r.recipe),
   deleteWorkflow: (id: string) =>
     request<{ deleted: boolean; restoredBuiltin: boolean }>(`/api/workflows/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   runWorkflow: (id: string, body: { input: string; workspaceId?: string }) =>

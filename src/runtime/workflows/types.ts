@@ -41,6 +41,8 @@ export const WorkflowRecipeSchema = z.object({
   id: z.string().regex(WORKFLOW_ID_RE, '工作流 id 仅允许小写字母开头与小写字母/数字/连字符（最长 48 位）'),
   name: z.string().trim().min(1).max(80),
   description: z.string().trim().max(300).default(''),
+  enabled: z.boolean().optional(),
+  draftedBy: z.enum(['boss', 'agent']).optional(),
   steps: z.array(WorkflowStepSchema).min(1).max(16),
 })
 export type WorkflowRecipeInput = z.infer<typeof WorkflowRecipeSchema>

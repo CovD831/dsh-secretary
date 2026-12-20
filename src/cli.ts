@@ -2,9 +2,10 @@
 /** v3 极薄后端调试与验收 CLI：直接对接本地 HTTP+SSE 后台，验证对话、双轨任务、审批、模块与评估器。 */
 import { realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getDaemonStatus, openBrowserUrl, readDaemonLogs, startDaemon, stopDaemon } from './cli-daemon.ts'
+import { runDoctorChecks } from './runtime/doctor.ts'
 import { createBackendApp } from './server/app.ts'
 import { createRelayHubServer } from './server/relay-hub.ts'
 import { runWorkspacesGc } from './server/workspace-extras.ts'
@@ -41,6 +42,7 @@ export interface ParsedCliFlags {
   readonly tlsKey?: string
   readonly nodeName?: string
   readonly tunnel?: string
+  readonly tier?: string
   readonly positionals: string[]
 }
 
@@ -48,7 +50,7 @@ export function parseCliFlags(rest: readonly string[]): ParsedCliFlags {
   const modDirs: string[] = []
   const positionals: string[] = []
   let port: number | undefined, stateDir: string | undefined, lines: number | undefined
-  let host: string | undefined, relay: string | undefined, relayKey: string | undefined, webDir: string | undefined, tlsCert: string | undefined, tlsKey: string | undefined, nodeName: string | undefined, tunnel: string | undefined
+  let host: string | undefined, relay: string | undefined, relayKey: string | undefined, webDir: string | undefined, tlsCert: string | undefined, tlsKey: string | undefined, nodeName: string | undefined, tunnel: string | undefined, tier: string | undefined
   let open = false, mobile = false, noBuiltinDeposits = false
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i]!
@@ -69,6 +71,7 @@ export function parseCliFlags(rest: readonly string[]): ParsedCliFlags {
     const vTlsKey = takeVal('--tls-key'); if (vTlsKey !== undefined) { tlsKey = vTlsKey; continue }
     const vNode = takeVal('--node-name'); if (vNode !== undefined) { nodeName = vNode; continue }
     const vTunnel = takeVal('--tunnel'); if (vTunnel !== undefined) { tunnel = vTunnel; continue }
+    const vTier = takeVal('--tier'); if (vTier !== undefined) { tier = vTier; continue }
     if (arg === '--open') { open = true; continue }
     if (arg === '--mobile') { mobile = true; continue }
     if (arg === '--no-builtin-deposits') { noBuiltinDeposits = true; continue }
@@ -84,6 +87,7 @@ export function parseCliFlags(rest: readonly string[]): ParsedCliFlags {
     ...(tlsKey !== undefined ? { tlsKey } : {}),
     ...(nodeName !== undefined ? { nodeName } : {}),
     ...(tunnel !== undefined ? { tunnel } : {}),
+    ...(tier !== undefined ? { tier } : {}),
   }
 }
 
@@ -108,6 +112,16 @@ async function runCli(argv: readonly string[]): Promise<void> {
   }
   if (cmd === 'stop') { console.log(JSON.stringify(await stopDaemon(stateDir), null, 2)); return }
   if (cmd === 'status') { console.log(JSON.stringify(await getDaemonStatus(stateDir), null, 2)); return }
+  if (cmd === 'doctor') {
+    const rawTier = (flags.tier ?? flags.positionals[0] ?? 'static').trim()
+    if (rawTier !== 'static' && rawTier !== 'connect') throw new Error('用法: secretary doctor [--tier=static|connect]')
+    const depositsDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'deposits')
+    const daemonUrl = flags.port !== undefined && Number.isFinite(flags.port) ? `http://127.0.0.1:${port}` : DEFAULT_URL
+    const rep = await runDoctorChecks({ tier: rawTier, stateDir, daemonUrl, depositsDir })
+    console.log(JSON.stringify(rep, null, 2))
+    if (!rep.ok) process.exit(1)
+    return
+  }
   if (cmd === 'logs') {
     const n = flags.lines ?? 40
     console.log(readDaemonLogs(stateDir, Number.isFinite(n) ? n : 40))
@@ -207,6 +221,7 @@ async function runCli(argv: readonly string[]): Promise<void> {
   console.log([
     'secretary CLI (v3 backend)',
     '  start | stop | status | logs [--port=4330] [--state-dir=<dir>] [--open] [--mobile] [--relay=<url>] [--tunnel=quick]  后台常驻启停与日志',
+    '  doctor [--tier=static|connect] [--state-dir=<dir>]             只读两档健康自检（零副作用/零计费）',
     '  serve [--port=4330] [--state-dir=<dir>] [--open] [--mobile] [--relay=<url>] [--relay-key=<k>] [--node-name=<n>] [--tunnel=quick]  前台启动',
     '  relay [--port=8780] [--host=0.0.0.0] [--relay-key=<secret>] [--web-dir=<dir>] [--tls-cert=<pem>] [--tls-key=<pem>]  启动多设备公网中继中心 (Relay Hub)',
     '  chat "<text>"                                                  向秘书发消息',
