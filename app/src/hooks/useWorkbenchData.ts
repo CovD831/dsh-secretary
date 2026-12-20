@@ -147,7 +147,7 @@ export function useWorkbenchData(
       onEvent: createWorkbenchBusHandler({
         activeIdRef, activeAttemptIdRef, secBusyRef, bossTurnInFlightRef, onPulseBusEventRef,
         onSelectActiveId, setSecBusy, setSecStream, setSecTools, setFeed, setThreads, setTimeline,
-        setRulings, setGrants, setWatches, setTasks, setWorkflowRuns, setWorkItems,
+        setRulings, setGrants, setWatches, setTasks, setWorkflows, setWorkflowRuns, setWorkItems,
         setSettings, setConnectors, setSwarms, setRecentSwarmPosts, refreshMemoryInbox,
       }),
     })

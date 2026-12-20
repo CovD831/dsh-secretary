@@ -139,7 +139,7 @@ export function createWorkflowRoutes(
         if (!WORKFLOW_ID_RE.test(recipeId)) throw httpErr(400, `非法工作流 ID: ${recipeId}`)
         const b = await readJson<Record<string, unknown>>()
         if (typeof b.enabled !== 'boolean') throw httpErr(400, 'enabled 必须为布尔值')
-        sendJson(200, { recipe: workflows.wfStore.setRecipeEnabled(recipeId, b.enabled) })
+        sendJson(200, { recipe: workflows.setRecipeEnabled(recipeId, b.enabled) })
         return true
       }
 

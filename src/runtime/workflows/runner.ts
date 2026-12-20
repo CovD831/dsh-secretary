@@ -48,8 +48,9 @@ export class WorkflowRunner {
 
   listRecipes() { return this.wfStore.listRecipes() }
   getRecipe(id: string) { return this.wfStore.getRecipe(id) }
-  saveRecipe(input: Parameters<WorkflowStore['saveRecipe']>[0], opts?: Parameters<WorkflowStore['saveRecipe']>[1]) { return this.wfStore.saveRecipe(input, opts) }
-  deleteRecipe(id: string) { return this.wfStore.deleteRecipe(id) }
+  saveRecipe(input: Parameters<WorkflowStore['saveRecipe']>[0], opts?: Parameters<WorkflowStore['saveRecipe']>[1]) { const r = this.wfStore.saveRecipe(input, opts); this.deps.bus.emit('workflow.recipes.updated', { recipes: this.wfStore.listRecipes() }); return r }
+  setRecipeEnabled(id: string, enabled: boolean) { const r = this.wfStore.setRecipeEnabled(id, enabled); this.deps.bus.emit('workflow.recipes.updated', { recipes: this.wfStore.listRecipes() }); return r }
+  deleteRecipe(id: string) { const r = this.wfStore.deleteRecipe(id); this.deps.bus.emit('workflow.recipes.updated', { recipes: this.wfStore.listRecipes() }); return r }
   listRuns(limit = 50) { return this.wfStore.listRuns(limit) }
   getRun(id: string) { return this.wfStore.getRun(id) }
   async waitFor(runId: string): Promise<WorkflowRunRecord | undefined> { return this.activePromises.get(runId) ?? this.getRun(runId) }

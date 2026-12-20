@@ -8,7 +8,7 @@ import {
 import type { StreamEvent } from '../lib/sse'
 import type {
   AppSettings, ApprovalGrant, FeedEntry, PublicConnectorView, RulingItem, SwarmPostView,
-  SwarmSummaryView, TaskRecord, ThreadRecord, ThreadTimelineItem, WatchItem, WorkItemRecord, WorkflowRunRecord,
+  SwarmSummaryView, TaskRecord, ThreadRecord, ThreadTimelineItem, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord,
 } from '../types'
 
 export interface WorkbenchBusDeps {
@@ -28,6 +28,7 @@ export interface WorkbenchBusDeps {
   readonly setGrants: Dispatch<SetStateAction<ApprovalGrant[]>>
   readonly setWatches: Dispatch<SetStateAction<WatchItem[]>>
   readonly setTasks: Dispatch<SetStateAction<TaskRecord[]>>
+  readonly setWorkflows: Dispatch<SetStateAction<WorkflowRecipe[]>>
   readonly setWorkflowRuns: Dispatch<SetStateAction<WorkflowRunRecord[]>>
   readonly setWorkItems: Dispatch<SetStateAction<WorkItemRecord[]>>
   readonly setSettings: Dispatch<SetStateAction<AppSettings>>
@@ -122,6 +123,10 @@ export function createWorkbenchBusHandler(deps: WorkbenchBusDeps): (ev: StreamEv
     } else if (ev.type === 'workflow.updated') {
       const run = ev.data as WorkflowRunRecord
       deps.setWorkflowRuns(prev => [run, ...prev.filter(r => r.id !== run.id)].slice(0, 60))
+    } else if (ev.type === 'workflow.recipes.updated') {
+      const recipes = d.recipes as WorkflowRecipe[] | undefined
+      if (Array.isArray(recipes)) deps.setWorkflows(recipes)
+      else void api.listWorkflows().then(deps.setWorkflows).catch(() => undefined)
     } else if (ev.type === 'workitem.updated') {
       const wi = (d.workItem ?? ev.data) as WorkItemRecord
       if (wi?.id) deps.setWorkItems(prev => [wi, ...prev.filter(x => x.id !== wi.id)])

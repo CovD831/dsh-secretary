@@ -17,7 +17,11 @@ import { createSpineAppender, ensureSpineSchema } from '../src/spine/index.ts'
 import { createTraceRecorderExtension } from '../src/trace/recorder.ts'
 
 const req = createRequire(join(process.cwd(), 'app', 'package.json'))
-const React = req('react') as { createElement: (...args: unknown[]) => unknown; act: (fn: () => void | Promise<void>) => Promise<void> }
+const React = req('react') as {
+  createElement: (...args: unknown[]) => unknown
+  useState: <T>(init: T) => [T, (next: T | ((prev: T) => T)) => void]
+  act: (fn: () => void | Promise<void>) => Promise<void>
+}
 const ReactDOMClient = req('react-dom/client') as { createRoot: (el: Element) => { render: (node: unknown) => void; unmount: () => void } }
 const loadMod = <T = Record<string, unknown>>(rel: string): Promise<T> => import(/* @vite-ignore */ join(process.cwd(), rel)) as Promise<T>
 
@@ -254,5 +258,93 @@ describe('v7.9.4 OpenHuman 4-Card Absorption', () => {
     expect(connectRep.ok).toBe(true)
     expect(connectRep.checks.find(c => c.id === 'daemon/health')?.status).toBe('ok')
     expect(connectRep.checks.find(c => c.id === 'connectors/configured')?.detail).toContain('2')
+  })
+
+  it('Card 3 SSE sync: workflow_save/enable/delete emit workflow.recipes.updated and update mounted UI without reload', async () => {
+    const dir = mkTmp('w79-wf-sse-')
+    const stateDir = join(dir, 'state')
+    mkdirSync(join(stateDir, 'workflows'), { recursive: true })
+    const store = new StateStore(join(stateDir, 'state.sqlite')); stores.push(store); ensureSpineSchema(store.db)
+    const appender = createSpineAppender(store, { kick: () => {} })
+    const bus = new RuntimeEventBus()
+    const emitted: Array<{ seq: number; at: string; type: string; data: unknown }> = []
+    bus.subscribe(ev => {
+      if (ev.type === 'workflow.recipes.updated') emitted.push(ev)
+    })
+
+    const runner = new WorkflowRunner({
+      stateDir, store, appender, bus,
+      tasks: { start: async () => ({ id: 'tk-1', status: 'completed', workDir: dir }), waitFor: async () => ({ id: 'tk-1', status: 'completed', workDir: dir }) } as never,
+      rulings: { list: () => [], requestApproval: async () => ({ decision: 'approve' }) } as never,
+      providers: {
+        listProviders: () => [], resolveRoleModel: () => ({ model: { provider: 'mock', id: 'm1' }, tier: 'configured', fallbackToFlagship: false }),
+        resolveExplicitModel: () => ({ provider: 'mock', id: 'm1' }),
+      } as never,
+      getSettings: () => ({ workspaces: [{ id: 'w1', repository: dir, baseBranch: 'main', branchPrefix: 'sec/', isolation: 'I1', editMode: 'in-place', cowPaths: [], verifyCommands: [] }] }) as never,
+    })
+
+    const wfSave = buildWorkflowSecretaryTools(() => runner).find(t => t.name === 'workflow_save')!
+    await wfSave.execute('ws-sse', {
+      recipeJson: JSON.stringify({
+        id: 'live-sync-draft', name: '实时同步草稿', description: '验证免刷新推送',
+        steps: [{ kind: 'agent', id: 's1', profile: 'ideator', mode: 'readonly', prompt: '{{input}}' }],
+      }),
+    }, undefined, undefined, undefined as never)
+    runner.setRecipeEnabled('live-sync-draft', true)
+    runner.deleteRecipe('live-sync-draft')
+    await runner.shutdown()
+
+    expect(emitted).toHaveLength(3)
+    const snap = (idx: number) => ((emitted[idx]!.data as { recipes: Array<{ id: string; enabled?: boolean; draftedBy?: string }> }).recipes).find(r => r.id === 'live-sync-draft')
+    expect(snap(0)).toMatchObject({ id: 'live-sync-draft', enabled: false, draftedBy: 'agent' })
+    expect(snap(1)).toMatchObject({ id: 'live-sync-draft', enabled: true })
+    expect(snap(2)).toBeUndefined()
+
+    const { api } = await loadMod<{ api: { listWorkflows: () => Promise<unknown[]> } }>('app/src/lib/api.ts')
+    const listSpy = vi.spyOn(api, 'listWorkflows').mockResolvedValue([
+      { id: 'fallback-flow', name: '回退拉取', description: 'fallback', enabled: true, steps: [{ kind: 'agent', id: 'f1', profile: 'ideator', mode: 'readonly', prompt: 'x' }] },
+    ])
+    const { createWorkbenchBusHandler } = await loadMod<{ createWorkbenchBusHandler: (d: Record<string, unknown>) => (ev: Record<string, unknown>) => void }>('app/src/hooks/workbench-bus-events.ts')
+    const { WorkflowRecipesTab } = await loadMod<{ WorkflowRecipesTab: unknown }>('app/src/components/governance/WorkflowRecipesTab.tsx')
+
+    let busHandler!: (ev: Record<string, unknown>) => void
+    function Harness() {
+      const [recipes, setRecipes] = React.useState<unknown[]>([])
+      busHandler = createWorkbenchBusHandler({
+        activeIdRef: { current: 'secretary' }, activeAttemptIdRef: { current: null },
+        secBusyRef: { current: false }, bossTurnInFlightRef: { current: false },
+        onPulseBusEventRef: { current: undefined }, onSelectActiveId: () => {},
+        setSecBusy: () => {}, setSecStream: () => {}, setSecTools: () => {}, setFeed: () => {},
+        setThreads: () => {}, setTimeline: () => {}, setRulings: () => {}, setGrants: () => {}, setWatches: () => {},
+        setTasks: () => {}, setWorkflows: setRecipes, setWorkflowRuns: () => {}, setWorkItems: () => {},
+        setSettings: () => {}, setConnectors: () => {}, setSwarms: () => {}, setRecentSwarmPosts: () => {},
+        refreshMemoryInbox: async () => undefined,
+      })
+      return React.createElement(WorkflowRecipesTab, {
+        recipes, workspaces: [{ id: 'w1', repository: dir, baseBranch: 'main' }],
+        onMessage: () => {}, onRefresh: () => {}, onStartedRun: () => {}, onConsumeDraft: () => {},
+      })
+    }
+
+    const host = document.createElement('div'); document.body.appendChild(host)
+    const root = ReactDOMClient.createRoot(host)
+    cleanups.push(async () => { await React.act(async () => { root.unmount() }); host.remove() })
+    await React.act(async () => { root.render(React.createElement(Harness)) })
+    expect(host.textContent).not.toContain('/live-sync-draft')
+
+    await React.act(async () => { busHandler(emitted[0]!) })
+    const draftRow = [...host.querySelectorAll('.gov-row')].find(el => (el.textContent ?? '').includes('/live-sync-draft'))
+    expect(draftRow).toBeTruthy()
+    expect(draftRow!.textContent).toContain('待启用草稿')
+    const btns = [...draftRow!.querySelectorAll('button')]
+    expect(btns.find(b => (b.textContent ?? '').includes('运行'))?.disabled).toBe(true)
+    expect(btns.find(b => (b.textContent ?? '').trim() === '启用')?.disabled).toBe(false)
+
+    await React.act(async () => {
+      busHandler({ seq: 99, at: 't', type: 'workflow.recipes.updated', data: {} })
+      await Promise.resolve()
+    })
+    expect(listSpy).toHaveBeenCalledTimes(1)
+    expect(host.textContent).toContain('/fallback-flow')
   })
 })
