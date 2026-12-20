@@ -1,4 +1,5 @@
 /** Pi 1.8.0 内置无损轨迹补全扩展：采集发包摘要（含系统提示词长度）、HTTP 响应、工具拦截原因与耗时并脱敏写入 JSONL 与可选 M0 脊。 */
+import { createHash } from 'node:crypto'
 import type { InlineExtension } from '@earendil-works/pi-coding-agent'
 import { redactValue } from '../spine/redact.ts'
 import type { SpineAppender, StreamId } from '../spine/types.ts'
@@ -12,12 +13,13 @@ export interface TraceRecorderOptions {
 }
 
 const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v))
+const shortHash = (s: string): string => createHash('sha256').update(s).digest('hex').slice(0, 8)
 
-function contentChars(v: unknown): number {
-  if (typeof v === 'string') return v.length
-  if (Array.isArray(v)) return v.reduce((sum, item) => sum + (isRec(item) && typeof item['text'] === 'string' ? item['text'].length : JSON.stringify(item ?? '').length), 0)
-  if (isRec(v) && Array.isArray(v['parts'])) return contentChars(v['parts'])
-  return 0
+function contentText(v: unknown): string {
+  if (typeof v === 'string') return v
+  if (Array.isArray(v)) return v.map(item => (isRec(item) && typeof item['text'] === 'string' ? item['text'] : JSON.stringify(item ?? ''))).join('')
+  if (isRec(v) && Array.isArray(v['parts'])) return contentText(v['parts'])
+  return ''
 }
 
 function summarizeProviderPayload(payload: unknown): Record<string, unknown> {
@@ -37,18 +39,18 @@ function summarizeProviderPayload(payload: unknown): Record<string, unknown> {
       : Array.isArray(payload['contents'])
         ? payload['contents']
         : undefined
-  let systemPromptChars = contentChars(payload['system']) + contentChars(payload['instructions']) + contentChars(payload['systemInstruction'])
-  if (systemPromptChars === 0 && msgs) {
-    for (const m of msgs) {
-      if (isRec(m) && (m['role'] === 'system' || m['role'] === 'developer')) systemPromptChars += contentChars(m['content'])
-    }
+  let systemText = [payload['system'], payload['instructions'], payload['systemInstruction']].map(contentText).filter(Boolean).join('\n')
+  if (!systemText && msgs) {
+    systemText = msgs.filter(m => isRec(m) && (m['role'] === 'system' || m['role'] === 'developer')).map(m => contentText((m as Record<string, unknown>)['content'])).filter(Boolean).join('\n')
   }
+  const systemPromptChars = systemText.length
   return {
     ...(typeof payload['model'] === 'string' ? { model: payload['model'] } : {}),
     ...(msgs !== undefined ? { messageCount: msgs.length } : {}),
-    ...(systemPromptChars > 0 ? { systemPromptChars } : {}),
+    ...(systemPromptChars > 0 ? { systemPromptChars, systemHash: shortHash(systemText) } : {}),
     toolNames: tools,
     toolCount: tools.length,
+    ...(Array.isArray(payload['tools']) ? { toolsHash: shortHash(JSON.stringify(payload['tools'])) } : {}),
   }
 }
 

@@ -40,6 +40,7 @@ export interface WorkerGuardInput {
   readonly readonlyWrapUpTurn?: number
   readonly acceptanceMode?: boolean
   readonly protectedPaths?: readonly string[]
+  readonly extraReadDirs?: readonly string[]
 }
 
 function extractInputSummary(raw: unknown): string | undefined {
@@ -106,7 +107,7 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
           return { block: true, reason: `受保护验收文件禁止修改（${editTarget}）：测试与验收脚本已冻结，请只改实现代码` }
         }
         if (SAFE_READ_TOOLS.has(ev.toolName)) {
-          const blocked = checkReadonlyToolGuard(ev.toolName, ev.input, input.task.workDir, true)
+          const blocked = checkReadonlyToolGuard(ev.toolName, ev.input, input.task.workDir, true, input.extraReadDirs)
           if (blocked) return wrapReadGuardBlock(blocked)
           return undefined
         }

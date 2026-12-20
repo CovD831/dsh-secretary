@@ -89,17 +89,20 @@ async function mountEl(el: unknown) {
 }
 
 describe('v7.9.1 Wave 4 convergence fixes', () => {
-  it('1. BriefingExecutor hides task_status during briefing & restores on finish/error; prompt flags failures & anchors to batch', async () => {
-    let activeTools = ['run_readonly', 'run_task', 'task_status', 'ask_boss']
+  it('1. BriefingExecutor keeps active tool list stable for KV cache & resets inFlight on finish/error; task_status rejects during briefing', async () => {
+    const activeTools = ['run_readonly', 'run_task', 'task_status', 'ask_boss']
     const seenDuringPrompt: string[][] = []
+    const inFlightDuringPrompt: boolean[] = []
+    let setCalls = 0
     let listener: ((ev: unknown) => void) | undefined
     let shouldThrow = false
 
     const session = {
       getActiveToolNames: () => [...activeTools],
-      setActiveToolsByName: (next: string[]) => { activeTools = [...next] },
+      setActiveToolsByName: () => { setCalls += 1 },
       subscribe: (fn: (ev: unknown) => void) => { listener = fn; return () => { listener = undefined } },
       prompt: async () => {
+        inFlightDuringPrompt.push(exec.isInFlight())
         seenDuringPrompt.push([...activeTools])
         if (shouldThrow) throw new Error('upstream boom')
         listener?.({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '简报结论' } })
@@ -126,13 +129,28 @@ describe('v7.9.1 Wave 4 convergence fixes', () => {
     }
     const res1 = await exec.run([doneTask])
     expect(res1).toBe('done')
-    expect(seenDuringPrompt[0]).not.toContain('task_status')
-    expect(activeTools).toContain('task_status')
+    expect(seenDuringPrompt[0]).toContain('task_status')
+    expect(setCalls).toBe(0)
+    expect(inFlightDuringPrompt[0]).toBe(true)
+    expect(exec.isInFlight()).toBe(false)
     expect(feeds.length).toBe(1)
 
     shouldThrow = true
     await exec.run([doneTask])
-    expect(activeTools).toContain('task_status')
+    expect(exec.isInFlight()).toBe(false)
+    expect(setCalls).toBe(0)
+
+    const tools = buildSecretaryTools({
+      memoryDir: mkTmp('v79-brf-'), tasks: { list: () => [doneTask], get: () => doneTask } as never, rulings: {} as never,
+      memory: {} as never, ftsIndex: {} as never, transcriptFts: {} as never, epochInjector: {} as never,
+      appender: { append: () => ({ seq: 1 }) } as never, now: () => new Date(),
+      getSessionFile: () => undefined, getLastBossText: () => '', appendFeed: () => undefined,
+      isBriefingInFlight: () => true,
+    })
+    const tsTool = tools.find(t => t.name === 'task_status')!
+    const textOfTs = (res: { content: Array<{ type: string; text?: string }> }) => String(res.content[0]?.text ?? '')
+    const tsRes = JSON.parse(textOfTs(await tsTool.execute('t1', {}, undefined, undefined, undefined as never))) as { skipped?: boolean }
+    expect(tsRes.skipped).toBe(true)
 
     const promptText = buildTaskBriefingPrompt([doneTask])
     expect(promptText).toContain('⚠️ 终态警告')

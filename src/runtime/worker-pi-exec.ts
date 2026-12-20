@@ -130,6 +130,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       const guardExt = createWorkerGuardExtension({
         task: initial, approvalMode: ctx.approvalMode, verifyCommands: ctx.verifyCommands, ...(sandbox ? { sandboxOps: sandbox.operations } : {}),
         signal: ctx.signal, bus: ctx.bus, rulings: ctx.rulings, patches, verifyResults, ...(ctx.acceptanceGate ? { acceptanceMode: true } : {}), ...(ctx.protectedPaths?.length ? { protectedPaths: ctx.protectedPaths } : {}),
+        ...(taskTempDir ? { extraReadDirs: [taskTempDir] } : {}),
         setStatus: status => { ctx.upsert({ ...curTask(), status }); if (status === 'waiting_approval') activeWatchdog?.pause(); else if (status === 'running') activeWatchdog?.touch() },
         ...(ctx.getRiskOracle ? { getRiskOracle: ctx.getRiskOracle } : {}),
       })

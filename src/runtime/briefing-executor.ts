@@ -50,7 +50,6 @@ export class BriefingExecutor {
     promptText: string,
     onDone: (reply: string, attemptId: string) => void,
     onError: (reason: string) => void,
-    hideToolNames?: readonly string[],
   ): Promise<'done' | 'preempted' | 'skipped'> {
     if (this.deps.isClosed()) return 'skipped'
     if (!this.deps.hasSecretaryModel()) { onError('未配置秘书模型'); return 'skipped' }
@@ -59,16 +58,9 @@ export class BriefingExecutor {
     this.preempted = false
     const attemptId = `brf-${randomUUID().slice(0, 8)}`
     let prevLeafId: string | null = null
-    let sessionRef: AgentSession | undefined
-    let prevTools: string[] | undefined
     const task = (async () => {
       try {
         const session = await this.deps.ensureSession()
-        sessionRef = session
-        if (hideToolNames?.length && typeof session.getActiveToolNames === 'function' && typeof session.setActiveToolsByName === 'function') {
-          prevTools = session.getActiveToolNames()
-          session.setActiveToolsByName(prevTools.filter(n => !hideToolNames.includes(n)))
-        }
         prevLeafId = this.deps.getLeafId()
         if (this.preempted || this.deps.isClosed()) { outcome = 'preempted'; return }
         this.deps.bus.emit('chat.started', { attemptId, source: 'briefing' })
@@ -90,9 +82,6 @@ export class BriefingExecutor {
         onError(err instanceof Error ? err.message : String(err))
         outcome = 'skipped'
       } finally {
-        if (prevTools && sessionRef && typeof sessionRef.setActiveToolsByName === 'function') {
-          try { sessionRef.setActiveToolsByName(prevTools) } catch { /* ignore */ }
-        }
         this.inFlight = false
         this.preempted = false
         this.activePromise = undefined
@@ -119,7 +108,6 @@ export class BriefingExecutor {
         })
       },
       reason => this.appendFallback(records, reason),
-      ['task_status'],
     )
   }
 
@@ -138,7 +126,6 @@ export class BriefingExecutor {
         })
       },
       reason => this.appendThreadFallback(items, reason),
-      ['task_status'],
     )
   }
 

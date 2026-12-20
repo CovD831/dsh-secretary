@@ -6,6 +6,7 @@ import { access as fsAccess, readFile as fsReadFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { createLocalBashOperations, createReadToolDefinition, truncateHead, type BashOperations, type ReadOperations, type ReadToolOptions } from '@earendil-works/pi-coding-agent'
+import { redactValue } from '../spine/redact.ts'
 import { filterCommandOutput, isFilterableCommand } from './output-filter.ts'
 import { classifyCapabilityCommand } from './capabilities.ts'
 import { buildMacOsSandboxProfile, buildSandboxChildEnv, canonicalPath, DEFAULT_BASH_TIMEOUT_SECONDS, IS_POSIX, killProcessGroup } from './process-control.ts'
@@ -99,7 +100,7 @@ export function isHardRedline(toolName: string, input: unknown, workDir: string)
 }
 
 /** 编码/只读 Worker 路径边界守卫：限制 read/ls/find/grep 在工作区内（编码态允许随依赖软链读取 node_modules）。 */
-export function checkReadonlyToolGuard(toolName: string, input: unknown, workDir: string, allowLinkedNodeModules = false): string | undefined {
+export function checkReadonlyToolGuard(toolName: string, input: unknown, workDir: string, allowLinkedNodeModules = false, extraReadDirs: readonly string[] = []): string | undefined {
   if (CONNECTOR_TOOLS.has(toolName)) return undefined
   const redline = isHardRedline(toolName, input, workDir)
   if (redline) return redline
@@ -108,6 +109,7 @@ export function checkReadonlyToolGuard(toolName: string, input: unknown, workDir
   const expanded = raw === '~' ? homedir() : raw.startsWith('~/') ? join(homedir(), raw.slice(2)) : raw
   const abs = resolve(workDir, expanded)
   if (isSameOrInsideDir(workDir, abs)) return undefined
+  if ((toolName === 'read' || toolName === 'grep') && extraReadDirs.some(d => d && isSameOrInsideDir(d, abs))) return undefined
   if (allowLinkedNodeModules) {
     for (const nm of [join(workDir, 'node_modules'), join(dirname(workDir), 'node_modules')]) {
       if (existsSync(nm) && isSameOrInsideDir(nm, abs)) return undefined
@@ -215,13 +217,14 @@ function createOutputAccumulator(command: string, maxOut: number, spillDir: stri
   const headCap = filterable ? 500_000 : Math.floor(maxOut * 0.4)
   const tailCap = filterable ? 1_500_000 : Math.max(200, maxOut - headCap)
   let head = '', tail = '', totalChars = 0, spillBytes = 0, spillPath: string | undefined, flushed = false
+  const scrub = (t: string): string => String(redactValue(t).value)
   const spill = (s: string) => {
     if (!spillPath) {
       spillPath = join(spillDir, `cmd-${randomUUID().slice(0, 8)}.log`)
-      try { mkdirSync(spillDir, { recursive: true, mode: 0o700 }); if (head) { writeFileSync(spillPath, head, 'utf8'); spillBytes = Buffer.byteLength(head) } } catch { spillPath = undefined; return }
+      try { mkdirSync(spillDir, { recursive: true, mode: 0o700 }); if (head) { const safe = scrub(head); writeFileSync(spillPath, safe, 'utf8'); spillBytes = Buffer.byteLength(safe) } } catch { spillPath = undefined; return }
     }
     if (spillBytes >= 4 * 1024 * 1024 || !s) return
-    try { appendFileSync(spillPath, s, 'utf8'); spillBytes += Buffer.byteLength(s) } catch { /* ignore */ }
+    try { const safe = scrub(s); appendFileSync(spillPath, safe, 'utf8'); spillBytes += Buffer.byteLength(safe) } catch { /* ignore */ }
   }
   const push = (d: Buffer) => {
     const s = d.toString('utf8'); totalChars += s.length
