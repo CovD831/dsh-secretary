@@ -1,6 +1,8 @@
 /** Composer 多设备 / 工作区上下文、上传允许列表与统一发送契约。 */
+import type { DiscoveredSkillView, PublicMcpServerView } from '../../lib/api-ext'
 import type { ConnState } from '../../lib/sse'
-import type { FleetDeviceEntry, RelayNodeSummaryView, WorkspaceDef } from '../../types'
+import type { AppSettings, ApprovalGrant, FleetDeviceEntry, RelayNodeSummaryView, WorkspaceDef } from '../../types'
+import type { GovTabId } from '../governance/GovernanceModal'
 
 export interface DirectoryProbeResult {
   readonly path: string
@@ -51,6 +53,16 @@ export interface ComposerContextProps {
     readonly editMode?: 'worktree' | 'in-place' | 'auto'
   }) => Promise<{ readonly workspace: WorkspaceDef; readonly existed: boolean }>
   readonly onToast: (msg: string) => void
+}
+
+export interface ComposerCapabilitiesProps {
+  readonly skills: readonly DiscoveredSkillView[]
+  readonly mcpServers: readonly PublicMcpServerView[]
+  readonly grants: readonly ApprovalGrant[]
+  readonly onRevokeGrant: (id: string) => Promise<void>
+  readonly onSettingsChange: (next: AppSettings) => void
+  readonly onOpenGov: (tab: GovTabId) => void
+  readonly onRefreshCapabilities: () => void
 }
 
 export const ACCEPTED_UPLOAD_EXT_RE = /\.(txt|md|markdown|json|csv|tsv|yaml|yml|xml|log|ts|tsx|js|jsx|py|sh|sql|css|html|toml|ini)$/i

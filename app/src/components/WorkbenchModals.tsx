@@ -1,8 +1,9 @@
 /** 工作台全局弹窗集合：新建/导入工位、多路赛马、原生蜂群、治理设置、⌘K 命令面板与连接器弹窗。 */
 import { api } from '../lib/api'
+import type { DiscoveredSkillView, PublicMcpServerView } from '../lib/api-ext'
 import type {
-  AppSettings, ConnectorPromptMeta, HarnessProbe, ProviderSummary, PublicConnectorView,
-  SwarmSummaryView, ThreadRecord, WorkflowRecipe,
+  AppSettings, ConnectorPromptMeta, DoctorReport, HarnessProbe, ProviderSummary, PublicConnectorView,
+  RulingItem, SwarmSummaryView, ThreadRecord, WorkflowRecipe,
 } from '../types'
 import { CmdKModal } from './CmdKModal'
 import type { DockTabId } from './dock/DiffDock'
@@ -16,6 +17,10 @@ import { SwarmModal } from './sidebar/SwarmModal'
 interface WorkbenchModalsProps {
   readonly activeThread?: ThreadRecord
   readonly threads: readonly ThreadRecord[]
+  readonly rulings?: readonly RulingItem[]
+  readonly skills?: readonly DiscoveredSkillView[]
+  readonly mcpServers?: readonly PublicMcpServerView[]
+  readonly doctor?: DoctorReport | null
   readonly settings: AppSettings
   readonly harnesses: readonly HarnessProbe[]
   readonly providers: readonly ProviderSummary[]
@@ -134,12 +139,17 @@ export function WorkbenchModals(props: WorkbenchModalsProps) {
       {props.showCmdK && (
         <CmdKModal
           threads={props.threads}
+          rulings={props.rulings}
+          skills={props.skills}
+          mcpServers={props.mcpServers}
+          doctor={props.doctor}
           onClose={props.onCloseCmdK}
           onSelectChannel={props.onSelectActiveId}
           onNewThread={props.onOpenNew}
           onImportSession={props.onOpenImport}
           onToggleDiff={() => props.onToggleDockTab(props.activeThread ? 'diff' : 'tasks')}
           onToggleTheme={props.onToggleTheme}
+          onOpenFocus={() => props.onOpenDockTab('focus')}
           onOpenGov={props.onOpenGov}
         />
       )}

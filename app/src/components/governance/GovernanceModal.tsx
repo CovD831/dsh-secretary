@@ -2,6 +2,7 @@
 import { BookOpen, KeyRound, Settings as SettingsIcon, Shield, SlidersHorizontal, Workflow, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { canShowRecipesTab, listPendingAgentDraftWorkflows } from '../../lib/calm-surface'
+import { consumeGovSubTab } from '../../lib/gov-deep-link'
 import type { AppSettings, HarnessProbe, ProviderSummary, WorkflowRecipe } from '../../types'
 import { ConnectorsTab } from './ConnectorsTab'
 import { MemoryTab } from './MemoryTab'
@@ -28,6 +29,9 @@ export function GovernanceModal(props: {
 }) {
   const [tab, setTab] = useState<GovTabId>(props.initialTab)
   const [msg, setMsg] = useState('')
+  const [subModules] = useState(() => consumeGovSubTab('modules'))
+  const [subConnectors] = useState(() => consumeGovSubTab('connectors'))
+  const [subSettings] = useState(() => consumeGovSubTab('settings'))
   const onCloseRef = useRef(props.onClose)
   onCloseRef.current = props.onClose
   const pendingDraftCount = listPendingAgentDraftWorkflows(props.workflows).length
@@ -95,14 +99,15 @@ export function GovernanceModal(props: {
             />
           )}
 
-          {tab === 'modules' && <ModulesTab advancedMode={props.advancedMode} defaultExpandAdvanced={props.defaultExpandAdvanced} onMessage={setMsg} />}
+          {tab === 'modules' && <ModulesTab initialSubTab={subModules} advancedMode={props.advancedMode} defaultExpandAdvanced={props.defaultExpandAdvanced} onMessage={setMsg} />}
 
-          {tab === 'connectors' && <ConnectorsTab onMessage={setMsg} />}
+          {tab === 'connectors' && <ConnectorsTab initialSubTab={subConnectors} onMessage={setMsg} />}
 
           {tab === 'memory' && <MemoryTab onMessage={setMsg} />}
 
           {tab === 'settings' && (
             <SettingsTab
+              initialSubTab={subSettings}
               settings={props.settings}
               providers={props.providers}
               harnesses={props.harnesses}

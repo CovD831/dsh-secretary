@@ -27,13 +27,13 @@ function connectorSummary(c: PublicConnectorView): string {
   return `${c.baseUrl} · probe ${c.probePath} · ${c.authKind}`
 }
 
-export function ConnectorsTab(props: { readonly onMessage: (msg: string) => void }) {
+export function ConnectorsTab(props: { readonly initialSubTab?: 'connectors' | 'mcp'; readonly onMessage: (msg: string) => void }) {
   const [presets, setPresets] = useState<ConnectorPreset[]>([])
   const [items, setItems] = useState<PublicConnectorView[]>([])
   const [modal, setModal] = useState<ConnectorConnectInitial | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
-  const [subTab, setSubTab] = useState<'connectors' | 'mcp'>('connectors')
+  const [subTab, setSubTab] = useState<'connectors' | 'mcp'>(props.initialSubTab ?? 'connectors')
 
   useEffect(() => {
     void Promise.all([api.listConnectorPresets(), api.listConnectors()])

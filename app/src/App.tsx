@@ -134,6 +134,7 @@ export function App() {
   const fleetLabel = mobile.node?.nodeName || mobile.fleet.activeEntry?.nodeName || (mobile.isLoopback ? '本机' : '工作台')
   const fleetCount = mobile.fleet.entries.length + (isLoopbackHostname() ? 1 : 0)
   const composerContext = useComposerWorkspace({ workspaces: wb.settings.workspaces, fleetKey: mobile.fleet.activeKey, bootstrapped: wb.bootstrapped, conn: wb.conn, fleetLabel, isLoopback: mobile.isLoopback, fleetEntries: mobile.fleet.entries, relayNodes: mobile.relayNodes, onSelectFleetKey: selectFleetKey, onSelectRelayNode: mobile.selectRelayNode, onOpenFleet: () => setShowFleetDrawer(true), onOpenMobilePair: () => setShowMobilePair(true), onUpdateWorkspaces: next => wb.setSettings(s => ({ ...s, workspaces: next })), onToast: flashToast })
+  const composerCaps = useMemo(() => ({ skills: wb.skills, mcpServers: wb.mcpServers, grants: wb.grants, onRevokeGrant: wb.revokeGrant, onSettingsChange: wb.setSettings, onOpenGov: setGovTab, onRefreshCapabilities: wb.refreshCapabilities }), [wb.skills, wb.mcpServers, wb.grants, wb.revokeGrant, wb.setSettings, wb.refreshCapabilities])
 
   const handleSend = useSecretarySend({
     activeThread, selectedWorkspaceId: composerContext.selectedWorkspaceId,
@@ -248,7 +249,7 @@ export function App() {
               desktopView={desktopView} activeThread={activeThread} threads={wb.threads} timeline={wb.timeline}
               feed={wb.feed} tasks={wb.tasks} secBusy={wb.secBusy} secStream={wb.secStream} secTools={wb.secTools}
               hasMore={wb.hasMore} rulings={wb.rulings} workflows={wb.workflows} connectors={wb.connectors} composerContext={composerContext}
-              harnesses={wb.harnesses} providers={wb.providers} settings={wb.settings}
+              harnesses={wb.harnesses} providers={wb.providers} settings={wb.settings} capabilities={composerCaps}
               draftValue={drafts[activeId] ?? ''} onDraftChange={setActiveDraft} onLoadMore={loadMore} onSend={handleSend}
               onAbort={handleAbort} onPromoteQueue={async qid => { if (activeThread) await api.promoteQueued(activeThread.id, qid) }}
               onRemoveQueue={async qid => { if (activeThread) await api.removeQueued(activeThread.id, qid) }}
@@ -280,7 +281,7 @@ export function App() {
       )}
 
       <WorkbenchModals
-        activeThread={activeThread} threads={wb.threads} settings={wb.settings} harnesses={wb.harnesses}
+        activeThread={activeThread} threads={wb.threads} settings={wb.settings} harnesses={wb.harnesses} rulings={wb.rulings} skills={wb.skills} mcpServers={wb.mcpServers} doctor={wb.doctor}
         providers={wb.providers} workflows={wb.workflows} connectors={wb.connectors} connectorPresets={wb.connectorPresets}
         advancedMode={advancedMode} onToggleAdvanced={() => setAdvancedMode(v => !v)}
         showNew={showNew} newWsId={newWsId} showImport={showImport} showRace={showRace} racePrefillPrompt={racePrefillPrompt}

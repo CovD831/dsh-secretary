@@ -1,5 +1,5 @@
 /** L2/L3 无损任务审阅器：精炼简报（含逐条验收）→ 完整排版/原始底稿 → 代码 Diff（行内批注返工）→ 无损执行轨迹。 */
-import { ArrowLeft, Check, Copy } from 'lucide-react'
+import { ArrowLeft, Check, Copy, Maximize2, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api'
 import { canMergeTaskWorktree, extractL2Brief, formatDuration, formatRelativeTime, formatTaskStatus } from '../../lib/summary-cleaner'
@@ -27,10 +27,18 @@ export function TaskDetailPanel(props: {
   const [diffPath, setDiffPath] = useState('')
   const [trace, setTrace] = useState<TaskTraceEvent[] | null>(null)
   const [traceLoading, setTraceLoading] = useState(false)
+  const [diffExpanded, setDiffExpanded] = useState(false)
 
   useEffect(() => {
-    setTab(props.initialTab ?? 'brief'); setRawReport(false); setDiffPath(''); setTrace(null)
+    setTab(props.initialTab ?? 'brief'); setRawReport(false); setDiffPath(''); setTrace(null); setDiffExpanded(false)
   }, [task.id, props.initialTab, props.initialTabSeq])
+
+  useEffect(() => {
+    if (!diffExpanded) return
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); setDiffExpanded(false) } }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [diffExpanded])
 
   const loadTrace = useCallback(async () => {
     setTraceLoading(true)
@@ -73,7 +81,20 @@ export function TaskDetailPanel(props: {
     <div className="task-detail-shell">
       <div className="task-detail-nav">
         <button type="button" className="btn btn-ghost btn-xs" onClick={props.onBack}><ArrowLeft size={13} /> {props.backLabel ?? '返回任务列表'}</button>
-        <span className={`pill pill-${st.tone}`}>{st.label}</span>
+        <div className="topbar-group">
+          {(tab === 'diff' || fileCount > 0) && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              data-testid="task-diff-expand-btn"
+              onClick={() => { setTab('diff'); setDiffExpanded(true) }}
+              title="在宽屏浮层中查看代码变更"
+            >
+              <Maximize2 size={12} /> 全宽审阅
+            </button>
+          )}
+          <span className={`pill pill-${st.tone}`}>{st.label}</span>
+        </div>
       </div>
 
       <div className="task-detail-header">
@@ -130,8 +151,37 @@ export function TaskDetailPanel(props: {
         </div>
       )}
 
-      {tab === 'diff' && (
+      {tab === 'diff' && !diffExpanded && (
         <TaskDiffTab key={task.id} task={task} path={diffPath} onPath={setDiffPath} onTaskUpdated={props.onTaskUpdated} onToast={props.onToast} />
+      )}
+
+      {tab === 'diff' && diffExpanded && (
+        <div className="task-tab-body">
+          <div className="banner-info">
+            <span>正在全宽浮层中审阅代码变更（Esc 收回）</span>
+            <button type="button" className="btn btn-xs" onClick={() => setDiffExpanded(false)}>收回侧栏</button>
+          </div>
+        </div>
+      )}
+
+      {diffExpanded && (
+        <div className="modal-backdrop" onClick={() => setDiffExpanded(false)}>
+          <div className="modal-card is-wide-diff" onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="任务代码变更全宽审阅">
+            <div className="modal-head">
+              <div className="topbar-group">
+                <strong>{task.title}</strong>
+                {task.workspaceId && <span className="pill pill-slate mono">{task.workspaceId}</span>}
+                {task.branch && <span className="pill mono">{task.branch}</span>}
+              </div>
+              <button type="button" className="btn btn-ghost btn-xs" aria-label="关闭全宽审阅" onClick={() => setDiffExpanded(false)}>
+                <X size={14} /> 收回
+              </button>
+            </div>
+            <div className="modal-body">
+              <TaskDiffTab key={task.id} task={task} path={diffPath} onPath={setDiffPath} onTaskUpdated={props.onTaskUpdated} onToast={props.onToast} />
+            </div>
+          </div>
+        </div>
       )}
 
       {tab === 'trace' && <TaskTraceView events={trace} loading={traceLoading} />}

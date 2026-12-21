@@ -24,6 +24,7 @@ export interface TokenUsage {
   readonly cacheRead?: number
   readonly cacheWrite?: number
   readonly total: number
+  readonly billable?: number
 }
 
 export interface AttachmentRef {

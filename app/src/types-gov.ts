@@ -236,6 +236,8 @@ export interface ProviderPreset {
   readonly baseUrl: string
 }
 
+import type { BrowserCheckAssertion } from './types-focus.ts'
+
 export type DoctorTier = 'static' | 'connect'
 export type DoctorStatus = 'ok' | 'warn' | 'fail'
 
@@ -253,4 +255,28 @@ export interface DoctorReport {
   readonly checkedAt: string
   readonly summary: { readonly ok: number; readonly warn: number; readonly fail: number }
   readonly checks: readonly DoctorCheckItem[]
+}
+
+export interface BrowserCheckAssertionResult {
+  readonly assertion: BrowserCheckAssertion
+  readonly passed: boolean
+  readonly detail: string
+}
+
+export interface BrowserCheckResult {
+  readonly status: 'pass' | 'fail' | 'unmeasured'
+  readonly url: string
+  readonly httpStatus?: number
+  readonly consoleErrors: readonly string[]
+  readonly pageErrors: readonly string[]
+  readonly failedRequests: readonly { readonly url: string; readonly status: number }[]
+  readonly assertionResults: readonly BrowserCheckAssertionResult[]
+  readonly screenshotFile?: string
+  readonly durationMs: number
+  readonly reason?: string
+}
+
+export interface BrowserCheckResponse {
+  readonly result: BrowserCheckResult
+  readonly screenshotUrl?: string
 }

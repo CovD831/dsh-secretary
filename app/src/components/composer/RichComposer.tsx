@@ -4,10 +4,12 @@ import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type 
 import { api } from '../../lib/api'
 import type { AppSettings, ApprovalGrantScope, AttachmentRef, HarnessProbe, ProviderSummary, QueuedMessage, RulingItem, ThreadRecord, WorkflowRecipe } from '../../types'
 import { HASH_HARNESSES, matchSlashCommands, type PopoverOption } from './composer-commands'
+import { ComposerCapabilityMenu, ContextTelemetryChip } from './ComposerCapabilityMenu'
 import { ComposerContextBar } from './ComposerContextBar'
 import { ComposerHarnessMenu } from './ComposerHarnessMenu'
+import { DesktopQuickCommandsPopover } from './DesktopQuickCommandsPopover'
 import { RulingDock } from './RulingDock'
-import { COMPOSER_FILE_ACCEPT, isSupportedUploadFile, type ComposerContextProps, type ComposerSendPayload } from './types'
+import { COMPOSER_FILE_ACCEPT, isSupportedUploadFile, type ComposerCapabilitiesProps, type ComposerContextProps, type ComposerSendPayload } from './types'
 
 interface SpeechRecLike {
   lang: string; interimResults: boolean; continuous: boolean
@@ -34,6 +36,7 @@ export interface RichComposerProps {
   readonly settings?: AppSettings
   readonly draftValue: string
   readonly composerContext?: ComposerContextProps
+  readonly capabilities?: ComposerCapabilitiesProps
   readonly onDraftChange: (v: string) => void
   readonly onSend: (payload: ComposerSendPayload) => Promise<void>
   readonly onAbort: () => Promise<void>
@@ -92,9 +95,9 @@ export function RichComposer(props: RichComposerProps) {
   const detectTrigger = (val: string, caret: number, wsOverride?: string) => {
     if (searchTimerRef.current) { clearTimeout(searchTimerRef.current); searchTimerRef.current = undefined }
     const before = val.slice(0, caret)
-    const slashM = /^\/([a-z0-9-]*)$/i.exec(before)
+    const slashM = /^\/([a-z0-9:-]*)$/i.exec(before)
     if (slashM) {
-      const m = matchSlashCommands(slashM[1]!.toLowerCase(), props.workflows)
+      const m = matchSlashCommands(slashM[1]!.toLowerCase(), props.workflows, props.capabilities?.skills)
       setPopKind(m.length ? 'slash' : null); setPopItems(m); setPopIdx(0); setTriggerRange([0, caret]); return
     }
     if (props.mode === 'thread') {
@@ -161,7 +164,7 @@ export function RichComposer(props: RichComposerProps) {
   const triggerSlashButton = () => {
     if (!props.draftValue.trim()) { props.onDraftChange('/'); detectTrigger('/', 1); focusAtEnd(1); return }
     if (popKind === 'slash') { closePopover(); return }
-    const m = matchSlashCommands('', props.workflows)
+    const m = matchSlashCommands('', props.workflows, props.capabilities?.skills)
     setPopKind(m.length ? 'slash' : null); setPopItems(m); setPopIdx(0); setTriggerRange([0, 0]); textareaRef.current?.focus()
   }
 
@@ -287,20 +290,16 @@ export function RichComposer(props: RichComposerProps) {
             <ComposerContextBar mode={props.mode} context={props.composerContext} />
             <button type="button" className="composer-tool-btn" data-testid="composer-attach-btn" onClick={() => fileInputRef.current?.click()} disabled={uploading} title="添加图片或文本文件" aria-label="添加附件">{uploading ? <ImageIcon size={14} /> : <Paperclip size={14} />}</button>
             <input ref={fileInputRef} type="file" accept={COMPOSER_FILE_ACCEPT} hidden onChange={e => { const f = e.target.files?.[0]; if (f) void uploadAttachmentFile(f); e.target.value = '' }} />
-            {props.mode === 'thread' && (
-              <ComposerHarnessMenu
-                harnessId={props.harnessId} harnessLabel={props.harnessLabel} thread={props.thread} busy={props.busy}
-                hasHistory={props.hasHistory} harnesses={props.harnesses} providers={props.providers} settings={props.settings}
-                onHashSwitch={props.onHashSwitch} onThreadUpdated={props.onThreadUpdated}
-                onOpenSettings={props.onOpenSettings} onToast={props.onToast ?? setNote}
-              />
-            )}
+            {props.mode === 'thread' && <ComposerHarnessMenu harnessId={props.harnessId} harnessLabel={props.harnessLabel} thread={props.thread} busy={props.busy} hasHistory={props.hasHistory} harnesses={props.harnesses} providers={props.providers} settings={props.settings} onHashSwitch={props.onHashSwitch} onThreadUpdated={props.onThreadUpdated} onOpenSettings={props.onOpenSettings} onToast={props.onToast ?? setNote} />}
+            {props.mode === 'thread' && props.capabilities && <ComposerCapabilityMenu capabilities={props.capabilities} approvalMode={props.settings?.approvalMode} threadId={props.threadId} onToast={props.onToast ?? setNote} />}
             {(props.mode === 'secretary' || Boolean(props.workspaceId)) && <button type="button" className="composer-tool-btn" data-testid="composer-at-btn" onClick={triggerAtButton} title="引用工作区文件 (@)" aria-label="引用文件"><AtSign size={14} /></button>}
             <button type="button" className="composer-tool-btn" onClick={triggerSlashButton} title="快捷命令 (/)" aria-label="快捷命令"><Slash size={13} /></button>
+            <DesktopQuickCommandsPopover workspaceId={effectiveWsId} threadId={props.threadId} onInsertDraft={t => { props.onDraftChange(t); focusAtEnd(t.length) }} onSendPrompt={t => props.onSend({ text: t, delivery: 'auto', files: [], attachmentIds: [], workspaceId: effectiveWsId })} onToast={props.onToast ?? setNote} />
             {props.mode === 'thread' && props.workspaceId && <span className="pill pill-slate mono">@{props.workspaceId}</span>}
             {note && <span className="pill pill-rust">{note}</span>}
           </div>
           <div className="composer-foot-right">
+            {props.mode === 'thread' && <ContextTelemetryChip thread={props.thread} maxTaskTokens={props.settings?.maxTaskTokens} onSuggestHandoff={() => { props.onDraftChange('/handoff '); focusAtEnd(9); (props.onToast ?? setNote)('接近上下文或预算上限，可选择 /handoff 交接或新开工位') }} />}
             <button type="button" className={`composer-tool-btn composer-mic-btn${recording ? ' is-recording' : ''}`} onClick={toggleVoice} title={recording ? '停止语音听写' : '语音听写'} aria-label="语音听写">{recording ? <MicOff size={14} /> : <Mic size={14} />}</button>
             {props.busy && <button type="button" className="composer-stop-btn" onClick={() => void props.onAbort()} title="停止生成 (Esc)"><Square size={11} /> 停止</button>}
             <button type="button" className="composer-send-btn" data-testid="composer-submit" disabled={!props.draftValue.trim() || uploading} title={props.busy ? (props.canSteer ? '实时插队 (Enter)' : '排队发送 (Enter)') : '发送 (Enter)'} aria-label="发送" onMouseDown={e => e.preventDefault()} onClick={() => void submit(props.busy ? 'steer' : 'auto')}>

@@ -7,7 +7,8 @@ import type {
   RulingItem, StructuredDiff, TaskDetailTab, TaskRecord, ThreadRecord, ThreadTimelineItem, WorkflowRecipe,
 } from '../types'
 import { RichComposer } from './composer/RichComposer'
-import type { ComposerContextProps, ComposerSendPayload } from './composer/types'
+import type { ComposerCapabilitiesProps, ComposerContextProps, ComposerSendPayload } from './composer/types'
+import { BrowserCheckBar } from './dock/BrowserCheckBar'
 import { DiffDockThreadPane } from './dock/DiffDockThreadPane'
 import { ThreadPersistentBar } from './dock/ThreadPersistentBar'
 import { DoctorHealthStrip } from './timeline/DoctorHealthStrip'
@@ -39,6 +40,7 @@ interface DesktopSessionStageProps {
   readonly settings?: AppSettings
   readonly draftValue: string
   readonly composerContext?: ComposerContextProps
+  readonly capabilities?: ComposerCapabilitiesProps
   readonly onDraftChange: (v: string) => void
   readonly onLoadMore: () => void
   readonly onSend: (payload: ComposerSendPayload) => Promise<void>
@@ -164,7 +166,7 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
             onThreadUpdated={props.onThreadUpdated} onOpenSettings={props.onOpenSettings} onToast={props.onToast}
           />}
           <RichComposer
-            mode={th ? 'thread' : 'secretary'} threadId={th?.id} workspaceId={wsId} composerContext={props.composerContext}
+            mode={th ? 'thread' : 'secretary'} threadId={th?.id} workspaceId={wsId} composerContext={props.composerContext} capabilities={props.capabilities}
             harnessId={th?.harness} harnessLabel={th ? `${th.harness} · ${th.editMode}` : '总秘 (零执行)'}
             thread={th} hasHistory={props.timeline.length > 0} harnesses={props.harnesses} providers={props.providers} settings={props.settings}
             busy={th ? (th.status === 'running' || th.status === 'waiting_approval') : props.secBusy}
@@ -196,6 +198,7 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
               </button>
             </div>
             {diffBanner && <div className="banner-info">{diffBanner}</div>}
+            <BrowserCheckBar thread={th} onOpenChat={() => props.onOpenThread(th.id, 'chat')} onThreadUpdated={props.onThreadUpdated} onToast={props.onToast} />
             <DiffDockThreadPane
               thread={th} threads={props.threads} diff={diff} preflight={preflight} loading={diffLoading}
               selectedPath={selectedPath} onSelectPath={setSelectedPath} onOpenThread={props.onOpenThread}

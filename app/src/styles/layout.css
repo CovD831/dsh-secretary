@@ -164,6 +164,7 @@
   box-shadow: var(--shadow-pop);
 }
 .modal-card.is-wide { width: min(960px, 94vw); height: min(82vh, 760px); }
+.modal-card.is-wide-diff { width: min(1240px, 94vw); height: min(86vh, 880px); }
 .modal-head {
   padding: 12px 16px; border-bottom: 1px solid var(--line-soft); display: flex; align-items: center; justify-content: space-between; gap: 10px;
 }

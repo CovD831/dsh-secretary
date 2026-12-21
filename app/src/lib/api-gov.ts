@@ -1,10 +1,10 @@
 /** 治理面强类型 REST 客户端：覆盖模块热插拔、账本/回放/RSI/SOP、长期记忆与回滚、联网检索、巡检与校准。 */
 import { buildFleetHeaders, resolveApiUrl } from './fleet-store'
 import type {
-  CalibrationStatus, DoctorReport, DoctorTier, EvalCaseSummary, EvalProposalsResponse, GuardDraftPrefill, LoadedModuleInfo,
-  MemoryBelievabilityMetrics, MemoryCommitInfo, MemoryListResponse, MemoryRecallResponse,
-  ModuleInspectResult, ModuleLedgerReport, ModuleStage, PairedReplayReport, PatrolStatusView,
-  ProviderPreset, SopDraftsResponse, WebSearchConfigView, WorkspaceDef,
+  BrowserCheckResponse, BrowserCheckSpec, CalibrationStatus, DoctorReport, DoctorTier, EvalCaseSummary,
+  EvalProposalsResponse, GuardDraftPrefill, LoadedModuleInfo, MemoryBelievabilityMetrics, MemoryCommitInfo,
+  MemoryListResponse, MemoryRecallResponse, ModuleInspectResult, ModuleLedgerReport, ModuleStage,
+  PairedReplayReport, PatrolStatusView, ProviderPreset, SopDraftsResponse, WebSearchConfigView, WorkspaceDef,
 } from '../types'
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
@@ -85,4 +85,6 @@ export const govApi = {
     req<{ items: WorkspaceDef[] }>('/api/workspaces', { method: 'PUT', body: JSON.stringify({ workspaces }) }),
   gcWorkspaces: () => req<{ ok?: boolean; removed?: number; pruned?: number }>('/api/workspaces/gc', { method: 'POST', body: '{}' }),
   getDoctor: (tier: DoctorTier = 'static') => req<DoctorReport>(`/api/doctor?tier=${tier}`),
+  runBrowserCheck: (spec: BrowserCheckSpec) =>
+    req<BrowserCheckResponse>('/api/browser-check', { method: 'POST', body: JSON.stringify(spec) }),
 }

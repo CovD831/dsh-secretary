@@ -42,7 +42,7 @@ function consumeExpandAdopt(): { readonly open: boolean; readonly prefill: Creat
   } catch { return { open: false, prefill: null } }
 }
 
-export function ModulesTab(props: { readonly advancedMode?: boolean; readonly defaultExpandAdvanced?: boolean; readonly onMessage: (msg: string) => void }) {
+export function ModulesTab(props: { readonly initialSubTab?: 'modules' | 'skills'; readonly advancedMode?: boolean; readonly defaultExpandAdvanced?: boolean; readonly onMessage: (msg: string) => void }) {
   const [modules, setModules] = useState<LoadedModuleInfo[]>([])
   const [ledger, setLedger] = useState<ModuleLedgerReport | null>(null)
   const [proposals, setProposals] = useState<EvalProposalsResponse | null>(null)
@@ -59,7 +59,7 @@ export function ModulesTab(props: { readonly advancedMode?: boolean; readonly de
   const [detailsOpen, setDetailsOpen] = useState(() => Boolean(props.defaultExpandAdvanced) || initialAdopt.open)
   const [prefill, setPrefill] = useState<CreatePrefill | null>(() => initialAdopt.prefill)
   const [busyReload, setBusyReload] = useState(false)
-  const [subTab, setSubTab] = useState<'modules' | 'skills'>('modules')
+  const [subTab, setSubTab] = useState<'modules' | 'skills'>(props.initialSubTab ?? 'modules')
 
   useEffect(() => { if (props.defaultExpandAdvanced) setDetailsOpen(true) }, [props.defaultExpandAdvanced])
 

@@ -367,3 +367,32 @@
 @media (prefers-reduced-motion: reduce) {
   .inline-stage-card { transition: none; }
 }
+
+/* Phase 2: 工位能力/审批微胶囊、桌面快捷指令浮层与上下文水位 */
+.composer-cap-popover {
+  min-width: 296px; max-width: min(376px, calc(100vw - 32px)); max-height: min(64vh, 460px); overflow-y: auto; gap: 6px;
+}
+.composer-cap-seg { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; padding: 2px 4px; }
+.composer-cap-section { display: flex; flex-direction: column; gap: 2px; border-top: 1px solid var(--line-soft); padding-top: 5px; }
+.composer-cap-head-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.composer-cap-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px;
+  border-radius: var(--r-sm); font-size: var(--text-xs); min-width: 0;
+}
+.composer-cap-item:hover { background: var(--bg-wash); }
+.composer-cap-empty { padding: 4px 8px; font-size: var(--text-xs); }
+.composer-qc-popover {
+  left: auto; right: 0; width: min(390px, calc(100vw - 32px)); min-width: 300px; max-width: calc(100vw - 32px);
+  max-height: min(62vh, 440px); overflow-y: auto; overflow-x: hidden; gap: 8px;
+}
+.composer-qc-list { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.composer-qc-list .composer-ws-main { flex: 1 1 0; min-width: 0; overflow: hidden; }
+.composer-qc-list .topbar-group { flex: 0 0 auto; }
+.composer-qc-form { display: flex; flex-direction: column; gap: 6px; padding: 6px; border: 1px solid var(--line-soft); border-radius: var(--r-sm); background: var(--bg-panel); }
+.composer-qc-outbox { display: flex; flex-direction: column; gap: 4px; padding: 6px; border: 1px solid var(--line-soft); border-radius: var(--r-sm); background: var(--bg-panel); }
+.composer-qc-output {
+  margin: 0; max-height: 150px; overflow: auto; font-size: var(--text-xs); line-height: 1.45;
+  white-space: pre-wrap; word-break: break-word; color: var(--ink-secondary);
+}
+.telemetry-chip { font-size: var(--text-xs); color: var(--ink-muted); padding: 0 4px; white-space: nowrap; }
+.telemetry-chip-btn { cursor: pointer; white-space: nowrap; }

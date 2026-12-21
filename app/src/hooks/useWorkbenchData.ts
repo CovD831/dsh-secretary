@@ -1,6 +1,7 @@
 /** 工作台真源数据同步 Hook：启动拉取、WebSocket/SSE 增量合流、多机切换清空重置与直连线程分页。 */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
+import { apiExt, type DiscoveredSkillView, type PublicMcpServerView } from '../lib/api-ext'
 import { govApi } from '../lib/api-gov'
 import { connectSse, type ConnState, type StreamEvent } from '../lib/sse'
 import type {
@@ -48,6 +49,8 @@ export function useWorkbenchData(
   const [evalProposals, setEvalProposals] = useState<EvalProposalItem[]>([])
   const [dreamerRunning, setDreamerRunning] = useState(false)
   const [doctor, setDoctor] = useState<DoctorReport | null>(null)
+  const [skills, setSkills] = useState<DiscoveredSkillView[]>([])
+  const [mcpServers, setMcpServers] = useState<PublicMcpServerView[]>([])
 
   const activeIdRef = useRef(activeId)
   activeIdRef.current = activeId
@@ -64,7 +67,7 @@ export function useWorkbenchData(
     setFeed([]); setSecBusy(false); secBusyRef.current = false; bossTurnInFlightRef.current = false; activeAttemptIdRef.current = null; setSecStream(''); setSecTools([])
     setSseStartSeq(null); setTasks([]); setRulings([]); setGrants([]); setWatches([])
     setWorkflows([]); setWorkflowRuns([]); setWorkItems([]); setConnectors([]); setConnectorPresets([])
-    setSwarms([]); setRecentSwarmPosts([]); setMemoryAttention([]); setEvalProposals([]); setDreamerRunning(false); setDoctor(null)
+    setSwarms([]); setRecentSwarmPosts([]); setMemoryAttention([]); setEvalProposals([]); setDreamerRunning(false); setDoctor(null); setSkills([]); setMcpServers([])
   }, [])
 
   const bootstrap = useCallback(async () => {
@@ -102,6 +105,8 @@ export function useWorkbenchData(
     void govApi.getDoctor('static').then(rep => {
       if (bootEpochRef.current === epoch && rep && Array.isArray(rep.checks)) setDoctor(rep)
     }).catch(() => undefined)
+    void apiExt.listSkills().then(r => { if (bootEpochRef.current === epoch) setSkills(r.skills ?? []) }).catch(() => undefined)
+    void apiExt.listMcpServers().then(r => { if (bootEpochRef.current === epoch) setMcpServers(r.servers ?? []) }).catch(() => undefined)
   }, [])
 
   useEffect(() => {
@@ -218,6 +223,12 @@ export function useWorkbenchData(
     const rep = await govApi.getDoctor(tier).catch(() => null)
     if (rep && Array.isArray(rep.checks)) setDoctor(rep)
   }, [])
+  const refreshCapabilities = useCallback(() => {
+    void Promise.all([
+      apiExt.listSkills().then(r => setSkills(r.skills ?? [])),
+      apiExt.listMcpServers().then(r => setMcpServers(r.servers ?? [])),
+    ]).catch(() => undefined)
+  }, [])
 
   const refreshTasks = useCallback(() => { void Promise.all([api.listTasks().then(setTasks), api.listWorkItems().then(setWorkItems)]).catch(() => undefined) }, [])
   const refreshFocus = useCallback(() => {
@@ -229,7 +240,7 @@ export function useWorkbenchData(
     feed, setFeed, secBusy, setSecBusy, secBusyRef, bossTurnInFlightRef, secStream, setSecStream, secTools, setSecTools,
     tasks, setTasks, rulings, setRulings, grants, setGrants, watches, setWatches,
     workflows, setWorkflows, workflowRuns, setWorkflowRuns, workItems, connectors, setConnectors, connectorPresets,
-    swarms, setSwarms, recentSwarmPosts, memoryAttention, evalProposals, dreamerRunning, doctor,
-    refreshTasks, refreshDoctor, resolveRuling, revokeGrant, refreshFocus, refreshMemoryInbox, resolveMemoryAttention, tombstoneMemory, adoptProposal, bootstrap, loadMoreTimeline,
+    swarms, setSwarms, recentSwarmPosts, memoryAttention, evalProposals, dreamerRunning, doctor, skills, mcpServers,
+    refreshTasks, refreshDoctor, refreshCapabilities, resolveRuling, revokeGrant, refreshFocus, refreshMemoryInbox, resolveMemoryAttention, tombstoneMemory, adoptProposal, bootstrap, loadMoreTimeline,
   }
 }

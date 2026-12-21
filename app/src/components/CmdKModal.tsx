@@ -1,7 +1,9 @@
 /** 全局 ⌘K 命令面板：模糊跳转总秘、任意直连工位线程与高频快捷动作。 */
 import { Search } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import type { ThreadRecord } from '../types'
+import type { DiscoveredSkillView, PublicMcpServerView } from '../lib/api-ext'
+import { requestGovSubTab } from '../lib/gov-deep-link'
+import type { DoctorReport, RulingItem, ThreadRecord } from '../types'
 import type { GovTabId } from './governance/GovernanceModal'
 
 interface CmdItem {
@@ -13,29 +15,54 @@ interface CmdItem {
 
 export function CmdKModal(props: {
   readonly threads: readonly ThreadRecord[]
+  readonly rulings?: readonly RulingItem[]
+  readonly skills?: readonly DiscoveredSkillView[]
+  readonly mcpServers?: readonly PublicMcpServerView[]
+  readonly doctor?: DoctorReport | null
   readonly onClose: () => void
   readonly onSelectChannel: (id: string) => void
   readonly onNewThread: () => void
   readonly onImportSession: () => void
   readonly onToggleDiff: () => void
   readonly onToggleTheme: () => void
+  readonly onOpenFocus?: () => void
   readonly onOpenGov: (tab: GovTabId) => void
 }) {
   const [query, setQuery] = useState('')
   const [idx, setIdx] = useState(0)
 
   const items = useMemo<CmdItem[]>(() => {
+    const docIssues = (props.doctor?.checks ?? []).filter(c => c.status === 'fail' || c.status === 'warn').length
     const base: CmdItem[] = [
+      ...(props.rulings ?? []).map(r => ({
+        id: `rul-${r.id}`,
+        label: `待审批 · ${r.question || r.reason || r.toolName || '待拍板事项'}`,
+        hint: 'Ruling · 待拍板',
+        run: () => props.onOpenFocus?.(),
+      })),
       { id: 'act-new', label: '新建直连工位线程', hint: 'Action', run: props.onNewThread },
       { id: 'act-imp', label: '导入本机 Claude / Codex 历史会话', hint: 'Action', run: props.onImportSession },
       { id: 'act-sec', label: '切换到总秘频道', hint: 'Channel', run: () => props.onSelectChannel('secretary') },
       { id: 'act-diff', label: '打开 / 收起右侧 Live Diff 审查 (⌘⇧D)', hint: 'View', run: props.onToggleDiff },
       { id: 'act-theme', label: '切换日间暖宣纸 / 胡桃夜灯主题', hint: 'Theme', run: props.onToggleTheme },
+      { id: 'act-doc', label: '运行 / 查看系统健康体检 (Doctor)', hint: docIssues > 0 ? `${docIssues} 项待处理` : 'Doctor · 正常', run: () => { requestGovSubTab({ tab: 'settings', sub: 'ops' }); props.onOpenGov('settings') } },
       { id: 'act-wf', label: '打开工作流配方 (/ideate-ship, /council, /google-ops)', hint: 'Gov', run: () => props.onOpenGov('recipes') },
       { id: 'act-mod', label: '打开护栏规则 (Deposit)', hint: 'Gov', run: () => props.onOpenGov('modules') },
       { id: 'act-conn', label: '打开外部连接器与加密 Token 库 (GitHub / Cloudflare / 服务器)', hint: 'Gov', run: () => props.onOpenGov('connectors') },
       { id: 'act-mem', label: '打开长期记忆 (M1–M6)', hint: 'Gov', run: () => props.onOpenGov('memory') },
       { id: 'act-set', label: '打开模型、Magpie 同步与工位设置', hint: 'Gov', run: () => props.onOpenGov('settings') },
+      ...(props.skills ?? []).map(s => ({
+        id: `sk-${s.source}-${s.name}`,
+        label: `Skill · ${s.name}`,
+        hint: `${s.enabled ? '已启用' : '停用'} · ${s.source}`,
+        run: () => { requestGovSubTab({ tab: 'modules', sub: 'skills' }); props.onOpenGov('modules') },
+      })),
+      ...(props.mcpServers ?? []).map(m => ({
+        id: `mcp-${m.name}`,
+        label: `MCP · ${m.name}`,
+        hint: `${m.enabled ? '已启用' : '停用'} · ${m.transport}`,
+        run: () => { requestGovSubTab({ tab: 'connectors', sub: 'mcp' }); props.onOpenGov('connectors') },
+      })),
       ...props.threads.map(th => ({
         id: `th-${th.id}`,
         label: th.title,
@@ -60,7 +87,7 @@ export function CmdKModal(props: {
               className="input input-sm"
               value={query}
               onChange={e => setQuery(e.target.value)}
-              placeholder="输入工位名称、工作区或动作…"
+              placeholder="输入工位、审批、Skill、MCP、Doctor 或动作…"
               onKeyDown={e => {
                 if (e.key === 'Escape') { e.preventDefault(); props.onClose() }
                 else if (e.key === 'ArrowDown' && items.length) { e.preventDefault(); setIdx(i => (i + 1) % items.length) }

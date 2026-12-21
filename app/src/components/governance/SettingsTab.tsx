@@ -14,13 +14,14 @@ const CAP_OPTIONS: readonly CapabilityId[] = ['gflow', 'colab', 'web', 'github',
 const ROLE_PRESETS = ['lead', 'ideator', 'executor', 'reviewer'] as const
 
 export function SettingsTab(props: {
+  readonly initialSubTab?: SettingsSubTab
   readonly settings: AppSettings
   readonly providers: readonly ProviderSummary[]
   readonly harnesses: readonly HarnessProbe[]
   readonly onMessage: (msg: string) => void
   readonly onRefresh: () => void
 }) {
-  const [subTab, setSubTab] = useState<SettingsSubTab>('harnesses')
+  const [subTab, setSubTab] = useState<SettingsSubTab>(props.initialSubTab ?? 'harnesses')
   const [profId, setProfId] = useState('lead')
   const [profLabel, setProfLabel] = useState('主帅')
   const [profHarness, setProfHarness] = useState<WorkerHarnessId>('claude')

@@ -237,3 +237,26 @@
 .diff-basket-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .merge-check { display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border-radius: var(--r-md); border: 1px solid var(--brass-line); background: var(--brass-wash); align-items: flex-start; }
 .merge-check-line { font-size: var(--text-xs); overflow-wrap: anywhere; }
+
+/* Phase 2: 网页验真折叠条、截图缩略与放大弹窗 */
+.browser-check-bar {
+  display: flex; flex-direction: column; gap: 8px; padding: 8px 11px;
+  border: 1px solid var(--line-mid); border-radius: var(--r-md); background: var(--bg-sheet);
+}
+.browser-check-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.browser-check-body { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line-soft); padding-top: 8px; }
+.browser-check-controls { display: grid; grid-template-columns: minmax(0, 1fr) 150px; gap: 8px; align-items: center; }
+.browser-check-result { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.browser-check-shot-btn {
+  display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 4px;
+  border: 1px solid var(--line-mid); border-radius: var(--r-sm); background: var(--bg-panel); cursor: pointer;
+}
+.browser-check-shot { width: 150px; height: 94px; object-fit: cover; border-radius: var(--r-sm); display: block; }
+.browser-check-summary { flex: 1 1 240px; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.browser-check-reason { font-size: var(--text-xs); color: var(--ink-secondary); overflow-wrap: anywhere; }
+.browser-check-err-line {
+  font-size: var(--text-xs); color: var(--rust); background: var(--rust-wash);
+  padding: 3px 7px; border-radius: var(--r-sm); overflow-wrap: anywhere;
+}
+.browser-check-lightbox { width: min(1040px, 94vw); max-height: 90vh; }
+.browser-check-shot-full { max-width: 100%; height: auto; border-radius: var(--r-sm); border: 1px solid var(--line-soft); }

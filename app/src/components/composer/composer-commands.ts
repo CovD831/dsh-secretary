@@ -1,4 +1,11 @@
-import type { WorkflowRecipe } from '../../types'
+import type { WorkflowRecipe } from '../../types.ts'
+
+export interface SlashSkillItem {
+  readonly name: string
+  readonly description?: string
+  readonly source: string
+  readonly enabled: boolean
+}
 
 /** Rich Composer 快捷命令与执行器切换定义。 */
 export interface PopoverOption {
@@ -19,11 +26,33 @@ export const SLASH_COMMANDS: readonly PopoverOption[] = [
   { key: '/clear', label: '/clear', hint: '归档并开启新上下文（总秘频道）', value: '/clear' },
 ]
 
-export function matchSlashCommands(query: string, workflows?: readonly WorkflowRecipe[]): PopoverOption[] {
+export function matchSlashCommands(
+  query: string,
+  workflows?: readonly WorkflowRecipe[],
+  skills?: readonly SlashSkillItem[],
+): PopoverOption[] {
   const recipeOpts: PopoverOption[] = (workflows ?? []).map(r => ({
     key: `/${r.id}`, label: `/${r.id} <任务>`, hint: r.name, value: `/${r.id} `,
   }))
-  return [...recipeOpts, ...SLASH_COMMANDS].filter(c => c.key.slice(1).startsWith(query))
+  const taken = new Set([...recipeOpts, ...SLASH_COMMANDS].map(o => o.key))
+  const skillOpts: PopoverOption[] = (skills ?? [])
+    .filter(s => s.enabled && !taken.has(`/${s.name}`) && !taken.has(`/skill:${s.name}`))
+    .map(s => {
+      const desc = s.description?.trim()
+      const shortDesc = desc ? (desc.length > 36 ? `${desc.slice(0, 35)}…` : desc) : s.source
+      return {
+        key: `/skill:${s.name}`,
+        label: `/skill:${s.name}`,
+        hint: `技能 · ${shortDesc}`,
+        value: `/skill:${s.name} `,
+      }
+    })
+  const q = query.trim().toLowerCase()
+  return [...recipeOpts, ...SLASH_COMMANDS, ...skillOpts].filter(c => {
+    if (!q) return true
+    return c.key.slice(1).toLowerCase().startsWith(q)
+      || (c.key.startsWith('/skill:') && c.key.slice(7).toLowerCase().includes(q))
+  })
 }
 
 export const HASH_HARNESSES: readonly PopoverOption[] = [
