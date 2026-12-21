@@ -1,10 +1,14 @@
-export type WorkerHarnessId = 'pi' | 'claude' | 'codex' | 'omp' | 'dsh' | 'opencode' | 'agy' | 'gemini'
+export type WorkerHarnessId = 'pi' | 'claude' | 'codex' | 'mcode' | 'omp' | 'dsh' | 'opencode' | 'agy' | 'gemini'
 
 export type ExternalHarnessId = Exclude<WorkerHarnessId, 'pi'>
 
 export type HarnessProtocol = 'embedded' | 'stream-json' | 'codex-json' | 'acp'
 
 export type HarnessEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+
+export type HarnessReadiness = 'ready' | 'needs_auth' | 'uninstalled' | 'disabled'
+
+export type HarnessAuthSource = 'native' | 'byok' | 'none'
 
 export interface CliHarnessConfig {
   readonly command?: string
@@ -34,6 +38,23 @@ export interface HarnessProbeInfo {
   readonly version?: string
   readonly reason?: string
   readonly detectedConfig?: HarnessDetectedConfig
+  readonly readiness?: HarnessReadiness
+  readonly authSource?: HarnessAuthSource
+  readonly authHint?: string
+  readonly installHint?: string
+}
+
+export interface HarnessHandshakeResult {
+  readonly ok: boolean
+  readonly harness: WorkerHarnessId
+  readonly status: 'ok' | 'needs_auth' | 'unreachable' | 'uninstalled' | 'error'
+  readonly protocol: HarnessProtocol
+  readonly latencyMs: number
+  readonly authSource: HarnessAuthSource
+  readonly summary: string
+  readonly detail?: string
+  readonly version?: string
+  readonly resolvedModel?: string
 }
 
 export interface ExternalToolEvent {

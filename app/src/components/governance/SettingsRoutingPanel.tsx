@@ -1,9 +1,9 @@
-/** 模型与路由子面板：BYOK 接口 CRUD/拉取/探活、角色模型路由、全局审批/汇报/Token 预算与异构 CLI 默认路由。 */
-import { Save, Trash2 } from 'lucide-react'
+/** 模型与审批子面板：总秘/Pi 角色模型路由、全局审批/汇报/Token 预算与 BYOK 模型接口维护（含可选本机网关导入）。 */
+import { Plug, RefreshCw, Save, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import { govApi } from '../../lib/api-gov'
-import type { AppSettings, HarnessProbe, ProviderPreset, ProviderSummary, WorkerHarnessId } from '../../types'
+import type { AppSettings, HarnessProbe, ProviderPreset, ProviderSummary } from '../../types'
 
 const PROTOCOLS = ['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai'] as const
 const ROLES = [
@@ -11,11 +11,6 @@ const ROLES = [
   ['fastWorker', '只读轻轨 Worker'],
   ['codingWorker', '编码重轨 Worker'],
   ['dreamer', '记忆做梦 Dreamer'],
-] as const
-const HARNESS_ROLES = [
-  ['readonly', '只读探索 (readonly)'],
-  ['coding', '编码实施 (coding)'],
-  ['diffReview', 'Diff 审查 (diffReview)'],
 ] as const
 
 export function SettingsRoutingPanel(props: {
@@ -35,6 +30,10 @@ export function SettingsRoutingPanel(props: {
   const [pModels, setPModels] = useState('')
   const [probeModel, setProbeModel] = useState('')
   const [confirmProv, setConfirmProv] = useState<string | null>(null)
+  const [gwUrl, setGwUrl] = useState('http://127.0.0.1:3425')
+  const [gwId, setGwId] = useState('magpie')
+  const [gwKey, setGwKey] = useState('')
+  const [gwBusy, setGwBusy] = useState(false)
 
   const [approvalMode, setApprovalMode] = useState(props.settings.approvalMode ?? 'smart-auto')
   const [briefingMode, setBriefingMode] = useState(props.settings.briefingMode ?? 'auto')
@@ -47,15 +46,27 @@ export function SettingsRoutingPanel(props: {
     }
     return init
   })
-  const [harnessDefaults, setHarnessDefaults] = useState<Record<string, string>>(() => ({
-    readonly: props.settings.harnesses?.defaults?.readonly ?? '',
-    coding: props.settings.harnesses?.defaults?.coding ?? '',
-    diffReview: props.settings.harnesses?.defaults?.diffReview ?? '',
-  }))
 
   useEffect(() => { void govApi.providerPresets().then(setPresets).catch(() => undefined) }, [])
 
   const modelOpts = props.providers.flatMap(p => p.models.map(m => ({ value: `${p.id}::${m.id}`, label: `${p.id} / ${m.id}` })))
+
+  const handleSyncGateway = async () => {
+    setGwBusy(true); props.onMessage('')
+    try {
+      const res = await api.syncGateway({
+        baseUrl: gwUrl.trim() || undefined,
+        providerId: gwId.trim() || undefined,
+        ...(gwKey.trim() ? { apiKey: gwKey.trim() } : {}),
+      })
+      if (!res.ok) props.onMessage(`网关未连通：${res.error ?? res.discovery?.error ?? '请确认网关已启动'}`)
+      else {
+        props.onMessage(`已从 ${res.discovery.origin} 同步 ${res.discovery.models.length} 个模型至接口 ${res.provider?.id ?? gwId}`)
+        props.onRefresh()
+      }
+    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
+    finally { setGwBusy(false) }
+  }
 
   const fetchModels = async () => {
     try {
@@ -105,21 +116,11 @@ export function SettingsRoutingPanel(props: {
     } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
   }
 
-  const saveHarnesses = async () => {
-    const defaults: Record<string, WorkerHarnessId> = {}
-    for (const [r] of HARNESS_ROLES) if (harnessDefaults[r]) defaults[r] = harnessDefaults[r] as WorkerHarnessId
-    try {
-      await api.patchSettings({ harnesses: { defaults, overrides: props.settings.harnesses?.overrides ?? {} } })
-      props.onMessage('已保存异构 CLI 默认路由')
-      props.onRefresh()
-    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
-  }
-
   return (
     <div className="gov-section">
       <section className="gov-section">
         <div className="gov-section-head">
-          <h3 className="gov-section-title">角色路由、汇报方式与审批档位</h3>
+          <h3 className="gov-section-title">内置引擎角色模型、汇报方式与审批档位</h3>
           <button type="button" className="btn btn-primary btn-xs" onClick={() => void saveRoles()}><Save size={12} /> 保存路由</button>
         </div>
         <div className="field-row">
@@ -219,37 +220,21 @@ export function SettingsRoutingPanel(props: {
             </div>
           </div>
         </details>
-      </section>
-
-      <section className="gov-section">
-        <div className="gov-section-head">
-          <h3 className="gov-section-title">本机执行器（{props.harnesses.filter(h => h.available).length}/{props.harnesses.length}）与默认路由</h3>
-          <button type="button" className="btn btn-primary btn-xs" onClick={() => void saveHarnesses()}><Save size={12} /> 保存默认</button>
-        </div>
-        <div className="field-row">
-          {HARNESS_ROLES.map(([role, label]) => (
-            <label key={role} className="field">
-              <span className="field-label">{label}</span>
-              <select className="select mono" value={harnessDefaults[role] ?? ''} onChange={e => setHarnessDefaults(prev => ({ ...prev, [role]: e.target.value }))}>
-                <option value="">默认（pi 内置）</option>
-                {props.harnesses.map(h => (
-                  <option key={h.id} value={h.id} disabled={!h.available}>{h.label}{h.available ? '' : '（未检出）'}</option>
-                ))}
-              </select>
-            </label>
-          ))}
-        </div>
-        <div className="gov-list">
-          {props.harnesses.map(h => (
-            <div key={h.id} className="gov-row">
-              <div className="gov-row-main">
-                <span className="gov-row-title">{h.label} <span className="mono muted">{h.version ?? ''}</span></span>
-                <span className="gov-row-sub">{h.detectedConfig?.model ?? h.reason ?? '就绪'}</span>
-              </div>
-              <span className={`pill ${h.available ? 'pill-sage' : 'pill-rust'}`}>{h.available ? '可用' : '未检出'}</span>
+        <details className="gov-details">
+          <summary>可选：一键从本机网关导入（Magpie / 兼容中转站）</summary>
+          <div className="gov-details-body">
+            <div className="field-row">
+              <input className="input mono" value={gwUrl} onChange={e => setGwUrl(e.target.value)} placeholder="http://127.0.0.1:3425" />
+              <input className="input mono" value={gwId} onChange={e => setGwId(e.target.value)} placeholder="接口 ID（如 magpie）" />
             </div>
-          ))}
-        </div>
+            <div className="topbar-group">
+              <input className="input" type="password" value={gwKey} onChange={e => setGwKey(e.target.value)} placeholder="API Key（本机 Magpie 可留空）" />
+              <button type="button" className="btn btn-primary btn-sm" disabled={gwBusy} onClick={() => void handleSyncGateway()}>
+                {gwBusy ? <RefreshCw size={13} /> : <Plug size={13} />} {gwBusy ? '同步中…' : '探测并同步模型'}
+              </button>
+            </div>
+          </div>
+        </details>
       </section>
     </div>
   )

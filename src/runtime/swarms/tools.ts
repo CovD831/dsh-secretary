@@ -6,7 +6,7 @@ import type { SwarmOrchestrator } from './orchestrator.ts'
 import type { SwarmMemberRole } from './types.ts'
 
 const HarnessSchema = Type.Union([
-  Type.Literal('pi'), Type.Literal('claude'), Type.Literal('codex'), Type.Literal('omp'),
+  Type.Literal('pi'), Type.Literal('claude'), Type.Literal('codex'), Type.Literal('mcode'), Type.Literal('omp'),
   Type.Literal('dsh'), Type.Literal('opencode'), Type.Literal('agy'), Type.Literal('gemini'),
 ])
 const RoleSchema = Type.Optional(Type.Union([

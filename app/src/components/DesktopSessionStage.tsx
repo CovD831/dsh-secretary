@@ -1,17 +1,20 @@
 /** 桌面端主舞台：在对话流、全宽 Diff 变更审阅、两栏文件浏览器与持续验收之间无缝切换。 */
 import { RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import type {
-  ApprovalGrantScope, ConnectorPromptMeta, FeedEntry, MergePreflight, PublicConnectorView,
+  AppSettings, ApprovalGrantScope, ConnectorPromptMeta, DoctorReport, DoctorTier, FeedEntry, HarnessProbe, MergePreflight, ProviderSummary, PublicConnectorView,
   RulingItem, StructuredDiff, TaskDetailTab, TaskRecord, ThreadRecord, ThreadTimelineItem, WorkflowRecipe,
 } from '../types'
 import { RichComposer } from './composer/RichComposer'
 import type { ComposerContextProps, ComposerSendPayload } from './composer/types'
 import { DiffDockThreadPane } from './dock/DiffDockThreadPane'
 import { ThreadPersistentBar } from './dock/ThreadPersistentBar'
+import { DoctorHealthStrip } from './timeline/DoctorHealthStrip'
 import { LiveActivityBar } from './timeline/LiveActivityBar'
+import { ThreadErrorRescueBar } from './timeline/ThreadErrorRescueBar'
 import { TimelineList } from './timeline/TimelineList'
+import { WorkflowDraftBanner } from './timeline/WorkflowDraftBanner'
 import type { LivePulseItem } from '../hooks/useLiveActivityPulse'
 import { WorkspaceFilesPane } from './WorkspaceFilesPane'
 
@@ -31,6 +34,9 @@ interface DesktopSessionStageProps {
   readonly rulings: readonly RulingItem[]
   readonly workflows: readonly WorkflowRecipe[]
   readonly connectors: readonly PublicConnectorView[]
+  readonly harnesses?: readonly HarnessProbe[]
+  readonly providers?: readonly ProviderSummary[]
+  readonly settings?: AppSettings
   readonly draftValue: string
   readonly composerContext?: ComposerContextProps
   readonly onDraftChange: (v: string) => void
@@ -47,11 +53,16 @@ interface DesktopSessionStageProps {
   readonly onOpenFocus: () => void
   readonly onConnectPrompt: (meta: ConnectorPromptMeta) => void
   readonly onTaskUpdated?: () => void
-  readonly onThreadUpdated: () => void
+  readonly onThreadUpdated: (th?: ThreadRecord) => void
+  readonly onOpenSettings?: () => void
   readonly onInsertFileRef: (path: string) => void
   readonly onOpenMemory?: () => void
   readonly onTombstoneMemory?: (id: string) => Promise<void>
   readonly livePulseItems?: readonly LivePulseItem[]
+  readonly doctor?: DoctorReport | null
+  readonly onRefreshDoctor?: (tier?: DoctorTier) => Promise<void>
+  readonly onWorkflowUpdated?: (recipe: WorkflowRecipe) => void
+  readonly onOpenWorkflowRecipe?: (recipe: WorkflowRecipe) => void
   readonly onToast: (msg: string) => void
 }
 
@@ -120,6 +131,11 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
   const view = th ? props.desktopView : 'chat'
   const wsId = th?.workspaceId
   const isHomeEmpty = view === 'chat' && (th ? props.timeline.length === 0 : (props.feed.length === 0 && !props.secStream))
+  const nonChatPulseItems = useMemo(() => {
+    const items = props.livePulseItems ?? []
+    if (!th || items.length <= 1) return items
+    return [...items].sort((a, b) => Number(b.kind === 'thread' && b.targetId === th.id) - Number(a.kind === 'thread' && a.targetId === th.id))
+  }, [props.livePulseItems, th])
   const handleSend: DesktopSessionStageProps['onSend'] = async payload => {
     setScrollNonce(n => n + 1)
     await props.onSend(payload)
@@ -130,54 +146,40 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
       {view === 'chat' && (
         <>
           <TimelineList
-            mode={th ? 'thread' : 'secretary'} thread={th}
-            sessionKey={th ? th.id : 'secretary'} scrollNonce={scrollNonce}
-            items={props.timeline}
-            feed={props.feed}
-            tasks={props.tasks}
-            threads={props.threads}
-            secretaryStreamText={props.secStream}
-            secretaryTools={props.secTools}
-            hasMore={props.hasMore}
-            onLoadMore={props.onLoadMore}
-            onStarterPick={props.onDraftChange}
-            onOpenTask={props.onOpenTask}
-            onOpenThread={props.onOpenThread}
-            onOpenFocus={props.onOpenFocus}
+            mode={th ? 'thread' : 'secretary'} thread={th} sessionKey={th ? th.id : 'secretary'} scrollNonce={scrollNonce}
+            items={props.timeline} feed={props.feed} tasks={props.tasks} threads={props.threads}
+            secretaryStreamText={props.secStream} secretaryTools={props.secTools} hasMore={props.hasMore}
+            onLoadMore={props.onLoadMore} onStarterPick={props.onDraftChange} onOpenTask={props.onOpenTask}
+            onOpenThread={props.onOpenThread} onOpenFocus={props.onOpenFocus}
             onSendPlanFeedback={text => handleSend({ text, delivery: 'auto', files: [], attachmentIds: [] })}
-            connectors={props.connectors}
-            onConnectPrompt={props.onConnectPrompt}
-            onOpenMemory={props.onOpenMemory}
-            onTombstoneMemory={props.onTombstoneMemory}
-            onTaskUpdated={props.onTaskUpdated}
-            onThreadUpdated={props.onThreadUpdated}
-            onToast={props.onToast}
+            connectors={props.connectors} onConnectPrompt={props.onConnectPrompt} onOpenMemory={props.onOpenMemory}
+            onTombstoneMemory={props.onTombstoneMemory} onTaskUpdated={props.onTaskUpdated} onThreadUpdated={props.onThreadUpdated} onToast={props.onToast}
           />
+          {!th && <DoctorHealthStrip doctor={props.doctor ?? null} onOpenSettings={props.onOpenSettings} onRecheck={props.onRefreshDoctor} />}
+          {!th && <WorkflowDraftBanner workflows={props.workflows} onEnabled={props.onWorkflowUpdated} onOpenRecipe={props.onOpenWorkflowRecipe} onToast={props.onToast} />}
           {!th && <LiveActivityBar items={props.livePulseItems ?? []} onOpenTask={props.onOpenTask} onOpenThread={props.onOpenThread} />}
+          {th && <ThreadErrorRescueBar
+            thread={th} timeline={props.timeline} harnesses={props.harnesses} busy={th.status === 'running' || th.status === 'waiting_approval'}
+            onRetry={(text, files) => handleSend({ text, delivery: 'auto', files, attachmentIds: [] })}
+            onThreadUpdated={props.onThreadUpdated} onOpenSettings={props.onOpenSettings} onToast={props.onToast}
+          />}
           <RichComposer
-            mode={th ? 'thread' : 'secretary'}
-            threadId={th?.id}
-            workspaceId={wsId}
-            composerContext={props.composerContext}
-            harnessId={th?.harness}
-            harnessLabel={th ? `${th.harness} · ${th.editMode}` : '总秘 (零执行)'}
+            mode={th ? 'thread' : 'secretary'} threadId={th?.id} workspaceId={wsId} composerContext={props.composerContext}
+            harnessId={th?.harness} harnessLabel={th ? `${th.harness} · ${th.editMode}` : '总秘 (零执行)'}
+            thread={th} hasHistory={props.timeline.length > 0} harnesses={props.harnesses} providers={props.providers} settings={props.settings}
             busy={th ? (th.status === 'running' || th.status === 'waiting_approval') : props.secBusy}
-            canSteer={th ? th.canSteer : true}
-            queuedMessages={th?.queuedMessages ?? []}
-            queueHeld={th?.queueHeld}
-            pendingRulings={props.rulings}
-            workflows={props.workflows}
-            draftValue={props.draftValue}
-            onDraftChange={props.onDraftChange}
-            onSend={handleSend}
-            onAbort={props.onAbort}
-            onPromoteQueue={props.onPromoteQueue}
-            onRemoveQueue={props.onRemoveQueue}
-            onSlashAction={props.onSlashAction}
-            onHashSwitch={props.onHashSwitch}
-            onResolveRuling={props.onResolveRuling}
+            onThreadUpdated={props.onThreadUpdated} onOpenSettings={props.onOpenSettings} onToast={props.onToast}
+            canSteer={th ? th.canSteer : true} queuedMessages={th?.queuedMessages ?? []} queueHeld={th?.queueHeld}
+            pendingRulings={props.rulings} workflows={props.workflows} draftValue={props.draftValue}
+            onDraftChange={props.onDraftChange} onSend={handleSend} onAbort={props.onAbort}
+            onPromoteQueue={props.onPromoteQueue} onRemoveQueue={props.onRemoveQueue}
+            onSlashAction={props.onSlashAction} onHashSwitch={props.onHashSwitch} onResolveRuling={props.onResolveRuling}
           />
         </>
+      )}
+
+      {th && view !== 'chat' && nonChatPulseItems.length > 0 && (
+        <LiveActivityBar items={nonChatPulseItems} onOpenTask={props.onOpenTask} onOpenThread={id => props.onOpenThread(id, 'chat')} />
       )}
 
       {view === 'changes' && th && (
@@ -195,39 +197,19 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
             </div>
             {diffBanner && <div className="banner-info">{diffBanner}</div>}
             <DiffDockThreadPane
-              thread={th}
-              threads={props.threads}
-              diff={diff}
-              preflight={preflight}
-              loading={diffLoading}
-              selectedPath={selectedPath}
-              onSelectPath={setSelectedPath}
-              onOpenThread={props.onOpenThread}
-              onRefresh={loadDiff}
-              onBanner={setDiffBanner}
-              onThreadUpdated={props.onThreadUpdated}
-              onToast={props.onToast}
+              thread={th} threads={props.threads} diff={diff} preflight={preflight} loading={diffLoading}
+              selectedPath={selectedPath} onSelectPath={setSelectedPath} onOpenThread={props.onOpenThread}
+              onRefresh={loadDiff} onBanner={setDiffBanner} onThreadUpdated={props.onThreadUpdated} onToast={props.onToast}
             />
           </div>
         </div>
       )}
 
-      {view === 'files' && th && (
-        wsId ? (
-          <WorkspaceFilesPane
-            workspaceId={wsId}
-            threadId={th.id}
-            onInsertFileRef={props.onInsertFileRef}
-            onToast={props.onToast}
-          />
-        ) : (
-          <div className="stage-pane-scroll">
-            <div className="stage-pane-narrow">
-              <div className="banner-info">当前工位未绑定工作区目录。</div>
-            </div>
-          </div>
-        )
-      )}
+      {view === 'files' && th && (wsId ? (
+        <WorkspaceFilesPane workspaceId={wsId} threadId={th.id} onInsertFileRef={props.onInsertFileRef} onToast={props.onToast} />
+      ) : (
+        <div className="stage-pane-scroll"><div className="stage-pane-narrow"><div className="banner-info">当前工位未绑定工作区目录。</div></div></div>
+      ))}
 
       {view === 'persist' && th && (
         <div className="stage-pane-scroll">
@@ -237,13 +219,7 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
               <span className="muted">配置自驱交付目标、确定性验收命令与防篡改路径</span>
             </div>
             {persistBanner && <div className="banner-info">{persistBanner}</div>}
-            <ThreadPersistentBar
-              thread={th}
-              onThreadUpdated={props.onThreadUpdated}
-              onRefreshDiff={() => loadDiff(true)}
-              onBanner={setPersistBanner}
-              onToast={props.onToast}
-            />
+            <ThreadPersistentBar thread={th} onThreadUpdated={props.onThreadUpdated} onRefreshDiff={() => loadDiff(true)} onBanner={setPersistBanner} onToast={props.onToast} />
           </div>
         </div>
       )}

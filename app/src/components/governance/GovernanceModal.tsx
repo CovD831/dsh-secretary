@@ -1,6 +1,7 @@
 /** 治理与配置弹窗：记忆、护栏与习惯、工作流配方、连接器与模型/仓库设置。 */
 import { BookOpen, KeyRound, Settings as SettingsIcon, Shield, SlidersHorizontal, Workflow, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { canShowRecipesTab, listPendingAgentDraftWorkflows } from '../../lib/calm-surface'
 import type { AppSettings, HarnessProbe, ProviderSummary, WorkflowRecipe } from '../../types'
 import { ConnectorsTab } from './ConnectorsTab'
 import { MemoryTab } from './MemoryTab'
@@ -29,6 +30,8 @@ export function GovernanceModal(props: {
   const [msg, setMsg] = useState('')
   const onCloseRef = useRef(props.onClose)
   onCloseRef.current = props.onClose
+  const pendingDraftCount = listPendingAgentDraftWorkflows(props.workflows).length
+  const showRecipes = canShowRecipesTab(props.advancedMode, tab, props.workflows)
 
   useEffect(() => { setMsg('') }, [tab])
   useEffect(() => {
@@ -48,9 +51,10 @@ export function GovernanceModal(props: {
             <button type="button" className={`btn btn-ghost btn-sm${tab === 'modules' ? ' is-active' : ''}`} onClick={() => setTab('modules')}>
               <Shield size={14} /> 护栏与习惯
             </button>
-            {(props.advancedMode || tab === 'recipes') && (
+            {showRecipes && (
               <button type="button" className={`btn btn-ghost btn-sm${tab === 'recipes' ? ' is-active' : ''}`} onClick={() => setTab('recipes')}>
                 <Workflow size={14} /> 工作流配方
+                {pendingDraftCount > 0 && <span className="pill pill-brass tabular">{pendingDraftCount}</span>}
               </button>
             )}
             <button type="button" className={`btn btn-ghost btn-sm${tab === 'connectors' ? ' is-active' : ''}`} onClick={() => setTab('connectors')}>

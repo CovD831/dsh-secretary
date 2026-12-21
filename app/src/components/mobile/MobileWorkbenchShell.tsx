@@ -2,6 +2,7 @@ import { Bell, Laptop, MessageSquare, Plus } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useVisualViewportLock } from '../../hooks/useVisualViewportLock'
 import type { LivePulseItem } from '../../hooks/useLiveActivityPulse'
+import { canShowSwarmSurface } from '../../lib/calm-surface'
 import type { ConnState } from '../../lib/sse'
 import type {
   ApprovalGrant, ApprovalGrantScope, ConnectorPromptMeta, EvalProposalItem, FeedEntry, FleetDeviceEntry, HarnessProbe,
@@ -81,6 +82,8 @@ interface MobileWorkbenchShellProps {
   readonly onTaskUpdated: () => void
   readonly onFocusRefresh: () => void
   readonly onWorkflowRefresh: () => void
+  readonly onWorkflowUpdated?: (recipe: WorkflowRecipe) => void
+  readonly onOpenWorkflowRecipe?: (recipe: WorkflowRecipe) => void
   readonly onPrecipitateDraft: (draft: WorkflowRecipe) => void
   readonly onConnectPrompt: (meta: ConnectorPromptMeta) => void
   readonly onOpenFleet: () => void
@@ -106,6 +109,7 @@ interface MobileWorkbenchShellProps {
 export function MobileWorkbenchShell(props: MobileWorkbenchShellProps) {
   useVisualViewportLock()
   const adv = Boolean(props.advancedMode)
+  const showSwarms = canShowSwarmSurface(props.advancedMode, props.swarms)
   const [focusSubTabReq, setFocusSubTabReq] = useState<{ tab: 'rulings' | 'tasks'; detailTab: TaskDetailTab; seq: number }>({ tab: 'rulings', detailTab: 'brief', seq: 0 })
   const returnToSessionRef = useRef(false)
   const activeChannelId = props.activeThread?.id ?? 'secretary'
@@ -119,12 +123,12 @@ export function MobileWorkbenchShell(props: MobileWorkbenchShellProps) {
   }, [props.onSelectTask])
 
   useEffect(() => {
-    if (!adv && props.l1Tab === 'swarms') props.onSelectL1Tab('focus')
-  }, [adv, props.l1Tab, props.onSelectL1Tab])
+    if (!showSwarms && props.l1Tab === 'swarms') props.onSelectL1Tab('focus')
+  }, [showSwarms, props.l1Tab, props.onSelectL1Tab])
 
   const lastWorkTabRef = useRef<'focus' | 'swarms'>('focus')
-  if (props.l1Tab === 'focus' || (adv && props.l1Tab === 'swarms')) lastWorkTabRef.current = props.l1Tab
-  else if (!adv && lastWorkTabRef.current === 'swarms') lastWorkTabRef.current = 'focus'
+  if (props.l1Tab === 'focus' || (showSwarms && props.l1Tab === 'swarms')) lastWorkTabRef.current = props.l1Tab
+  else if (!showSwarms && lastWorkTabRef.current === 'swarms') lastWorkTabRef.current = 'focus'
 
   const pendingQuickRef = useRef<{ text: string; resolve: () => void; reject: (err: unknown) => void } | null>(null)
   const onSendRef = useRef(props.onSend)
@@ -149,14 +153,14 @@ export function MobileWorkbenchShell(props: MobileWorkbenchShellProps) {
   }, [props.onOpenSession, props.activeThread, props.sessionOpen])
 
   const isWorkTab = props.l1Tab === 'focus' || props.l1Tab === 'swarms'
-  const workBadge = adv ? props.focusBadgeCount + props.activeSwarmsCount : props.focusBadgeCount
+  const workBadge = showSwarms ? props.focusBadgeCount + props.activeSwarmsCount : props.focusBadgeCount
 
   const tabs: Array<{
     readonly key: 'agents' | 'work' | 'hosts'; readonly label: string; readonly icon: typeof MessageSquare
     readonly active: boolean; readonly badge?: number; readonly tone?: 'rust' | 'brass'; readonly onClick: () => void
   }> = [
     { key: 'agents', label: '会话', icon: MessageSquare, active: props.l1Tab === 'agents', onClick: () => (returnToSessionRef.current ? returnToSession() : props.onSelectL1Tab('agents')) },
-    { key: 'work', label: adv ? '待办与蜂群' : '待办', icon: Bell, active: isWorkTab, badge: workBadge, tone: props.focusBadgeCount > 0 ? 'rust' : 'brass', onClick: () => props.onSelectL1Tab(adv ? (isWorkTab ? props.l1Tab : lastWorkTabRef.current) : 'focus') },
+    { key: 'work', label: showSwarms ? '待办与蜂群' : '待办', icon: Bell, active: isWorkTab, badge: workBadge, tone: props.focusBadgeCount > 0 ? 'rust' : 'brass', onClick: () => props.onSelectL1Tab(showSwarms ? (isWorkTab ? props.l1Tab : lastWorkTabRef.current) : 'focus') },
     { key: 'hosts', label: '主机与设置', icon: Laptop, active: props.l1Tab === 'hosts', onClick: () => { returnToSessionRef.current = false; props.onSelectL1Tab('hosts') } },
   ]
 
@@ -192,7 +196,7 @@ export function MobileWorkbenchShell(props: MobileWorkbenchShellProps) {
           onConnectPrompt={props.onConnectPrompt} onSend={props.onSend} onAbort={props.onAbort}
           onSlashAction={props.onSlashAction} onResolveRuling={props.onResolveRuling}
           onTaskUpdated={props.onTaskUpdated} onThreadUpdated={props.onThreadUpdated} onOpenRace={props.onOpenRace}
-          onArchiveThread={props.onArchiveThread} livePulseItems={props.livePulseItems} onToast={props.onToast}
+          onArchiveThread={props.onArchiveThread} livePulseItems={props.livePulseItems} onWorkflowUpdated={props.onWorkflowUpdated} onOpenWorkflowRecipe={props.onOpenWorkflowRecipe} onToast={props.onToast}
         />
       ) : (
         <>
@@ -212,7 +216,7 @@ export function MobileWorkbenchShell(props: MobileWorkbenchShellProps) {
               />
             )}
 
-            {isWorkTab && (adv ? (
+            {isWorkTab && (showSwarms ? (
               <div className="mob-screen">
                 <div className="mob-tab2-bar">
                   <div className="mob-tab2-seg" role="tablist" aria-label="待办与蜂群切换">

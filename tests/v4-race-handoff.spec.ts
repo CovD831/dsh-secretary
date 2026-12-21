@@ -407,4 +407,38 @@ describe('Direction B: Multi-Agent Racing & Structured /handoff Context Pack', (
       await app.close()
     }
   })
+
+  it('clears stale provider/model/profileId when switching or handing off across harnesses while preserving explicit fields', async () => {
+    const repo = makeTempDir('ho-cross-')
+    initGitRepo(repo)
+    const h = await createRaceHarness({ repo, handler: () => ({ assistantText: 'ok' }) })
+    try {
+      const th = await h.threads.create({
+        workspaceId: 'ws-race', harness: 'codex', provider: 'pinhaozhan', model: 'gpt-6-astra', profileId: 'coder', editMode: 'in-place',
+      })
+      expect(th.provider).toBe('pinhaozhan')
+      expect(th.model).toBe('gpt-6-astra')
+      expect(th.profileId).toBe('coder')
+
+      const handed = await h.threads.handoff(th.id, 'mcode', '切回 mcode')
+      expect(handed.harness).toBe('mcode')
+      expect(handed.provider).toBeUndefined()
+      expect(handed.model).toBeUndefined()
+      expect(handed.profileId).toBeUndefined()
+      await vi.waitFor(() => { expect(h.threads.get(th.id)?.status).toBe('idle') })
+
+      const explicit = h.threads.update(th.id, { harness: 'codex', provider: 'p2', model: 'm2' })
+      expect(explicit.harness).toBe('codex')
+      expect(explicit.provider).toBe('p2')
+      expect(explicit.model).toBe('m2')
+
+      const cleared = h.threads.update(th.id, { harness: 'pi' })
+      expect(cleared.harness).toBe('pi')
+      expect(cleared.provider).toBeUndefined()
+      expect(cleared.model).toBeUndefined()
+      expect(cleared.profileId).toBeUndefined()
+    } finally {
+      await h.close()
+    }
+  })
 })

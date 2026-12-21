@@ -89,6 +89,7 @@
 .pulse-dot.is-running { background: var(--brass); animation: dotPulse 1.4s ease-in-out infinite; }
 .pulse-dot.is-approval { background: var(--rust); animation: dotPulse 1s ease-in-out infinite; }
 .pulse-dot.is-error { background: var(--rust); }
+.pulse-dot.is-review { background: var(--brass-bright); box-shadow: 0 0 0 2px var(--brass-wash); }
 .pulse-dot.is-idle { background: var(--sage); opacity: 0.65; }
 @keyframes dotPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 

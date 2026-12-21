@@ -342,7 +342,7 @@ describe('cli-adapters v3', () => {
     })).toThrow(/\.dsh/)
   })
 
-  it('probeHarnesses: 返回全部 7 项，pi 恒可用，真实探针区分可用/缺失/禁用', async () => {
+  it('probeHarnesses: 返回全部 9 项，pi 恒可用，真实探针区分可用/缺失/禁用', async () => {
     const dir = makeTempDir('probe-')
     const mockOk = writeMockCli(dir, 'mock-ok', `console.log('1.2.3-test');`)
 
@@ -352,9 +352,10 @@ describe('cli-adapters v3', () => {
       gemini: { enabled: false },
     })
 
-    expect(results).toHaveLength(8)
+    expect(results).toHaveLength(9)
     const byId = Object.fromEntries(results.map(r => [r.id, r]))
     expect(byId.pi?.available).toBe(true)
+    expect(byId.mcode?.protocol).toBe('acp')
     expect(byId.omp?.protocol).toBe('acp')
     expect(byId.pi?.protocol).toBe('embedded')
     expect(byId.claude?.available).toBe(true)

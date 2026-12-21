@@ -1,5 +1,5 @@
 /** 只读探测本机外部 CLI 非敏感配置（当前默认模型、Endpoint、已声明模型清单）；严禁读取或透出任何密钥，严禁触碰 ~/.dsh。 */
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { HarnessDetectedConfig, WorkerHarnessId } from './types.ts'
@@ -108,6 +108,20 @@ function inspectJsonModelConfig(cfgPath: string, source: string): HarnessDetecte
   return { model, availableModels: [model], source }
 }
 
+function inspectMcodeConfig(home: string): HarnessDetectedConfig | undefined {
+  for (const [rel, cfgPath] of [['~/.minimax/config.yaml', join(home, '.minimax', 'config.yaml')], ['~/.mcode/config.yaml', join(home, '.mcode', 'config.yaml')]] as const) {
+    if (!existsSync(cfgPath)) continue
+    let text: string
+    try { text = readFileSync(cfgPath, 'utf8') } catch { continue }
+    const model = /^model\s*:\s*["']?([^"'\r\n#]+)["']?/m.exec(text)?.[1]?.trim() || undefined
+    const effort = /^\s*effort\s*:\s*["']?([^"'\r\n#]+)["']?/m.exec(text)?.[1]?.trim() || undefined
+    if (model || effort) {
+      return { ...(model ? { model, availableModels: [model] } : {}), ...(effort ? { effort } : {}), source: rel }
+    }
+  }
+  return undefined
+}
+
 export function inspectLocalHarnessConfig(
   id: WorkerHarnessId,
   homeDir = homedir(),
@@ -115,6 +129,7 @@ export function inspectLocalHarnessConfig(
   switch (id) {
     case 'claude': return inspectClaudeConfig(homeDir)
     case 'codex': return inspectCodexConfig(homeDir)
+    case 'mcode': return inspectMcodeConfig(homeDir)
     case 'opencode': return inspectJsonModelConfig(join(homeDir, '.config', 'opencode', 'opencode.json'), '~/.config/opencode/opencode.json')
     case 'omp': return inspectJsonModelConfig(join(homeDir, '.omp', 'settings.json'), '~/.omp/settings.json')
     case 'gemini':
@@ -122,5 +137,64 @@ export function inspectLocalHarnessConfig(
     case 'dsh':
     case 'pi':
       return undefined
+  }
+}
+
+function hasNonEmptyFile(p: string): boolean {
+  try { return existsSync(p) && statSync(p).size > 2 } catch { return false }
+}
+
+function hasNonLockAuthEntries(dir: string): boolean {
+  try {
+    if (!existsSync(dir)) return false
+    return readdirSync(dir).some(name => !name.startsWith('.') && !name.endsWith('.lock'))
+  } catch { return false }
+}
+
+/** 只读检查本机客户端原生登录状态（只看目录/非空文件与非密配置是否存在，绝不读取密钥内容）。 */
+export function inspectLocalHarnessAuth(
+  id: WorkerHarnessId,
+  homeDir = homedir(),
+  detected?: HarnessDetectedConfig,
+): { readonly hasNativeAuth: boolean; readonly detail?: string } {
+  switch (id) {
+    case 'mcode': {
+      const hasDir = hasNonLockAuthEntries(join(homeDir, '.minimax', 'auth')) || hasNonLockAuthEntries(join(homeDir, '.mcode', 'auth'))
+      if (hasDir) return { hasNativeAuth: true, detail: '已通过原生 mcode login 认证（保留闲时折扣）' }
+      if (process.env.MINIMAX_API_KEY || process.env.MCODE_PROVIDER_API_KEY) {
+        return { hasNativeAuth: true, detail: '已检测到环境变量凭据' }
+      }
+      return { hasNativeAuth: false }
+    }
+    case 'codex': {
+      if (hasNonEmptyFile(join(homeDir, '.codex', 'auth.json'))) return { hasNativeAuth: true, detail: '已通过原生 Codex 登录认证' }
+      if (process.env.OPENAI_API_KEY) return { hasNativeAuth: true, detail: '已检测到 OPENAI_API_KEY 环境变量' }
+      if (detected?.baseUrl) return { hasNativeAuth: true, detail: `已配置原生端点 ${detected.baseUrl}` }
+      return { hasNativeAuth: false }
+    }
+    case 'claude': {
+      const hasCred = hasNonEmptyFile(join(homeDir, '.claude', '.credentials.json')) || hasNonEmptyFile(join(homeDir, '.claude.json'))
+      if (detected?.baseUrl) {
+        const isLocal = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?/i.test(detected.baseUrl)
+        return {
+          hasNativeAuth: true,
+          detail: isLocal ? `配置指向本地网关 ${detected.baseUrl}，建议点「测通」确认在线` : `已配置原生端点 ${detected.baseUrl}`,
+        }
+      }
+      if (hasCred) return { hasNativeAuth: true, detail: '已检测到 Claude Code 原生登录态' }
+      if (process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN) return { hasNativeAuth: true, detail: '已检测到 Anthropic 环境变量凭据' }
+      return { hasNativeAuth: false }
+    }
+    case 'gemini':
+    case 'agy':
+      if (hasNonEmptyFile(join(homeDir, '.gemini', 'oauth_creds.json'))) return { hasNativeAuth: true, detail: '已检测到 Google 原生 OAuth 登录态' }
+      if (process.env.GEMINI_API_KEY || detected?.model) return { hasNativeAuth: true, detail: '已检测到环境变量或本地配置' }
+      return { hasNativeAuth: false }
+    case 'opencode':
+    case 'omp':
+      return detected?.model ? { hasNativeAuth: true, detail: `已配置本地模型 ${detected.model}` } : { hasNativeAuth: false }
+    case 'pi':
+    case 'dsh':
+      return { hasNativeAuth: false }
   }
 }

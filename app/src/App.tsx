@@ -15,6 +15,7 @@ import { useLiveActivityPulse } from './hooks/useLiveActivityPulse'
 import { useMobileAccess } from './hooks/useMobileAccess'
 import { usePersistentChoice, usePersistentFlag } from './hooks/usePersistentFlag'
 import { useSecretarySend } from './hooks/useSecretarySend'
+import { useThreadReviewState } from './hooks/useThreadReviewState'
 import { buildWorkbenchActions } from './hooks/useWorkbenchActions'
 import { useWorkbenchData } from './hooks/useWorkbenchData'
 import { useWorkbenchHotkeys } from './hooks/useWorkbenchHotkeys'
@@ -78,6 +79,7 @@ export function App() {
   const wb = useWorkbenchData(activeId, setActiveId, flashToast, !mobile.locked && !mobile.checking, mobile.fleet.activeKey, ev => pulseHandlerRef.current?.(ev))
   const livePulse = useLiveActivityPulse(wb.tasks, wb.threads)
   pulseHandlerRef.current = livePulse.onBusEvent
+  const reviewedThreads = useThreadReviewState(wb.threads, activeId, desktopView, dockOpen, dockTab)
   const prevFleetKeyRef = useRef(mobile.fleet.activeKey)
   useEffect(() => { if (prevFleetKeyRef.current !== mobile.fleet.activeKey) { prevFleetKeyRef.current = mobile.fleet.activeKey; setActiveId('secretary') } }, [mobile.fleet.activeKey])
   useEffect(() => { localStorage.setItem('dsh.activeThreadId', activeId) }, [activeId])
@@ -122,6 +124,7 @@ export function App() {
   }, [])
   const handleToggleSidebar = useCallback(() => { setSidebarCollapsed(v => !v) }, [])
   const handleSwarmUpdated = useCallback((sw: SwarmSummaryView) => { wb.setSwarms(prev => [sw, ...prev.filter(x => x.id !== sw.id)]) }, [wb.setSwarms])
+  const handleWorkflowUpdated = useCallback((wf: WorkflowRecipe) => { wb.setWorkflows(prev => prev.map(x => (x.id === wf.id ? wf : x))) }, [wb.setWorkflows])
 
   useEffect(() => {
     const prefix = wb.rulings.length > 0 ? `[待裁 ${wb.rulings.length}] ` : ''
@@ -166,22 +169,20 @@ export function App() {
   )
 
   if (mobile.checking) return <div className="mobile-lock-shell"><div className="mobile-lock-card muted">正在验证访问权限…</div></div>
-  if (mobile.locked) return (
-    <>
-      <MobileLockScreen
-        claiming={mobile.claiming} claimError={mobile.claimError} node={mobile.node} isRelayHub={mobile.isRelayHub}
-        relayNodes={mobile.relayNodes} fleetCount={mobile.fleet.entries.length} onSelectRelayNode={mobile.selectRelayNode}
-        onClaimPin={mobile.claimWithPin} onClaimPairUrl={mobile.claimWithPairUrl} onOpenFleetDrawer={() => setShowFleetDrawer(true)}
-      />
-      {fleetDrawer}
-    </>
-  )
+  if (mobile.locked) return <>
+    <MobileLockScreen claiming={mobile.claiming} claimError={mobile.claimError} node={mobile.node} isRelayHub={mobile.isRelayHub} relayNodes={mobile.relayNodes} fleetCount={mobile.fleet.entries.length} onSelectRelayNode={mobile.selectRelayNode} onClaimPin={mobile.claimWithPin} onClaimPairUrl={mobile.claimWithPairUrl} onOpenFleetDrawer={() => setShowFleetDrawer(true)} />
+    {fleetDrawer}
+  </>
 
   const archiveThread = (id: string) => { void api.updateThread(id, { archived: true }).then(() => { if (activeId === id) setActiveId('secretary') }) }
   const renameThread = (id: string, title: string) => { void api.updateThread(id, { title }).then(th => { wb.setThreads(prev => prev.map(x => x.id === id ? { ...x, title: th.title } : x)); flashToast('已重命名工位') }) }
   const deleteThread = (id: string) => { void api.deleteThread(id) }
   const handleThreadUpdated = (updated?: typeof activeThread) => { if (updated) wb.setThreads(prev => prev.map(x => (x.id === updated.id ? updated : x))); else void api.listThreads().then(wb.setThreads) }
   const openCustomNewThread = (wsId?: string) => { setNewWsId(wsId); setShowNew(true) }
+  const openRaceModal = (prefill = '') => { setRacePrefillPrompt(prefill); setShowRace(true) }; const openSwarmModal = (prefill = '') => { setSwarmPrefillGoal(prefill); setShowSwarm(true) }
+  const toggleTheme = () => setTheme(t => (t === 'dark' ? 'light' : 'dark')); const setActiveDraft = (val: string) => setDrafts(prev => ({ ...prev, [activeId]: val }))
+  const handleAbort = async () => { if (activeThread) await api.abortThread(activeThread.id); else await api.abortSecretaryChat() }
+  const loadMore = () => { if (activeThread) void wb.loadMoreTimeline(activeThread.id) }; const refreshWorkflows = () => void api.listWorkflowRuns().then(wb.setWorkflowRuns)
   const quickCreateThread = (wsId?: string) => {
     if (creatingThreadRef.current) return
     const targetWsId = wsId ?? activeThread?.workspaceId ?? wb.settings.workspaces[0]?.id
@@ -189,10 +190,6 @@ export function App() {
     creatingThreadRef.current = true; setCreatingThread(true); flashToast('正在准备工作区…')
     void api.createThread({ workspaceId: targetWsId }).then(th => { wb.setThreads(prev => [th, ...prev.filter(x => x.id !== th.id)]); selectChannel(th.id) }).catch(e => flashToast(e instanceof Error ? e.message : String(e))).finally(() => { creatingThreadRef.current = false; setCreatingThread(false) })
   }
-  const openRaceModal = (prefill = '') => { setRacePrefillPrompt(prefill); setShowRace(true) }; const openSwarmModal = (prefill = '') => { setSwarmPrefillGoal(prefill); setShowSwarm(true) }
-  const toggleTheme = () => setTheme(t => (t === 'dark' ? 'light' : 'dark')); const setActiveDraft = (val: string) => setDrafts(prev => ({ ...prev, [activeId]: val }))
-  const handleAbort = async () => { if (activeThread) await api.abortThread(activeThread.id); else await api.abortSecretaryChat() }
-  const loadMore = () => { if (activeThread) void wb.loadMoreTimeline(activeThread.id) }; const refreshWorkflows = () => void api.listWorkflowRuns().then(wb.setWorkflowRuns)
 
   return (
     <div className="app-shell">
@@ -221,7 +218,8 @@ export function App() {
           onOpenRace={() => openRaceModal()} onOpenSwarm={() => openSwarmModal()} onOpenImport={() => setShowImport(true)}
           onOpenCmdK={() => setShowCmdK(true)} onOpenMobilePair={() => setShowMobilePair(true)} onOpenGov={setGovTab}
           onToggleTheme={toggleTheme} onLogout={() => void mobile.logout()} onArchiveThread={archiveThread}
-          onRenameThread={renameThread} onDeleteThread={deleteThread} onToast={flashToast}
+          onRenameThread={renameThread} onDeleteThread={deleteThread}
+          onWorkflowUpdated={handleWorkflowUpdated} onOpenWorkflowRecipe={openPrecipitatedDraft} onToast={flashToast}
         />
       ) : (
         <>
@@ -237,7 +235,7 @@ export function App() {
           <div className="workspace-body">
             <ThreadSidebar
               collapsed={sidebarCollapsed} activeId={activeId} dockOpen={dockOpen} dockTab={dockTab} theme={theme}
-              advancedMode={advancedMode} conn={wb.conn} fleetLabel={fleetLabel} fleetCount={fleetCount} threads={wb.threads}
+              advancedMode={advancedMode} conn={wb.conn} fleetLabel={fleetLabel} fleetCount={fleetCount} threads={wb.threads} reviewedThreads={reviewedThreads}
               workspaces={wb.settings.workspaces} pendingRulingsCount={wb.rulings.length} focusBadgeCount={totalFocusBadge - attentionTasks}
               attentionTasksCount={attentionTasks} activeSwarmsCount={activeSwarmsCount} secretaryBusy={wb.secBusy} creatingThread={creatingThread}
               isLoopback={mobile.isLoopback} onOpenMobilePair={() => setShowMobilePair(true)} onMobileLogout={() => void mobile.logout()}
@@ -250,17 +248,19 @@ export function App() {
               desktopView={desktopView} activeThread={activeThread} threads={wb.threads} timeline={wb.timeline}
               feed={wb.feed} tasks={wb.tasks} secBusy={wb.secBusy} secStream={wb.secStream} secTools={wb.secTools}
               hasMore={wb.hasMore} rulings={wb.rulings} workflows={wb.workflows} connectors={wb.connectors} composerContext={composerContext}
+              harnesses={wb.harnesses} providers={wb.providers} settings={wb.settings}
               draftValue={drafts[activeId] ?? ''} onDraftChange={setActiveDraft} onLoadMore={loadMore} onSend={handleSend}
               onAbort={handleAbort} onPromoteQueue={async qid => { if (activeThread) await api.promoteQueued(activeThread.id, qid) }}
               onRemoveQueue={async qid => { if (activeThread) await api.removeQueued(activeThread.id, qid) }}
               onSlashAction={handleSlash} onHashSwitch={handleHashSwitch} onResolveRuling={wb.resolveRuling}
               onOpenTask={openTaskInspector} onOpenThread={selectChannel} onOpenFocus={() => openDockPane('focus')}
-              onConnectPrompt={setConnectPrompt} onTaskUpdated={wb.refreshTasks} onThreadUpdated={() => handleThreadUpdated()} onInsertFileRef={insertFileRef}
-              onOpenMemory={() => setGovTab('memory')} onTombstoneMemory={wb.tombstoneMemory} livePulseItems={livePulse.items} onToast={flashToast}
+              onConnectPrompt={setConnectPrompt} onTaskUpdated={wb.refreshTasks} onThreadUpdated={handleThreadUpdated} onOpenSettings={() => setGovTab('settings')} onInsertFileRef={insertFileRef}
+              onOpenMemory={() => setGovTab('memory')} onTombstoneMemory={wb.tombstoneMemory} livePulseItems={livePulse.items}
+              doctor={wb.doctor} onRefreshDoctor={wb.refreshDoctor} onWorkflowUpdated={handleWorkflowUpdated} onOpenWorkflowRecipe={openPrecipitatedDraft} onToast={flashToast}
             />
             <DiffDock
               open={dockOpen} activeTab={dockTab} theme={theme} advancedMode={advancedMode} dreamerRunning={wb.dreamerRunning}
-              thread={activeThread} threads={wb.threads} tasks={wb.tasks} rulings={wb.rulings}
+              thread={activeThread} threads={wb.threads} reviewedThreads={reviewedThreads} tasks={wb.tasks} rulings={wb.rulings}
               grants={wb.grants} watches={wb.watches} workspaces={wb.settings.workspaces} focusBadgeCount={totalFocusBadge}
               memoryAttention={wb.memoryAttention} evalProposals={wb.evalProposals} secBusy={wb.secBusy}
               onResolveMemoryAttention={wb.resolveMemoryAttention} onAdoptProposal={handleAdoptProposal} onOpenModules={() => setGovTab('modules')}

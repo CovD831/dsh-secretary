@@ -280,29 +280,44 @@ describe('w1-frontend-studio-dock: targeted bug regressions', () => {
     expect(onTabChange).not.toHaveBeenCalledWith('focus')
   })
 
-  it('Bug 2: hides Swarm/Workflows subpills and blocks switching to them in Calm Mode', async () => {
+  it('Bug 2: hides Swarm/Workflows in zero/completed Calm Mode and auto-surfaces active ones', async () => {
     const { DiffDock } = await loadAppComp('dock', 'DiffDock')
     const onTabChange = vi.fn()
-    const activeSwarm: SwarmSummaryView = {
-      id: 'sw-1',
+    const mkSwarm = (status: SwarmSummaryView['status']): SwarmSummaryView => ({
+      id: `sw-${status}`,
       title: 'Swarm',
       workspaceId: 'demo',
       goal: 'goal',
-      status: 'active',
+      status,
       headSeq: 1,
       autoTurnsSinceHuman: 0,
       maxAutoTurns: 5,
       createdAt: '2026-12-18T00:00:00Z',
       updatedAt: '2026-12-18T00:00:00Z',
       members: [],
-      workingCount: 1,
+      workingCount: status === 'active' ? 1 : 0,
       waitingCount: 0,
+    })
+    const completedSwarm = mkSwarm('completed')
+    const activeSwarm = mkSwarm('active')
+    const runningRun: WorkflowRunRecord = {
+      id: 'wf-run',
+      recipeId: 'r1',
+      recipeName: 'Flow',
+      input: 'go',
+      status: 'running',
+      currentStepIndex: 0,
+      steps: [{ id: 's1', label: 's1', kind: 'agent', status: 'running' }],
+      createdAt: '2026-12-18T00:00:00Z',
+      updatedAt: '2026-12-18T00:00:00Z',
     }
+    const completedRun: WorkflowRunRecord = { ...runningRun, id: 'wf-done', status: 'completed' }
 
     const { host, renderWith } = await mountComponent(DiffDock, makeDockProps({
       advancedMode: false,
       activeTab: 'focus',
-      swarms: [activeSwarm],
+      swarms: [completedSwarm],
+      workflowRuns: [completedRun],
       tasks: [makeTask({ id: 'tk-1' })],
       onTabChange,
     }))
@@ -315,7 +330,8 @@ describe('w1-frontend-studio-dock: targeted bug regressions', () => {
     await renderWith(makeDockProps({
       advancedMode: false,
       activeTab: 'tasks',
-      swarms: [activeSwarm],
+      swarms: [completedSwarm],
+      workflowRuns: [completedRun],
       tasks: [makeTask({ id: 'tk-1' })],
       onTabChange,
     }))
@@ -327,21 +343,10 @@ describe('w1-frontend-studio-dock: targeted bug regressions', () => {
 
     onTabChange.mockClear()
     await renderWith(makeDockProps({
-      advancedMode: true,
-      activeTab: 'swarms',
-      swarms: [activeSwarm],
-      tasks: [makeTask({ id: 'tk-1' })],
-      onTabChange,
-    }))
-    const advLabels = [...host.querySelectorAll('.dock-subpill')].map(el => el.textContent?.trim())
-    expect(advLabels.some(l => l?.startsWith('蜂群'))).toBe(true)
-    expect(advLabels.some(l => l?.startsWith('流水线'))).toBe(true)
-
-    onTabChange.mockClear()
-    await renderWith(makeDockProps({
       advancedMode: false,
       activeTab: 'swarms',
-      swarms: [activeSwarm],
+      swarms: [completedSwarm],
+      workflowRuns: [completedRun],
       tasks: [makeTask({ id: 'tk-1' })],
       onTabChange,
     }))
@@ -351,23 +356,53 @@ describe('w1-frontend-studio-dock: targeted bug regressions', () => {
     await renderWith(makeDockProps({
       advancedMode: false,
       activeTab: 'workflows',
-      swarms: [activeSwarm],
+      swarms: [completedSwarm],
+      workflowRuns: [completedRun],
       tasks: [makeTask({ id: 'tk-1' })],
       onTabChange,
     }))
     expect(onTabChange).toHaveBeenCalledWith('tasks')
+
+    // Active swarm / running workflow auto-surfaces even in Calm Mode
+    onTabChange.mockClear()
+    await renderWith(makeDockProps({
+      advancedMode: false,
+      activeTab: 'swarms',
+      swarms: [activeSwarm],
+      workflowRuns: [runningRun],
+      tasks: [makeTask({ id: 'tk-1' })],
+      onTabChange,
+    }))
+    expect(onTabChange).not.toHaveBeenCalled()
+    const liveCalmLabels = [...host.querySelectorAll('.dock-subpill')].map(el => el.textContent?.trim())
+    expect(liveCalmLabels.some(l => l?.startsWith('蜂群'))).toBe(true)
+    expect(liveCalmLabels.some(l => l?.startsWith('流水线'))).toBe(true)
 
     onTabChange.mockClear()
     await renderWith(makeDockProps({
       advancedMode: false,
       activeTab: 'focus',
       swarms: [activeSwarm],
+      workflowRuns: [],
       tasks: [makeTask({ id: 'tk-1' })],
       onTabChange,
     }))
-    const bgBtnAgain = [...host.querySelectorAll('button.dock-tab')].find(b => b.textContent?.includes('后台动态')) as HTMLButtonElement
-    await React.act(async () => { bgBtnAgain.click() })
-    expect(onTabChange).toHaveBeenLastCalledWith('tasks')
+    const bgBtnLive = [...host.querySelectorAll('button.dock-tab')].find(b => b.textContent?.includes('后台动态')) as HTMLButtonElement
+    await React.act(async () => { bgBtnLive.click() })
+    expect(onTabChange).toHaveBeenLastCalledWith('swarms')
+
+    // advancedMode=true always exposes Swarm & Workflows even when zero/completed
+    await renderWith(makeDockProps({
+      advancedMode: true,
+      activeTab: 'tasks',
+      swarms: [completedSwarm],
+      workflowRuns: [completedRun],
+      tasks: [makeTask({ id: 'tk-1' })],
+      onTabChange,
+    }))
+    const advLabels = [...host.querySelectorAll('.dock-subpill')].map(el => el.textContent?.trim())
+    expect(advLabels.some(l => l?.startsWith('蜂群'))).toBe(true)
+    expect(advLabels.some(l => l?.startsWith('流水线'))).toBe(true)
   })
 
   it('Bug 3: keeps only a single .nav-row.is-active channel in ThreadSidebar and uses aria-pressed on 待处理', async () => {

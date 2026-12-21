@@ -1,8 +1,9 @@
 /** 直连工位 Diff 审阅面板：Worktree 合并/PR/丢弃工具栏 + 复用型 DiffTableView + 行内批注发回。 */
-import { GitMerge, GitPullRequest, Trash2 } from 'lucide-react'
+import { GitMerge, GitPullRequest, MessageSquare, Trash2, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import type { MergePreflight, StructuredDiff, ThreadRecord } from '../../types'
+import type { DesktopSessionView } from '../DesktopSessionStage'
 import { DiffTableView, type BatchCommentInput } from './DiffTableView'
 import { RaceCompareBar } from './RaceCompareBar'
 import { ThreadPersistentBar } from './ThreadPersistentBar'
@@ -19,7 +20,7 @@ interface DiffDockThreadPaneProps {
   readonly loading: boolean
   readonly selectedPath: string
   readonly onSelectPath: (path: string) => void
-  readonly onOpenThread: (id: string) => void
+  readonly onOpenThread: (id: string, view?: DesktopSessionView) => void
   readonly onRefresh: (preserveBanner?: boolean) => Promise<void>
   readonly onBanner: (msg: string) => void
   readonly onThreadUpdated: () => void
@@ -30,6 +31,9 @@ export function DiffDockThreadPane(props: DiffDockThreadPaneProps) {
   const [viewMode, setViewMode] = useState<'unified' | 'split'>(readViewMode)
   const [armedMerge, setArmedMerge] = useState(false)
   const [armedDiscard, setArmedDiscard] = useState(false)
+  const [reworkSentCount, setReworkSentCount] = useState(0)
+
+  useEffect(() => { setReworkSentCount(0) }, [props.thread.id])
 
   useEffect(() => {
     if (!armedMerge) return
@@ -60,6 +64,7 @@ export function DiffDockThreadPane(props: DiffDockThreadPaneProps) {
     const text = `请按以下 Diff 行级批注修改代码：\n${lines.join('\n')}`
     try {
       await api.sendThreadMessage(props.thread.id, { text, delivery: 'auto' })
+      setReworkSentCount(items.length)
       props.onToast(`已将 ${items.length} 条 Diff 批注发回当前工位`)
       props.onThreadUpdated()
     } catch (e) {
@@ -135,6 +140,20 @@ export function DiffDockThreadPane(props: DiffDockThreadPaneProps) {
           {props.preflight && props.preflight.blockers.length > 0 && (
             <span className="pill pill-rust">{props.preflight.blockers[0]}</span>
           )}
+        </div>
+      )}
+
+      {reworkSentCount > 0 && (
+        <div className="rework-sent-bar" data-testid="rework-sent-bar" role="status">
+          <span>已将 {reworkSentCount} 条批注发回工位返工，改动将在完成后自动刷新</span>
+          <div className="topbar-group">
+            <button type="button" className="btn btn-primary btn-xs" onClick={() => props.onOpenThread(props.thread.id, 'chat')}>
+              <MessageSquare size={12} /> 查看返工对话
+            </button>
+            <button type="button" className="btn btn-ghost btn-xs" aria-label="收起返工提示" onClick={() => setReworkSentCount(0)}>
+              <X size={12} />
+            </button>
+          </div>
         </div>
       )}
 

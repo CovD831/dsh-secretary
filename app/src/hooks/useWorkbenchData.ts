@@ -4,7 +4,7 @@ import { api } from '../lib/api'
 import { govApi } from '../lib/api-gov'
 import { connectSse, type ConnState, type StreamEvent } from '../lib/sse'
 import type {
-  AppSettings, ApprovalGrant, ConnectorPreset, EvalProposalItem, FeedEntry, GuardDraftPrefill, HarnessProbe,
+  AppSettings, ApprovalGrant, ConnectorPreset, DoctorReport, DoctorTier, EvalProposalItem, FeedEntry, GuardDraftPrefill, HarnessProbe,
   MemoryAttentionView, ProviderSummary, PublicConnectorView, RulingItem, SwarmPostView, SwarmSummaryView,
   TaskRecord, ThreadRecord, ThreadTimelineItem, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord,
 } from '../types'
@@ -47,6 +47,7 @@ export function useWorkbenchData(
   const [memoryAttention, setMemoryAttention] = useState<MemoryAttentionView[]>([])
   const [evalProposals, setEvalProposals] = useState<EvalProposalItem[]>([])
   const [dreamerRunning, setDreamerRunning] = useState(false)
+  const [doctor, setDoctor] = useState<DoctorReport | null>(null)
 
   const activeIdRef = useRef(activeId)
   activeIdRef.current = activeId
@@ -63,7 +64,7 @@ export function useWorkbenchData(
     setFeed([]); setSecBusy(false); secBusyRef.current = false; bossTurnInFlightRef.current = false; activeAttemptIdRef.current = null; setSecStream(''); setSecTools([])
     setSseStartSeq(null); setTasks([]); setRulings([]); setGrants([]); setWatches([])
     setWorkflows([]); setWorkflowRuns([]); setWorkItems([]); setConnectors([]); setConnectorPresets([])
-    setSwarms([]); setRecentSwarmPosts([]); setMemoryAttention([]); setEvalProposals([]); setDreamerRunning(false)
+    setSwarms([]); setRecentSwarmPosts([]); setMemoryAttention([]); setEvalProposals([]); setDreamerRunning(false); setDoctor(null)
   }, [])
 
   const bootstrap = useCallback(async () => {
@@ -98,6 +99,9 @@ export function useWorkbenchData(
     setSecBusy(Boolean(hl.chatInFlight))
     setSseStartSeq(prev => (prev === null ? Math.max(fd.latestSeq, hl.latestSeq) : prev))
     void api.listHarnesses().then(list => { if (bootEpochRef.current === epoch) setHarnesses(list) }).catch(() => undefined)
+    void govApi.getDoctor('static').then(rep => {
+      if (bootEpochRef.current === epoch && rep && Array.isArray(rep.checks)) setDoctor(rep)
+    }).catch(() => undefined)
   }, [])
 
   useEffect(() => {
@@ -210,6 +214,11 @@ export function useWorkbenchData(
     return draft
   }, [flashToast])
 
+  const refreshDoctor = useCallback(async (tier: DoctorTier = 'connect') => {
+    const rep = await govApi.getDoctor(tier).catch(() => null)
+    if (rep && Array.isArray(rep.checks)) setDoctor(rep)
+  }, [])
+
   const refreshTasks = useCallback(() => { void Promise.all([api.listTasks().then(setTasks), api.listWorkItems().then(setWorkItems)]).catch(() => undefined) }, [])
   const refreshFocus = useCallback(() => {
     void Promise.all([api.listRulings().then(setRulings), api.listGrants().then(setGrants), api.listWatches().then(setWatches), api.listThreads().then(setThreads), api.listTasks().then(setTasks), refreshMemoryInbox()]).catch(() => undefined)
@@ -220,7 +229,7 @@ export function useWorkbenchData(
     feed, setFeed, secBusy, setSecBusy, secBusyRef, bossTurnInFlightRef, secStream, setSecStream, secTools, setSecTools,
     tasks, setTasks, rulings, setRulings, grants, setGrants, watches, setWatches,
     workflows, setWorkflows, workflowRuns, setWorkflowRuns, workItems, connectors, setConnectors, connectorPresets,
-    swarms, setSwarms, recentSwarmPosts, memoryAttention, evalProposals, dreamerRunning,
-    refreshTasks, resolveRuling, revokeGrant, refreshFocus, refreshMemoryInbox, resolveMemoryAttention, tombstoneMemory, adoptProposal, bootstrap, loadMoreTimeline,
+    swarms, setSwarms, recentSwarmPosts, memoryAttention, evalProposals, dreamerRunning, doctor,
+    refreshTasks, refreshDoctor, resolveRuling, revokeGrant, refreshFocus, refreshMemoryInbox, resolveMemoryAttention, tombstoneMemory, adoptProposal, bootstrap, loadMoreTimeline,
   }
 }

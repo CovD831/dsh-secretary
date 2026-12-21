@@ -2,8 +2,8 @@
 import { ExternalLink, GitBranch, Pause, Play, Plus, RefreshCw, Send, Trash2, Users } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { api } from '../../lib/api'
-import type {
-  HarnessProbe, ProviderSummary, SwarmMemberRole, SwarmPostView, SwarmSummaryView, WorkerHarnessId,
+import {
+  WORKER_HARNESS_IDS, type HarnessProbe, type ProviderSummary, type SwarmMemberRole, type SwarmPostView, type SwarmSummaryView, type WorkerHarnessId,
 } from '../../types'
 import { HarnessIcon } from '../HarnessIcon'
 
@@ -22,7 +22,7 @@ interface SwarmBoardPanelProps {
 }
 
 const ROLE_LABELS: Record<SwarmMemberRole, string> = { author: '工蜂', reviewer: '审查官', integrator: '集成官', worker: '协作者' }
-const HARNESS_OPTIONS: readonly WorkerHarnessId[] = ['pi', 'claude', 'codex', 'omp', 'opencode', 'gemini', 'agy', 'dsh']
+const HARNESS_OPTIONS = WORKER_HARNESS_IDS
 const EMPTY_ADD = { name: '', role: 'worker' as SwarmMemberRole, harness: 'pi' as WorkerHarnessId, provider: '', model: '', editMode: 'worktree' as 'worktree' | 'in-place', brief: '' }
 
 function formatTime(iso: string): string {

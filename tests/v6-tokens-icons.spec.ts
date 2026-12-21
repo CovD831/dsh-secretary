@@ -135,8 +135,8 @@ describe('v6.1 Warm-Neutral Stone tokens & monochrome HarnessIcon', () => {
     expect(commentLines.length / nonBlank.length).toBeLessThanOrEqual(0.15)
   })
 
-  it('renders accessible monochrome currentColor SVGs and display names for all 9 harnesses', () => {
-    const harnesses = ['pi', 'claude', 'codex', 'omp', 'opencode', 'gemini', 'agy', 'dsh', 'secretary']
+  it('renders accessible monochrome currentColor SVGs and display names for all 10 harnesses', () => {
+    const harnesses = ['pi', 'claude', 'codex', 'mcode', 'omp', 'opencode', 'gemini', 'agy', 'dsh', 'secretary']
     const serializedGlyphs = new Set<string>()
 
     for (const h of harnesses) {

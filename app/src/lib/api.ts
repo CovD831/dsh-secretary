@@ -4,7 +4,7 @@ import { buildFleetHeaders, resolveApiUrl } from './fleet-store'
 import type { PickDirectoryResponse } from '../components/composer/types'
 import type {
   AcceptanceItem, AcceptanceReport, AgentProfile, AppSettings, ApprovalGrant, ApprovalGrantScope, AttachmentRef, CapabilityId, ConnectorPreset, ConnectorTestResult, ExternalAppTarget, FeedEntry, GatewayDiscovery,
-  HarnessProbe, ImportableSession, MergePreflight, PickRaceOutcome, ProviderSummary, PublicConnectorView, RaceCompareResponse, RulingItem, StartRaceInput, StructuredDiff,
+  HarnessHandshakeResult, HarnessProbe, ImportableSession, MergePreflight, PickRaceOutcome, ProviderSummary, PublicConnectorView, RaceCompareResponse, RulingItem, StartRaceInput, StructuredDiff,
   TaskRecord, TaskTraceEvent, ThreadRecord, ThreadTimelineItem, UpsertConnectorPayload, WatchItem, WorkItemRecord, WorkerHarnessId, WorkflowRecipe, WorkflowRunRecord,
 } from '../types'
 
@@ -65,6 +65,8 @@ export const api = {
   saveProvider: (id: string, body: Record<string, unknown>) => request<unknown>(`/api/providers/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteProvider: (id: string) => request<unknown>(`/api/providers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   listHarnesses: (refresh = false) => request<{ items?: HarnessProbe[]; harnesses?: HarnessProbe[] }>(`/api/harnesses${refresh ? '?refresh=1' : ''}`).then(r => r.items ?? r.harnesses ?? []),
+  testHarness: (id: WorkerHarnessId, override?: Record<string, unknown>) =>
+    request<HarnessHandshakeResult>(`/api/harnesses/${encodeURIComponent(id)}/test`, { method: 'POST', body: JSON.stringify(override ? { override } : {}) }),
   getBadges: () => request<{ m6AttentionCount: number; rsiProposalCount: number }>('/api/governance/badges'),
 
   // Direct Threads

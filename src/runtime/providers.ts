@@ -259,6 +259,9 @@ export class ProviderManager {
         ? { ANTHROPIC_BASE_URL: anthropicBase, ...(key ? { ANTHROPIC_API_KEY: key } : {}) }
         : { OPENAI_BASE_URL: base, ...(key ? { OPENAI_API_KEY: key } : {}) }
     }
+    if (harness === 'mcode') {
+      return key ? { MINIMAX_API_KEY: key, MCODE_PROVIDER_API_KEY: key } : undefined
+    }
     if (harness === 'gemini') {
       const out: Record<string, string> = {}
       if (key) out.GEMINI_API_KEY = key

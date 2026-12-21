@@ -127,8 +127,10 @@ export class DirectThreadManager {
     readonly capabilities?: readonly CapabilityId[]; readonly strictIsolation?: boolean
   }): ThreadRecord {
     const cur = this.mustGet(id)
+    const cross = patch.harness !== undefined && patch.harness !== cur.harness
     const next: ThreadRecord = {
       ...cur,
+      ...(cross ? { provider: undefined, model: undefined, profileId: undefined } : {}),
       ...(patch.title !== undefined && patch.title.trim() ? { title: patch.title.trim().slice(0, 120) } : {}),
       ...(patch.archived !== undefined ? { archivedAt: patch.archived ? this.now().toISOString() : undefined } : {}),
       ...(patch.profileId !== undefined ? { profileId: patch.profileId || undefined } : {}),
@@ -298,11 +300,11 @@ export class DirectThreadManager {
   async handoff(threadId: string, targetHarness: WorkerHarnessId, note?: string): Promise<ThreadRecord> {
     const cur = this.mustGet(threadId)
     if (cur.status === 'running') throw httpErr(409, '请先停止当前回复再切换执行器交接')
-    const fromHarness = cur.harness; await this.releaseDriver(threadId)
+    const fromHarness = cur.harness, cross = targetHarness !== fromHarness; await this.releaseDriver(threadId)
     const { rows } = this.threadStore.listItems(threadId, { limit: 60 })
     const { summary, prompt, pack } = await buildStructuredHandoffPack({ thread: cur, rows, note })
     this.appendAndEmit(threadId, { id: `ho-${randomUUID().slice(0, 8)}`, kind: 'handoff', createdAt: this.now().toISOString(), fromHarness, toHarness: targetHarness, summary, handoffPack: pack })
-    const updated = this.emitUpdated({ ...cur, harness: targetHarness, canSteer: targetHarness === 'pi' || targetHarness === 'codex', externalSessionId: undefined, sessionFile: undefined })
+    const updated = this.emitUpdated({ ...cur, ...(cross ? { provider: undefined, model: undefined, profileId: undefined } : {}), harness: targetHarness, canSteer: targetHarness === 'pi' || targetHarness === 'codex', externalSessionId: undefined, sessionFile: undefined })
     if (prompt) await this.sendMessage(threadId, { text: prompt, delivery: 'auto', origin: 'handoff' })
     return this.get(threadId) ?? updated
   }

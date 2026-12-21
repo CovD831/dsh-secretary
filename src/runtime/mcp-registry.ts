@@ -260,6 +260,13 @@ export class McpRegistry {
   }
 }
 
+export function listEnabledMcpConfigs(stateDir: string): Array<{ readonly name: string; readonly config: ManagedMcpServerConfig }> {
+  const { mcpServers } = readRawMcpFile(join(stateDir, 'mcp.json'))
+  return Object.entries(mcpServers)
+    .filter(([, c]) => c.enabled !== false && (Boolean(c.command) || Boolean(c.url)) && (c as { type?: string }).type !== 'sse')
+    .map(([name, config]) => ({ name, config }))
+}
+
 export function resolveSessionMcpWiring(stateDir: string, mode: 'readonly' | 'coding'): {
   readonly enabledCount: number; readonly extensions: readonly InlineExtension[]; readonly extraToolNames: readonly string[]
 } {

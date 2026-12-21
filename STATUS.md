@@ -1,21 +1,19 @@
-# STATUS — dsh-secretary v7.9.5 (`v3-pi-core` · Skill 分层发现与 Pi 1.8.0 原生 MCP)
+# STATUS — dsh-secretary v7.9.7 (`v3-pi-core` · `mcode`/ACP + Phase 1 主链路融合)
 
-> 更新日期：2026-12-20 ｜ 当前分支：`v3-pi-core`（`6199276` → `f2dcf91`）｜ 守护进程：`127.0.0.1:4330`（PID `56506`）
+> 更新日期：2026-12-21 ｜ 当前分支：`v3-pi-core`（工作区将随本轮收口提交）｜ 旧常驻进程：`127.0.0.1:4330`（PID `56506`，未重启）
 
-## 当前基线
-- **v7.9.5 Skill 统一闭环（`MECH-009`，`6199276` + `f2dcf91`）**：`SkillRegistry` 按 `工作区(.agents/.claude) > 托管(<stateDir>/skills+modules) > 显式导入` 发现与开关，零盲扫宿主主目录（仅按需 `discoverHostSkills`）；一致注入 `TaskRunner` 与 `PiDirectDriver`（总秘维持 `noSkills: true`），经 `extraReadDirs` 放行只读读取已授权 Skill 而保留 `isHardRedline`；前端位于治理台「模块」→「技能 (Skills)」。
-- **v7.9.5 Pi 1.8.0 原生 MCP（`MECH-010`，`6199276` + `f2dcf91`）**：零新 npm 依赖复用 `createMcpExtension`/`createToolSearchExtension`/`createCodemodeExtension`，隔离于 `<stateDir>/mcp.json`（`0o600`、默认 `deferred` 防前缀膨胀、拒绝 legacy `sse`、显式导入默认 `enabled: false`、视图与回显密钥脱敏）；`guardExt` 置于 MCP 扩展前拦截只读写工具/审批写操作并脱敏 `tool_result`，退出干净关闭子进程；前端位于治理台「连接器」→「MCP 服务」。
-- **v7.9.4 基线保留（`66ba078` → `4396197`）**：前缀缓存审计与 `toolsHash`/`systemHash`、沙箱 `spill()` 脱敏、`MECH-008` 工作流草稿门禁与 `workflow.recipes.updated` SSE、`[待审未合并改动]` 去重与 `doctor.ts` 只读体检（新增 `skills/discovered`、`mcp/configured`）。
+## 当前基线（`v7.9.6` + Phase 1 已验收）
+- **`mcode`/ACP 与执行器体验（`MECH-011` / `MECH-012` / `v7.9.6`）**：`AcpDirectDriver` 暖进程复用、Codex Seatbelt 去嵌套、跨 Harness 交接清旧模型路由、执行器三态与秒级握手测通（`POST /api/harnesses/:id/test`）及桌面 `ComposerHarnessMenu` 快切。
+- **Phase 1 前端主链路融合**：
+  - Calm Mode 升级为「零态隐身、活跃即现」（`calm-surface.ts`），总秘流新增 `WorkflowDraftBanner`（一键启用 / 跳转编辑器）。
+  - 接入 `GET /api/doctor`：总秘冷启动/异常轻条 `DoctorHealthStrip`、设置页「体检 · 联网 · 巡检」`SettingsDoctorCard`，以及桌面工位报错行内自救条 `ThreadErrorRescueBar`。
+  - 工位「待验收」标记与已阅追踪（`useThreadReviewState`）、像素工坊点击直达变更、非对话页保留 `LiveActivityBar` 及 Diff 批注返工横幅。
 
-## 验证真值
-- **全仓单测**：`DSH_HOME=$(mktemp -d) npx vitest run` → **114 files / 585 passed（0 failed, 0 skipped）**（含 `tests/v79-skills-mcp.spec.ts` 真 Node JSON-RPC stdio MCP + `tool_search` + `guardExt` 拦截/脱敏/零僵尸回收）。
-- **构建与护栏**：`pnpm build:app && pnpm typecheck && pnpm build` 退出码 `0`；`pnpm check:guards` 退出码 `0`（`prodFiles=384 (62624 lines)`，测试脚本比 `54.5%`，`MECH-001`–`MECH-010` 通过）。
-- **活体体检（PID `56506`）**：`GET /api/doctor?tier=connect` 返回 `ok: true`（`ok: 10, warn: 0, fail: 0`）；`GET /api/skills` 发现本仓 3 个 Skill；`GET /api/mcp/servers` 隔离返回 `[]`。
-
-## 明确不做项
-- 严禁启动盲扫 `~/.claude` / `~/.pi` / `~/.agents`；严禁读写 `~/.dsh` / `~/.pi` 凭据文件；拒绝 legacy SSE MCP；拒绝总秘挂载 Worker Skill 或 MCP。
+## 验证真值（隔离目录与独立端口，未触 `~/.dsh` 与 `.env`）
+- **自动化全量门禁**：`DSH_HOME=$(mktemp -d) npx vitest run --maxWorkers=4` → **117 files / 600 passed (0 failed)**；`pnpm build:app && pnpm typecheck && pnpm build && pnpm check:guards` 退出码 `0`。
+- **真实浏览器实机验收**（`ego-browser` + 隔离服务端 `127.0.0.1:4399`）：桌面 `1440×900` 深浅双主题 + 移动 `390×844` 零横向溢出、零 JS 报错/CSP 拦截；仅非对话页运行中 `LiveActivityBar` 因隔离环境未配真实密钥由单测覆盖。
 
 ## 下一步（≤ 3 条）
-1. 在浏览器 `:4330`「治理台 → 模块 / 连接器」按需导入真实 Skill 与低风险只读 MCP（如 `context7`），验证 `deferred` 按需检索端到端体验。
-2. 推进 `.artifacts/swarm/w8-triage.md` 既有 `T2_heavy_causal` 活跃问题簇或梳理 `v3-pi-core` 合并前验收清单。
-3. 合并前复跑全仓单测与 `pnpm check:guards` 终验。
+1. 推进 **Phase 2（把高频能力搬到指尖）**：工位底栏能力/审批与 Grants 胶囊、Skill `/` 补全、桌面快捷指令及上下文缓存水位。
+2. 在工位「变更」页接入 `POST /api/browser-check`（截图与报错一键回传修复）。
+3. 补齐后台任务 Diff 全宽审阅弹窗与全能 `⌘K` 直达（待审批 / Doctor / Skill / MCP）。

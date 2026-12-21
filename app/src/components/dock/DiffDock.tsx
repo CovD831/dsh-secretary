@@ -2,7 +2,9 @@
 import { Bell, RefreshCw, X } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { api } from '../../lib/api'
+import { canShowSwarmSurface, canShowWorkflowSurface } from '../../lib/calm-surface'
 import type { ApprovalGrant, ApprovalGrantScope, EvalProposalItem, HarnessProbe, MemoryAttentionView, MergePreflight, ProviderSummary, RulingItem, StructuredDiff, SwarmPostView, SwarmSummaryView, TaskDetailTab, TaskRecord, ThreadRecord, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef } from '../../types'
+import type { DesktopSessionView } from '../DesktopSessionStage'
 import { DiffDockThreadPane } from './DiffDockThreadPane'
 import { FocusInboxPanel } from './FocusInboxPanel'
 import { GitHubTrackerPanel } from './GitHubTrackerPanel'
@@ -23,7 +25,6 @@ const BG_TABS: ReadonlyArray<{ readonly id: BgTabId; readonly label: string }> =
   { id: 'github', label: 'GitHub' },
 ]
 const isBgTab = (t: DockTabId): t is BgTabId => t === 'swarms' || t === 'tasks' || t === 'workflows' || t === 'github'
-const isAdvBgTab = (t: DockTabId): boolean => t === 'swarms' || t === 'workflows'
 
 interface DiffDockProps {
   readonly open: boolean
@@ -32,6 +33,7 @@ interface DiffDockProps {
   readonly advancedMode?: boolean
   readonly thread?: ThreadRecord
   readonly threads: readonly ThreadRecord[]
+  readonly reviewedThreads?: Readonly<Record<string, string>>
   readonly tasks: readonly TaskRecord[]
   readonly rulings: readonly RulingItem[]
   readonly grants: readonly ApprovalGrant[]
@@ -59,7 +61,7 @@ interface DiffDockProps {
   readonly onSelectSwarm: (id: string) => void
   readonly onSwarmUpdated: (swarm: SwarmSummaryView) => void
   readonly onOpenNewSwarm?: () => void
-  readonly onOpenThread: (id: string) => void
+  readonly onOpenThread: (id: string, view?: DesktopSessionView) => void
   readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
   readonly onRevokeGrant: (id: string) => Promise<void>
   readonly onTabChange: (t: DockTabId) => void
@@ -85,16 +87,18 @@ export function DiffDock(props: DiffDockProps) {
   const [banner, setBanner] = useState('')
   const [dragging, setDragging] = useState(false)
   const [rememberedBgTab, setRememberedBgTab] = useState<BgTabId | null>(null)
+  const showSwarms = canShowSwarmSurface(props.advancedMode, props.swarms)
+  const showWorkflows = canShowWorkflowSurface(props.advancedMode, props.workflowRuns)
+  const isHiddenBg = (t: DockTabId) => (t === 'swarms' && !showSwarms) || (t === 'workflows' && !showWorkflows)
 
   useEffect(() => {
-    if (!props.advancedMode && isAdvBgTab(props.activeTab)) {
+    if (isHiddenBg(props.activeTab)) {
       props.onTabChange('tasks')
-      setRememberedBgTab(prev => (prev && isAdvBgTab(prev) ? 'tasks' : prev))
+      setRememberedBgTab(prev => (prev && isHiddenBg(prev) ? 'tasks' : prev))
       return
     }
-    if (!props.advancedMode) setRememberedBgTab(prev => (prev && isAdvBgTab(prev) ? null : prev))
-    if (isBgTab(props.activeTab) && (props.advancedMode || !isAdvBgTab(props.activeTab))) setRememberedBgTab(props.activeTab)
-  }, [props.advancedMode, props.activeTab, props.onTabChange])
+    setRememberedBgTab(prev => (prev && isHiddenBg(prev) ? null : (isBgTab(props.activeTab) ? props.activeTab : prev)))
+  }, [showSwarms, showWorkflows, props.activeTab, props.onTabChange])
 
   const threadRef = useRef(props.thread)
   threadRef.current = props.thread
@@ -179,19 +183,16 @@ export function DiffDock(props: DiffDockProps) {
   const isViewportMode = props.activeTab === 'studio' || props.activeTab === 'screen'
   const bgActive = isBgTab(props.activeTab)
   const focusActive = !isDiffMode && !isViewportMode && !bgActive
-  const visibleBgTabs = useMemo(() => (props.advancedMode ? BG_TABS : BG_TABS.filter(t => !isAdvBgTab(t.id))), [props.advancedMode])
+  const visibleBgTabs = useMemo(() => BG_TABS.filter(t => (t.id === 'swarms' ? showSwarms : t.id === 'workflows' ? showWorkflows : true)), [showSwarms, showWorkflows])
   const openBgPanel = () => {
-    if (!props.advancedMode) {
-      props.onTabChange(rememberedBgTab && !isAdvBgTab(rememberedBgTab) ? rememberedBgTab : 'tasks')
-      return
-    }
-    props.onTabChange(rememberedBgTab ?? (activeSwarmsCount > 0 ? 'swarms' : 'tasks'))
+    const fallback: BgTabId = showSwarms && activeSwarmsCount > 0 ? 'swarms' : 'tasks'
+    props.onTabChange(rememberedBgTab && !isHiddenBg(rememberedBgTab) ? rememberedBgTab : fallback)
   }
   const refreshInfo: { readonly title: string; readonly onClick: () => void } | null = isDiffMode
     ? { title: '刷新 Diff', onClick: () => void loadDiff() }
     : focusActive ? { title: '刷新待你处理', onClick: props.onFocusRefresh }
     : props.activeTab === 'tasks' ? { title: '刷新后台任务', onClick: props.onTaskUpdated }
-    : props.advancedMode && props.activeTab === 'workflows' ? { title: '刷新流水线', onClick: props.onWorkflowRefresh }
+    : showWorkflows && props.activeTab === 'workflows' ? { title: '刷新流水线', onClick: props.onWorkflowRefresh }
     : null
 
   return (
@@ -262,7 +263,7 @@ export function DiffDock(props: DiffDockProps) {
         ) : props.activeTab === 'studio' ? (
           <Suspense fallback={<div className="muted">正在加载工作室…</div>}>
             <PixelStudioPane
-              theme={props.theme} threads={props.threads} tasks={props.tasks} rulings={props.rulings}
+              theme={props.theme} threads={props.threads} reviewedThreads={props.reviewedThreads} tasks={props.tasks} rulings={props.rulings}
               secBusy={Boolean(props.secBusy)} focusBadgeCount={props.focusBadgeCount}
               dreamerRunning={props.dreamerRunning} onOpenThread={props.onOpenThread}
               onOpenTask={id => { props.onSelectTask(id ?? null); props.onTabChange('tasks') }}
@@ -277,7 +278,7 @@ export function DiffDock(props: DiffDockProps) {
             selectedPath={selectedPath} onSelectPath={setSelectedPath} onOpenThread={props.onOpenThread}
             onRefresh={loadDiff} onBanner={setBanner} onThreadUpdated={props.onThreadUpdated} onToast={props.onToast}
           />
-        ) : props.advancedMode && props.activeTab === 'swarms' ? (
+        ) : showSwarms && props.activeTab === 'swarms' ? (
           <SwarmBoardPanel
             swarms={props.swarms} recentPosts={props.recentSwarmPosts} selectedSwarmId={props.selectedSwarmId}
             harnesses={props.harnesses} providers={props.providers} onSelectSwarm={props.onSelectSwarm}
@@ -290,7 +291,7 @@ export function DiffDock(props: DiffDockProps) {
             onSpawnedThread={props.onSpawnedThread} onPrefillPrompt={props.onPrefillPrompt}
             onOpenConnectors={props.onOpenConnectors} onToast={props.onToast}
           />
-        ) : props.advancedMode && props.activeTab === 'workflows' ? (
+        ) : showWorkflows && props.activeTab === 'workflows' ? (
           <WorkflowRunPanel
             runs={props.workflowRuns} onOpenTask={tid => { props.onSelectTask(tid); props.onTabChange('tasks') }}
             onPrecipitate={props.onPrecipitateDraft} onRefresh={props.onWorkflowRefresh} onToast={props.onToast}

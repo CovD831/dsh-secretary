@@ -419,17 +419,19 @@ describe('W2 frontend bugfixes', () => {
     expect(dock.classList.contains('is-closed')).toBe(true)
   })
 
-  it('Bug 5 (ui:calm-mode-mobile-leaks-swarm-workflow): hides swarm/workflow/race entries across mobile components when advancedMode=false', async () => {
+  it('Bug 5 (ui:calm-mode-mobile-leaks-swarm-workflow): hides zero/completed swarm & workflow entries in Calm Mode while auto-surfacing active ones', async () => {
     const { App } = await loadAppComp<{ App: unknown }>('app/src/App.tsx')
     const { MobileWorkbenchShell } = await loadAppComp<{ MobileWorkbenchShell: unknown }>('app/src/components/mobile/MobileWorkbenchShell.tsx')
     const { MobileFocusScreen } = await loadAppComp<{ MobileFocusScreen: unknown }>('app/src/components/mobile/MobileFocusScreen.tsx')
     const { MobileAgentsHome } = await loadAppComp<{ MobileAgentsHome: unknown }>('app/src/components/mobile/MobileAgentsHome.tsx')
     const { MobileSessionScreen } = await loadAppComp<{ MobileSessionScreen: unknown }>('app/src/components/mobile/MobileSessionScreen.tsx')
-    const swarms = [makeSwarm({ id: 'sw-1' })]
-    const runs: WorkflowRunRecord[] = [{
+    const completedSwarms = [makeSwarm({ id: 'sw-done', status: 'completed', workingCount: 0 })]
+    const activeSwarms = [makeSwarm({ id: 'sw-1', status: 'active' })]
+    const runningRuns: WorkflowRunRecord[] = [{
       id: 'wf-1', recipeId: 'r1', recipeName: '流水线1', input: 'test', status: 'running', currentStepIndex: 0,
       steps: [{ id: 's1', label: 'step1', kind: 'agent', status: 'running' }], createdAt: '2026-12-19T00:00:00Z', updatedAt: '2026-12-19T00:00:00Z',
     }]
+    const completedRuns: WorkflowRunRecord[] = [{ ...runningRuns[0]!, id: 'wf-done', status: 'completed' }]
 
     const onSelectL1Tab = vi.fn()
     const baseShellProps = {
@@ -455,10 +457,10 @@ describe('W2 frontend bugfixes', () => {
       grants: [],
       watches: [],
       workItems: [],
-      workflowRuns: runs,
+      workflowRuns: completedRuns,
       workflows: [],
       workspaces: [],
-      swarms,
+      swarms: completedSwarms,
       recentSwarmPosts: [],
       selectedSwarmId: null,
       selectedTaskId: null,
@@ -517,14 +519,20 @@ describe('W2 frontend bugfixes', () => {
     const calmBadge = shellMount.host.querySelector('.mobile-tab-badge')
     expect(calmBadge?.textContent?.trim()).toBe('2')
 
+    // Active swarm auto-surfaces in Calm Mode
+    await shellMount.renderWith({ ...baseShellProps, swarms: activeSwarms, l1Tab: 'focus' })
+    expect(shellMount.host.textContent).toContain('待办与蜂群')
+    expect(shellMount.host.textContent).toContain('蜂群协作')
+    expect(shellMount.host.querySelector('.mobile-tab-badge')?.textContent?.trim()).toBe('5')
+
     await shellMount.renderWith({ ...baseShellProps, advancedMode: true, l1Tab: 'focus' })
     expect(shellMount.host.textContent).toContain('待办与蜂群')
     expect(shellMount.host.textContent).toContain('蜂群协作')
     expect(shellMount.host.querySelector('.mobile-tab-badge')?.textContent?.trim()).toBe('5')
 
-    // MobileFocusScreen hides 流水线 tab in Calm Mode and falls back subTab from workflows -> rulings
+    // MobileFocusScreen hides 流水线 tab when no active workflow runs in Calm Mode, and auto-surfaces running ones
     const focusMount = await mountComp(MobileFocusScreen, {
-      rulings: [], grants: [], watches: [], threads: [], tasks: [], workItems: [], workflowRuns: runs, workspaces: [],
+      rulings: [], grants: [], watches: [], threads: [], tasks: [], workItems: [], workflowRuns: completedRuns, workspaces: [],
       selectedTaskId: null, focusBadgeCount: 0, advancedMode: true,
       onSelectTask: () => {}, onResolveRuling: async () => {}, onRevokeGrant: async () => {}, onOpenThread: () => {},
       onTaskUpdated: () => {}, onFocusRefresh: () => {}, onWorkflowRefresh: () => {}, onPrecipitateDraft: () => {}, onToast: () => {},
@@ -533,7 +541,7 @@ describe('W2 frontend bugfixes', () => {
     expect(wfTab).toBeDefined()
     await React.act(async () => { wfTab.click() })
     await focusMount.renderWith({
-      rulings: [], grants: [], watches: [], threads: [], tasks: [], workItems: [], workflowRuns: runs, workspaces: [],
+      rulings: [], grants: [], watches: [], threads: [], tasks: [], workItems: [], workflowRuns: completedRuns, workspaces: [],
       selectedTaskId: null, focusBadgeCount: 0, advancedMode: false,
       onSelectTask: () => {}, onResolveRuling: async () => {}, onRevokeGrant: async () => {}, onOpenThread: () => {},
       onTaskUpdated: () => {}, onFocusRefresh: () => {}, onWorkflowRefresh: () => {}, onPrecipitateDraft: () => {}, onToast: () => {},
@@ -543,7 +551,16 @@ describe('W2 frontend bugfixes', () => {
     const rulingsTab = [...focusMount.host.querySelectorAll('button[role="tab"]')].find(b => b.textContent?.includes('待拍板'))
     expect(rulingsTab?.getAttribute('aria-selected')).toBe('true')
 
-    // MobileAgentsHome hides 多路赛马 & 组建蜂群 in Calm Mode
+    await focusMount.renderWith({
+      rulings: [], grants: [], watches: [], threads: [], tasks: [], workItems: [], workflowRuns: runningRuns, workspaces: [],
+      selectedTaskId: null, focusBadgeCount: 0, advancedMode: false,
+      onSelectTask: () => {}, onResolveRuling: async () => {}, onRevokeGrant: async () => {}, onOpenThread: () => {},
+      onTaskUpdated: () => {}, onFocusRefresh: () => {}, onWorkflowRefresh: () => {}, onPrecipitateDraft: () => {}, onToast: () => {},
+    })
+    const liveFocusTabs = [...focusMount.host.querySelectorAll('button[role="tab"]')].map(b => b.textContent ?? '')
+    expect(liveFocusTabs.some(t => t.includes('流水线'))).toBe(true)
+
+    // MobileAgentsHome hides static 多路赛马 & 组建蜂群 in Calm Mode
     const agentsBase = {
       conn: 'open' as const, fleetLabel: '本机', isLoopback: true, activeFleetKey: '__local__', fleetEntries: [], relayNodes: [],
       threads: [], workspaces: [], rulingsCount: 0, secretaryBusy: false, advancedMode: false,
@@ -577,8 +594,8 @@ describe('W2 frontend bugfixes', () => {
     await sessMount.renderWith({ ...sessBase, advancedMode: true })
     expect(sessMount.host.textContent).toContain('发起多路赛马')
 
-    // Mounted App in mobile mode forwards advancedMode=false
-    setupAppEnv({ mobile: true, swarms })
+    // Mounted App in mobile mode with completed/no active swarms keeps Calm label 待办
+    setupAppEnv({ mobile: true, swarms: completedSwarms })
     const mobApp = await mountComp(App, {})
     for (let i = 0; i < 20; i++) {
       await React.act(async () => { await new Promise(r => setTimeout(r, 15)) })

@@ -10,7 +10,7 @@ import type { ThreadRecord, ThreadTimelineItem } from './types.ts'
 const MAX_INSPECT_BYTES = 4096
 
 const HarnessOptional = Type.Optional(Type.Union([
-  Type.Literal('pi'), Type.Literal('claude'), Type.Literal('codex'), Type.Literal('omp'),
+  Type.Literal('pi'), Type.Literal('claude'), Type.Literal('codex'), Type.Literal('mcode'), Type.Literal('omp'),
   Type.Literal('dsh'), Type.Literal('opencode'), Type.Literal('agy'), Type.Literal('gemini'),
 ], { description: '默认留空遵循工作区/档案配置；仅当老板明确点名执行器时填写' }))
 

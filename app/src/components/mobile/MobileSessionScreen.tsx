@@ -10,12 +10,13 @@ import type { ComposerContextProps, ComposerSendPayload } from '../composer/type
 import type { LivePulseItem } from '../../hooks/useLiveActivityPulse'
 import { LiveActivityBar } from '../timeline/LiveActivityBar'
 import { TimelineList } from '../timeline/TimelineList'
+import { WorkflowDraftBanner } from '../timeline/WorkflowDraftBanner'
 import { MobileComposer } from './MobileComposer'
 import { MobileModelSheet } from './MobileComposerSheets'
 import { MobileFilesSheet } from './MobileFilesSheet'
 import { MobileSourceSheet } from './MobileSourceSheet'
 
-const HANDOFF_HARNESSES: readonly WorkerHarnessId[] = ['pi', 'claude', 'codex', 'omp', 'opencode', 'gemini']
+const HANDOFF_HARNESSES: readonly WorkerHarnessId[] = ['pi', 'claude', 'codex', 'mcode', 'omp', 'opencode', 'gemini']
 
 interface MobileSessionScreenProps {
   readonly activeThread?: ThreadRecord
@@ -53,6 +54,8 @@ interface MobileSessionScreenProps {
   readonly onOpenRace: () => void
   readonly onArchiveThread: (id: string) => void
   readonly livePulseItems?: readonly LivePulseItem[]
+  readonly onWorkflowUpdated?: (recipe: WorkflowRecipe) => void
+  readonly onOpenWorkflowRecipe?: (recipe: WorkflowRecipe) => void
   readonly onToast: (msg: string) => void
 }
 
@@ -192,6 +195,7 @@ export function MobileSessionScreen(props: MobileSessionScreenProps) {
             />
           </div>
 
+          {!th && <WorkflowDraftBanner workflows={props.workflows} onEnabled={props.onWorkflowUpdated} onOpenRecipe={props.onOpenWorkflowRecipe} onToast={props.onToast} />}
           {!th && <LiveActivityBar items={props.livePulseItems ?? []} onOpenTask={props.onOpenTask} onOpenThread={props.onOpenThread} />}
 
           {th?.status === 'error' && (

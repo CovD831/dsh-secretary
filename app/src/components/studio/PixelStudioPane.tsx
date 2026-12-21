@@ -2,6 +2,7 @@ import { Maximize2, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import '../../styles/studio.css'
 import type { RulingItem, TaskRecord, ThreadRecord } from '../../types.ts'
+import type { DesktopSessionView } from '../DesktopSessionStage'
 import { HarnessIcon } from '../HarnessIcon.tsx'
 import { DioramaEngine } from './engine.ts'
 import type { DioramaBackdrop, HitBox } from './plans.ts'
@@ -10,12 +11,13 @@ import { projectThreadsToStudio } from './project-threads.ts'
 export interface PixelStudioPaneProps {
   readonly theme: 'light' | 'dark'
   readonly threads: readonly ThreadRecord[]
+  readonly reviewedThreads?: Readonly<Record<string, string>>
   readonly tasks?: readonly TaskRecord[]
   readonly rulings: readonly RulingItem[]
   readonly secBusy: boolean
   readonly focusBadgeCount: number
   readonly dreamerRunning?: boolean
-  readonly onOpenThread: (id: string) => void
+  readonly onOpenThread: (id: string, view?: DesktopSessionView) => void
   readonly onOpenTask?: (taskId?: string) => void
   readonly onOpenFocus: () => void
   readonly onClose?: () => void
@@ -58,9 +60,9 @@ export function PixelStudioPane(props: PixelStudioPaneProps) {
   const backdrop: DioramaBackdrop = props.theme === 'dark' ? 'walnut' : 'transparent'
   const projection = useMemo(
     () => projectThreadsToStudio({
-      threads: props.threads, tasks: props.tasks, rulings: props.rulings, secBusy: props.secBusy, dreamer: props.dreamerRunning, nowMs: Date.now(),
+      threads: props.threads, reviewedThreads: props.reviewedThreads ?? {}, tasks: props.tasks, rulings: props.rulings, secBusy: props.secBusy, dreamer: props.dreamerRunning, nowMs: Date.now(),
     }),
-    [props.threads, props.tasks, props.rulings, props.secBusy, props.dreamerRunning, nowTick],
+    [props.threads, props.reviewedThreads, props.tasks, props.rulings, props.secBusy, props.dreamerRunning, nowTick],
   )
   const liveFeed = useMemo(() => projection.feed.slice(0, 6), [projection.feed])
 
@@ -130,18 +132,21 @@ export function PixelStudioPane(props: PixelStudioPaneProps) {
           <div className="studio-shortcut-list">
             {liveFeed.map(entry => {
               const w = entry.worker
-              const dotCls = entry.threadStatus
-                ? (DOT_CLS[entry.threadStatus] ?? 'pulse-dot is-idle')
-                : w.tag === '异常' ? 'pulse-dot is-error' : (DOT_CLS[w.status] ?? 'pulse-dot is-idle')
+              const dotCls = entry.pendingReview
+                ? 'pulse-dot is-review'
+                : entry.threadStatus
+                  ? (DOT_CLS[entry.threadStatus] ?? 'pulse-dot is-idle')
+                  : w.tag === '异常' ? 'pulse-dot is-error' : (DOT_CLS[w.status] ?? 'pulse-dot is-idle')
               const hasDiff = Boolean(entry.diffStat && (entry.diffStat.additions > 0 || entry.diffStat.deletions > 0))
               const onClick = () => {
                 if (w.actionType === 'open-task') (props.onOpenTask ?? (() => props.onOpenFocus()))(w.id)
-                else props.onOpenThread(w.id)
+                else props.onOpenThread(w.id, entry.pendingReview ? 'changes' : undefined)
               }
               return (
                 <button key={`${entry.source}:${w.id}`} type="button" className="studio-shortcut-row" onClick={onClick} title={w.subtitle || w.title}>
                   <span className={dotCls} /><HarnessIcon harness={w.harness} size={13} />
                   <span className="studio-shortcut-title">{w.title || w.id}</span>
+                  {entry.pendingReview && <span className="pill pill-brass">待验收</span>}
                   {hasDiff && entry.diffStat ? (
                     <span className="diff-stat-chip mono"><span className="diff-stat-add">+{entry.diffStat.additions}</span><span className="diff-stat-del">-{entry.diffStat.deletions}</span></span>
                   ) : w.tag ? (

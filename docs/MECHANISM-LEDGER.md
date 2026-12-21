@@ -102,3 +102,23 @@
 - **损害与代价**: MCP 启用数量大于 0 时会话生命周期需在 `bindExtensions` 与 `finally` 阶段等待子进程清理；`doctor.ts` 连通检查及治理弹窗新增 MCP 体检与管理项。
 - **证伪单测**: `tests/v79-skills-mcp.spec.ts`
 - **淘汰条件**: 若上游 Pi 将 MCP 工具风控、凭据隔离与按需暴露策略完全内建到 `createAgentSession` 配置项中，可移除 `guardExt` 外部包装与部分 `McpRegistry` 胶水（`Simplify`）。
+
+## [MECH-011] 常驻治理化 ACP 长会话驱动（`AcpDirectDriver`）与 `mcode` 原生接入
+- **状态**: active
+- **动作**: Add
+- **来源**: 异构 Harness 协同与 MiniMax Code (`mcode`) 接入 · 消除 ACP 直连工位每轮冷启、权限硬放行与 L2 MCP 失明断层
+- **根因契约**: 此前 Direct Thread 的全部 ACP 执行器走 `ExternalDirectDriver` -> `runAcpAdapter`，每轮结束后即强杀子进程，且 `session/request_permission` 硬编码放行（`unmeasured`）、`mcpServers` 硬编码空数组 `[]`、中断只能粗暴杀进程组。现由 `AcpDirectDriver` + `acp-rpc.ts` 常驻暖进程承载 `mcode`/`omp`/`opencode`/`agy`/`gemini`（及显式 `--acp` 的 `dsh`）：首轮完成 `initialize` 能力协商与 `session/new`（或 `loadSession` 续接）后复用同一子进程；`session/request_permission` 经 `evaluateAcpPermission` 强制拦截硬红线与路径穿越并桥接 `RulingManager` 审批（仅在非只读操作上应用工作区写边界，防误杀合法全局依赖只读）；仅向支持 `mcpHttp` 的客户端单向投影 `<stateDir>/mcp.json` 中已启用的 stdio/http MCP；中断优先发 `session/cancel` 并在宽限期满强杀重建防残留 busy 态；`mcode` 槽位放行 `~/.minimax`/`~/.mcode` 且无显式 `providerId` 时零覆写密钥以保留原生 `mcode login` 与夜间闲时折扣。
+- **提升了什么**: ACP 直连工位多轮零冷启复用 PID、补齐 `agent_thought_chunk` 推理流与 `cachedReadTokens` 记账，纳入与 Pi/Codex 同级的 `RulingManager` 审批与 L2 MCP 投影治理，并零改写宿主机配置接入 `mcode`。
+- **损害与代价**: 新增产品文件 `src/runtime/direct-threads/acp-rpc.ts` 与 `src/runtime/direct-threads/acp-driver.ts`；若某个 ACP 客户端在 `session/request_permission` 之外静默绕过权限请求执行内部工具，应用层无法拦截，仍须依赖最外层 OS Seatbelt 兜底。
+- **证伪单测**: `tests/v79-acp-direct-mcode.spec.ts`
+- **淘汰条件**: 若未来所有主流外部 CLI 均提供标准化、自带持久化审批回调与统一 MCP 注入的官方 SDK，可简化自研 `acp-rpc.ts` 桥接层（`Simplify`）。
+
+## [MECH-012] Codex 外层 macOS Seatbelt 去重嵌套并提升 approvalPolicy='untrusted' 保全事前门禁
+- **状态**: active
+- **动作**: Tighten
+- **来源**: 异构 Harness 真实联测（Live S2/S3）· `src/runtime/direct-threads/codex-driver.ts` + `src/runtime/direct-threads/manager.ts`
+- **根因契约**: 外层 `spawnSandboxedCli` 已在 macOS `/usr/bin/sandbox-exec` 内启动 `codex app-server`，而 `CodexAppServerDriver` 此前传入 `sandbox: 'workspace-write'` 导致 Codex 每次执行 shell 都触发内层嵌套 `sandbox_apply: Operation not permitted (exit 71)`，使命令行工具全军覆没；同时实证探测证明若仅将内层放宽为 `danger-full-access` 而保持 `approvalPolicy: 'on-request'`，Codex 会静默吞掉命令审批回调从而架空 `PreToolGuardPolicy` 与 `RulingManager`。现规定当 `sandboxMode === 'macos-seatbelt'` 时传 `sandbox: 'danger-full-access'` + `approvalPolicy: 'untrusted'`，既依赖外层 OS Seatbelt 物理锁死 `.env`/`~/.dsh`/工作区外写，又迫使未信任命令全量过 `evaluateCodexApproval`（安全命令在 `smart-auto` 下零弹窗自动 `accept`，硬红线直接 `decline`，外呼与消费命令入 `RulingManager`）。同步修复 `DirectThreadManager.handoff/update` 跨 Harness 切换未清理旧 `provider`/`model`/`profileId` 导致的串台污染。
+- **提升了什么**: 消除 Codex 直连工位在 macOS Seatbelt 下的嵌套沙箱崩溃，在真实异构 Handoff 与 Swarm 审查场景恢复 `bash`/`git diff`/`node --test` 执行能力，且不损失半点外层 OS 隔离与事前门禁覆盖。
+- **损害与代价**: 外层处于 `macos-seatbelt` 时每个命令行执行会多一次 JSON-RPC `requestApproval` 往返（工作区常见只读/测试命令在 `smart-auto` 下本地秒判放行，额外延迟可忽略）；内层工作区精细写约束完全交由外层 `buildCliSandboxProfile` 与 `PreToolGuardPolicy` 共同承担。
+- **证伪单测**: `tests/codex-app-server-driver.spec.ts`, `tests/v4-race-handoff.spec.ts`
+- **淘汰条件**: 若未来上游 macOS 支持合法安全的多层嵌套 Seatbelt 或 Codex 原生支持注入外部只读/策略钩子而无需自身 `sandbox-exec`，可恢复单一协调策略（`Simplify`）。

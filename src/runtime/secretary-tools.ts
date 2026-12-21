@@ -16,7 +16,7 @@ import type { TaskRunner } from './workers.ts'
 import { resolveWorkItemForRef } from './worktree-rework-helper.ts'
 
 const HarnessParam = Type.Optional(Type.Union([
-  Type.Literal('pi'), Type.Literal('claude'), Type.Literal('codex'),
+  Type.Literal('pi'), Type.Literal('claude'), Type.Literal('codex'), Type.Literal('mcode'),
   Type.Literal('dsh'), Type.Literal('opencode'), Type.Literal('agy'), Type.Literal('gemini'),
 ], { description: '默认留空遵循老板配置；除非老板明确点名，严禁擅自填写外部 CLI' }))
 

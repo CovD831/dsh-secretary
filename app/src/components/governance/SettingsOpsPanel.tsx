@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import { govApi } from '../../lib/api-gov'
 import type { AppSettings, CalibrationStatus, PatrolStatusView, WebSearchConfigView } from '../../types'
+import { SettingsDoctorCard } from './SettingsDoctorCard'
 
 const WEB_PROVIDERS = [
   ['auto', 'auto（自动）'],
@@ -136,6 +137,7 @@ export function SettingsOpsPanel(props: {
 
   return (
     <div className="gov-section">
+      <SettingsDoctorCard onMessage={props.onMessage} />
       <section className="gov-section">
         <div className="gov-section-head">
           <h3 className="gov-section-title">联网检索（Web Search）</h3>

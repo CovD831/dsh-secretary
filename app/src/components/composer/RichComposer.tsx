@@ -1,11 +1,11 @@
 /** Orca 悬浮输入台：@文件、贴图/附图、/命令、#执行器、语音听写、吸底裁决条与队列控制。 */
-import { ArrowUp, AtSign, ChevronDown, FileCode2, FileText, Image as ImageIcon, Mic, MicOff, Paperclip, Slash, Square, Zap } from 'lucide-react'
+import { ArrowUp, AtSign, FileCode2, FileText, Image as ImageIcon, Mic, MicOff, Paperclip, Slash, Square, Zap } from 'lucide-react'
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
 import { api } from '../../lib/api'
-import type { ApprovalGrantScope, AttachmentRef, QueuedMessage, RulingItem, WorkflowRecipe } from '../../types'
-import { HarnessIcon } from '../HarnessIcon'
+import type { AppSettings, ApprovalGrantScope, AttachmentRef, HarnessProbe, ProviderSummary, QueuedMessage, RulingItem, ThreadRecord, WorkflowRecipe } from '../../types'
 import { HASH_HARNESSES, matchSlashCommands, type PopoverOption } from './composer-commands'
 import { ComposerContextBar } from './ComposerContextBar'
+import { ComposerHarnessMenu } from './ComposerHarnessMenu'
 import { RulingDock } from './RulingDock'
 import { COMPOSER_FILE_ACCEPT, isSupportedUploadFile, type ComposerContextProps, type ComposerSendPayload } from './types'
 
@@ -27,6 +27,11 @@ export interface RichComposerProps {
   readonly queueHeld?: boolean
   readonly pendingRulings: readonly RulingItem[]
   readonly workflows?: readonly WorkflowRecipe[]
+  readonly thread?: ThreadRecord
+  readonly hasHistory?: boolean
+  readonly harnesses?: readonly HarnessProbe[]
+  readonly providers?: readonly ProviderSummary[]
+  readonly settings?: AppSettings
   readonly draftValue: string
   readonly composerContext?: ComposerContextProps
   readonly onDraftChange: (v: string) => void
@@ -36,6 +41,9 @@ export interface RichComposerProps {
   readonly onRemoveQueue?: (qid: string) => Promise<void>
   readonly onSlashAction: (cmd: string, arg: string) => Promise<boolean>
   readonly onHashSwitch: (target: string) => Promise<void>
+  readonly onThreadUpdated?: (th?: ThreadRecord) => void
+  readonly onOpenSettings?: () => void
+  readonly onToast?: (msg: string) => void
   readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
 }
 
@@ -155,12 +163,6 @@ export function RichComposer(props: RichComposerProps) {
     if (popKind === 'slash') { closePopover(); return }
     const m = matchSlashCommands('', props.workflows)
     setPopKind(m.length ? 'slash' : null); setPopItems(m); setPopIdx(0); setTriggerRange([0, 0]); textareaRef.current?.focus()
-  }
-
-  const toggleHashPopover = () => {
-    if (popKind === 'hash') { closePopover(); return }
-    const len = props.draftValue.length
-    setPopKind('hash'); setPopItems([...HASH_HARNESSES]); setPopIdx(0); setTriggerRange([len, len])
   }
 
   const toggleVoice = () => {
@@ -286,11 +288,12 @@ export function RichComposer(props: RichComposerProps) {
             <button type="button" className="composer-tool-btn" data-testid="composer-attach-btn" onClick={() => fileInputRef.current?.click()} disabled={uploading} title="添加图片或文本文件" aria-label="添加附件">{uploading ? <ImageIcon size={14} /> : <Paperclip size={14} />}</button>
             <input ref={fileInputRef} type="file" accept={COMPOSER_FILE_ACCEPT} hidden onChange={e => { const f = e.target.files?.[0]; if (f) void uploadAttachmentFile(f); e.target.value = '' }} />
             {props.mode === 'thread' && (
-              <button type="button" className="composer-harness-btn" onClick={toggleHashPopover} title="切换执行器 (#)">
-                <HarnessIcon harness={props.harnessId ?? 'pi'} size={13} />
-                <span>{props.harnessLabel}</span>
-                <ChevronDown size={12} />
-              </button>
+              <ComposerHarnessMenu
+                harnessId={props.harnessId} harnessLabel={props.harnessLabel} thread={props.thread} busy={props.busy}
+                hasHistory={props.hasHistory} harnesses={props.harnesses} providers={props.providers} settings={props.settings}
+                onHashSwitch={props.onHashSwitch} onThreadUpdated={props.onThreadUpdated}
+                onOpenSettings={props.onOpenSettings} onToast={props.onToast ?? setNote}
+              />
             )}
             {(props.mode === 'secretary' || Boolean(props.workspaceId)) && <button type="button" className="composer-tool-btn" data-testid="composer-at-btn" onClick={triggerAtButton} title="引用工作区文件 (@)" aria-label="引用文件"><AtSign size={14} /></button>}
             <button type="button" className="composer-tool-btn" onClick={triggerSlashButton} title="快捷命令 (/)" aria-label="快捷命令"><Slash size={13} /></button>

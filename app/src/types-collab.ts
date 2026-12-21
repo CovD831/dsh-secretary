@@ -1,6 +1,6 @@
 /** 工作区、配置探测、Diff 统计与记忆注意力等相关共享 DTO 契约。 */
 import type { MemoryAttentionItem } from './types-gov.ts'
-import type { CapabilityId, WorkerHarnessId } from './types.ts'
+import type { CapabilityId, HarnessProtocol, WorkerHarnessId } from './types.ts'
 
 export interface ImportableSession {
   readonly provider: 'claude' | 'codex'
@@ -37,13 +37,34 @@ export interface ProviderSummary {
   readonly models: readonly { readonly id: string; readonly name?: string }[]
 }
 
+export type HarnessReadiness = 'ready' | 'needs_auth' | 'uninstalled' | 'disabled'
+export type HarnessAuthSource = 'native' | 'byok' | 'none'
+
 export interface HarnessProbe {
   readonly id: WorkerHarnessId
   readonly label: string
+  readonly protocol?: HarnessProtocol
   readonly available: boolean
   readonly version?: string
   readonly reason?: string
-  readonly detectedConfig?: { readonly model?: string; readonly effort?: string; readonly availableModels?: readonly string[] }
+  readonly readiness?: HarnessReadiness
+  readonly authSource?: HarnessAuthSource
+  readonly authHint?: string
+  readonly installHint?: string
+  readonly detectedConfig?: { readonly model?: string; readonly baseUrl?: string; readonly effort?: string; readonly availableModels?: readonly string[]; readonly source?: string }
+}
+
+export interface HarnessHandshakeResult {
+  readonly ok: boolean
+  readonly harness: WorkerHarnessId
+  readonly status: 'ok' | 'needs_auth' | 'unreachable' | 'uninstalled' | 'error'
+  readonly protocol: HarnessProtocol
+  readonly latencyMs: number
+  readonly authSource: HarnessAuthSource
+  readonly summary: string
+  readonly detail?: string
+  readonly version?: string
+  readonly resolvedModel?: string
 }
 
 export interface AgentProfile {

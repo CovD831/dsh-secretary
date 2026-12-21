@@ -9,7 +9,9 @@ export * from './types-collab.ts'
 
 export type TaskDetailTab = 'brief' | 'report' | 'diff' | 'trace'
 
-export type WorkerHarnessId = 'pi' | 'claude' | 'codex' | 'omp' | 'dsh' | 'opencode' | 'agy' | 'gemini'
+export type WorkerHarnessId = 'pi' | 'claude' | 'codex' | 'mcode' | 'omp' | 'dsh' | 'opencode' | 'agy' | 'gemini'
+export type HarnessProtocol = 'embedded' | 'stream-json' | 'codex-json' | 'acp'
+export const WORKER_HARNESS_IDS: readonly WorkerHarnessId[] = ['pi', 'claude', 'codex', 'mcode', 'omp', 'opencode', 'gemini', 'agy', 'dsh']
 export type CapabilityId = 'gflow' | 'colab' | 'web' | 'github' | 'cloudflare'
 export type ThreadStatus = 'idle' | 'running' | 'waiting_approval' | 'resting' | 'error'
 export type ToolCallCategory = 'read' | 'edit' | 'bash' | 'search' | 'web' | 'mcp' | 'other'

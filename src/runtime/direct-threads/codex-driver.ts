@@ -58,6 +58,7 @@ export class CodexAppServerDriver implements DirectSessionDriver {
   isBusy(): boolean { return Boolean(this.activeTurn) }
 
   private approvalPolicyFor(settings: Settings): 'untrusted' | 'on-request' {
+    if (this.proc?.sandboxMode === 'macos-seatbelt') return 'untrusted'
     const ws = settings.workspaces.find(w => w.id === this.deps.thread.workspaceId)
     const mode: ApprovalMode = ws?.approvalMode ?? settings.approvalMode ?? 'smart-auto'
     return mode === 'always-ask' ? 'untrusted' : 'on-request'
@@ -108,8 +109,9 @@ export class CodexAppServerDriver implements DirectSessionDriver {
       rpc.notify('initialized')
       const model = stripProviderModelPrefix(this.deps.thread.model || override?.model, providerId)
       const capPrompt = buildCapabilityPrompt(this.deps.thread.capabilities, this.deps.thread.workDir)
+      const sandbox = proc.sandboxMode === 'macos-seatbelt' ? 'danger-full-access' : 'workspace-write'
       const common = {
-        cwd: this.deps.thread.workDir, approvalPolicy: this.approvalPolicyFor(settings), sandbox: 'workspace-write',
+        cwd: this.deps.thread.workDir, approvalPolicy: this.approvalPolicyFor(settings), sandbox,
         ...(model ? { model } : {}), ...(capPrompt ? { developerInstructions: capPrompt } : {}),
       }
       const res = this.externalSessionId

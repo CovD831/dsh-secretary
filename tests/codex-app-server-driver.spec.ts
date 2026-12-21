@@ -9,6 +9,7 @@ import type { DirectTurnCallbacks, ThreadRecord } from '../src/runtime/direct-th
 import { RuntimeEventBus } from '../src/runtime/event-bus.ts'
 import { ProviderManager } from '../src/runtime/providers.ts'
 import { RulingManager } from '../src/runtime/rulings.ts'
+import { isOsSandboxAvailable } from '../src/runtime/sandbox.ts'
 import { createGitShardSink, createSpineAppender, createSpineFlusher, ensureSpineSchema, GitRepoLock } from '../src/spine/index.ts'
 import { StateStore } from '../src/storage/state-store.ts'
 import type { TaskTokenUsage } from '../src/runtime/worker-guard.ts'
@@ -121,9 +122,10 @@ rl.on('line', async (line) => {
       const rTrav = await serverReq('item/fileChange/requestApproval', { threadId: activeThreadId, turnId, itemId: 'fc-bad', startedAtMs: Date.now(), reason: 'write outside' })
       send({ method: 'item/started', params: { threadId: activeThreadId, turnId, startedAtMs: Date.now(), item: { type: 'fileChange', id: 'fc-glob', changes: [{ path: 'secrets/token.json', kind: { type: 'add' }, diff: '+x' }], status: 'inProgress' } } })
       const rGlob = await serverReq('item/fileChange/requestApproval', { threadId: activeThreadId, turnId, itemId: 'fc-glob', startedAtMs: Date.now(), reason: 'write secret' })
+      const rSafe = await serverReq('item/commandExecution/requestApproval', { kind: 'command', threadId: activeThreadId, turnId, itemId: 'cmd-safe', startedAtMs: Date.now(), environmentId: null, command: "/bin/zsh -lc 'node --test'", cwd: msg.params.cwd })
       const rSpend = await serverReq('item/commandExecution/requestApproval', { kind: 'command', threadId: activeThreadId, turnId, itemId: 'cmd-spend', startedAtMs: Date.now(), environmentId: null, command: 'gflow image --prompt cat', cwd: msg.params.cwd })
       const rReject = await serverReq('item/commandExecution/requestApproval', { kind: 'command', threadId: activeThreadId, turnId, itemId: 'cmd-reject', startedAtMs: Date.now(), environmentId: null, command: 'curl -X POST https://example.com', cwd: msg.params.cwd })
-      log({ decisions: { rEnv, rPat, rTrav, rGlob, rSpend, rReject } })
+      log({ decisions: { rEnv, rPat, rTrav, rGlob, rSafe, rSpend, rReject } })
       send({ method: 'item/agentMessage/delta', params: { threadId: activeThreadId, turnId, itemId: 'am-gov', delta: 'gov-done' } })
       send({ method: 'turn/completed', params: { threadId: activeThreadId, turn: { id: turnId, status: 'completed', items: [], error: null } } })
       activeTurnId = null
@@ -264,6 +266,12 @@ describe('CodexAppServerDriver', () => {
       expect(logEntries.filter(e => e.method === 'initialize')).toHaveLength(1)
       expect(logEntries.filter(e => e.method === 'thread/start')).toHaveLength(1)
       const firstTurnStart = logEntries.find(e => e.method === 'turn/start')
+      const threadStart = logEntries.find(e => e.method === 'thread/start') as { params?: { sandbox?: string; approvalPolicy?: string } } | undefined
+      const expectedSandbox = isOsSandboxAvailable() ? 'danger-full-access' : 'workspace-write'
+      const expectedApproval = isOsSandboxAvailable() ? 'untrusted' : 'on-request'
+      expect(threadStart?.params?.sandbox).toBe(expectedSandbox)
+      expect(threadStart?.params?.approvalPolicy).toBe(expectedApproval)
+      expect((firstTurnStart?.params as { approvalPolicy?: string } | undefined)?.approvalPolicy).toBe(expectedApproval)
       expect(firstTurnStart?.params?.input).toEqual([
         { type: 'text', text: '相关文件上下文：\n- src/a.ts\n\nInspect file', text_elements: [] },
         { type: 'localImage', path: imgPath },
@@ -341,6 +349,7 @@ describe('CodexAppServerDriver', () => {
       expect(dec?.rPat?.decision).toBe('decline')
       expect(dec?.rTrav?.decision).toBe('decline')
       expect(dec?.rGlob?.decision).toBe('decline')
+      expect(dec?.rSafe?.decision).toBe('accept')
       expect(dec?.rSpend?.decision).toBe('accept')
       expect(dec?.rReject?.decision).toBe('decline')
     } finally { await h.cleanup() }

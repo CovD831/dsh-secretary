@@ -235,3 +235,22 @@ export interface ProviderPreset {
   readonly api: string
   readonly baseUrl: string
 }
+
+export type DoctorTier = 'static' | 'connect'
+export type DoctorStatus = 'ok' | 'warn' | 'fail'
+
+export interface DoctorCheckItem {
+  readonly id: string
+  readonly tier: DoctorTier
+  readonly status: DoctorStatus
+  readonly detail: string
+  readonly fixHint?: string
+}
+
+export interface DoctorReport {
+  readonly ok: boolean
+  readonly tier: DoctorTier
+  readonly checkedAt: string
+  readonly summary: { readonly ok: number; readonly warn: number; readonly fail: number }
+  readonly checks: readonly DoctorCheckItem[]
+}

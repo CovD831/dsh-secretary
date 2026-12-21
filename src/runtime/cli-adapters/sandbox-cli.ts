@@ -48,6 +48,7 @@ function harnessStateDirs(harness: ExternalHarnessId, home: string): readonly st
       return uid !== undefined ? [join(home, '.claude'), join('/tmp', `claude-${uid}`)] : [join(home, '.claude')]
     }
     case 'codex': return [join(home, '.codex')]
+    case 'mcode': return [join(home, '.minimax'), join(home, '.mcode')]
     case 'omp': return [join(home, '.omp'), join(home, '.cache/omp')]
     case 'opencode': return [join(home, '.local/share/opencode'), join(home, '.cache/opencode')]
     case 'agy':

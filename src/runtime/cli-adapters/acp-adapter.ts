@@ -10,12 +10,12 @@ const READONLY_KINDS = new Set(['read', 'search', 'think'])
 const idleTimeoutMsg = (harness: string, stderr: string, idleMs?: number): string =>
   stderr.split(/\r?\n/, 1)[0]?.trim() || `${harness} inactivity timeout${idleMs ? ` after ${idleMs}ms` : ''}`
 
-function parseAcpUsage(raw: unknown): ExternalTokenUsage | undefined {
+export function parseAcpUsage(raw: unknown): ExternalTokenUsage | undefined {
   if (!isRec(raw)) return undefined
   const input = asNum(raw.input_tokens) ?? asNum(raw.inputTokens) ?? asNum(raw.input)
   const output = asNum(raw.output_tokens) ?? asNum(raw.outputTokens) ?? asNum(raw.output)
-  const cached = asNum(raw.cached_input_tokens) ?? asNum(raw.cacheReadTokens) ?? asNum(raw.cachedInput)
-  const cacheWrite = asNum(raw.cache_write_tokens) ?? asNum(raw.cacheWriteTokens) ?? asNum(raw.cacheWrite)
+  const cached = asNum(raw.cached_input_tokens) ?? asNum(raw.cachedReadTokens) ?? asNum(raw.cacheReadTokens) ?? asNum(raw.cachedInput)
+  const cacheWrite = asNum(raw.cache_write_tokens) ?? asNum(raw.cachedWriteTokens) ?? asNum(raw.cacheWriteTokens) ?? asNum(raw.cacheWrite)
   if (input === undefined && output === undefined && cached === undefined && cacheWrite === undefined) return undefined
   const total = asNum(raw.total_tokens) ?? asNum(raw.totalTokens) ?? asNum(raw.total)
     ?? ((input ?? 0) + (output ?? 0) + (cached ?? 0) + (cacheWrite ?? 0))
@@ -27,8 +27,9 @@ function parseAcpUsage(raw: unknown): ExternalTokenUsage | undefined {
   }
 }
 
-function defaultAcpArgs(harness: ExternalHarnessId, model?: string, extra?: readonly string[]): string[] {
+export function defaultAcpArgs(harness: ExternalHarnessId, model?: string, extra?: readonly string[]): string[] {
   const base: Record<ExternalHarnessId, string[]> = {
+    mcode: ['acp'],
     opencode: ['acp'],
     omp: ['acp'],
     agy: ['acp'],
@@ -43,7 +44,7 @@ function defaultAcpArgs(harness: ExternalHarnessId, model?: string, extra?: read
   return out
 }
 
-function hasAcpFlag(args?: readonly string[]): boolean {
+export function hasAcpFlag(args?: readonly string[]): boolean {
   return Boolean(args?.some(a => a === 'acp' || a === '--acp'))
 }
 

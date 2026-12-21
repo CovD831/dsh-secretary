@@ -6,6 +6,7 @@ import {
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { usePersistentChoice } from '../../hooks/usePersistentFlag'
 import type { ConnState } from '../../lib/sse'
+import { isThreadPendingReview } from '../../lib/thread-review-state'
 import type { ThreadRecord, WorkspaceDef } from '../../types'
 import type { DockTabId } from '../dock/DiffDock'
 import type { GovTabId } from '../governance/GovernanceModal'
@@ -22,6 +23,7 @@ interface ThreadSidebarProps {
   readonly fleetLabel: string
   readonly fleetCount: number
   readonly threads: readonly ThreadRecord[]
+  readonly reviewedThreads?: Readonly<Record<string, string>>
   readonly workspaces: readonly WorkspaceDef[]
   readonly pendingRulingsCount: number
   readonly focusBadgeCount: number
@@ -50,20 +52,21 @@ interface ThreadSidebarProps {
 
 const SORT_MODES = ['recent', 'workspace'] as const
 
-function sortThreadsByPriority(threads: readonly ThreadRecord[]): ThreadRecord[] {
+function sortThreadsByPriority(threads: readonly ThreadRecord[], reviewedThreads?: Readonly<Record<string, string>>): ThreadRecord[] {
   const rank = (th: ThreadRecord) =>
     th.status === 'waiting_approval' || th.lastReport?.needsBoss || th.status === 'error' ? 0
       : th.status === 'running' ? 1
-      : th.status === 'resting' ? 2 : 3
+      : isThreadPendingReview(th, reviewedThreads) ? 2
+      : th.status === 'resting' ? 3 : 4
   return [...threads].sort((a, b) => rank(a) - rank(b) || b.updatedAt.localeCompare(a.updatedAt))
 }
 
-function dotClass(status: ThreadRecord['status']): string {
+function dotClass(status: ThreadRecord['status'], pendingReview = false): string {
   if (status === 'running') return 'pulse-dot is-running'
   if (status === 'waiting_approval') return 'pulse-dot is-approval'
   if (status === 'resting') return 'pulse-dot is-resting'
   if (status === 'error') return 'pulse-dot is-error'
-  return 'pulse-dot is-idle'
+  return pendingReview ? 'pulse-dot is-review' : 'pulse-dot is-idle'
 }
 
 function renderStatusPill(th: ThreadRecord) {
@@ -100,7 +103,7 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
     return () => { document.removeEventListener('mousedown', onDoc); document.removeEventListener('keydown', onKey) }
   }, [newMenuOpen])
 
-  const sortedThreads = useMemo(() => sortThreadsByPriority(props.threads), [props.threads])
+  const sortedThreads = useMemo(() => sortThreadsByPriority(props.threads, props.reviewedThreads), [props.threads, props.reviewedThreads])
   const grouped = useMemo(() => {
     const map = new Map<string, ThreadRecord[]>()
     for (const ws of props.workspaces) map.set(ws.id, [])
@@ -121,9 +124,10 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
   const renderThreadRow = (th: ThreadRecord) => {
     const isArmed = armedDelete === th.id
     const isUrgent = Boolean(th.lastReport?.needsBoss || th.status === 'error' || th.status === 'waiting_approval')
+    const pendingReview = isThreadPendingReview(th, props.reviewedThreads)
     const hasDiff = Boolean(th.diffStat && (th.diffStat.additions > 0 || th.diffStat.deletions > 0))
     const statusPill = isUrgent || !hasDiff ? renderStatusPill(th) : null
-    const tip = `${th.title} · ${th.harness}${th.branch ? ` · ${th.branch}` : ''}`
+    const tip = `${th.title} · ${th.harness}${th.branch ? ` · ${th.branch}` : ''}${pendingReview ? ' · 待验收' : ''}`
     return (
       <div key={th.id} className={`nav-row nav-row-compact${props.activeId === th.id ? ' is-active' : ''}`}>
         <div className="nav-row-top">
@@ -138,24 +142,18 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
             />
           ) : (
             <button type="button" className="nav-row-main" title={tip} onClick={() => props.onSelect(th.id)} onDoubleClick={() => { setEditingId(th.id); setDraftTitle(th.title) }}>
-              <span className={dotClass(th.status)} /><HarnessIcon harness={th.harness} size={13} /><span className="nav-row-title-text">{th.title}</span>
+              <span className={dotClass(th.status, pendingReview)} /><HarnessIcon harness={th.harness} size={13} /><span className="nav-row-title-text">{th.title}</span>
             </button>
           )}
-          {!isArmed && (isUrgent && statusPill ? (
-            <span className="nav-row-diff">{statusPill}</span>
-          ) : hasDiff && th.diffStat ? (
-            <span className="diff-stat-chip mono nav-row-diff">
-              <span className="diff-stat-add">+{th.diffStat.additions}</span><span className="diff-stat-del">-{th.diffStat.deletions}</span>
+          {!isArmed && (isUrgent && statusPill ? <span className="nav-row-diff">{statusPill}</span> : hasDiff && th.diffStat ? (
+            <span className="nav-row-diff topbar-group">
+              {pendingReview && <span className="pill pill-brass">待验收</span>}
+              <span className="diff-stat-chip mono"><span className="diff-stat-add">+{th.diffStat.additions}</span><span className="diff-stat-del">-{th.diffStat.deletions}</span></span>
             </span>
           ) : statusPill ? <span className="nav-row-diff">{statusPill}</span> : null)}
           <span className={`nav-row-actions${isArmed ? ' is-visible' : ''}`}>
             <button type="button" className="btn btn-ghost btn-xs" title="归档" onClick={() => props.onArchive(th.id)}><Archive size={12} /></button>
-            <button
-              type="button" className={`btn btn-xs ${isArmed ? 'btn-danger' : 'btn-ghost'}`}
-              title={isArmed ? '再次点击确认删除' : '删除线程'}
-              onClick={() => { if (isArmed) { setArmedDelete(null); props.onDelete(th.id) } else setArmedDelete(th.id) }}
-              onBlur={() => { if (isArmed) setArmedDelete(null) }}
-            >{isArmed ? '确认?' : <Trash2 size={12} />}</button>
+            <button type="button" className={`btn btn-xs ${isArmed ? 'btn-danger' : 'btn-ghost'}`} title={isArmed ? '再次点击确认删除' : '删除线程'} onClick={() => { if (isArmed) { setArmedDelete(null); props.onDelete(th.id) } else setArmedDelete(th.id) }} onBlur={() => { if (isArmed) setArmedDelete(null) }}>{isArmed ? '确认?' : <Trash2 size={12} />}</button>
           </span>
         </div>
       </div>
@@ -171,25 +169,19 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
             {props.fleetCount > 1 && <span className="pill pill-brass tabular">{props.fleetCount}</span>}<ChevronDown size={11} />
           </button>
         )}
-
         <div ref={splitRef} className="menu-wrap split-btn">
           <button type="button" className="btn btn-xs split-btn-main" disabled={props.creatingThread} title="一键新建空白会话（首条消息自动命名）" onClick={() => props.onOpenNew()}>{props.creatingThread ? '准备中…' : <><Plus size={13} /> 新建</>}</button>
           <button type="button" className="btn btn-xs split-btn-caret" aria-label="更多新建方式" aria-expanded={newMenuOpen} onClick={() => setNewMenuOpen(v => !v)}><ChevronDown size={12} /></button>
           {newMenuOpen && (
             <div className="dropdown-menu">
               {props.onOpenCustomNew && <button type="button" className="dropdown-item" onClick={() => { setNewMenuOpen(false); props.onOpenCustomNew?.() }}><span>自定义新建…</span><Plus size={13} /></button>}
-              {props.advancedMode && (
-                <>
-                  <button type="button" className="dropdown-item" onClick={() => { setNewMenuOpen(false); props.onOpenRace() }}><span>多路赛马</span><Zap size={13} /></button>
-                  <button type="button" className="dropdown-item" onClick={() => { setNewMenuOpen(false); props.onOpenSwarm() }}><span>组建蜂群</span><Users size={13} /></button>
-                </>
-              )}
+              {props.advancedMode && <>
+                <button type="button" className="dropdown-item" onClick={() => { setNewMenuOpen(false); props.onOpenRace() }}><span>多路赛马</span><Zap size={13} /></button>
+                <button type="button" className="dropdown-item" onClick={() => { setNewMenuOpen(false); props.onOpenSwarm() }}><span>组建蜂群</span><Users size={13} /></button>
+              </>}
               <button type="button" className="dropdown-item" onClick={() => { setNewMenuOpen(false); props.onOpenImport() }}><span>导入历史会话</span><History size={13} /></button>
-              {props.isLoopback !== false && props.onOpenMobilePair ? (
-                <button type="button" className="dropdown-item" onClick={() => { setNewMenuOpen(false); props.onOpenMobilePair?.() }}><span>手机扫码配对</span><Smartphone size={13} /></button>
-              ) : props.onMobileLogout ? (
-                <button type="button" className="dropdown-item" onClick={() => { setNewMenuOpen(false); props.onMobileLogout?.() }}><span>断开此手机</span><LogOut size={13} /></button>
-              ) : null}
+              {props.isLoopback !== false && props.onOpenMobilePair ? <button type="button" className="dropdown-item" onClick={() => { setNewMenuOpen(false); props.onOpenMobilePair?.() }}><span>手机扫码配对</span><Smartphone size={13} /></button>
+                : props.onMobileLogout ? <button type="button" className="dropdown-item" onClick={() => { setNewMenuOpen(false); props.onMobileLogout?.() }}><span>断开此手机</span><LogOut size={13} /></button> : null}
             </div>
           )}
         </div>

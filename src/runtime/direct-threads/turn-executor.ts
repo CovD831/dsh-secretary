@@ -6,12 +6,14 @@ import type { PreToolGuardPolicy } from '../../modules/flywheel.ts'
 import type { Settings } from '../../policy.ts'
 import type { SpineAppender } from '../../spine/types.ts'
 import type { ThreadStore } from '../../storage/thread-store.ts'
+import { hasAcpFlag } from '../cli-adapters/acp-adapter.ts'
 import type { ExternalHarnessId } from '../cli-adapters/types.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
 import type { ProviderManager } from '../providers.ts'
 import { capturePgidIdentity } from '../long-run-control.ts'
 import type { RulingManager } from '../rulings.ts'
 import { buildUsageRecordedPayload, type TaskTokenUsage, type ToolRiskOracle } from '../worker-guard.ts'
+import { AcpDirectDriver } from './acp-driver.ts'
 import { ClaudeDirectDriver } from './claude-driver.ts'
 import { CodexAppServerDriver } from './codex-driver.ts'
 import { ExternalDirectDriver } from './external-driver.ts'
@@ -31,6 +33,8 @@ export interface CreateDriverDeps {
   readonly createDriverOverride?: (rec: ThreadRecord) => DirectSessionDriver
 }
 
+const ACP_DIRECT_HARNESSES = new Set(['mcode', 'omp', 'opencode', 'agy', 'gemini'])
+
 export function createDirectSessionDriver(rec: ThreadRecord, deps: CreateDriverDeps): DirectSessionDriver {
   if (deps.createDriverOverride) return deps.createDriverOverride(rec)
   if (rec.harness === 'pi') {
@@ -41,6 +45,9 @@ export function createDirectSessionDriver(rec: ThreadRecord, deps: CreateDriverD
   }
   if (rec.harness === 'codex') {
     return new CodexAppServerDriver({ thread: rec, stateDir: deps.stateDir, getSettings: deps.getSettings, providers: deps.providers, rulings: deps.rulings, getPreToolPolicy: deps.getPreToolPolicy, getRiskOracle: deps.getRiskOracle })
+  }
+  if (ACP_DIRECT_HARNESSES.has(rec.harness) || (rec.harness === 'dsh' && hasAcpFlag(deps.getSettings().harnesses?.overrides?.dsh?.extraArgs))) {
+    return new AcpDirectDriver({ thread: rec, harness: rec.harness as ExternalHarnessId, stateDir: deps.stateDir, getSettings: deps.getSettings, providers: deps.providers, rulings: deps.rulings, getPreToolPolicy: deps.getPreToolPolicy, getRiskOracle: deps.getRiskOracle })
   }
   return new ExternalDirectDriver({ thread: rec, harness: rec.harness as ExternalHarnessId, stateDir: deps.stateDir, getSettings: deps.getSettings, providers: deps.providers })
 }

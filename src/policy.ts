@@ -13,7 +13,7 @@ export type EditMode = z.infer<typeof EditModeSchema>
 
 export const IsolationTierSchema = z.enum(['I1', 'I2', 'I3', 'I4', 'I5'])
 
-export const WorkerHarnessIdSchema = z.enum(['pi', 'claude', 'codex', 'omp', 'dsh', 'opencode', 'agy', 'gemini'])
+export const WorkerHarnessIdSchema = z.enum(['pi', 'claude', 'codex', 'mcode', 'omp', 'dsh', 'opencode', 'agy', 'gemini'])
 
 export const HarnessEffortSchema = z.enum(['low', 'medium', 'high', 'xhigh', 'max'])
 

@@ -1,4 +1,6 @@
-/** Stage 4 控制面扩展路由：WorkItem 事项管理、行内 Diff 批注返工与外部 CLI Harness 探测。 */
+/** Stage 4 控制面扩展路由：WorkItem 事项管理、行内 Diff 批注返工与外部 CLI Harness 探测/握手测通。 */
+import { CliHarnessOverrideSchema, WorkerHarnessIdSchema } from '../policy.ts'
+import { testHarnessHandshake } from '../runtime/cli-adapters/handshake-probe.ts'
 import { probeHarnesses } from '../runtime/cli-adapters/registry.ts'
 import type { AcceptanceInput } from '../runtime/work-item-acceptance.ts'
 import type { SecretaryHost } from '../runtime/secretary-host.ts'
@@ -175,8 +177,33 @@ export function createStage4Routes(host: SecretaryHost): ExtraRouteHandler {
       const refresh = url.searchParams.get('refresh')
       const force = url.searchParams.get('force')
       const forceRefresh = refresh === '1' || refresh === 'true' || force === '1' || force === 'true'
-      const items = await probeHarnesses(host.getSettings().harnesses?.overrides, forceRefresh ? { forceRefresh: true } : undefined)
+      const hasProviders = host.providers.listProviders().length > 0
+      const items = await probeHarnesses(host.getSettings().harnesses?.overrides, { ...(forceRefresh ? { forceRefresh: true } : {}), hasProviders })
       sendJson(200, { items })
+      return true
+    }
+
+    const harnessTestMatch = /^\/api\/harnesses\/([^/]+)\/test$/.exec(path)
+    if (method === 'POST' && harnessTestMatch) {
+      const idParsed = WorkerHarnessIdSchema.safeParse(safeDecode(harnessTestMatch[1]!) ?? '')
+      if (!idParsed.success) { sendJson(400, { error: '不支持的执行器标识' }); return true }
+      const body = await readJson<{ override?: unknown }>()
+      const parsedOverride = body.override !== undefined ? CliHarnessOverrideSchema.safeParse(body.override) : undefined
+      if (parsedOverride && !parsedOverride.success) {
+        sendJson(400, { error: '执行器覆盖参数格式非法' })
+        return true
+      }
+      const settings = host.getSettings()
+      const workDir = settings.workspaces[0]?.repository ?? process.cwd()
+      const res = await testHarnessHandshake({
+        harness: idParsed.data,
+        ...(parsedOverride?.data ? { override: parsedOverride.data } : {}),
+        providers: host.providers,
+        settings,
+        workDir,
+        stateDir: host.stateDir,
+      })
+      sendJson(200, res)
       return true
     }
 

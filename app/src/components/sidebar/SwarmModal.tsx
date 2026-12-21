@@ -2,9 +2,9 @@
 import { Plus, Trash2, Users, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api'
-import type {
-  CreateSwarmMemberInput, HarnessProbe, ProviderSummary, SwarmMemberRole,
-  SwarmSummaryView, WorkerHarnessId, WorkspaceDef,
+import {
+  WORKER_HARNESS_IDS, type CreateSwarmMemberInput, type HarnessProbe, type ProviderSummary, type SwarmMemberRole,
+  type SwarmSummaryView, type WorkerHarnessId, type WorkspaceDef,
 } from '../../types'
 
 interface MemberDraft {
@@ -19,7 +19,7 @@ interface MemberDraft {
   readonly briefDirty: boolean
 }
 
-const HARNESS_OPTIONS: readonly WorkerHarnessId[] = ['pi', 'claude', 'codex', 'omp', 'opencode', 'gemini', 'agy', 'dsh']
+const HARNESS_OPTIONS = WORKER_HARNESS_IDS
 const ROLE_LABELS: Record<SwarmMemberRole, string> = { author: '工蜂实现', reviewer: '审查官', integrator: '集成官', worker: '通用协作' }
 
 function buildRoleBrief(name: string, role: SwarmMemberRole, goal: string, slot?: 'a' | 'b'): string {

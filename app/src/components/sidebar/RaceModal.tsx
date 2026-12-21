@@ -2,7 +2,7 @@
 import { Plus, Trash2, X, Zap } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api'
-import type { HarnessProbe, ProviderSummary, RaceContenderInput, ThreadRecord, WorkerHarnessId, WorkspaceDef } from '../../types'
+import { WORKER_HARNESS_IDS, type HarnessProbe, type ProviderSummary, type RaceContenderInput, type ThreadRecord, type WorkerHarnessId, type WorkspaceDef } from '../../types'
 
 interface ContenderDraft {
   readonly key: string
@@ -12,7 +12,7 @@ interface ContenderDraft {
   readonly label: string
 }
 
-const HARNESS_OPTIONS: readonly WorkerHarnessId[] = ['pi', 'claude', 'codex', 'omp', 'opencode', 'gemini', 'agy', 'dsh']
+const HARNESS_OPTIONS = WORKER_HARNESS_IDS
 
 const PRESETS: readonly { readonly id: string; readonly title: string; readonly contenders: readonly Omit<ContenderDraft, 'key'>[] }[] = [
   {

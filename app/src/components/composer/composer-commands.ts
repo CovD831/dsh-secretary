@@ -30,6 +30,7 @@ export const HASH_HARNESSES: readonly PopoverOption[] = [
   { key: '#pi', label: '#pi', hint: '切换到 Pi 内置（支持实时插队）', value: 'pi' },
   { key: '#claude', label: '#claude', hint: '交接给 Claude Code 双向长会话', value: 'claude' },
   { key: '#codex', label: '#codex', hint: '交接给 Codex CLI', value: 'codex' },
+  { key: '#mcode', label: '#mcode', hint: '交接给 MiniMax Code (mcode) ACP', value: 'mcode' },
   { key: '#omp', label: '#omp', hint: '交接给 Oh My Pi (omp) ACP', value: 'omp' },
   { key: '#opencode', label: '#opencode', hint: '交接给 OpenCode ACP', value: 'opencode' },
   { key: '#gemini', label: '#gemini', hint: '交接给 Gemini CLI ACP', value: 'gemini' },

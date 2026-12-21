@@ -1,8 +1,10 @@
+import { isThreadPendingReview } from '../../lib/thread-review-state.ts'
 import type { RulingItem, TaskRecord, ThreadRecord } from '../../types.ts'
 import type { ActorStatus, StudioSnapshot, StudioWorkerItem } from './plans.ts'
 
 export interface StudioProjectionInput {
   readonly threads: readonly ThreadRecord[]
+  readonly reviewedThreads?: Readonly<Record<string, string>>
   readonly tasks?: readonly TaskRecord[]
   readonly rulings: readonly RulingItem[]
   readonly secBusy: boolean
@@ -16,6 +18,7 @@ export interface StudioFeedItem {
   readonly source: 'thread' | 'task'
   readonly threadStatus?: ThreadRecord['status']
   readonly diffStat?: ThreadRecord['diffStat']
+  readonly pendingReview?: boolean
 }
 
 export interface StudioProjectionResult {
@@ -38,12 +41,13 @@ const DEFAULT_LINGER_MS = 25_000
 const UNMERGED_WORKTREE_WINDOW_MS = 24 * 3600_000
 const ACTIVE_TASK_STATUSES = new Set(['running', 'queued', 'waiting_approval', 'waiting_quota'])
 
-function classifyThread(thread: ThreadRecord, index: number): RankedEntry {
+function classifyThread(thread: ThreadRecord, index: number, reviewedThreads?: Readonly<Record<string, string>>): RankedEntry {
   const harness = thread.harness
   const base = { id: thread.id, title: thread.title || thread.id, harness, actionType: 'open-thread' as const }
   const updatedAt = thread.updatedAt ?? ''
+  const pendingReview = Boolean(reviewedThreads && isThreadPendingReview(thread, reviewedThreads))
   const wrap = (priority: number, worker: StudioWorkerItem): RankedEntry => ({
-    priority, updatedAt, index, item: { worker, source: 'thread', threadStatus: thread.status, diffStat: thread.diffStat },
+    priority, updatedAt, index, item: { worker, source: 'thread', threadStatus: thread.status, diffStat: thread.diffStat, pendingReview },
   })
 
   if (thread.status === 'waiting_approval' || Boolean(thread.lastReport?.needsBoss) || thread.status === 'error') {
@@ -151,7 +155,7 @@ export function projectThreadsToStudio(input: StudioProjectionInput): StudioProj
     : { entries: [], nextExpiryMs: undefined }
 
   const ranked: RankedEntry[] = [
-    ...visible.map((t, i) => classifyThread(t, i)),
+    ...visible.map((t, i) => classifyThread(t, i, input.reviewedThreads)),
     ...activeTasks.map((t, i) => classifyActiveTask(t, visible.length + i)),
     ...settled.entries,
   ]

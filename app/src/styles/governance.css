@@ -92,3 +92,36 @@
 .conn-ssh-grid { display: grid; grid-template-columns: minmax(0, 1.8fr) 84px minmax(0, 1fr); gap: 8px; }
 .conn-modal { width: min(520px, 94vw); }
 .conn-prompt-card { margin-top: 8px; }
+
+/* 本机异构执行器三态卡片、内联编辑与实测握手回执 */
+.harness-card {
+  border: 1px solid var(--line-soft); border-radius: var(--r-md); background: var(--bg-panel);
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0;
+}
+.harness-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.harness-card-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.harness-card-editor {
+  border-top: 1px solid var(--line-soft); padding-top: 8px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.harness-test-ok, .harness-test-warn, .harness-test-err {
+  padding: 5px 8px; border-radius: var(--r-sm); font-size: var(--text-xs); overflow-wrap: anywhere;
+}
+.harness-test-ok { background: var(--sage-wash); color: var(--sage); }
+.harness-test-warn { background: var(--brass-wash); color: var(--brass); }
+.harness-test-err { background: var(--rust-wash); color: var(--rust); }
+.harness-uninstalled-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 5px 2px; border-top: 1px solid var(--line-soft); flex-wrap: wrap;
+}
+.harness-uninstalled-row:first-child { border-top: none; padding-top: 0; }
+
+/* Doctor 系统健康体检清单（复用 gov-section / tokens 令牌） */
+.doctor-check-list { display: flex; flex-direction: column; gap: 6px; }
+.doctor-check-row {
+  display: flex; align-items: flex-start; gap: 8px; padding: 7px 10px;
+  border-radius: var(--r-sm); border: 1px solid var(--line-soft); background: var(--bg-panel);
+  font-size: var(--text-xs); min-width: 0;
+}
+.doctor-check-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
+.doctor-check-detail { color: var(--ink); overflow-wrap: anywhere; line-height: 1.45; }

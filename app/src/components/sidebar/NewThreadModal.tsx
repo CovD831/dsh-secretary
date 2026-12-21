@@ -2,7 +2,7 @@
 import { History, Plus, Search, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
-import type { AgentProfile, HarnessProbe, ImportableSession, ProviderSummary, ThreadRecord, WorkerHarnessId, WorkspaceDef } from '../../types'
+import { WORKER_HARNESS_IDS, type AgentProfile, type HarnessProbe, type ImportableSession, type ProviderSummary, type ThreadRecord, type WorkerHarnessId, type WorkspaceDef } from '../../types'
 import { harnessDisplayName } from '../HarnessIcon'
 
 export function NewThreadModal(props: {
@@ -110,11 +110,23 @@ export function NewThreadModal(props: {
                 <div className="field">
                   <label className="field-label">执行器 (Harness)</label>
                   <select className="select" value={harness} onChange={e => setHarness(e.target.value as WorkerHarnessId)}>
-                    {(['pi', 'claude', 'codex', 'omp', 'opencode', 'gemini', 'agy', 'dsh'] as WorkerHarnessId[]).map(id => {
-                      const p = props.harnesses.find(h => h.id === id)
-                      const ok = id === 'pi' || !p || p.available
-                      return <option key={id} value={id} disabled={!ok}>{id}{ok ? '' : ' (未检出)'}</option>
-                    })}
+                    {[...WORKER_HARNESS_IDS]
+                      .sort((a, b) => {
+                        const pa = props.harnesses.find(h => h.id === a), pb = props.harnesses.find(h => h.id === b)
+                        const rank = (id: WorkerHarnessId, p?: HarnessProbe) => {
+                          if (!p) return id === 'pi' ? 0 : 1
+                          if (p.readiness === 'ready') return 0
+                          if (p.readiness === 'needs_auth' || p.available) return 1
+                          return 2
+                        }
+                        return rank(a, pa) - rank(b, pb)
+                      })
+                      .map(id => {
+                        const p = props.harnesses.find(h => h.id === id)
+                        const ok = id === 'pi' || !p || p.available
+                        const tag = !p ? '' : p.readiness === 'ready' ? ' (已就绪)' : p.readiness === 'needs_auth' ? ' (需登录)' : p.available ? '' : ' (未安装)'
+                        return <option key={id} value={id} disabled={!ok}>{harnessDisplayName(id)}{tag}</option>
+                      })}
                   </select>
                 </div>
                 <div className="field">
@@ -127,9 +139,9 @@ export function NewThreadModal(props: {
               </div>
               <div className="field-row">
                 <div className="field">
-                  <label className="field-label">模型源（留空继承本机 Magpie）</label>
+                  <label className="field-label">模型源（留空跟随执行器原生/默认配置）</label>
                   <select className="select" value={provider} onChange={e => setProvider(e.target.value)}>
-                    <option value="">继承本机 CLI / 默认</option>
+                    <option value="">跟随执行器原生 / 默认</option>
                     {(props.providers ?? []).map(p => <option key={p.id} value={p.id}>{p.name ?? p.id} ({p.models.length})</option>)}
                   </select>
                 </div>
