@@ -3,8 +3,9 @@ import { RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import type {
-  AppSettings, ApprovalGrantScope, ConnectorPromptMeta, DoctorReport, DoctorTier, FeedEntry, HarnessProbe, MergePreflight, ProviderSummary, PublicConnectorView,
-  RulingItem, StructuredDiff, TaskDetailTab, TaskRecord, ThreadRecord, ThreadTimelineItem, WorkflowRecipe,
+  AppSettings, ApprovalGrantScope, ConnectorPromptMeta, DoctorReport, DoctorTier, FeedEntry, HarnessProbe,
+  MemoryAttentionView, MergePreflight, ProviderSummary, PublicConnectorView, RulingItem, StructuredDiff,
+  TaskDetailTab, TaskRecord, ThreadRecord, ThreadTimelineItem, WorkflowRecipe,
 } from '../types'
 import { RichComposer } from './composer/RichComposer'
 import type { ComposerCapabilitiesProps, ComposerContextProps, ComposerSendPayload } from './composer/types'
@@ -13,6 +14,7 @@ import { DiffDockThreadPane } from './dock/DiffDockThreadPane'
 import { ThreadPersistentBar } from './dock/ThreadPersistentBar'
 import { DoctorHealthStrip } from './timeline/DoctorHealthStrip'
 import { LiveActivityBar } from './timeline/LiveActivityBar'
+import { MemoryConflictBanner } from './timeline/MemoryConflictBanner'
 import { ThreadErrorRescueBar } from './timeline/ThreadErrorRescueBar'
 import { TimelineList } from './timeline/TimelineList'
 import { WorkflowDraftBanner } from './timeline/WorkflowDraftBanner'
@@ -60,6 +62,9 @@ interface DesktopSessionStageProps {
   readonly onInsertFileRef: (path: string) => void
   readonly onOpenMemory?: () => void
   readonly onTombstoneMemory?: (id: string) => Promise<void>
+  readonly onPinMemory?: (id: string) => Promise<void>
+  readonly memoryAttention?: readonly MemoryAttentionView[]
+  readonly onResolveMemoryAttention?: (id: string, action: 'approve' | 'dismiss') => Promise<void>
   readonly livePulseItems?: readonly LivePulseItem[]
   readonly doctor?: DoctorReport | null
   readonly onRefreshDoctor?: (tier?: DoctorTier) => Promise<void>
@@ -155,9 +160,10 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
             onOpenThread={props.onOpenThread} onOpenFocus={props.onOpenFocus}
             onSendPlanFeedback={text => handleSend({ text, delivery: 'auto', files: [], attachmentIds: [] })}
             connectors={props.connectors} onConnectPrompt={props.onConnectPrompt} onOpenMemory={props.onOpenMemory}
-            onTombstoneMemory={props.onTombstoneMemory} onTaskUpdated={props.onTaskUpdated} onThreadUpdated={props.onThreadUpdated} onToast={props.onToast}
+            onTombstoneMemory={props.onTombstoneMemory} onPinMemory={props.onPinMemory} onTaskUpdated={props.onTaskUpdated} onThreadUpdated={props.onThreadUpdated} onToast={props.onToast}
           />
           {!th && <DoctorHealthStrip doctor={props.doctor ?? null} onOpenSettings={props.onOpenSettings} onRecheck={props.onRefreshDoctor} />}
+          {!th && props.onResolveMemoryAttention && <MemoryConflictBanner items={props.memoryAttention ?? []} secBusy={props.secBusy} onResolve={props.onResolveMemoryAttention} onToast={props.onToast} />}
           {!th && <WorkflowDraftBanner workflows={props.workflows} onEnabled={props.onWorkflowUpdated} onOpenRecipe={props.onOpenWorkflowRecipe} onToast={props.onToast} />}
           {!th && <LiveActivityBar items={props.livePulseItems ?? []} onOpenTask={props.onOpenTask} onOpenThread={props.onOpenThread} />}
           {th && <ThreadErrorRescueBar

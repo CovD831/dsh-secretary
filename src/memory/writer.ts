@@ -15,7 +15,8 @@ import {
   ResidentBudgetExceededError, type AttentionItem, type AttentionProposal, type AttentionTransition,
   type DemoteResidentInput, type DemoteResidentResult, type FactLayer, type FactPage, type LedgerPage,
   type MemoryEntry, type MemoryPageTarget, type MemoryProposal, type MemoryScope,
-  type TombstoneInput, type TombstoneResult, type WriteRejectReason, type WriteResult,
+  type PinResidentInput, type PinResidentResult, type TombstoneInput, type TombstoneResult,
+  type WriteRejectReason, type WriteResult,
 } from './types.ts'
 
 const execFileAsync = promisify(execFile)
@@ -211,8 +212,8 @@ export class MemoryWriter {
     sourceRef: SourceRef,
     author: string,
     reason: string,
-    action: 'tombstone' | 'demote-resident',
-    apply: (entry: MemoryEntry, nowIso: string) => void,
+    action: 'tombstone' | 'demote-resident' | 'pin-resident',
+    apply: (entry: MemoryEntry, nowIso: string, fail: (r: string, msg: string) => never) => Promise<void> | void,
   ): Promise<TombstoneResult> {
     return this.lock.run(async () => {
       const fail = (r: string, msg: string): never => {
@@ -226,7 +227,7 @@ export class MemoryWriter {
       const factPage = page as FactPage, entry = factPage.entries.find(e => e.id === entryId)
       if (!entry) fail('entry-not-found', `记忆页 ${relPath} 不存在条目 ${entryId}`)
       const targetEntry = entry!, nowIso = this.now().toISOString()
-      apply(targetEntry, nowIso)
+      await apply(targetEntry, nowIso, fail)
       factPage.revision += 1; factPage.updatedAt = nowIso
       factPage.changeLog.push(formatChangeLogLine(nowIso, action, targetEntry.id, sourceRef, author, reason.trim()))
       const commit = await this.writeAndCommit([[relPath, factPage]], `memory(${factPage.layer}): ${action} ${targetEntry.id}`)
@@ -246,6 +247,25 @@ export class MemoryWriter {
     return this.mutateEntry(input.target, input.entryId, input.sourceRef, input.author, input.reason, 'demote-resident', entry => {
       entry.resident = false
       if (input.triggerKeys?.primary.length && !entry.triggerKeys) entry.triggerKeys = input.triggerKeys
+    })
+  }
+
+  pinResident(input: PinResidentInput): Promise<PinResidentResult> {
+    return this.mutateEntry(input.target, input.entryId, input.sourceRef, input.author, input.reason, 'pin-resident', async (entry, nowIso, fail) => {
+      if (entry.invalidatedBy) fail('entry-invalidated', '已撤销记忆不可加锁为常驻')
+      const nowMs = Date.parse(nowIso)
+      const pages = await listMemoryPages(this.dir, ['m1', 'm2', 'm3', 'm4'])
+      const activeResidents = pages.flatMap(x => (x.page.layer === 'm6' ? [] : (x.page as FactPage).entries))
+        .filter(e => e.id !== entry.id && isEntryActiveAt(e, nowMs) && e.resident === true)
+      const candidate: MemoryEntry = { ...entry, resident: true, sourceType: 'user_ruling' }
+      try { assertResidentBudget([...activeResidents, candidate], this.opts.residentMaxChars ?? DEFAULT_MEMORY_BUDGETS.residentMaxChars) }
+      catch (err) {
+        if (err instanceof ResidentBudgetExceededError) {
+          this.emitAudit('memory.rejected', `memory:${input.target.layer}`, input.author ?? 'unknown', { layer: input.target.layer, entryId: entry.id, reason: 'resident-budget-exceeded', detail: err.message }, input.sourceRef)
+        }
+        throw err
+      }
+      entry.resident = true; entry.sourceType = 'user_ruling'
     })
   }
 

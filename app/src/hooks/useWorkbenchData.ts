@@ -201,6 +201,12 @@ export function useWorkbenchData(
     flashToast('已忘掉该记忆，可随时在「记忆历史」中回滚恢复')
   }, [flashToast])
 
+  const pinMemory = useCallback(async (id: string) => {
+    await govApi.pinMemory(id, '老板在对话轻语中加锁常驻')
+    flashToast('已加锁为常驻记忆，后台整理不会自动降权')
+    void refreshMemoryInbox()
+  }, [flashToast, refreshMemoryInbox])
+
   const adoptProposal = useCallback(async (item: EvalProposalItem): Promise<GuardDraftPrefill | undefined> => {
     let draft: GuardDraftPrefill | undefined
     if (item.kind === 'promote_module' && item.moduleId && item.suggestedStage) {
@@ -241,6 +247,6 @@ export function useWorkbenchData(
     tasks, setTasks, rulings, setRulings, grants, setGrants, watches, setWatches,
     workflows, setWorkflows, workflowRuns, setWorkflowRuns, workItems, connectors, setConnectors, connectorPresets,
     swarms, setSwarms, recentSwarmPosts, memoryAttention, evalProposals, dreamerRunning, doctor, skills, mcpServers,
-    refreshTasks, refreshDoctor, refreshCapabilities, resolveRuling, revokeGrant, refreshFocus, refreshMemoryInbox, resolveMemoryAttention, tombstoneMemory, adoptProposal, bootstrap, loadMoreTimeline,
+    refreshTasks, refreshDoctor, refreshCapabilities, resolveRuling, revokeGrant, refreshFocus, refreshMemoryInbox, resolveMemoryAttention, tombstoneMemory, pinMemory, adoptProposal, bootstrap, loadMoreTimeline,
   }
 }

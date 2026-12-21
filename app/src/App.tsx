@@ -256,7 +256,7 @@ export function App() {
               onSlashAction={handleSlash} onHashSwitch={handleHashSwitch} onResolveRuling={wb.resolveRuling}
               onOpenTask={openTaskInspector} onOpenThread={selectChannel} onOpenFocus={() => openDockPane('focus')}
               onConnectPrompt={setConnectPrompt} onTaskUpdated={wb.refreshTasks} onThreadUpdated={handleThreadUpdated} onOpenSettings={() => setGovTab('settings')} onInsertFileRef={insertFileRef}
-              onOpenMemory={() => setGovTab('memory')} onTombstoneMemory={wb.tombstoneMemory} livePulseItems={livePulse.items}
+              onOpenMemory={() => setGovTab('memory')} onTombstoneMemory={wb.tombstoneMemory} onPinMemory={wb.pinMemory} memoryAttention={wb.memoryAttention} onResolveMemoryAttention={wb.resolveMemoryAttention} livePulseItems={livePulse.items}
               doctor={wb.doctor} onRefreshDoctor={wb.refreshDoctor} onWorkflowUpdated={handleWorkflowUpdated} onOpenWorkflowRecipe={openPrecipitatedDraft} onToast={flashToast}
             />
             <DiffDock

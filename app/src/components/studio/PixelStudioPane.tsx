@@ -1,12 +1,13 @@
 import { Maximize2, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import '../../styles/studio.css'
-import type { RulingItem, TaskRecord, ThreadRecord } from '../../types.ts'
+import type { ApprovalGrantScope, RulingItem, TaskRecord, ThreadRecord } from '../../types.ts'
 import type { DesktopSessionView } from '../DesktopSessionStage'
 import { HarnessIcon } from '../HarnessIcon.tsx'
 import { DioramaEngine } from './engine.ts'
 import type { DioramaBackdrop, HitBox } from './plans.ts'
 import { projectThreadsToStudio } from './project-threads.ts'
+import { StudioLiveFeed } from './StudioLiveFeed.tsx'
 
 export interface PixelStudioPaneProps {
   readonly theme: 'light' | 'dark'
@@ -20,16 +21,14 @@ export interface PixelStudioPaneProps {
   readonly onOpenThread: (id: string, view?: DesktopSessionView) => void
   readonly onOpenTask?: (taskId?: string) => void
   readonly onOpenFocus: () => void
+  readonly onResolveRuling?: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
+  readonly onThreadUpdated?: () => void
+  readonly onToast?: (msg: string) => void
   readonly onClose?: () => void
 }
 
 const STATUS_LABEL: Readonly<Record<string, string>> = {
   needsDecision: '待处理', working: '运行中', reviewing: '审阅中', done: '已完成', idle: '空闲',
-}
-const DOT_CLS: Readonly<Record<string, string>> = {
-  running: 'pulse-dot is-running', working: 'pulse-dot is-running',
-  waiting_approval: 'pulse-dot is-approval', needsDecision: 'pulse-dot is-approval',
-  resting: 'pulse-dot is-resting', error: 'pulse-dot is-error',
 }
 
 function StudioHoverBar({ hit }: { readonly hit: HitBox | null }) {
@@ -126,38 +125,16 @@ export function PixelStudioPane(props: PixelStudioPaneProps) {
         <StudioHoverBar hit={hovered} />
       </div>
 
-      {liveFeed.length > 0 && (
-        <div className="studio-shortcuts">
-          <div className="studio-shortcuts-head">现场动态</div>
-          <div className="studio-shortcut-list">
-            {liveFeed.map(entry => {
-              const w = entry.worker
-              const dotCls = entry.pendingReview
-                ? 'pulse-dot is-review'
-                : entry.threadStatus
-                  ? (DOT_CLS[entry.threadStatus] ?? 'pulse-dot is-idle')
-                  : w.tag === '异常' ? 'pulse-dot is-error' : (DOT_CLS[w.status] ?? 'pulse-dot is-idle')
-              const hasDiff = Boolean(entry.diffStat && (entry.diffStat.additions > 0 || entry.diffStat.deletions > 0))
-              const onClick = () => {
-                if (w.actionType === 'open-task') (props.onOpenTask ?? (() => props.onOpenFocus()))(w.id)
-                else props.onOpenThread(w.id, entry.pendingReview ? 'changes' : undefined)
-              }
-              return (
-                <button key={`${entry.source}:${w.id}`} type="button" className="studio-shortcut-row" onClick={onClick} title={w.subtitle || w.title}>
-                  <span className={dotCls} /><HarnessIcon harness={w.harness} size={13} />
-                  <span className="studio-shortcut-title">{w.title || w.id}</span>
-                  {entry.pendingReview && <span className="pill pill-brass">待验收</span>}
-                  {hasDiff && entry.diffStat ? (
-                    <span className="diff-stat-chip mono"><span className="diff-stat-add">+{entry.diffStat.additions}</span><span className="diff-stat-del">-{entry.diffStat.deletions}</span></span>
-                  ) : w.tag ? (
-                    <span className="pill studio-shortcut-tag">{w.tag}</span>
-                  ) : null}
-                </button>
-              )
-            })}
-          </div>
-        </div>
-      )}
+      <StudioLiveFeed
+        title="现场动态"
+        items={liveFeed}
+        onOpenThread={props.onOpenThread}
+        onOpenTask={props.onOpenTask}
+        onOpenFocus={props.onOpenFocus}
+        onResolveRuling={props.onResolveRuling}
+        onThreadUpdated={props.onThreadUpdated}
+        onToast={props.onToast}
+      />
 
       {expanded && (
         <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="工作室全景" onClick={e => { if (e.target === e.currentTarget) setExpanded(false) }}>

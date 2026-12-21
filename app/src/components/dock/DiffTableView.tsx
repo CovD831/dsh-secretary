@@ -1,5 +1,5 @@
 /** 复用型 Git Diff 视图（Unified / Split 双模式 + 文件列表 + 单文件回滚 + 行内批量批注返工），供直连工位与后台任务共用。 */
-import { ChevronDown, ChevronUp, Columns2, MessageSquarePlus, RotateCcw, Rows3, WrapText } from 'lucide-react'
+import { Check, ChevronDown, ChevronUp, Columns2, MessageSquarePlus, RotateCcw, Rows3, WrapText } from 'lucide-react'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { highlightCodeLine } from '../../lib/code-highlight'
 import { buildSplitRows, parseUnifiedPatch, type DiffLine } from '../../lib/diff-parser'
@@ -46,7 +46,17 @@ export function DiffTableView(props: {
   const [submitting, setSubmitting] = useState(false)
   const [wrap, setWrap] = useState(readWrapPref)
   const [hunkIdx, setHunkIdx] = useState(0)
+  const [viewedKeys, setViewedKeys] = useState<Record<string, boolean>>({})
   const tableRef = useRef<HTMLTableElement>(null)
+
+  const fileKey = (f: { readonly path: string; readonly additions: number; readonly deletions: number }) =>
+    `${f.path}:${f.additions}:${f.deletions}`
+  const files = props.diff?.files ?? []
+  const viewedCount = files.filter(f => Boolean(viewedKeys[fileKey(f)])).length
+  const toggleViewed = (f: { readonly path: string; readonly additions: number; readonly deletions: number }) => {
+    const k = fileKey(f)
+    setViewedKeys(prev => ({ ...prev, [k]: !prev[k] }))
+  }
 
   const activeFile = useMemo(
     () => props.diff?.files.find(f => f.path === props.selectedPath) ?? props.diff?.files[0],
@@ -155,6 +165,11 @@ export function DiffTableView(props: {
           <span className="pill pill-sage mono">+{props.diff?.totalAdditions ?? 0}</span>
           <span className="pill pill-rust mono">-{props.diff?.totalDeletions ?? 0}</span>
           {props.branch && <span className="pill mono">{props.branch}</span>}
+          {files.length > 0 && (
+            <span className={`pill tabular${viewedCount === files.length ? ' pill-sage' : ' pill-slate'}`} data-testid="diff-viewed-progress">
+              已阅 {viewedCount}/{files.length}
+            </span>
+          )}
         </div>
         <div className="topbar-group">
           {hunkCount > 0 && (
@@ -183,13 +198,26 @@ export function DiffTableView(props: {
       {props.diff && props.diff.files.length > 0 ? (
         <>
           <div className="diff-file-list">
-            {props.diff.files.map(f => {
+            {files.map(f => {
               const pending = staged.filter(s => s.path === f.path).length
+              const viewed = Boolean(viewedKeys[fileKey(f)])
               return (
-                <button key={f.path} type="button" className={`diff-file-btn mono${activeFile?.path === f.path ? ' is-active' : ''}`} onClick={() => props.onSelectPath(f.path)}>
-                  <span className="nav-row-title-text">{f.status} {f.path}</span>
-                  <span>{pending > 0 ? `批注 ${pending} · ` : ''}+{f.additions}/-{f.deletions}</span>
-                </button>
+                <div key={f.path} className={`diff-file-row${activeFile?.path === f.path ? ' is-active' : ''}${viewed ? ' is-viewed' : ''}`}>
+                  <button type="button" className="diff-file-btn mono" onClick={() => props.onSelectPath(f.path)}>
+                    <span className="nav-row-title-text">{f.status} {f.path}</span>
+                    <span>{pending > 0 ? `批注 ${pending} · ` : ''}+{f.additions}/-{f.deletions}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`diff-viewed-btn${viewed ? ' is-viewed' : ''}`}
+                    data-testid={`diff-file-viewed-${f.path}`}
+                    aria-pressed={viewed}
+                    title={viewed ? '取消已阅标记' : '标为已阅'}
+                    onClick={() => toggleViewed(f)}
+                  >
+                    <Check size={11} />
+                  </button>
+                </div>
               )
             })}
           </div>

@@ -1,22 +1,27 @@
 /** 右侧蜂群共享看板面板：蜂群切换、花名册实时状态/进工位/增派/撤除、#seq 共享消息流与老板直发指挥台。 */
-import { ExternalLink, GitBranch, Pause, Play, Plus, RefreshCw, Send, Trash2, Users } from 'lucide-react'
+import { ExternalLink, GitBranch, Maximize2, Pause, Play, Plus, RefreshCw, Send, Trash2, Users } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { api } from '../../lib/api'
 import {
-  WORKER_HARNESS_IDS, type HarnessProbe, type ProviderSummary, type SwarmMemberRole, type SwarmPostView, type SwarmSummaryView, type WorkerHarnessId,
+  WORKER_HARNESS_IDS, type HarnessProbe, type ProviderSummary, type SwarmMemberRole, type SwarmPostView,
+  type SwarmSummaryView, type ThreadRecord, type WorkerHarnessId,
 } from '../../types'
+import type { DesktopSessionView } from '../DesktopSessionStage'
 import { HarnessIcon } from '../HarnessIcon'
+import { SwarmWideModal } from './SwarmWideModal'
 
 interface SwarmBoardPanelProps {
   readonly swarms: readonly SwarmSummaryView[]
   readonly recentPosts: readonly SwarmPostView[]
   readonly selectedSwarmId: string | null
+  readonly threads?: readonly ThreadRecord[]
   readonly harnesses: readonly HarnessProbe[]
   readonly providers: readonly ProviderSummary[]
   readonly isMobileView?: boolean
   readonly onSelectSwarm: (id: string) => void
   readonly onSwarmUpdated: (swarm: SwarmSummaryView) => void
-  readonly onOpenThread: (threadId: string) => void
+  readonly onOpenThread: (threadId: string, view?: DesktopSessionView) => void
+  readonly onThreadUpdated?: () => void
   readonly onOpenNewSwarm?: () => void
   readonly onToast: (msg: string) => void
 }
@@ -44,6 +49,7 @@ export function SwarmBoardPanel(props: SwarmBoardPanelProps) {
   const [addForm, setAddForm] = useState(EMPTY_ADD)
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
+  const [wideOpen, setWideOpen] = useState(false)
   const boardRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
   const loadEpochRef = useRef(0)
@@ -154,6 +160,11 @@ export function SwarmBoardPanel(props: SwarmBoardPanelProps) {
           <span className={`pill ${statusTone}`}>{statusText}</span>
           <span className="pill mono tabular" title="看板头序列号 / 自动轮次">#{activeSwarm.headSeq} · {activeSwarm.autoTurnsSinceHuman}/{activeSwarm.maxAutoTurns}</span>
           <button type="button" className="btn btn-ghost btn-xs" disabled={loading} onClick={() => void loadSwarm(activeSwarm.id)} title="刷新看板"><RefreshCw size={12} /></button>
+          {!props.isMobileView && (
+            <button type="button" className="btn btn-ghost btn-xs" data-testid="swarm-wide-btn" onClick={() => setWideOpen(true)} title="打开蜂群大屏总览">
+              <Maximize2 size={12} /> 大屏
+            </button>
+          )}
         </div>
         <div className="swarm-head-actions">
           {activeSwarm.status === 'active' && <button type="button" className="btn btn-ghost btn-xs" onClick={() => void handleStatus('pause')}><Pause size={12} /> 暂停</button>}
@@ -276,6 +287,13 @@ export function SwarmBoardPanel(props: SwarmBoardPanelProps) {
             </button>
           </div>
         </div>
+      )}
+      {wideOpen && (
+        <SwarmWideModal
+          swarm={activeSwarm} posts={posts} threads={props.threads} draft={draft} sending={sending}
+          onDraftChange={setDraft} onSendPost={sendPost} onOpenThread={props.onOpenThread}
+          onThreadUpdated={props.onThreadUpdated} onClose={() => setWideOpen(false)} onToast={props.onToast}
+        />
       )}
     </div>
   )

@@ -266,6 +266,7 @@ export function DiffDock(props: DiffDockProps) {
               theme={props.theme} threads={props.threads} reviewedThreads={props.reviewedThreads} tasks={props.tasks} rulings={props.rulings}
               secBusy={Boolean(props.secBusy)} focusBadgeCount={props.focusBadgeCount}
               dreamerRunning={props.dreamerRunning} onOpenThread={props.onOpenThread}
+              onResolveRuling={props.onResolveRuling} onThreadUpdated={props.onThreadUpdated} onToast={props.onToast}
               onOpenTask={id => { props.onSelectTask(id ?? null); props.onTabChange('tasks') }}
               onOpenFocus={() => props.onTabChange('focus')}
             />
@@ -280,10 +281,10 @@ export function DiffDock(props: DiffDockProps) {
           />
         ) : showSwarms && props.activeTab === 'swarms' ? (
           <SwarmBoardPanel
-            swarms={props.swarms} recentPosts={props.recentSwarmPosts} selectedSwarmId={props.selectedSwarmId}
+            swarms={props.swarms} recentPosts={props.recentSwarmPosts} selectedSwarmId={props.selectedSwarmId} threads={props.threads}
             harnesses={props.harnesses} providers={props.providers} onSelectSwarm={props.onSelectSwarm}
-            onSwarmUpdated={props.onSwarmUpdated} onOpenThread={props.onOpenThread}
-            onOpenNewSwarm={props.onOpenNewSwarm} onToast={props.onToast}
+            onSwarmUpdated={props.onSwarmUpdated} onOpenThread={props.onOpenThread} onThreadUpdated={props.onThreadUpdated}
+            onOpenNewSwarm={() => props.onOpenNewSwarm?.()} onToast={props.onToast}
           />
         ) : props.activeTab === 'github' ? (
           <GitHubTrackerPanel

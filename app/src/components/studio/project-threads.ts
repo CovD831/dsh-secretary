@@ -1,5 +1,5 @@
 import { isThreadPendingReview } from '../../lib/thread-review-state.ts'
-import type { RulingItem, TaskRecord, ThreadRecord } from '../../types.ts'
+import type { ApprovalGrantScope, RulingItem, TaskRecord, ThreadRecord } from '../../types.ts'
 import type { ActorStatus, StudioSnapshot, StudioWorkerItem } from './plans.ts'
 
 export interface StudioProjectionInput {
@@ -19,7 +19,13 @@ export interface StudioFeedItem {
   readonly threadStatus?: ThreadRecord['status']
   readonly diffStat?: ThreadRecord['diffStat']
   readonly pendingReview?: boolean
+  readonly swarmMember?: string
+  readonly canQuickMerge?: boolean
+  readonly rulingId?: string
+  readonly rulingSummary?: string
 }
+
+export type StudioResolveRulingFn = (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
 
 export interface StudioProjectionResult {
   readonly snapshot: StudioSnapshot
@@ -41,13 +47,29 @@ const DEFAULT_LINGER_MS = 25_000
 const UNMERGED_WORKTREE_WINDOW_MS = 24 * 3600_000
 const ACTIVE_TASK_STATUSES = new Set(['running', 'queued', 'waiting_approval', 'waiting_quota'])
 
-function classifyThread(thread: ThreadRecord, index: number, reviewedThreads?: Readonly<Record<string, string>>): RankedEntry {
+function classifyThread(
+  thread: ThreadRecord,
+  index: number,
+  reviewedThreads?: Readonly<Record<string, string>>,
+  rulingByTarget?: ReadonlyMap<string, RulingItem>,
+): RankedEntry {
   const harness = thread.harness
   const base = { id: thread.id, title: thread.title || thread.id, harness, actionType: 'open-thread' as const }
   const updatedAt = thread.updatedAt ?? ''
   const pendingReview = Boolean(reviewedThreads && isThreadPendingReview(thread, reviewedThreads))
+  const hasDiff = Boolean(thread.diffStat && (thread.diffStat.additions > 0 || thread.diffStat.deletions > 0))
+  const canQuickMerge = Boolean(
+    hasDiff && thread.status === 'idle' && thread.editMode === 'worktree' && thread.branch && !thread.worktreeMergedAt && !thread.worktreeCleanedAt,
+  )
+  const r = rulingByTarget?.get(thread.id)
   const wrap = (priority: number, worker: StudioWorkerItem): RankedEntry => ({
-    priority, updatedAt, index, item: { worker, source: 'thread', threadStatus: thread.status, diffStat: thread.diffStat, pendingReview },
+    priority, updatedAt, index,
+    item: {
+      worker, source: 'thread', threadStatus: thread.status, diffStat: thread.diffStat, pendingReview,
+      ...(thread.swarm ? { swarmMember: `@${thread.swarm.memberName}` } : {}),
+      ...(canQuickMerge ? { canQuickMerge: true } : {}),
+      ...(r ? { rulingId: r.id, rulingSummary: r.question || r.reason || r.toolName } : {}),
+    },
   })
 
   if (thread.status === 'waiting_approval' || Boolean(thread.lastReport?.needsBoss) || thread.status === 'error') {
@@ -60,14 +82,15 @@ function classifyThread(thread: ThreadRecord, index: number, reviewedThreads?: R
   if (thread.status === 'running') {
     return wrap(1, { ...base, status: 'working', tag: harness, subtitle: thread.lastReport?.brief?.slice(0, 48) || '运行中…' })
   }
-  if (thread.status === 'idle' && thread.diffStat && (thread.diffStat.additions > 0 || thread.diffStat.deletions > 0)) {
+  if (thread.status === 'idle' && hasDiff && thread.diffStat) {
     return wrap(2, { ...base, status: 'done', tag: harness, subtitle: `待审变更 (+${thread.diffStat.additions}/-${thread.diffStat.deletions})` })
   }
   return wrap(3, { ...base, status: 'idle', tag: harness, subtitle: thread.status === 'resting' ? '休眠待唤醒' : '空闲待命中' })
 }
 
-function classifyActiveTask(task: TaskRecord, index: number): RankedEntry {
+function classifyActiveTask(task: TaskRecord, index: number, rulingByTarget?: ReadonlyMap<string, RulingItem>): RankedEntry {
   const isWait = task.status === 'waiting_approval'
+  const r = rulingByTarget?.get(task.id)
   const subtitle = isWait ? '等待确认' : task.status === 'waiting_quota' ? '接口限流，等待重试…'
     : task.status === 'queued' ? '排队等待中…' : task.mode === 'readonly' ? '后台排查中…' : '后台处理中…'
   return {
@@ -76,6 +99,7 @@ function classifyActiveTask(task: TaskRecord, index: number): RankedEntry {
     index,
     item: {
       source: 'task',
+      ...(r ? { rulingId: r.id, rulingSummary: r.question || r.reason || r.toolName } : {}),
       worker: {
         id: task.id, title: task.title || task.id, harness: task.harness ?? 'pi', actionType: 'open-task',
         status: isWait ? 'needsDecision' : 'working', tag: task.mode === 'readonly' ? '查看' : '开发', subtitle,
@@ -145,6 +169,8 @@ function collectSettledTasks(
 
 export function projectThreadsToStudio(input: StudioProjectionInput): StudioProjectionResult {
   const pendingRulings = input.rulings.filter(r => !r.status || r.status === 'pending')
+  const rulingByTarget = new Map<string, RulingItem>()
+  for (const r of pendingRulings) if (r.taskId && r.kind !== 'secretary_ask' && !rulingByTarget.has(r.taskId)) rulingByTarget.set(r.taskId, r)
   const secretary: ActorStatus = pendingRulings.length > 0 ? 'needsDecision' : input.secBusy ? 'working' : 'idle'
 
   const visible = input.threads.filter(t => !t.archivedAt)
@@ -155,8 +181,8 @@ export function projectThreadsToStudio(input: StudioProjectionInput): StudioProj
     : { entries: [], nextExpiryMs: undefined }
 
   const ranked: RankedEntry[] = [
-    ...visible.map((t, i) => classifyThread(t, i, input.reviewedThreads)),
-    ...activeTasks.map((t, i) => classifyActiveTask(t, visible.length + i)),
+    ...visible.map((t, i) => classifyThread(t, i, input.reviewedThreads, rulingByTarget)),
+    ...activeTasks.map((t, i) => classifyActiveTask(t, visible.length + i, rulingByTarget)),
     ...settled.entries,
   ]
   ranked.sort((a, b) => {

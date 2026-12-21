@@ -1,5 +1,5 @@
 /** 总秘主时间线馈送：渲染总秘/系统/交付回执与流式输出，支持错误聚合与计划逐段批注。 */
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight, Pin } from 'lucide-react'
 import { memo, useMemo, useState } from 'react'
 import { digestSecretaryFeed, getDeliveryRawText } from '../../lib/feed-digest'
 import { isSecretaryPlanMessage } from '../../lib/plan-sections'
@@ -26,6 +26,7 @@ export interface SecretaryFeedProps {
   readonly onConnectPrompt?: (prompt: ConnectorPromptMeta) => void
   readonly onOpenMemory?: () => void
   readonly onTombstoneMemory?: (id: string) => Promise<void>
+  readonly onPinMemory?: (id: string) => Promise<void>
   readonly onTaskUpdated?: () => void
   readonly onThreadUpdated?: () => void
   readonly onToast?: (msg: string) => void
@@ -58,6 +59,8 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
   const [forgottenIds, setForgottenIds] = useState<Record<string, boolean>>({})
   const [forgettingKey, setForgettingKey] = useState<string | null>(null)
   const [forgetErr, setForgetErr] = useState<{ readonly key: string; readonly msg: string } | null>(null)
+  const [pinnedIds, setPinnedIds] = useState<Record<string, boolean>>({})
+  const [pinningKey, setPinningKey] = useState<string | null>(null)
 
   return (
     <>
@@ -174,9 +177,30 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
                               <button type="button" className="btn btn-ghost btn-xs" onClick={() => { setConfirmForgetKey(null); setForgetErr(null) }}>取消</button>
                               {forgetErr?.key === fKey && <span className="pill pill-rust">忘掉失败：{forgetErr.msg}</span>}
                             </span>
-                          ) : props.onTombstoneMemory ? (
-                            <button type="button" className="btn btn-ghost btn-xs" onClick={() => { setForgetErr(null); setConfirmForgetKey(fKey) }}>忘掉</button>
-                          ) : null}
+                          ) : (
+                            <span className="topbar-group">
+                              {pinnedIds[m.id] ? (
+                                <span className="pill pill-sage">已加锁</span>
+                              ) : props.onPinMemory ? (
+                                <button
+                                  type="button" className="btn btn-ghost btn-xs" data-testid={`memory-pin-${m.id}`}
+                                  disabled={pinningKey === fKey} title="加锁为常驻记忆，后台整理不会降权"
+                                  onClick={async () => {
+                                    setPinningKey(fKey); setForgetErr(null)
+                                    try { await props.onPinMemory?.(m.id); setPinnedIds(prev => ({ ...prev, [m.id]: true })) }
+                                    catch (err) { setForgetErr({ key: fKey, msg: err instanceof Error ? err.message : String(err) }) }
+                                    finally { setPinningKey(null) }
+                                  }}
+                                >
+                                  <Pin size={11} /> {pinningKey === fKey ? '加锁中…' : '加锁'}
+                                </button>
+                              ) : null}
+                              {props.onTombstoneMemory && (
+                                <button type="button" className="btn btn-ghost btn-xs" onClick={() => { setForgetErr(null); setConfirmForgetKey(fKey) }}>忘掉</button>
+                              )}
+                              {forgetErr?.key === fKey && <span className="pill pill-rust">{forgetErr.msg}</span>}
+                            </span>
+                          )}
                         </div>
                       )
                     })}

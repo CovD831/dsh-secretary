@@ -1,6 +1,6 @@
 /** 长期记忆治理与自动做梦 HTTP 路由（/api/memory、/api/memory/tombstone、/api/memory/dream、/api/memory/attention/:id）。 */
 import { randomUUID } from 'node:crypto'
-import { listMemoryPages, type FactLayer, type FactPage, type LedgerPage, type MemoryPageTarget } from '../memory/index.ts'
+import { listMemoryPages, ResidentBudgetExceededError, type FactLayer, type FactPage, type LedgerPage, type MemoryPageTarget } from '../memory/index.ts'
 import type { SecretaryHost } from '../runtime/secretary-host.ts'
 import type { ExtraRouteHandler } from './http-server.ts'
 
@@ -12,6 +12,28 @@ function parseTargetFromRelPath(relPath: string): (Omit<MemoryPageTarget, 'layer
   if (m1) return { layer: 'm1', slug: m1[1]! }
   const m3 = /^m3\/([^/]+)\/([^/]+)\.md$/.exec(norm)
   if (m3) return { layer: 'm3', workspaceKey: m3[1]!, slug: m3[2]! }
+  return undefined
+}
+
+function appendHumanMemoryRef(host: SecretaryHost, layer: FactLayer, payload: Record<string, unknown>) {
+  return host.appender.append({
+    id: `mem:${String(payload.action)}:${randomUUID().slice(0, 10)}`,
+    at: new Date().toISOString(),
+    stream: `memory:${layer}`,
+    type: 'trigger.received',
+    source: { kind: 'human', ref: 'boss' },
+    evidence: [],
+    taint: 'trusted',
+    payload,
+  })
+}
+
+async function findFactEntryTarget(memoryDir: string, entryId: string) {
+  const pages = await listMemoryPages(memoryDir, ['m1', 'm2', 'm3', 'm4'])
+  for (const item of pages) {
+    if (item.page.layer === 'm6') continue
+    if ((item.page as FactPage).entries.some(e => e.id === entryId)) return parseTargetFromRelPath(item.relPath)
+  }
   return undefined
 }
 
@@ -46,31 +68,27 @@ export function createMemoryRoutes(host: SecretaryHost): ExtraRouteHandler {
       return true
     }
 
-    if (method === 'POST' && p === '/api/memory/tombstone') {
+    if (method === 'POST' && (p === '/api/memory/tombstone' || p === '/api/memory/pin')) {
+      const isPin = p === '/api/memory/pin'
       const body = await readJson<{ entryId?: string; reason?: string }>()
       const entryId = body.entryId?.trim() ?? ''
       if (!entryId) { sendJson(400, { error: 'entryId 不能为空' }); return true }
-      const pages = await listMemoryPages(host.memoryDir, ['m1', 'm2', 'm3', 'm4'])
-      let target: ReturnType<typeof parseTargetFromRelPath>
-      for (const item of pages) {
-        if (item.page.layer === 'm6') continue
-        if ((item.page as FactPage).entries.some(e => e.id === entryId)) {
-          target = parseTargetFromRelPath(item.relPath)
-          break
-        }
-      }
+      const target = await findFactEntryTarget(host.memoryDir, entryId)
       if (!target) { sendJson(404, { error: `未找到记忆条目: ${entryId}` }); return true }
-      const reason = body.reason?.trim() || '老板通过记忆治理面手动撤销'
-      const sourceRef = host.appender.append({
-        id: `mem:tomb:${randomUUID().slice(0, 10)}`, at: new Date().toISOString(),
-        stream: `memory:${target.layer}`, type: 'trigger.received',
-        source: { kind: 'human', ref: 'boss' }, evidence: [], taint: 'trusted',
-        payload: { action: 'tombstone', entryId, reason },
-      })
-      const res = await host.memory.tombstone({ target, entryId, sourceRef, author: 'user', reason })
-      await host.ftsIndex.rebuild().catch(() => undefined)
-      host.epochInjector.invalidateEntry(entryId)
-      sendJson(200, { ok: true, ...res })
+      const reason = body.reason?.trim() || (isPin ? '老板加锁为常驻记忆' : '老板通过记忆治理面手动撤销')
+      const sourceRef = appendHumanMemoryRef(host, target.layer, { action: isPin ? 'pin-resident' : 'tombstone', entryId, reason })
+      try {
+        const res = isPin
+          ? await host.memory.pinResident({ target, entryId, sourceRef, author: 'user', reason })
+          : await host.memory.tombstone({ target, entryId, sourceRef, author: 'user', reason })
+        await host.ftsIndex.rebuild().catch(() => undefined)
+        if (isPin) host.epochInjector.markResidentDirty(); else host.epochInjector.invalidateEntry(entryId)
+        host.bus.emit('memory.updated', { source: isPin ? 'pin' : 'tombstone', entryId })
+        sendJson(200, { ok: true, ...res })
+      } catch (err) {
+        if (err instanceof ResidentBudgetExceededError) { sendJson(400, { error: err.message, code: err.code }); return true }
+        throw err
+      }
       return true
     }
 

@@ -263,6 +263,9 @@ export interface DemoteResidentResult {
   commit?: string
 }
 
+export type PinResidentInput = Omit<DemoteResidentInput, 'triggerKeys'>
+export type PinResidentResult = DemoteResidentResult
+
 export interface AssembledMemoryPrompt {
   text: string
   receipt: PromptBudgetReceipt

@@ -34,6 +34,7 @@ interface TimelineListProps {
   readonly onConnectPrompt?: (prompt: ConnectorPromptMeta) => void
   readonly onOpenMemory?: () => void
   readonly onTombstoneMemory?: (id: string) => Promise<void>
+  readonly onPinMemory?: (id: string) => Promise<void>
   readonly onTaskUpdated?: () => void
   readonly onThreadUpdated?: () => void
   readonly onToast?: (msg: string) => void
@@ -206,6 +207,7 @@ export const TimelineList = memo(function TimelineList(props: TimelineListProps)
               onConnectPrompt={props.onConnectPrompt}
               onOpenMemory={props.onOpenMemory}
               onTombstoneMemory={props.onTombstoneMemory}
+              onPinMemory={props.onPinMemory}
               onTaskUpdated={props.onTaskUpdated}
               onThreadUpdated={props.onThreadUpdated}
               onToast={props.onToast}

@@ -4,7 +4,7 @@ export {
   type AssembledMemoryPrompt, type AssemblePromptOptions, type AttentionItem,
   type AttentionKind, type AttentionProposal, type AttentionStatus,
   type AttentionTransition, type BucketReceipt, type Clearance, type Confidence,
-  type DemoteResidentInput, type DemoteResidentResult,
+  type DemoteResidentInput, type DemoteResidentResult, type PinResidentInput, type PinResidentResult,
   type FactLayer, type FactPage, type LedgerPage, type M2Kind,
   type MemoryBelievabilityMetrics, type MemoryBudgets, type MemoryEntry,
   type MemoryLayer, type MemoryPage, type MemoryPageMeta, type MemoryPageTarget,

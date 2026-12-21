@@ -5,6 +5,7 @@ import { countTone, ratio, type Tone } from '../../lib/acceptance-format'
 import { api } from '../../lib/api'
 import type { TaskRecord, ThreadPersistentHaltedReason, ThreadRecord } from '../../types'
 import { AcceptanceReportCard } from './AcceptanceReportCard'
+import { PersistentScriptChips } from './PersistentScriptChips'
 
 const HALTED_META: Record<ThreadPersistentHaltedReason, { readonly label: string; readonly tone: Tone }> = {
   passed: { label: '已通过', tone: 'sage' },
@@ -218,6 +219,15 @@ export function ThreadPersistentBar(props: {
               value={commands}
               onChange={e => setCommands(e.target.value)}
               placeholder="pnpm typecheck&#10;pnpm test"
+            />
+            <PersistentScriptChips
+              workspaceId={props.thread.workspaceId}
+              threadId={props.thread.id}
+              commandsText={commands}
+              onToggleCommand={cmd => setCommands(prev => {
+                const lines = splitLines(prev)
+                return lines.includes(cmd) ? lines.filter(l => l !== cmd).join('\n') : [...lines, cmd].join('\n')
+              })}
             />
           </label>
           <label className="field">
