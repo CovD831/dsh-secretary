@@ -179,8 +179,15 @@ export function useWorkbenchData(
     }
   }, [nextBeforeSeq])
 
-  const resolveRuling = useCallback(async (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope, selectedOptionId?: string) => {
-    await api.resolveRuling(id, decision, undefined, falseBlock, grantScope, selectedOptionId)
+  const resolveRuling = useCallback(async (
+    id: string,
+    decision: 'approve' | 'reject',
+    falseBlock?: boolean,
+    grantScope?: ApprovalGrantScope,
+    selectedOptionId?: string,
+    note?: string,
+  ) => {
+    await api.resolveRuling(id, decision, note, falseBlock, grantScope, selectedOptionId)
     setRulings(prev => prev.filter(r => r.id !== id))
   }, [])
 

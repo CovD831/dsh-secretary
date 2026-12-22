@@ -74,13 +74,13 @@ export function summarizeRun(items: readonly CollapsibleStep[]): {
   const spanMs = Number.isFinite(minStartMs) && Number.isFinite(maxEndMs) ? Math.max(0, maxEndMs - minStartMs) : 0
   const displayMs = Math.max(totalMs, spanMs)
   const parts: string[] = []
+  if (failed) parts.push(`失败 ${failed}`)
   if (reads) parts.push(`读 ${reads}`)
   if (searches) parts.push(`查 ${searches}`)
   if (edits) parts.push(`改 ${edits}`)
   if (commands) parts.push(`命令 ${commands}`)
   if (otherTools) parts.push(`工具 ${otherTools}`)
   if (thoughts) parts.push(`思考 ${thoughts}`)
-  if (failed) parts.push(`失败 ${failed}`)
   return {
     label: `已完成 ${items.length} 步过程操作`,
     detail: parts.join(' · '),

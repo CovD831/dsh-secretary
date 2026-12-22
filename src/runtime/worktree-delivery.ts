@@ -13,6 +13,23 @@ import type { TaskRecord } from './worker-guard.ts'
 
 const execFileAsync = promisify(execFile)
 const repoMergeLocks = new Map<string, Promise<void>>()
+const GIT_OP_STATES = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply'] as const
+
+async function resolveGitPath(rel: string, cwd: string): Promise<string | null> {
+  try {
+    const out = (await git(['rev-parse', '--git-path', rel], cwd)).trim()
+    return out ? resolve(cwd, out) : null
+  } catch { return null }
+}
+
+async function assertNoGitOpInProgress(cwd: string, label: string): Promise<void> {
+  for (const rel of GIT_OP_STATES) {
+    const p = await resolveGitPath(rel, cwd)
+    if (p && existsSync(p)) {
+      throw badRequest(`${label}正处于未完成的 Git 合并/变基/拣选状态（${rel}），为避免破坏现场已拒绝操作`, 409)
+    }
+  }
+}
 
 function repoLockKey(repoDir: string): string {
   try { return realpathSync(repoDir) } catch { return resolve(repoDir) }
@@ -126,6 +143,8 @@ export async function mergeWorktreeTask(
   const baseBranch = workspace.baseBranch || 'main'
 
   return withRepoMergeLock(repoDir, async () => {
+    await assertNoGitOpInProgress(repoDir, '主仓库')
+    await assertNoGitOpInProgress(task.workDir, 'Worktree')
     const curBranch = (await git(['symbolic-ref', '--short', 'HEAD'], repoDir).catch(() => '')).trim()
     if (curBranch !== baseBranch) {
       throw badRequest(`主仓库当前在分支 "${curBranch || '(detached)'}"，并非基线分支 "${baseBranch}"；请先手动切回 "${baseBranch}" 再合并`, 409)
@@ -196,10 +215,14 @@ export async function mergeWorktreeTask(
       }
     }
 
+    const mergeHeadPath = await resolveGitPath('MERGE_HEAD', repoDir)
+    const hadMergeHeadBefore = Boolean(mergeHeadPath && existsSync(mergeHeadPath))
     try {
       await git(['merge', '--no-edit', branch], repoDir)
     } catch (err) {
-      await git(['merge', '--abort'], repoDir).catch(() => undefined)
+      if (!hadMergeHeadBefore && mergeHeadPath && existsSync(mergeHeadPath)) {
+        await git(['merge', '--abort'], repoDir).catch(() => undefined)
+      }
       throw badRequest(formatGitConflictError('与当前分支修改存在冲突', extractGitErrorOutput(err)), 409)
     }
 
@@ -224,7 +247,16 @@ export async function cleanupWorktreeTask(
   if (task.editMode !== 'worktree') throw badRequest('该任务不是 worktree 隔离模式')
   const repoDir = workspace.repository
   if (existsSync(task.workDir)) {
-    await git(['worktree', 'remove', '--force', '--', task.workDir], repoDir)
+    if (!discardUnmerged) {
+      await assertNoGitOpInProgress(task.workDir, 'Worktree')
+      const wtDirty = (await git(['status', '--porcelain'], task.workDir)).trim()
+      if (wtDirty) {
+        throw badRequest('Worktree 存在未提交改动，为避免丢失现场已拒绝清理；如需强制丢弃请使用显式放弃', 409)
+      }
+      await git(['worktree', 'remove', '--', task.workDir], repoDir)
+    } else {
+      await git(['worktree', 'remove', '--force', '--', task.workDir], repoDir)
+    }
   } else {
     await git(['worktree', 'prune'], repoDir).catch(() => undefined)
   }

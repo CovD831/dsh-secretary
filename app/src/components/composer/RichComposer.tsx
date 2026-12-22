@@ -2,7 +2,8 @@
 import { ArrowUp, AtSign, FileCode2, FileText, Image as ImageIcon, Mic, MicOff, Paperclip, Slash, Square, Zap } from 'lucide-react'
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
 import { api } from '../../lib/api'
-import type { AppSettings, ApprovalGrantScope, AttachmentRef, HarnessProbe, ProviderSummary, QueuedMessage, RulingItem, ThreadRecord, WorkflowRecipe } from '../../types'
+import { isImeComposing } from '../../lib/ruling-dock'
+import type { AppSettings, AttachmentRef, HarnessProbe, ProviderSummary, QueuedMessage, ResolveRulingFn, RulingItem, ThreadRecord, WorkflowRecipe } from '../../types'
 import { HASH_HARNESSES, matchSlashCommands, type PopoverOption } from './composer-commands'
 import { ComposerCapabilityMenu, ContextTelemetryChip } from './ComposerCapabilityMenu'
 import { ComposerContextBar } from './ComposerContextBar'
@@ -10,12 +11,9 @@ import { ComposerHarnessMenu } from './ComposerHarnessMenu'
 import { DesktopQuickCommandsPopover } from './DesktopQuickCommandsPopover'
 import { RulingDock } from './RulingDock'
 import { COMPOSER_FILE_ACCEPT, isSupportedUploadFile, type ComposerCapabilitiesProps, type ComposerContextProps, type ComposerSendPayload } from './types'
+import { useRulingDockGuard } from './useRulingDockGuard'
 
-interface SpeechRecLike {
-  lang: string; interimResults: boolean; continuous: boolean
-  onresult: ((ev: { readonly results: ArrayLike<{ readonly isFinal: boolean; readonly 0: { readonly transcript: string } }> }) => void) | null
-  onerror: (() => void) | null; onend: (() => void) | null; start: () => void; stop: () => void; abort: () => void
-}
+interface SpeechRecLike { lang: string; interimResults: boolean; continuous: boolean; onresult: ((ev: { readonly results: ArrayLike<{ readonly isFinal: boolean; readonly 0: { readonly transcript: string } }> }) => void) | null; onerror: (() => void) | null; onend: (() => void) | null; start: () => void; stop: () => void; abort: () => void }
 
 export interface RichComposerProps {
   readonly mode: 'thread' | 'secretary'
@@ -47,7 +45,7 @@ export interface RichComposerProps {
   readonly onThreadUpdated?: (th?: ThreadRecord) => void
   readonly onOpenSettings?: () => void
   readonly onToast?: (msg: string) => void
-  readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
+  readonly onResolveRuling: ResolveRulingFn
 }
 
 export function RichComposer(props: RichComposerProps) {
@@ -67,6 +65,8 @@ export function RichComposer(props: RichComposerProps) {
   const lastEnterClearAtRef = useRef(0)
   const searchSeqRef = useRef(0)
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const clearInput = () => { lastEnterClearAtRef.current = Date.now(); if (textareaRef.current) textareaRef.current.value = '' }
+  const rulingGuard = useRulingDockGuard({ topRuling: props.pendingRulings[0], draftValue: props.draftValue, hasAttachments: files.length > 0 || attachments.length > 0, onDraftChange: props.onDraftChange, onResolveRuling: props.onResolveRuling, clearTextarea: clearInput })
 
   const effectiveWsId = props.mode === 'thread' ? props.workspaceId : props.composerContext?.selectedWorkspaceId
   const closePopover = () => { setPopKind(null); setPopItems([]); setTriggerRange(null) }
@@ -131,9 +131,7 @@ export function RichComposer(props: RichComposerProps) {
       props.onDraftChange(`${cur.slice(0, s)}${cur.slice(e)}`)
     } else if (kind === 'slash') {
       if (!opt.value.endsWith(' ')) {
-        lastEnterClearAtRef.current = Date.now()
-        if (textareaRef.current) textareaRef.current.value = ''
-        props.onDraftChange(''); void props.onSlashAction(opt.value.toLowerCase(), ''); return
+        clearInput(); props.onDraftChange(''); rulingGuard.markDraftCleared(); void props.onSlashAction(opt.value.toLowerCase(), ''); return
       }
       props.onDraftChange(s === 0 && e === 0 && cur.trim() ? `${opt.value}${cur}` : opt.value)
     } else if (kind === 'hash') {
@@ -234,11 +232,12 @@ export function RichComposer(props: RichComposerProps) {
       props.onDraftChange(text)
     }
     const sendFiles = [...files], sendAtts = attachments.map(a => a.id)
-    props.onDraftChange(''); setFiles([]); setAttachments([])
+    clearInput(); props.onDraftChange(''); setFiles([]); setAttachments([]); rulingGuard.markDraftCleared()
     try { await props.onSend({ text, delivery, files: sendFiles, attachmentIds: sendAtts, workspaceId: effectiveWsId }) } catch (err) { props.onDraftChange(text); setNote(err instanceof Error ? err.message : String(err)) }
   }
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (isImeComposing(e.nativeEvent)) return
     if (popKind && popItems.length > 0) {
       if (e.key === 'ArrowDown') { e.preventDefault(); setPopIdx(i => (i + 1) % popItems.length); return }
       if (e.key === 'ArrowUp') { e.preventDefault(); setPopIdx(i => (i - 1 + popItems.length) % popItems.length); return }
@@ -246,15 +245,16 @@ export function RichComposer(props: RichComposerProps) {
       if (e.key === 'Escape') { e.preventDefault(); closePopover(); return }
     }
     if (e.key === 'Escape' && props.busy) { e.preventDefault(); void props.onAbort(); return }
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
+      if (rulingGuard.handleEnter(e)) return
       void submit(!props.busy ? 'auto' : (e.metaKey || e.ctrlKey) ? 'queue' : 'steer')
     }
   }
 
   return (
     <footer className="composer-area" onDragOver={e => e.preventDefault()} onDrop={handleDrop}>
-      <RulingDock pendingRulings={props.pendingRulings} queuedMessages={props.queuedMessages} queueHeld={props.queueHeld} onResolveRuling={props.onResolveRuling} onPromoteQueue={props.onPromoteQueue} onRemoveQueue={props.onRemoveQueue} />
+      <RulingDock pendingRulings={props.pendingRulings} queuedMessages={props.queuedMessages} queueHeld={props.queueHeld} {...rulingGuard.dockProps} onPromoteQueue={props.onPromoteQueue} onRemoveQueue={props.onRemoveQueue} />
       <div className="composer-shell">
         {popKind && popItems.length > 0 && (
           <div className="mention-popover" role="listbox">
@@ -274,11 +274,7 @@ export function RichComposer(props: RichComposerProps) {
         <div className="composer-input-row">
           <textarea
             ref={textareaRef} className="composer-textarea" rows={1} value={props.draftValue}
-            onChange={e => {
-              const v = e.target.value
-              if (v === '\n' && Date.now() - lastEnterClearAtRef.current < 150) { props.onDraftChange(''); return }
-              props.onDraftChange(v); detectTrigger(v, e.target.selectionStart ?? v.length)
-            }}
+            onChange={e => { const v = e.target.value; if (v === '\n' && Date.now() - lastEnterClearAtRef.current < 150) { props.onDraftChange(''); return }; props.onDraftChange(v); detectTrigger(v, e.target.selectionStart ?? v.length) }}
             onKeyDown={handleKeyDown} onPaste={handlePaste}
             placeholder={props.mode === 'thread'
               ? (props.busy ? (props.canSteer ? '输出中：Enter 实时插队，⌘Enter 排到下轮，Esc 停止…' : '输出中：Enter 排入下轮队列，Esc 停止…') : '直接下达开发指令… 支持 @引用文件、⌘V 贴图、/命令、#切换执行器')

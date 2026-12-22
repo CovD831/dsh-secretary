@@ -19,6 +19,7 @@ export function TurnCollapseGroup(props: { readonly items: readonly CollapsibleS
         ref={triggerRef}
         type="button"
         className="turn-collapse-trigger"
+        aria-expanded={open}
         onClick={() => holdTrigger(triggerRef.current, () => setOpen(v => !v))}
       >
         <span className="disclosure-left">
@@ -33,27 +34,25 @@ export function TurnCollapseGroup(props: { readonly items: readonly CollapsibleS
         </span>
       </button>
 
-      {open && (
-        <div className="turn-collapse-body">
-          {props.items.map(it => (
-            it.kind === 'reasoning' ? (
-              <ReasoningBlock key={it.id} text={it.text} streaming={it.streaming} />
-            ) : (
-              <ToolCallCard
-                key={it.id}
-                name={it.name}
-                category={it.category}
-                status={it.status}
-                summary={it.summary}
-                inputPreview={it.inputPreview}
-                outputPreview={it.outputPreview}
-                diffPreview={it.diffPreview}
-                durationMs={it.durationMs}
-              />
-            )
-          ))}
-        </div>
-      )}
+      <div className="turn-collapse-body" hidden={!open}>
+        {props.items.map(it => (
+          it.kind === 'reasoning' ? (
+            <ReasoningBlock key={it.id} text={it.text} streaming={it.streaming} />
+          ) : (
+            <ToolCallCard
+              key={it.id}
+              name={it.name}
+              category={it.category}
+              status={it.status}
+              summary={it.summary}
+              inputPreview={it.inputPreview}
+              outputPreview={it.outputPreview}
+              diffPreview={it.diffPreview}
+              durationMs={it.durationMs}
+            />
+          )
+        ))}
+      </div>
     </div>
   )
 }

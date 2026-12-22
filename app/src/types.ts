@@ -179,6 +179,15 @@ export interface RulingItem {
   readonly createdAt: string
 }
 
+export type ResolveRulingFn = (
+  id: string,
+  decision: 'approve' | 'reject',
+  falseBlock?: boolean,
+  grantScope?: ApprovalGrantScope,
+  selectedOptionId?: string,
+  note?: string,
+) => Promise<void>
+
 export interface TaskVerifyResult {
   readonly command: string
   readonly exitCode: number | null

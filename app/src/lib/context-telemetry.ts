@@ -19,9 +19,12 @@ export function formatContextTelemetry(
 ): ContextTelemetryView | null {
   if (!tokens || tokens.total <= 0) return null
   const totalStr = fmtCompactTok(tokens.total)
-  const cacheRead = tokens.cacheRead ?? 0
+  const hasCacheField = typeof tokens.cacheRead === 'number'
+  const cacheRead = hasCacheField ? tokens.cacheRead! : 0
   const inputTotal = (tokens.input ?? 0) + cacheRead
-  const cachePct = cacheRead > 0 && inputTotal > 0 ? Math.round((cacheRead / inputTotal) * 100) : undefined
+  const cachePct = cacheRead > 0 && inputTotal > 0
+    ? Math.round((cacheRead / inputTotal) * 100)
+    : (hasCacheField && cacheRead === 0 && (tokens.input ?? 0) >= 20_000 ? 0 : undefined)
   const billable = tokens.billable ?? tokens.total
   const hasCap = typeof maxTaskTokens === 'number' && maxTaskTokens > 0
   const warn = (hasCap && billable >= maxTaskTokens * 0.8) || tokens.total >= 120_000
@@ -29,6 +32,7 @@ export function formatContextTelemetry(
   const parts = [`累计 ${tokens.total} tok`]
   if (tokens.billable !== undefined) parts.push(`净计费 ${tokens.billable}`)
   if (cacheRead > 0) parts.push(`缓存命中 ${cacheRead}`)
+  if (cachePct === 0) parts.push('暂未命中提示缓存（常见于间隔超 5 分钟、切换模型或上游未透传缓存键）')
   if (hasCap) parts.push(`单任务上限 ${maxTaskTokens}`)
   if (warn) parts.push('接近上限，建议 /handoff 或新开会话')
   return { label, title: parts.join(' · '), warn, ...(cachePct !== undefined ? { cachePct } : {}) }

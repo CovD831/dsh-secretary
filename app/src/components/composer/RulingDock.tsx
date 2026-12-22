@@ -1,5 +1,5 @@
-/** 吸底拍板裁决条与排队消息条。 */
-import type { ApprovalGrantScope, QueuedMessage, RulingItem } from '../../types'
+/** 吸底拍板裁决条与排队消息条（无 Hook 纯视图，支持外部传入键盘提示与驳回理由）。 */
+import type { QueuedMessage, ResolveRulingFn, RulingItem } from '../../types'
 import { stripInlineMarkdown } from '../../lib/summary-cleaner'
 import { RulingOptions } from './RulingOptions'
 
@@ -7,7 +7,11 @@ export interface RulingDockProps {
   readonly pendingRulings: readonly RulingItem[]
   readonly queuedMessages: readonly QueuedMessage[]
   readonly queueHeld?: boolean
-  readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope, selectedOptionId?: string) => Promise<void>
+  readonly hintText?: string
+  readonly announceText?: string
+  readonly rejectReason?: string
+  readonly allowEmptyEnter?: boolean
+  readonly onResolveRuling: ResolveRulingFn
   readonly onPromoteQueue?: (qid: string) => Promise<void>
   readonly onRemoveQueue?: (qid: string) => Promise<void>
 }
@@ -24,6 +28,8 @@ export function RulingDock(props: RulingDockProps) {
   const summaryText = topRuling?.inputSummary
     ? (isWorkflowGate ? cleanGateSummary(topRuling.inputSummary) : topRuling.inputSummary)
     : ''
+  const rejectNote = props.rejectReason?.trim() || undefined
+  const rejectAction = () => void props.onResolveRuling(topRuling!.id, 'reject', false, undefined, undefined, rejectNote)
   return (
     <>
       {topRuling && (
@@ -42,17 +48,19 @@ export function RulingDock(props: RulingDockProps) {
           ) : isWorkflowGate ? (
             <div className="ruling-dock-actions">
               <button type="button" className="btn btn-primary btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve')}>拍板放行</button>
-              <button type="button" className="btn btn-danger btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'reject')}>中止流水线</button>
+              <button type="button" className="btn btn-danger btn-xs" onClick={rejectAction}>{rejectNote ? '带理由中止' : '中止流水线'}</button>
             </div>
           ) : (
             <div className="ruling-dock-actions">
-              <button type="button" className="btn btn-primary btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', false, 'once')}>允许本次</button>
+              <button type="button" className="btn btn-primary btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', false, 'once')}>{props.allowEmptyEnter ? '允许本次 ↵' : '允许本次'}</button>
               {(topRuling.maxGrantScope === 'thread' || topRuling.maxGrantScope === 'persistent') && <button type="button" className="btn btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', false, 'thread')}>本会话允许</button>}
               {topRuling.maxGrantScope === 'persistent' && <button type="button" className="btn btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', false, 'persistent')}>本工作区永久</button>}
-              <button type="button" className="btn btn-danger btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'reject')}>拒绝</button>
+              <button type="button" className="btn btn-danger btn-xs" onClick={rejectAction}>{rejectNote ? '带理由拒绝' : '拒绝'}</button>
               <button type="button" className="btn btn-ghost btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve', true, 'once')}>记误拦</button>
             </div>
           )}
+          {props.hintText && <div className="ruling-dock-hint">{props.hintText}</div>}
+          {props.announceText && <span className="sr-only" aria-live="polite">{props.announceText}</span>}
         </div>
       )}
       {props.queuedMessages.length > 0 && (

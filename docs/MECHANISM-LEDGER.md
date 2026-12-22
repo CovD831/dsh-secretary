@@ -122,3 +122,23 @@
 - **损害与代价**: 外层处于 `macos-seatbelt` 时每个命令行执行会多一次 JSON-RPC `requestApproval` 往返（工作区常见只读/测试命令在 `smart-auto` 下本地秒判放行，额外延迟可忽略）；内层工作区精细写约束完全交由外层 `buildCliSandboxProfile` 与 `PreToolGuardPolicy` 共同承担。
 - **证伪单测**: `tests/codex-app-server-driver.spec.ts`, `tests/v4-race-handoff.spec.ts`
 - **淘汰条件**: 若未来上游 macOS 支持合法安全的多层嵌套 Seatbelt 或 Codex 原生支持注入外部只读/策略钩子而无需自身 `sandbox-exec`，可恢复单一协调策略（`Simplify`）。
+
+## [MECH-013] `RulingDock` 键盘闭环、五重防误触状态机与驳回理由透传
+- **状态**: active
+- **动作**: Add
+- **来源**: 吸收 `ypyik0669/claude-web` 审批防误触实践 · `app/src/lib/ruling-dock.ts` + `app/src/components/composer/useRulingDockGuard.ts` + `app/src/components/composer/RulingDock.tsx` + `app/src/components/composer/RichComposer.tsx` + `app/src/hooks/useWorkbenchData.ts`
+- **根因契约**: 此前 `RulingDock` 仅支持鼠标点击允许/拒绝且 `useWorkbenchData.resolveRuling` 固定向 `api.resolveRuling` 传递 `note: undefined`，无法随手附带驳回理由。现以纯状态机 `decideRulingDockAction` 将主输入框复用于「空白确认 / 后写拒绝理由」闭环，同时落死五重防误触护栏：600ms 弹出冷却（在切回前台、关闭 `.modal-backdrop`/`[aria-modal="true"]` 遮罩及清空发送后重置）、忽略 `e.repeat` 连发、区分卡片弹出前预存草稿（`carried` 仍按普通消息发送不误拒）、WebKit `keyCode===229` IME 组字保护，以及高危 `once`/`workflow.gate`/提问卡禁空回车（须点击或 `⌘/Ctrl+Enter`）。
+- **提升了什么**: 老板在主输入框即可一键带理由拒绝越界动作或经 600ms 安全窗口放行低风险 scoped 审批，消除待审批瞬间抢夺回车误批与输入法选词误触发风险。
+- **损害与代价**: 新增 `app/src/lib/ruling-dock.ts` 与 `app/src/components/composer/useRulingDockGuard.ts`（`document.body` 挂轻量 `MutationObserver` 监测弹窗遮罩）；高危 `once` 审批及工作流门禁键盘放行需多按一个修饰键（`⌘/Ctrl+Enter`）。
+- **证伪单测**: `tests/v79-claudeweb-absorption.spec.ts`
+- **淘汰条件**: 若未来 `RulingDock` 与输入台完全解耦为独立非抢焦点决策流且后端支持审批后异步追加理由，可简化 `carried`/遮罩监测胶水（`Simplify`）。
+
+## [MECH-014] `worktree-delivery` Git 进行态 `--git-path` 拦截、条件 `merge --abort` 与非弃用脏检
+- **状态**: active
+- **动作**: Tighten
+- **来源**: 吸收 `ypyik0669/claude-web` Git 现场不毁铁律 · `src/runtime/worktree-delivery.ts`
+- **根因契约**: 此前 `mergeWorktreeTask` 仅检查 `status --porcelain` 与分支名，未探测主仓或 linked worktree 内正在进行的 `MERGE_HEAD`/`CHERRY_PICK_HEAD`/`REVERT_HEAD`/`rebase-merge`/`rebase-apply`，且合并失败时无条件调用 `git merge --abort`；同时 `cleanupWorktreeTask` 在 `discardUnmerged=false` 时仍带 `--force` 删除 worktree。现统一通过 `git rev-parse --git-path`（兼容 linked worktree 独立 gitdir）阻断进行中 Git 状态并返回 `409`；仅当合并前不存在 `MERGE_HEAD` 且合并后产生 `MERGE_HEAD` 时才执行 `merge --abort`；非弃用路径清理（`discardUnmerged=false`）发现工作树脏或进行态时拒绝删除（`409`），仅显式弃用（`discardUnmerged=true`）保留强制回收。
+- **提升了什么**: 杜绝合并/清理误毁用户手工解到一半的冲突现场、变基现场或未提交临时文件，与原有变基重验和防篡改门禁形成完整现场保护闭环。
+- **损害与代价**: 每次合入前增加若干次本地 `git rev-parse --git-path` 只读探针（`<10ms`）；手工改脏 worktree 后非强制清理接口会先被 `409` 拦停，须显式传 `discardUnmerged=true` 或先提交。
+- **证伪单测**: `tests/v79-claudeweb-absorption.spec.ts`
+- **淘汰条件**: 若未来全量任务运行于独立只读挂载或 ephemeral container 且不再由宿主共享 `.git` 对象库，可移除 `--git-path` 进行态探针（`Prune`）。

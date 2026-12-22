@@ -51,7 +51,7 @@ interface DesktopSessionStageProps {
   readonly onRemoveQueue: (qid: string) => Promise<void>
   readonly onSlashAction: (cmd: string, arg: string) => Promise<boolean>
   readonly onHashSwitch: (target: string) => Promise<void>
-  readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope) => Promise<void>
+  readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope, selectedOptionId?: string, note?: string) => Promise<void>
   readonly onOpenTask: (taskId?: string, tab?: TaskDetailTab) => void
   readonly onOpenThread: (id: string, view?: DesktopSessionView) => void
   readonly onOpenFocus: () => void
