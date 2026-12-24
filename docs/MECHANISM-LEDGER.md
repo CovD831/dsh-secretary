@@ -182,3 +182,13 @@
 - **损害与代价**: 新增 `turn-telemetry.ts`、`ComposerTelemetryBar.tsx`、`MessageTelemetryFooter.tsx`、`model-picker-menu.ts`、`ModelPickerPopover.tsx`、`ProviderModelFilterPicker.tsx`、`SegmentedControl.tsx` 与 3 组 `v85-*.spec.ts`；`favoriteModels`/`recentModels`/`disabledModels` 仅留存当前浏览器，不跨设备同步；无流式输出或未达防突发门槛的回合仅诚实省略 `tokPerSec`。
 - **证伪单测**: `tests/v85-telemetry.spec.ts`, `tests/v85-model-picker.spec.ts`, `tests/v85-segmented-craft.spec.ts`
 - **淘汰条件**: 若未来所有上游 CLI 与模型接口原生返回标准化服务端 `ttftMs`/decode 耗时且不再产生单块缓冲转储，或客户端偏好统一迁入跨端同步服务时，可简化防突发启发式计时与本地偏好胶水（`Simplify`）。
+
+## [MECH-019] 三层安全治理正交解耦、MCP 凭据迁入共享 Vault、零依赖 mTLS 与授权全量审计重置
+- **状态**: active
+- **动作**: Tighten
+- **来源**: 对标 Muse 三层安全设置重构 · `src/runtime/mcp-secrets.ts` + `src/runtime/mcp-registry.ts` + `src/runtime/connectors/mtls-fetch.ts` + `src/runtime/connectors/gateway.ts` + `src/runtime/approval-grants.ts` + `app/src/components/governance/SettingsVaultPanel.tsx` + `app/src/components/governance/SettingsPermissionsPanel.tsx`
+- **根因契约**: ① 原 `<stateDir>/mcp.json` 明文落盘 `headers`/`env` 留有凭据泄露面；② `kind='tls'` 证书对无 HTTP 执行消费端；③ 连接器与纯凭据混于单一“安全卡”且无引用关系，易重复粘贴密钥或盲删致断链；④ 已记住的 `thread`/`persistent` 授权分散在底栏与收件箱，缺乏按执行面全景审视与带 M0 审计的一键恢复默认能力。
+- **提升了什么**: 消除 `mcp.json` 磁盘明文并补齐 MCP 输出对自定义 Vault 密钥的脱敏；零新依赖打通 `node:https`（`agent: false`）mTLS 客户端证书调用；实现 `secretRefId`/`tlsRefId` 动态引用与 `409` 防误删；提供四执行面统一权限中心与 `ruling.grants_reset` 一键归零。
+- **损害与代价**: ① 旧版明文 `mcp.json` 启动/保存时执行一次不可逆原子去明文迁移；② 已启动的常驻 stdio MCP 子进程在引用的 Vault Token 轮换后，须待下一轮新建会话或重连时方加载新环境变量；③ 新增 `mcp-secrets.ts`、`mtls-fetch.ts`、`SettingsVaultPanel.tsx`、`SettingsPermissionsPanel.tsx`、`PermissionsSurfaceList.tsx` 5 个模块化文件。
+- **证伪单测**: `tests/v86-vault-mtls-mcp.spec.ts`, `tests/v86-grants-reset.spec.ts`, `tests/v86-vault-connectors-ui.spec.ts`, `tests/v86-permissions-panel.spec.ts`
+- **淘汰条件**: 若未来上游 Pi 引擎与 MCP 规范统一内建 OS Keychain / 进程外零明文凭据注入代理及原生细粒度 Capability 账本，可移除 `mcp-secrets.ts` 迁移包装层与自研按前缀分组视图（`Simplify`）。

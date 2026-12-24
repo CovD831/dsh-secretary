@@ -1,7 +1,7 @@
 /** 治理与配置四组工作台弹窗：左侧分组导航与搜索直达，右侧单一设置面板。 */
 import {
-  Activity, BookOpen, Cpu, FolderGit2, KeyRound, Layers, MessageSquareText,
-  Palette, Search, Shield, SlidersHorizontal, Sparkles, UserCog, Workflow, X,
+  Activity, BookOpen, Cpu, FolderGit2, Hand, Layers, Lock, MessageSquareText,
+  Palette, Plug, Search, Shield, SlidersHorizontal, Sparkles, UserCog, Workflow, X,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { canShowRecipesTab, listPendingAgentDraftWorkflows } from '../../lib/calm-surface'
@@ -15,9 +15,11 @@ import { SettingsAppearancePanel } from './SettingsAppearancePanel'
 import { SettingsCompactionPanel } from './SettingsCompactionPanel'
 import { SettingsNotificationsPanel } from './SettingsNotificationsPanel'
 import { SettingsOpsPanel } from './SettingsOpsPanel'
+import { SettingsPermissionsPanel } from './SettingsPermissionsPanel'
 import { SettingsPersonalizationPanel } from './SettingsPersonalizationPanel'
 import { SettingsRoutingPanel } from './SettingsRoutingPanel'
 import { SettingsTab } from './SettingsTab'
+import { SettingsVaultPanel } from './SettingsVaultPanel'
 import { SettingsWorkspacesPanel } from './SettingsWorkspacesPanel'
 import { SkillsPanel } from './SkillsPanel'
 import { WorkflowRecipesTab } from './WorkflowRecipesTab'
@@ -31,8 +33,8 @@ const LEGACY_TAB_LABELS: Record<GovTabId, string> = {
 const SECTION_ICONS: Record<GovSectionId, React.ReactNode> = {
   appearance: <Palette size={14} />, interaction: <MessageSquareText size={14} />, personalization: <UserCog size={14} />,
   routing: <SlidersHorizontal size={14} />, harnesses: <Cpu size={14} />, compaction: <Layers size={14} />,
-  workspaces: <FolderGit2 size={14} />, connectors: <KeyRound size={14} />, skills: <Sparkles size={14} />,
-  recipes: <Workflow size={14} />, memory: <BookOpen size={14} />, modules: <Shield size={14} />, ops: <Activity size={14} />,
+  workspaces: <FolderGit2 size={14} />, connectors: <Plug size={14} />, vault: <Lock size={14} />, skills: <Sparkles size={14} />,
+  recipes: <Workflow size={14} />, permissions: <Hand size={14} />, memory: <BookOpen size={14} />, modules: <Shield size={14} />, ops: <Activity size={14} />,
 }
 
 const escapeAttr = (v: string) =>
@@ -262,6 +264,7 @@ export function GovernanceModal(props: {
               {section === 'compaction' && <SettingsCompactionPanel settings={props.settings} providers={props.providers} harnesses={props.harnesses} onMessage={setMsg} onRefresh={props.onRefresh} />}
               {section === 'workspaces' && <SettingsWorkspacesPanel workspaces={props.settings.workspaces} onMessage={setMsg} onRefresh={props.onRefresh} />}
               {section === 'connectors' && <div className="gov-section" data-setting-id="connectors-panel"><ConnectorsTab initialSubTab={initState.subConnectors} onMessage={setMsg} /></div>}
+              {section === 'vault' && <SettingsVaultPanel onMessage={setMsg} />}
               {section === 'skills' && <div className="gov-section" data-setting-id="skills-panel"><SkillsPanel onMessage={setMsg} /></div>}
               {section === 'recipes' && (
                 <div className="gov-section" data-setting-id="recipes-panel">
@@ -269,6 +272,7 @@ export function GovernanceModal(props: {
                     onMessage={setMsg} onRefresh={props.onRefresh} onStartedRun={() => { props.onClose(); props.onStartedWorkflow() }} onConsumeDraft={props.onConsumeDraft} />
                 </div>
               )}
+              {section === 'permissions' && <SettingsPermissionsPanel settings={props.settings} workflows={props.workflows} onMessage={setMsg} onRefresh={props.onRefresh} />}
               {section === 'memory' && <div className="gov-section" data-setting-id="memory-panel"><MemoryTab onMessage={setMsg} /></div>}
               {section === 'modules' && <div className="gov-section" data-setting-id="modules-panel"><ModulesTab initialSubTab="modules" advancedMode={props.advancedMode} defaultExpandAdvanced={props.defaultExpandAdvanced} onMessage={setMsg} /></div>}
               {section === 'ops' && (

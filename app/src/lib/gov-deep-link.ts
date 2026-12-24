@@ -12,8 +12,8 @@ export type GovSubTabTarget = {
 export type GovSectionId =
   | 'appearance' | 'interaction' | 'personalization'
   | 'routing' | 'harnesses' | 'compaction'
-  | 'workspaces' | 'connectors' | 'skills' | 'recipes'
-  | 'memory' | 'modules' | 'ops'
+  | 'workspaces' | 'connectors' | 'vault' | 'skills' | 'recipes'
+  | 'permissions' | 'memory' | 'modules' | 'ops'
 
 export interface GovSectionTarget {
   readonly section: GovSectionId

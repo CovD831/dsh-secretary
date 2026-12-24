@@ -105,12 +105,26 @@ describe('v84 settings IA, fuzzy/pinyin search, and appearance workbench', () =>
     expect(host.querySelector('[data-testid="gov-nav-compaction"]')).toBeTruthy()
     expect(host.querySelector('[data-testid="gov-nav-workspaces"]')).toBeTruthy()
     expect(host.querySelector('[data-testid="gov-nav-connectors"]')).toBeTruthy()
+    expect(host.querySelector('[data-testid="gov-nav-vault"]')).toBeTruthy()
     expect(host.querySelector('[data-testid="gov-nav-skills"]')).toBeTruthy()
+    expect(host.querySelector('[data-testid="gov-nav-permissions"]')).toBeTruthy()
     expect(host.querySelector('[data-testid="gov-nav-memory"]')).toBeTruthy()
     expect(host.querySelector('[data-testid="gov-nav-modules"]')).toBeTruthy()
     expect(host.querySelector('[data-testid="gov-nav-ops"]')).toBeTruthy()
     expect(host.querySelector('[data-testid="gov-nav-recipes"]')).toBeNull()
     expect(host.textContent).not.toContain('工作流配方')
+
+    await React.act(async () => {
+      ;(host.querySelector('[data-testid="gov-nav-vault"]') as HTMLButtonElement).click()
+    })
+    expect(host.querySelector('[data-setting-id="vault-panel"]')).toBeTruthy()
+
+    await React.act(async () => {
+      ;(host.querySelector('[data-testid="gov-nav-permissions"]') as HTMLButtonElement).click()
+    })
+    expect(host.querySelector('[data-setting-id="permissions-default-policy"]')).toBeTruthy()
+    expect(host.querySelector('[data-setting-id="permissions-surfaces"]')).toBeTruthy()
+    expect(host.querySelector('[data-setting-id="permissions-reset"]')).toBeTruthy()
 
     await renderWith({
       initialTab: 'settings', advancedMode: false, settings: { workspaces: [] },
@@ -133,6 +147,9 @@ describe('v84 settings IA, fuzzy/pinyin search, and appearance workbench', () =>
     expect(searchSettingsCatalog('sksd').some(h => h.id === 'routing-thinking')).toBe(true)
     expect(searchSettingsCatalog('强调色')[0]?.id).toBe('appearance-accent')
     expect(searchSettingsCatalog('advisor').some(h => h.id === 'review-advisor')).toBe(true)
+    expect(searchSettingsCatalog('aqcc').some(h => h.id === 'vault-panel')).toBe(true)
+    expect(searchSettingsCatalog('安全存储')[0]?.id).toBe('vault-panel')
+    expect(searchSettingsCatalog('一键重置')[0]?.id).toBe('permissions-reset')
     expect(searchSettingsCatalog('工作流配方', { includeRecipes: false })).toEqual([])
     expect(searchSettingsCatalog('工作流配方', { includeRecipes: true }).some(h => h.id === 'recipes-panel')).toBe(true)
     expect(searchSettingsCatalog('sk-secret-runtime-token')).toEqual([])

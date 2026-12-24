@@ -151,19 +151,19 @@ export function SettingsRoutingPanel(props: {
     return () => window.removeEventListener('keydown', onKey)
   }, [isDirty, saveRoles])
 
-  const jumpToBriefing = () => {
-    const navBtn = document.querySelector<HTMLButtonElement>('[data-testid="gov-nav-interaction"]')
+  const jumpToGov = (section: 'interaction' | 'permissions', settingId: string) => {
+    const navBtn = document.querySelector<HTMLButtonElement>(`[data-testid="gov-nav-${section}"]`)
     if (navBtn) {
       navBtn.click()
       window.requestAnimationFrame(() => {
-        const row = document.querySelector<HTMLElement>('[data-setting-id="interaction-briefing"]')
+        const row = document.querySelector<HTMLElement>(`[data-setting-id="${settingId}"]`)
         row?.scrollIntoView?.({ block: 'center' })
         row?.classList.add('is-search-hit')
         window.setTimeout(() => row?.classList.remove('is-search-hit'), 2000)
       })
       return
     }
-    requestGovSection('interaction', 'interaction-briefing')
+    requestGovSection(section, settingId)
   }
 
   return (
@@ -203,8 +203,11 @@ export function SettingsRoutingPanel(props: {
         </div>
 
         <div className="gov-row-sub">
-          子任务完工汇报方式（当前：{briefingLabel}）{' '}
-          <button type="button" className="btn btn-ghost btn-xs" onClick={jumpToBriefing}>
+          <button type="button" className="btn btn-ghost btn-xs" onClick={() => jumpToGov('permissions', 'permissions-surfaces')}>
+            前往「权限」管理已记住授权
+          </button>
+          {' · '}子任务完工汇报方式（当前：{briefingLabel}）{' '}
+          <button type="button" className="btn btn-ghost btn-xs" onClick={() => jumpToGov('interaction', 'interaction-briefing')}>
             前往「对话与输入」设置
           </button>
         </div>

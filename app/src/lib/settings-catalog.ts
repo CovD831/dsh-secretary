@@ -53,7 +53,8 @@ export const SETTINGS_GROUPS: readonly SettingsGroupDef[] = [
     id: 'workspace', label: '工作区与扩展',
     sections: [
       { id: 'workspaces', group: 'workspace', label: '工作区', desc: '仓库管理、并发上限、Worktree 清理与单仓高级配置。' },
-      { id: 'connectors', group: 'workspace', label: '安全卡与 MCP', desc: '零明文连接器与 MCP 服务管理。' },
+      { id: 'connectors', group: 'workspace', label: '连接器与 MCP', desc: 'API 接口、SSH 远端主机与外部软件 MCP 连接管理。' },
+      { id: 'vault', group: 'workspace', label: '安全存储', desc: '本地 AES-256-GCM 零明文凭据保险箱、TLS 证书对与托管密钥总览。' },
       { id: 'skills', group: 'workspace', label: '技能', desc: '本机与工作区 Skills 启停管理。' },
       { id: 'recipes', group: 'workspace', label: '工作流配方', desc: '多步骤自动化配方草稿审阅与启停管理。', conditional: true },
     ],
@@ -61,6 +62,7 @@ export const SETTINGS_GROUPS: readonly SettingsGroupDef[] = [
   {
     id: 'governance', label: '记忆与治理',
     sections: [
+      { id: 'permissions', group: 'governance', label: '权限', desc: '全局审批默认策略、四执行面细粒度授权管理与一键恢复默认。' },
       { id: 'memory', group: 'governance', label: '长期记忆', desc: '分层记忆治理、自动巩固、Git 回滚与召回验证。' },
       { id: 'modules', group: 'governance', label: '护栏与沉淀', desc: '四阶段生命周期轨道、Hook 规则与配对回放。' },
       { id: 'ops', group: 'governance', label: '运维与通知', desc: '系统体检、联网检索、零 Token 巡检、温度校准与推送渠道。' },
@@ -111,9 +113,13 @@ const CATALOG: readonly SettingsSearchEntry[] = [
   item('review-delivery', 'compaction', '独立 Diff 复核触发策略', '按风险自动分级、每次改动触发或仅零 Token 护栏', ['review', 'diff', 'delivery', '复核', '审查'], 'dlfh fh diff'),
   item('review-advisor', 'compaction', '独立顾问介入策略', '关闭、按需呼叫或中高风险交付前强制顾问复核', ['advisor', 'review', '顾问', '复核', '独立顾问'], 'dlgw gw advisor'),
   item('workspaces-advanced', 'workspaces', '工作区与 Worktree 配置', '管理仓库路径、并发上限、验证命令、分支前缀与隔离等级', ['workspace', 'repo', 'worktree', 'concurrency', '工作区', '仓库', '并发'], 'gzq ck wt bf'),
-  item('connectors-panel', 'connectors', '安全卡与 MCP 服务', '零明文连接器授权、SSH/API 卡与 MCP 服务配置', ['connector', 'mcp', 'oauth', 'secret', '安全卡', '连接器'], 'aqk ljq mcp'),
+  item('connectors-panel', 'connectors', '连接器与 MCP 服务', 'API 接口、SSH 远端主机与外部软件 MCP 服务配置', ['connector', 'mcp', 'ssh', 'api', 'oauth', '连接器'], 'ljq mcp ssh'),
+  item('vault-panel', 'vault', '安全存储与保险箱', '本地 AES-256-GCM 零明文凭据保险箱、TLS 证书对与托管密钥总览', ['vault', 'token', 'tls', 'secret', '安全存储', '保险箱', '证书', '凭据'], 'aqcc bxj zs pj'),
   item('skills-panel', 'skills', '技能（Skills）管理', '启停本机与工作区技能包', ['skills', '技能', '扩展'], 'jn skills'),
   item('recipes-panel', 'recipes', '工作流配方', '审阅、启停与运行多步骤工作流配方草稿', ['workflow', 'recipe', 'draft', '工作流', '配方', '草稿'], 'gzlpf gzl pf'),
+  item('permissions-default-policy', 'permissions', '全局审批默认策略', '统一配置默认审批档位与单任务熔断预算，覆盖本地与外部执行面', ['permissions', 'approval', 'policy', '权限', '审批策略', '默认策略'], 'qx spcl mrcl'),
+  item('permissions-surfaces', 'permissions', '四执行面授权管理', '按本地工位、外部连接器、MCP 服务与自动化流程审视并撤销已记住授权', ['permissions', 'grants', 'revoke', '权限', '授权', '授权管理', '撤销'], 'qx sqgl sq'),
+  item('permissions-reset', 'permissions', '一键重置授权为默认', '清空全部会话级与长期已记住授权并写入 M0 审计事件，可选恢复默认审批档位', ['permissions', 'reset', 'revoke', '权限', '一键重置', '恢复默认', '重置授权'], 'qx yjcz czsq'),
   item('memory-panel', 'memory', '长期记忆治理', '待确认记忆、自动巩固、召回验证与 Git 版本回滚', ['memory', 'consolidate', 'rollback', '记忆', '巩固', '回滚'], 'cqjy jy hg'),
   item('modules-panel', 'modules', '护栏与沉淀（Modules）', '四阶段生命周期轨道、Hook 规则启停与配对回放验证', ['guard', 'hook', 'module', 'deposit', 'eval', '护栏', '沉淀', '回放'], 'hl cd hook hf'),
   item('ops-panel', 'ops', '运维体检、联网与推送通知', 'Doctor 体检、联网检索、零 Token 巡检、温度校准与通知渠道', ['doctor', 'ops', 'websearch', 'patrol', 'notify', '运维', '体检', '巡检', '通知'], 'ywtj yw tj lwjs xj tz'),

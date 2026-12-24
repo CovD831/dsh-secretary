@@ -2,7 +2,7 @@
 import { Search } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { DiscoveredSkillView, PublicMcpServerView } from '../lib/api-ext'
-import { requestGovSubTab } from '../lib/gov-deep-link'
+import { requestGovSection, requestGovSubTab } from '../lib/gov-deep-link'
 import type { DoctorReport, RulingItem, ThreadRecord } from '../types'
 import type { GovTabId } from './governance/GovernanceModal'
 
@@ -48,7 +48,9 @@ export function CmdKModal(props: {
       { id: 'act-doc', label: '运行 / 查看系统健康体检 (Doctor)', hint: docIssues > 0 ? `${docIssues} 项待处理` : 'Doctor · 正常', run: () => { requestGovSubTab({ tab: 'settings', sub: 'ops' }); props.onOpenGov('settings') } },
       { id: 'act-wf', label: '打开工作流配方 (/ideate-ship, /council, /google-ops)', hint: 'Gov', run: () => props.onOpenGov('recipes') },
       { id: 'act-mod', label: '打开护栏规则 (Deposit)', hint: 'Gov', run: () => props.onOpenGov('modules') },
-      { id: 'act-conn', label: '打开外部连接器与加密 Token 库 (GitHub / Cloudflare / 服务器)', hint: 'Gov', run: () => props.onOpenGov('connectors') },
+      { id: 'act-conn', label: '打开连接器与 MCP 服务 (GitHub / Cloudflare / SSH / 外部软件)', hint: 'Gov', run: () => props.onOpenGov('connectors') },
+      { id: 'act-vault', label: '打开安全存储 (零明文 Token / TLS 证书 / 托管密钥总览)', hint: 'Gov', run: () => { requestGovSection('vault'); props.onOpenGov('connectors') } },
+      { id: 'act-perm', label: '打开权限中心 (四执行面授权管理 / 一键重置默认)', hint: 'Gov', run: () => { requestGovSection('permissions'); props.onOpenGov('settings') } },
       { id: 'act-mem', label: '打开长期记忆 (M1–M6)', hint: 'Gov', run: () => props.onOpenGov('memory') },
       { id: 'act-set', label: '打开模型、Magpie 同步与工位设置', hint: 'Gov', run: () => props.onOpenGov('settings') },
       ...(props.skills ?? []).map(s => ({
