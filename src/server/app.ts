@@ -111,7 +111,6 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   let watches: WatchManager | undefined
   let connectors: ConnectorGateway | undefined
   let skills: SkillRegistry | undefined
-  const mcp = new McpRegistry({ stateDir })
   let closed = false
 
   const host = await SecretaryHost.create({
@@ -150,6 +149,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   modules = new ModuleManager({ moduleDirs, builtinModuleDirs, store: host.store, appender: host.appender, ...(options.now ? { now: options.now } : {}) })
   oracle = new RuleDecisionOracle({ store: host.store, appender: host.appender, ...(options.now ? { now: options.now } : {}) })
   await modules.reload()
+  const mcp = new McpRegistry({ stateDir, vault: host.vault })
   skills = new SkillRegistry({ stateDir, store: host.store, getModuleSkillPaths: () => modules?.buildBindings({ mode: 'coding' }).skillPaths ?? [] })
 
   const patrol = new PatrolScheduler({
@@ -188,20 +188,15 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   })
   connectors = new ConnectorGateway({
     stateDir, vault: host.vault, store: host.store, appender: host.appender, bus: host.bus, rulings: host.rulings,
+    getExternalRefs: () => mcp.listVaultRefs(),
     ...(host.webFetchImpl ? { fetchImpl: host.webFetchImpl } : {}), ...(options.now ? { now: options.now } : {}),
   })
 
   const attachments = host.attachments
   threadBridge = new ThreadSupervisorBridge({
-    store: host.store,
-    appender: host.appender,
-    bus: host.bus,
-    enableLlmDistill: false,
-    patchReport: (tid, rep) => threads?.patchReport(tid, rep),
-    appendFeed: e => host.appendFeed(e),
-    onSecretaryReport: item => host.notifyThreadReport(item),
-    isClosed: () => closed,
-    ...(options.now ? { now: options.now } : {}),
+    store: host.store, appender: host.appender, bus: host.bus, enableLlmDistill: false,
+    patchReport: (tid, rep) => threads?.patchReport(tid, rep), appendFeed: e => host.appendFeed(e),
+    onSecretaryReport: item => host.notifyThreadReport(item), isClosed: () => closed, ...(options.now ? { now: options.now } : {}),
   })
   threads = new DirectThreadManager({
     stateDir, sessionsDir: host.sessionsDir, store: host.store, appender: host.appender, bus: host.bus,
@@ -245,15 +240,8 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   const races = new ThreadRaceManager({ appender: host.appender, getSettings: () => host.getSettings(), threads, persistent, ...(options.now ? { now: options.now } : {}) })
 
   workflows = new WorkflowRunner({
-    stateDir,
-    store: host.store,
-    appender: host.appender,
-    bus: host.bus,
-    tasks: host.tasks,
-    rulings: host.rulings,
-    providers: host.providers,
-    getSettings: () => host.getSettings(),
-    ...(options.now ? { now: options.now } : {}),
+    stateDir, store: host.store, appender: host.appender, bus: host.bus, tasks: host.tasks, rulings: host.rulings,
+    providers: host.providers, getSettings: () => host.getSettings(), ...(options.now ? { now: options.now } : {}),
   })
 
   const notifier = new NotificationDispatcher({
@@ -282,7 +270,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       createStage6bRoutes(host, { modules }), createStage7Routes(host, modules, patrol),
       createV4PersistentRoutes(persistent), createV4RaceRoutes(races), createV4SwarmRoutes(swarms),
       createV4Routes(host, threads, attachments), createV4MobileWorkspaceRoutes(host, threads), createFocusRoutes(host, watches),
-      createConnectorRoutes(connectors), createBrowserCheckRoutes(host), createScreenRoutes(host),
+      createConnectorRoutes(connectors, { providers: host.providers, mcp }), createBrowserCheckRoutes(host), createScreenRoutes(host),
       createGitHubRoutes(host, threads, connectors), createNotificationRoutes(notifier), createRoutingRoutes(host),
       createWorkflowRoutes(host, workflows, threads),
       createExtensibilityRoutes({ skills: skills!, mcp, getSettings: () => host.getSettings() }),

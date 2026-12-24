@@ -1,9 +1,17 @@
-/** 连接器管理 HTTP 路由：预设清单、零明文列表、保存/删除配置与一键连通性测试。 */
+/** 连接器管理 HTTP 路由：预设清单、零明文列表、保存/删除配置、一键测试与托管凭据只读总览。 */
 import type {
   ConnectorAuthKind, ConnectorGateway, ConnectorKind, ConnectorPresetId, UpsertConnectorInput,
 } from '../runtime/connectors/index.ts'
 import { CONNECTOR_PRESETS } from '../runtime/connectors/index.ts'
+import { buildVaultOverview } from '../runtime/connectors/mtls-fetch.ts'
+import type { McpRegistry } from '../runtime/mcp-registry.ts'
+import type { ProviderManager } from '../runtime/providers.ts'
 import type { ExtraRouteHandler } from './http-server.ts'
+
+export interface ConnectorRoutesExtras {
+  readonly providers?: ProviderManager
+  readonly mcp?: McpRegistry
+}
 
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
 const optStr = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
@@ -20,9 +28,7 @@ function safeDecode(raw: string): string {
 function parseHeaders(raw: unknown): Record<string, string> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const out: Record<string, string> = {}
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (k.trim() && typeof v === 'string') out[k.trim()] = v
-  }
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) if (k.trim() && typeof v === 'string') out[k.trim()] = v
   return Object.keys(out).length ? out : undefined
 }
 
@@ -64,6 +70,10 @@ function parseUpsertBody(id: string, b: Record<string, unknown>): UpsertConnecto
     ...(typeof b.envVarName === 'string' ? { envVarName: b.envVarName.trim() } : {}),
     ...(tokenFormat ? { tokenFormat } : {}),
     ...(typeof b.serviceHint === 'string' ? { serviceHint: b.serviceHint.trim() } : {}),
+    ...(typeof b.secretRefId === 'string' ? { secretRefId: b.secretRefId.trim() } : {}),
+    ...(b.clearSecretRef === true ? { clearSecretRef: true } : {}),
+    ...(typeof b.tlsRefId === 'string' ? { tlsRefId: b.tlsRefId.trim() } : {}),
+    ...(b.clearTlsRef === true ? { clearTlsRef: true } : {}),
     ...(typeof b.allowPrivateHost === 'boolean' ? { allowPrivateHost: b.allowPrivateHost } : {}),
     ...(typeof b.readOnly === 'boolean' ? { readOnly: b.readOnly } : {}),
     ...(typeof b.enabled === 'boolean' ? { enabled: b.enabled } : {}),
@@ -71,6 +81,8 @@ function parseUpsertBody(id: string, b: Record<string, unknown>): UpsertConnecto
     ...(b.clearSecret === true ? { clearSecret: true } : {}),
     ...(typeof b.secondarySecret === 'string' && b.secondarySecret.trim() ? { secondarySecret: b.secondarySecret.trim() } : {}),
     ...(b.clearSecondarySecret === true ? { clearSecondarySecret: true } : {}),
+    ...(typeof b.caSecret === 'string' && b.caSecret.trim() ? { caSecret: b.caSecret.trim() } : {}),
+    ...(b.clearCaSecret === true ? { clearCaSecret: true } : {}),
   }
 }
 
@@ -81,45 +93,39 @@ function sendCaught(sendJson: (status: number, body: unknown) => void, err: unkn
   sendJson(status, { error: err instanceof Error ? err.message : String(err) })
 }
 
-export function createConnectorRoutes(connectors: ConnectorGateway): ExtraRouteHandler {
+export function createConnectorRoutes(connectors: ConnectorGateway, extras?: ConnectorRoutesExtras): ExtraRouteHandler {
   return async (req, _res, url, readJson, sendJson) => {
-    const method = (req.method ?? 'GET').toUpperCase()
-    const path = url.pathname
-
+    const method = (req.method ?? 'GET').toUpperCase(), path = url.pathname
     try {
-      if (method === 'GET' && path === '/api/connectors/presets') {
-        sendJson(200, { presets: CONNECTOR_PRESETS })
+      if (method === 'GET' && path === '/api/vault/overview') {
+        const entries = buildVaultOverview({
+          vault: connectors.vault,
+          connectors: connectors.listPublic(),
+          providers: extras?.providers?.listProviders(),
+          mcpServers: extras?.mcp?.listServers().servers,
+        })
+        sendJson(200, { entries })
         return true
       }
-
-      if (method === 'GET' && path === '/api/connectors') {
-        sendJson(200, { items: connectors.listPublic() })
-        return true
-      }
-
+      if (method === 'GET' && path === '/api/connectors/presets') { sendJson(200, { presets: CONNECTOR_PRESETS }); return true }
+      if (method === 'GET' && path === '/api/connectors') { sendJson(200, { items: connectors.listPublic() }); return true }
       if (method === 'POST' && path === '/api/connectors') {
-        const b = await readJson<Record<string, unknown>>()
-        const id = optStr(b.id)
+        const b = await readJson<Record<string, unknown>>(), id = optStr(b.id)
         if (!id) throw httpErr(400, '缺少连接器 id')
         const connector = connectors.upsert(parseUpsertBody(id, b))
         sendJson(201, { connector, items: connectors.listPublic() })
         return true
       }
-
       const testMatch = /^\/api\/connectors\/([^/]+)\/test$/.exec(path)
       if (method === 'POST' && testMatch) {
-        const id = safeDecode(testMatch[1]!)
-        const result = await connectors.testConnection(id)
-        sendJson(200, result)
+        sendJson(200, await connectors.testConnection(safeDecode(testMatch[1]!)))
         return true
       }
-
       const itemMatch = /^\/api\/connectors\/([^/]+)$/.exec(path)
       if (itemMatch) {
         const id = safeDecode(itemMatch[1]!)
         if (method === 'PUT') {
-          const b = await readJson<Record<string, unknown>>()
-          const connector = connectors.upsert(parseUpsertBody(id, b))
+          const connector = connectors.upsert(parseUpsertBody(id, await readJson<Record<string, unknown>>()))
           sendJson(200, { connector, items: connectors.listPublic() })
           return true
         }
@@ -129,7 +135,6 @@ export function createConnectorRoutes(connectors: ConnectorGateway): ExtraRouteH
           return true
         }
       }
-
       return false
     } catch (err) {
       sendCaught(sendJson, err)

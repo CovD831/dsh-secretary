@@ -14,7 +14,7 @@ import { ConnectorVault, maskSecret, scrubSecretsFromText } from './vault.ts'
 
 export type SpawnLike = typeof spawn
 export interface ExecToolContext { readonly taskId?: string; readonly workspaceId?: string; readonly workDir?: string; readonly signal?: AbortSignal }
-export interface ExecConnectorDeps { readonly vault: ConnectorVault; readonly rulings: RulingManager; readonly appender: SpineAppender; readonly now: () => Date; readonly spawnImpl?: SpawnLike }
+export interface ExecConnectorDeps { readonly vault: ConnectorVault; readonly rulings: RulingManager; readonly appender: SpineAppender; readonly now: () => Date; readonly spawnImpl?: SpawnLike; readonly resolvedSecret?: string }
 export interface ExecOutputResult { readonly ok: boolean; readonly connectorId: string; readonly exitCode: number; readonly latencyMs: number; readonly output: string; readonly wrapped: string; readonly error?: string }
 
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
@@ -61,11 +61,11 @@ export function wrapUntrusted(connectorId: string, body: string): string {
   return `[UNTRUSTED_CONNECTOR_DATA connector=${connectorId} nonce=${nonce}]\n${safe}\n[/UNTRUSTED_CONNECTOR_DATA nonce=${nonce}]`
 }
 
-export function formatSecretMask(secret: string | undefined, kind: ConnectorKind | undefined, opts?: { readonly isSecondary?: boolean; readonly sshAuthType?: 'private_key' | 'password' }): string | undefined {
+export function formatSecretMask(secret: string | undefined, kind: ConnectorKind | undefined, opts?: { readonly isSecondary?: boolean; readonly isCa?: boolean; readonly sshAuthType?: 'private_key' | 'password' }): string | undefined {
   const s = secret?.trim() ?? ''
   if (!s) return undefined
   if ((kind === 'ssh' && !opts?.isSecondary && opts?.sshAuthType !== 'password') || kind === 'tls' || s.includes('-----BEGIN')) {
-    const prefix = kind === 'tls' ? (opts?.isSecondary ? 'TLS-CERT' : 'TLS-KEY') : 'SSH-KEY'
+    const prefix = kind === 'tls' ? (opts?.isCa ? 'TLS-CA' : (opts?.isSecondary ? 'TLS-CERT' : 'TLS-KEY')) : 'SSH-KEY'
     return `${prefix} · sha256:${createHash('sha256').update(s).digest('hex').slice(0, 8)}`
   }
   return maskSecret(s)
@@ -87,8 +87,8 @@ async function runSpawnCap(spawnImpl: SpawnLike, cmd: string, args: readonly str
   })
 }
 
-export async function execSshConnector(cfg: StoredConnectorConfig, vault: ConnectorVault, command: string, opts?: { readonly timeoutMs?: number; readonly signal?: AbortSignal; readonly spawnImpl?: SpawnLike }): Promise<{ readonly code: number; readonly stdout: string; readonly stderr: string; readonly latencyMs: number; readonly error?: string }> {
-  const t0 = Date.now(), isPassword = cfg.sshAuthType === 'password', secret = vault.get(cfg.id), passphrase = isPassword ? undefined : vault.get(`${cfg.id}:key`)
+export async function execSshConnector(cfg: StoredConnectorConfig, vault: ConnectorVault, command: string, opts?: { readonly timeoutMs?: number; readonly signal?: AbortSignal; readonly spawnImpl?: SpawnLike; readonly resolvedSecret?: string }): Promise<{ readonly code: number; readonly stdout: string; readonly stderr: string; readonly latencyMs: number; readonly error?: string }> {
+  const t0 = Date.now(), isPassword = cfg.sshAuthType === 'password', secret = vault.get(cfg.id) ?? opts?.resolvedSecret, passphrase = isPassword ? undefined : vault.get(`${cfg.id}:key`)
   if (!secret) throw httpErr(400, isPassword ? '尚未配置 SSH 密码' : '尚未配置 SSH 私钥')
   const host = cfg.sshHost ?? '', user = cfg.sshUser ?? 'root', port = cfg.sshPort ?? 22, tmpDir = mkdtempSync(join(tmpdir(), 'dsh-ssh-'))
   chmodSync(tmpDir, 0o700)
@@ -107,10 +107,10 @@ export async function execSshConnector(cfg: StoredConnectorConfig, vault: Connec
   }
 }
 
-export async function probeSshConnector(cfg: StoredConnectorConfig, vault: ConnectorVault, spawnImpl?: SpawnLike): Promise<{ readonly ok: boolean; readonly latencyMs: number; readonly preview?: string; readonly error?: string }> {
+export async function probeSshConnector(cfg: StoredConnectorConfig, vault: ConnectorVault, spawnImpl?: SpawnLike, resolvedSecret?: string): Promise<{ readonly ok: boolean; readonly latencyMs: number; readonly preview?: string; readonly error?: string }> {
   const t0 = Date.now()
   try {
-    const res = await execSshConnector(cfg, vault, 'uname -sr', { timeoutMs: 10_000, spawnImpl })
+    const res = await execSshConnector(cfg, vault, 'uname -sr', { timeoutMs: 10_000, spawnImpl, resolvedSecret })
     const preview = (res.stdout.trim() || res.stderr.trim()).slice(0, 240)
     return { ok: res.code === 0, latencyMs: res.latencyMs, ...(preview ? { preview } : {}), ...(res.code !== 0 ? { error: res.error || `SSH 退出码 ${res.code}` } : {}) }
   } catch (err) {
@@ -118,22 +118,25 @@ export async function probeSshConnector(cfg: StoredConnectorConfig, vault: Conne
   }
 }
 
-export async function testNonHttpConnector(cfg: StoredConnectorConfig, vault: ConnectorVault, nowMs: number, spawnImpl?: SpawnLike): Promise<{ readonly ok: boolean; readonly latencyMs: number; readonly preview?: string; readonly error?: string }> {
+export async function testNonHttpConnector(cfg: StoredConnectorConfig, vault: ConnectorVault, nowMs: number, spawnImpl?: SpawnLike, resolvedSecret?: string): Promise<{ readonly ok: boolean; readonly latencyMs: number; readonly preview?: string; readonly error?: string }> {
   const kind = cfg.kind ?? 'http'
-  if (kind === 'ssh') return probeSshConnector(cfg, vault, spawnImpl)
+  if (kind === 'ssh') return probeSshConnector(cfg, vault, spawnImpl, resolvedSecret)
   if (kind === 'token') {
     const sec = vault.get(cfg.id)
     if (!sec) return { ok: false, latencyMs: 1, error: '尚未填入 Token' }
     if (cfg.tokenFormat === 'json') { try { JSON.parse(sec) } catch { return { ok: false, latencyMs: 1, error: 'JSON 凭据格式非法' } } }
     return { ok: true, latencyMs: 1, preview: '本地 AES-256-GCM 密文完整性校验通过（零外发）' }
   }
-  const t0 = Date.now(), keyPem = vault.get(cfg.id), certPem = vault.get(`${cfg.id}:key`)
+  const t0 = Date.now(), keyPem = vault.get(cfg.id), certPem = vault.get(`${cfg.id}:key`), caPem = vault.get(`${cfg.id}:ca`)
   if (!certPem || !keyPem) return { ok: false, latencyMs: 1, error: !certPem && !keyPem ? '尚未配置 TLS 证书与私钥' : !certPem ? '尚未配置 TLS 证书 (cert.pem)' : '尚未配置 TLS 私钥 (key.pem)' }
   try {
     const x509 = new X509Certificate(certPem), priv = createPrivateKey(keyPem)
     if (!x509.checkPrivateKey(priv)) return { ok: false, latencyMs: Date.now() - t0, error: 'TLS 证书与私钥不匹配' }
     if (!(Date.parse(x509.validTo) > nowMs)) return { ok: false, latencyMs: Date.now() - t0, error: `证书已过期（validTo=${x509.validTo}）` }
-    return { ok: true, latencyMs: Date.now() - t0, preview: `匹配有效 · subject=${x509.subject} · validTo=${x509.validTo}` }
+    if (caPem) {
+      try { new X509Certificate(caPem) } catch (caErr) { return { ok: false, latencyMs: Date.now() - t0, error: `CA 证书格式非法: ${caErr instanceof Error ? caErr.message : String(caErr)}` } }
+    }
+    return { ok: true, latencyMs: Date.now() - t0, preview: `匹配有效 · subject=${x509.subject} · validTo=${x509.validTo}${caPem ? ' · CA 已校验' : ''}` }
   } catch (err) {
     return { ok: false, latencyMs: Date.now() - t0, error: err instanceof Error ? err.message : String(err) }
   }
@@ -155,7 +158,7 @@ export async function runSshConnectorCall(cfg: StoredConnectorConfig, input: { r
     const destructive = SSH_DESTRUCTIVE_RE.test(cmd)
     await requireGrant(deps.rulings, { grantKey: destructive ? undefined : `connector-ssh:${cfg.id}`, maxScope: destructive ? 'once' : 'persistent', toolName: `connector:${cfg.id}`, question: `SSH 安全卡「${cfg.name}」请求执行命令：${cmd.slice(0, 120)}${input.reason ? `（${input.reason}）` : ''}`, reason: destructive ? '高危破坏性 SSH 命令（仅单次确认）' : '远端 SSH 变更命令', inputSummary: `${cfg.sshUser ?? 'root'}@${cfg.sshHost ?? ''} $ ${cmd.slice(0, 120)}`, grantLabel: `SSH ${cfg.id} · 远端变更` }, ctx)
   }
-  const res = await execSshConnector(cfg, deps.vault, cmd, { timeoutMs: Math.min(Math.max(input.timeoutMs ?? 15_000, 1000), 120_000), signal: ctx.signal, spawnImpl: deps.spawnImpl })
+  const res = await execSshConnector(cfg, deps.vault, cmd, { timeoutMs: Math.min(Math.max(input.timeoutMs ?? 15_000, 1000), 120_000), signal: ctx.signal, spawnImpl: deps.spawnImpl, resolvedSecret: deps.resolvedSecret })
   const combined = [res.stdout, res.stderr].filter(Boolean).join('\n').trim()
   deps.appender.append({ id: `conn-ssh:${cfg.id}:${Date.now()}:${randomBytes(3).toString('hex')}`, at: deps.now().toISOString(), stream: `connector:${cfg.id}`, type: 'connector.ssh_called', source: { kind: 'system', ref: 'connector-gateway' }, evidence: [], taint: 'untrusted', payload: { connectorId: cfg.id, host: cfg.sshHost, port: cfg.sshPort ?? 22, command: cmd.slice(0, 120), readonly: isReadonly, exitCode: res.code, ok: res.code === 0, ...(res.error ? { error: res.error } : {}) } })
   return { ok: res.code === 0, connectorId: cfg.id, exitCode: res.code, latencyMs: res.latencyMs, output: combined, wrapped: wrapUntrusted(cfg.id, combined || res.error || ''), ...(res.error ? { error: res.error } : {}) }

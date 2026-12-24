@@ -122,9 +122,11 @@ describe('v7.9.5 Skill & Native MCP Support', () => {
 
     mcp.upsertServer('context7', { description: 'Updated', headers: { Authorization: '***4321' } })
     mcp.upsertServer('local_env', { description: 'Updated env', env: { API_KEY: '***9999' } })
-    const rawOnDisk = JSON.parse(readFileSync(join(stateDir, 'mcp.json'), 'utf8')) as { mcpServers: Record<string, { headers?: Record<string, string>; env?: Record<string, string> }> }
-    expect(rawOnDisk.mcpServers.context7?.headers?.Authorization).toBe('Bearer super-secret-value-4321')
-    expect(rawOnDisk.mcpServers.local_env?.env?.API_KEY).toBe('secret-api-9999')
+    const rawText = readFileSync(join(stateDir, 'mcp.json'), 'utf8')
+    expect(rawText).not.toContain('super-secret-value-4321')
+    expect(rawText).not.toContain('secret-api-9999')
+    expect(mcp.vault.get('mcp:context7:hdr:Authorization')).toBe('Bearer super-secret-value-4321')
+    expect(mcp.vault.get('mcp:local_env:env:API_KEY')).toBe('secret-api-9999')
 
     expect(() => mcp.upsertServer('bad name', { command: 'node' })).toThrowError()
     expect(() => mcp.upsertServer('legacy', { type: 'sse', url: 'https://x/sse' })).toThrowError(/sse/i)
