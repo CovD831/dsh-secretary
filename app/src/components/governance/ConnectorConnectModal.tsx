@@ -1,6 +1,6 @@
-/** 极简共用安全卡弹窗：支持 API 接口 / SSH 服务器密钥 / 网站 Token·JSON / TLS 证书对 4 形态与本地文件导入。 */
+/** 极简共用连接器 / 安全存储配置弹窗：支持引用保险箱凭据、mTLS 客户端证书绑定与 CA 根证书录入。 */
 import { KeyRound, PlugZap, ShieldCheck, X } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import { initialConnectorForm, validateConnectorForm, type ConnectorFormState } from '../../lib/connector-form'
 import { deriveConnectorSlug, extractOrigin, inferConnectorFromUrl } from '../../lib/connector-url'
@@ -16,40 +16,60 @@ export interface ConnectorConnectInitial {
 }
 
 const SHAPE_PILLS: readonly { id: ConnectorKind; label: string }[] = [
-  { id: 'http', label: '🌐 API 接口 (URL + Key)' },
-  { id: 'ssh', label: '🖥 SSH 服务器密钥' },
-  { id: 'token', label: '🔑 网站 Token / JSON' },
-  { id: 'tls', label: '📜 TLS 证书对' },
+  { id: 'http', label: 'API 接口 (URL + Key)' },
+  { id: 'ssh', label: 'SSH 服务器连接' },
+  { id: 'token', label: 'Token / JSON / 私钥' },
+  { id: 'tls', label: 'TLS 客户端证书对' },
 ]
 
 const SUBMIT_LABELS: Record<ConnectorKind, [string, string]> = {
   http: ['保存并测连通', '连接测试中…'],
   ssh: ['加密保存并测试 SSH 连通', 'SSH 连通测试中…'],
-  token: ['加密存入本地保险箱', '加密校验中…'],
+  token: ['加密存入安全存储', '加密校验中…'],
   tls: ['加密保存并校验证书匹配', '证书校验中…'],
 }
 
 export function ConnectorConnectModal(props: {
   readonly initial: ConnectorConnectInitial
   readonly presets: readonly ConnectorPreset[]
+  readonly vaultItems?: readonly PublicConnectorView[]
+  readonly vaultOnly?: boolean
   readonly onClose: () => void
   readonly onConnected: (connector: PublicConnectorView, items: PublicConnectorView[], testMsg: string) => void
 }) {
   const { mode, kind, preset, existing, prompt } = props.initial
   const matchedPreset = preset ?? props.presets.find(p => p.id === (existing?.preset ?? prompt?.preset))
   const [form, setForm] = useState<ConnectorFormState>(() => initialConnectorForm({ kind, preset, matchedPreset, existing, prompt }))
+  const [loadedVault, setLoadedVault] = useState<PublicConnectorView[]>([])
   const [idTouched, setIdTouched] = useState(Boolean(existing || prompt?.id))
   const [busy, setBusy] = useState(false)
   const [okMsg, setOkMsg] = useState('')
   const [errMsg, setErrMsg] = useState('')
   const [needsPrivateRetry, setNeedsPrivateRetry] = useState(false)
 
+  useEffect(() => {
+    if (props.vaultItems || props.vaultOnly) return
+    let active = true
+    void api.listConnectors()
+      .then(list => { if (active) setLoadedVault(list) })
+      .catch(e => { if (active) setErrMsg(e instanceof Error ? `读取安全存储列表失败：${e.message}` : String(e)) })
+    return () => { active = false }
+  }, [props.vaultItems, props.vaultOnly])
+
+  const allVault = props.vaultItems ?? loadedVault
+  const vaultTokens = allVault.filter(c => c.kind === 'token')
+  const vaultTls = allVault.filter(c => c.kind === 'tls')
+  const isVaultKind = form.kind === 'token' || form.kind === 'tls'
+  const useVaultPills = Boolean(props.vaultOnly || (mode === 'prompt' && isVaultKind))
+  const visiblePills = SHAPE_PILLS.filter(s => useVaultPills ? (s.id === 'token' || s.id === 'tls') : (s.id === 'http' || s.id === 'ssh'))
   const patch = (p: Partial<ConnectorFormState>) => setForm(prev => ({ ...prev, ...p }))
   const origin = extractOrigin(form.baseUrl)
+  const isHttps = origin.startsWith('https://')
   const hintPerm = prompt?.permissionsHint ?? matchedPreset?.permissionsHint ?? matchedPreset?.docsHint
   const hintToken = prompt?.tokenHint ?? matchedPreset?.tokenHint
   const isUrlMode = mode === 'url' || (mode !== 'edit' && form.preset === 'custom' && !prompt)
-  const showShapeTabs = !existing && !(preset && preset.id !== 'custom') && !(prompt?.preset && prompt.preset !== 'custom')
+  const showShapeTabs = !existing && !(preset && preset.id !== 'custom') && !(prompt?.preset && prompt.preset !== 'custom') && visiblePills.length > 1
+  const hasOrphanTls = Boolean(form.tlsRefId && !vaultTls.some(t => t.id === form.tlsRefId))
 
   const handleUrlChange = (val: string) => {
     const inferred = mode !== 'edit' ? inferConnectorFromUrl(val) : null
@@ -108,21 +128,21 @@ export function ConnectorConnectModal(props: {
 
   const [submitIdle, submitBusy] = SUBMIT_LABELS[form.kind]
   const sshUri = `ssh://${form.sshUser.trim() || 'root'}@${form.sshHost.trim() || '<host>'}:${form.sshPort.trim() || '22'}`
+  const titleText = existing
+    ? `编辑${isVaultKind ? '安全凭据' : '连接器'} · ${existing.name}`
+    : (form.name || (useVaultPills ? '存入安全存储凭据' : '连接外部服务'))
 
   return (
     <div className="modal-backdrop" onClick={props.onClose}>
-      <div className="modal-card conn-modal" onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="安全卡与连接器配置">
+      <div className="modal-card conn-modal" onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={useVaultPills ? '安全存储凭据配置' : '连接器配置'}>
         <div className="modal-head">
-          <span className="topbar-group">
-            <KeyRound size={15} />
-            <strong>{existing ? `编辑安全卡 · ${existing.name}` : (form.name || '存入本地零明文安全卡')}</strong>
-          </span>
+          <span className="topbar-group"><KeyRound size={15} /><strong>{titleText}</strong></span>
           <button type="button" className="btn btn-ghost btn-xs" onClick={props.onClose} aria-label="关闭"><X size={15} /></button>
         </div>
         <div className="modal-body">
           {showShapeTabs && (
             <div className="conn-mode-pills">
-              {SHAPE_PILLS.map(s => (
+              {visiblePills.map(s => (
                 <button key={s.id} type="button" className={`btn btn-xs${form.kind === s.id ? ' btn-primary' : ' btn-ghost'}`} onClick={() => switchKind(s.id)}>{s.label}</button>
               ))}
             </div>
@@ -131,25 +151,27 @@ export function ConnectorConnectModal(props: {
             <div className="conn-origin-bar">
               <ShieldCheck size={14} />
               {form.kind === 'http' && <span>凭据将加密存本地，仅发往 <code className="mono">{origin}</code></span>}
-              {form.kind === 'ssh' && <span>私钥 AES-256-GCM 加密存本地（不可导出），仅宿主代连 <code className="mono">{sshUri}</code></span>}
+              {form.kind === 'ssh' && <span>凭据 AES-256-GCM 加密存本地，仅宿主代连 <code className="mono">{sshUri}</code></span>}
               {form.kind === 'token' && <span>密钥 AES-256-GCM 加密存本地（不可导出，模型上下文零明文）</span>}
               {form.kind === 'tls' && <span>证书与私钥本地加密保管并离线核验配对关系</span>}
             </div>
           )}
           <ConnectorShapeFields
-            form={form} mode={mode} existing={existing} hintToken={hintToken} isUrlMode={isUrlMode}
+            form={form} mode={mode} existing={existing} vaultTokens={vaultTokens} hintToken={hintToken} isUrlMode={isUrlMode}
             onPatch={patch} onUrlChange={handleUrlChange} onIdentityChange={handleIdentityChange} onFileError={setErrMsg}
           />
           {(hintPerm || prompt?.reason) && <div className="muted">{prompt?.reason ? `${prompt.reason} · ` : ''}{hintPerm}</div>}
-          <label className="check-label">
-            <input type="checkbox" checked={form.readOnly} onChange={e => patch({ readOnly: e.target.checked })} />
-            {form.kind === 'ssh' ? '仅限只读（禁止修改命令，写操作受审批拦截）' : '仅限只读（写操作 / 子进程注入受审批拦截）'}
-          </label>
+          {form.kind !== 'tls' && (
+            <label className="check-label">
+              <input type="checkbox" checked={form.readOnly} onChange={e => patch({ readOnly: e.target.checked })} />
+              {form.kind === 'ssh' ? '仅限只读（禁止修改命令，写操作受审批拦截）' : '仅限只读（写操作 / 子进程注入受审批拦截）'}
+            </label>
+          )}
           <details className="gov-details">
-            <summary>{form.kind === 'http' ? '高级选项（ID、探测路径、鉴权协议、内网开关）' : '高级选项（安全卡 ID）'}</summary>
+            <summary>{form.kind === 'http' ? '高级选项（ID、探测路径、鉴权协议、mTLS、内网开关）' : '高级选项（唯一 ID）'}</summary>
             <div className="gov-details-body">
               <div className="field-row">
-                <input className="input mono" aria-label="连接器 ID" value={form.id} onChange={e => { setIdTouched(true); patch({ id: e.target.value }) }} placeholder="安全卡 ID（如 ssh-hknew）" disabled={Boolean(existing)} />
+                <input className="input mono" aria-label="连接器 ID" value={form.id} onChange={e => { setIdTouched(true); patch({ id: e.target.value }) }} placeholder="唯一 ID（如 ssh-hknew）" disabled={Boolean(existing)} />
                 {form.kind === 'http' && <input className="input" aria-label="显示名称" value={form.name} onChange={e => patch({ name: e.target.value })} placeholder="显示名称" />}
               </div>
               {form.kind === 'http' && (
@@ -170,6 +192,18 @@ export function ConnectorConnectModal(props: {
                     <div className="field-row">
                       <input className="input mono" aria-label="Key Header 名称" value={form.authKeyHeaderName} onChange={e => patch({ authKeyHeaderName: e.target.value })} placeholder="X-API-Key" />
                       <input className="input mono" aria-label="Secret Header 名称" value={form.authSecretHeaderName} onChange={e => patch({ authSecretHeaderName: e.target.value })} placeholder="X-API-Secret" />
+                    </div>
+                  )}
+                  {isHttps && (
+                    <div className="field">
+                      <span className="field-label">mTLS 客户端证书（可选）</span>
+                      <select className="select" aria-label="mTLS 客户端证书" value={form.tlsRefId} onChange={e => patch({ tlsRefId: e.target.value })}>
+                        <option value="">不使用 mTLS 客户端证书</option>
+                        {hasOrphanTls && <option value={form.tlsRefId}>{form.tlsRefId}（当前绑定）</option>}
+                        {vaultTls.map(t => (
+                          <option key={t.id} value={t.id}>{t.name} ({t.id}){t.caConfigured ? ' · 含 CA' : ''}</option>
+                        ))}
+                      </select>
                     </div>
                   )}
                   <label className="check-label">

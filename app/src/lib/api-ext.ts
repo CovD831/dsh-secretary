@@ -23,6 +23,15 @@ export interface HostSkillCandidate {
   readonly alreadyImported: boolean
 }
 
+export interface ManagedVaultEntryView {
+  readonly domain: 'vault' | 'connector' | 'provider' | 'mcp' | 'system'
+  readonly ownerId: string
+  readonly ownerName: string
+  readonly slot: string
+  readonly masked: string
+  readonly configured: boolean
+}
+
 export interface PublicMcpServerView {
   readonly name: string
   readonly transport: 'stdio' | 'http'
@@ -32,6 +41,9 @@ export interface PublicMcpServerView {
   readonly url?: string
   readonly envMasked: Readonly<Record<string, string>>
   readonly headersMasked: Readonly<Record<string, string>>
+  readonly secretRefId?: string
+  readonly secretRefEnv?: string
+  readonly secretRefHeader?: string
   readonly description?: string
   readonly enabled: boolean
   readonly exposure: McpExposure
@@ -53,6 +65,9 @@ export interface McpUpsertPayload {
   readonly env?: Readonly<Record<string, string>>
   readonly url?: string
   readonly headers?: Readonly<Record<string, string>>
+  readonly secretRefId?: string
+  readonly secretRefEnv?: string
+  readonly secretRefHeader?: string
   readonly description?: string
   readonly enabled?: boolean
   readonly exposure?: McpExposure
@@ -90,4 +105,5 @@ export const apiExt = {
   discoverHostMcp: () => req<{ candidates: HostMcpCandidate[] }>('/api/mcp/discover'),
   importHostMcp: (name: string, origin: HostMcpOrigin) =>
     req<{ server: PublicMcpServerView; servers: PublicMcpServerView[]; errors: string[] }>('/api/mcp/import', { method: 'POST', body: JSON.stringify({ name, origin }) }),
+  getVaultOverview: () => req<{ entries: ManagedVaultEntryView[] }>('/api/vault/overview'),
 }

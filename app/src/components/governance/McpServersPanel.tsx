@@ -1,7 +1,9 @@
-/** 受控 MCP 服务配置与本机发现面板：隔离于 <stateDir>/mcp.json、默认 deferred 检索、零明文展示。 */
+/** 受控 MCP 服务配置与本机发现面板：隔离于 <stateDir>/mcp.json、支持绑定安全存储凭据、默认 deferred。 */
 import { Plus, Search, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
+import { api } from '../../lib/api'
 import { apiExt, type HostMcpCandidate, type McpExposure, type PublicMcpServerView } from '../../lib/api-ext'
+import type { PublicConnectorView } from '../../types'
 
 const EXPOSURE_LABELS: Record<McpExposure, string> = {
   deferred: '按需检索 (推荐)',
@@ -10,9 +12,10 @@ const EXPOSURE_LABELS: Record<McpExposure, string> = {
   hidden: '隐藏',
 }
 
-export function McpServersPanel(props: { readonly onMessage: (msg: string) => void }) {
+export function McpServersPanel(props: { readonly onMessage: (msg: string) => void; readonly vaultItems?: readonly PublicConnectorView[] }) {
   const [servers, setServers] = useState<PublicMcpServerView[]>([])
   const [errors, setErrors] = useState<string[]>([])
+  const [loadedVault, setLoadedVault] = useState<PublicConnectorView[]>([])
   const [candidates, setCandidates] = useState<HostMcpCandidate[] | null>(null)
   const [showAdd, setShowAdd] = useState(false)
   const [transport, setTransport] = useState<'stdio' | 'http'>('stdio')
@@ -21,10 +24,15 @@ export function McpServersPanel(props: { readonly onMessage: (msg: string) => vo
   const [argsText, setArgsText] = useState('')
   const [url, setUrl] = useState('')
   const [bearerToken, setBearerToken] = useState('')
+  const [secretRefId, setSecretRefId] = useState('')
+  const [secretRefEnv, setSecretRefEnv] = useState('')
+  const [secretRefHeader, setSecretRefHeader] = useState('Authorization')
   const [description, setDescription] = useState('')
   const [exposure, setExposure] = useState<McpExposure>('deferred')
   const [confirmDel, setConfirmDel] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+
+  const vaultTokens = (props.vaultItems ?? loadedVault).filter(c => c.kind === 'token')
 
   const refresh = useCallback(async () => {
     try {
@@ -35,24 +43,50 @@ export function McpServersPanel(props: { readonly onMessage: (msg: string) => vo
 
   useEffect(() => { void refresh() }, [refresh])
 
+  useEffect(() => {
+    if (!showAdd || props.vaultItems) return
+    let active = true
+    void api.listConnectors()
+      .then(list => { if (active) setLoadedVault(list) })
+      .catch(e => { if (active) props.onMessage(e instanceof Error ? `读取安全存储列表失败：${e.message}` : String(e)) })
+    return () => { active = false }
+  }, [showAdd, props.vaultItems, props.onMessage])
+
+  const handleSelectRef = (nextId: string) => {
+    setSecretRefId(nextId)
+    if (transport === 'stdio' && nextId && !secretRefEnv.trim()) {
+      const hit = vaultTokens.find(t => t.id === nextId)
+      if (hit?.envVarName) setSecretRefEnv(hit.envVarName)
+    }
+  }
+
   const handleSaveNew = async () => {
     const clean = srvName.trim()
     if (!clean) { props.onMessage('请填写 MCP 服务名称'); return }
     setBusy(true)
     try {
       const args = argsText.trim() ? argsText.trim().split(/\s+/) : []
+      const refPayload = secretRefId
+        ? {
+            secretRefId,
+            ...(transport === 'stdio' && secretRefEnv.trim() ? { secretRefEnv: secretRefEnv.trim() } : {}),
+            ...(transport === 'http' ? { secretRefHeader: secretRefHeader.trim() || 'Authorization' } : {}),
+          }
+        : {}
       const res = await apiExt.saveMcpServer(clean, {
         type: transport === 'stdio' ? 'stdio' : 'streamable-http',
         ...(transport === 'stdio' ? { command: command.trim(), args } : {
           url: url.trim(),
-          ...(bearerToken.trim() ? { headers: { Authorization: `Bearer ${bearerToken.trim()}` } } : {}),
+          ...(!secretRefId && bearerToken.trim() ? { headers: { Authorization: `Bearer ${bearerToken.trim()}` } } : {}),
         }),
+        ...refPayload,
         ...(description.trim() ? { description: description.trim() } : {}),
         exposure,
         enabled: true,
       })
       setServers(res.servers); setErrors(res.errors); setShowAdd(false)
-      setSrvName(''); setCommand(''); setArgsText(''); setUrl(''); setBearerToken(''); setDescription('')
+      setSrvName(''); setCommand(''); setArgsText(''); setUrl(''); setBearerToken('')
+      setSecretRefId(''); setSecretRefEnv(''); setSecretRefHeader('Authorization'); setDescription('')
       props.onMessage(`已保存 MCP 服务「${res.server.name}」（默认暴露模式：${res.server.exposure}）`)
     } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
     finally { setBusy(false) }
@@ -140,9 +174,24 @@ export function McpServersPanel(props: { readonly onMessage: (msg: string) => vo
           ) : (
             <div className="field-row">
               <input className="input mono" value={url} onChange={e => setUrl(e.target.value)} placeholder="https://example.com/mcp" />
-              <input className="input mono" type="password" value={bearerToken} onChange={e => setBearerToken(e.target.value)} placeholder="Bearer Token（可选，脱敏落盘）" />
+              {!secretRefId && (
+                <input className="input mono" type="password" value={bearerToken} onChange={e => setBearerToken(e.target.value)} placeholder="Bearer Token（可选，Vault 加密落盘）" />
+              )}
             </div>
           )}
+          <div className="field-row">
+            <select className="select" aria-label="绑定安全存储凭据" value={secretRefId} onChange={e => handleSelectRef(e.target.value)}>
+              <option value="">不绑定安全存储凭据（可选）</option>
+              {vaultTokens.map(t => (
+                <option key={t.id} value={t.id}>{t.name} ({t.id}){t.secretMasked ? ` · ${t.secretMasked}` : ''}</option>
+              ))}
+            </select>
+            {secretRefId && (transport === 'stdio' ? (
+              <input className="input mono" aria-label="注入环境变量名" value={secretRefEnv} onChange={e => setSecretRefEnv(e.target.value)} placeholder="注入环境变量名（如 GITHUB_TOKEN）" />
+            ) : (
+              <input className="input mono" aria-label="注入 Header 名" value={secretRefHeader} onChange={e => setSecretRefHeader(e.target.value)} placeholder="Authorization" />
+            ))}
+          </div>
           <div className="field-row">
             <input className="input" value={description} onChange={e => setDescription(e.target.value)} placeholder="一句话用途说明（供 tool_search 检索）" />
             <select className="select" value={exposure} onChange={e => setExposure(e.target.value as McpExposure)}>
@@ -195,10 +244,13 @@ export function McpServersPanel(props: { readonly onMessage: (msg: string) => vo
               <span className="gov-row-title">
                 <span className={`pill ${s.transport === 'http' ? 'pill-sage' : 'pill-slate'}`}>{s.transport.toUpperCase()}</span>
                 <span className="pill mono">{s.name}</span>
+                {s.secretRefId && <span className="pill pill-sage mono">引用凭据: {s.secretRefId}</span>}
                 {!s.enabled && <span className="pill pill-brass">待启用 / 已停用</span>}
               </span>
               <span className="gov-row-sub mono">
                 {s.transport === 'http' ? s.url : [s.command, ...(s.args ?? [])].join(' ')}
+                {s.secretRefEnv ? ` · refEnv: ${s.secretRefEnv}` : ''}
+                {s.secretRefHeader ? ` · refHeader: ${s.secretRefHeader}` : ''}
                 {Object.keys(s.headersMasked).length > 0 ? ` · headers: [${Object.keys(s.headersMasked).join(', ')}]` : ''}
                 {Object.keys(s.envMasked).length > 0 ? ` · env: [${Object.keys(s.envMasked).join(', ')}]` : ''}
               </span>

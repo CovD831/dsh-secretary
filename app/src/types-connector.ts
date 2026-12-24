@@ -17,6 +17,12 @@ export interface ConnectorPreset {
   readonly authSecretHeaderName?: string
 }
 
+export interface VaultRefOwner {
+  readonly kind: 'connector' | 'mcp'
+  readonly id: string
+  readonly name: string
+}
+
 export interface ConnectorShapeFieldsMeta {
   readonly kind?: ConnectorKind
   readonly sshHost?: string
@@ -27,6 +33,8 @@ export interface ConnectorShapeFieldsMeta {
   readonly envVarName?: string
   readonly tokenFormat?: 'token' | 'json'
   readonly serviceHint?: string
+  readonly secretRefId?: string
+  readonly tlsRefId?: string
 }
 
 export interface PublicConnectorView extends ConnectorShapeFieldsMeta {
@@ -47,6 +55,9 @@ export interface PublicConnectorView extends ConnectorShapeFieldsMeta {
   readonly secretMasked?: string
   readonly secondaryConfigured?: boolean
   readonly secondaryMasked?: string
+  readonly caConfigured?: boolean
+  readonly caMasked?: string
+  readonly referencedBy?: readonly VaultRefOwner[]
   readonly createdAt: string
   readonly updatedAt: string
 }
@@ -68,6 +79,10 @@ export interface UpsertConnectorPayload extends ConnectorShapeFieldsMeta {
   readonly clearSecret?: boolean
   readonly secondarySecret?: string
   readonly clearSecondarySecret?: boolean
+  readonly caSecret?: string
+  readonly clearCaSecret?: boolean
+  readonly clearSecretRef?: boolean
+  readonly clearTlsRef?: boolean
 }
 
 export interface ConnectorPromptMeta extends ConnectorShapeFieldsMeta {

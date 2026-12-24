@@ -21,6 +21,11 @@ export interface ConnectorFormState {
   readonly readOnly: boolean
   readonly secret: string
   readonly secondarySecret: string
+  readonly secretMode: 'direct' | 'ref'
+  readonly secretRefId: string
+  readonly tlsRefId: string
+  readonly caSecret: string
+  readonly clearCaSecret: boolean
   readonly sshHost: string
   readonly sshPort: string
   readonly sshUser: string
@@ -39,6 +44,7 @@ export function initialConnectorForm(opts: {
   readonly prompt?: ConnectorPromptMeta
 }): ConnectorFormState {
   const { kind, preset, matchedPreset, existing, prompt } = opts
+  const secretRefId = existing?.secretRefId ?? prompt?.secretRefId ?? ''
   return {
     kind: existing?.kind ?? prompt?.kind ?? kind ?? 'http',
     id: existing?.id ?? prompt?.id ?? (preset?.id === 'custom' ? 'custom-api' : preset?.id) ?? '',
@@ -55,6 +61,11 @@ export function initialConnectorForm(opts: {
     readOnly: existing ? existing.readOnly : (prompt?.readOnly ?? true),
     secret: '',
     secondarySecret: '',
+    secretMode: secretRefId ? 'ref' : 'direct',
+    secretRefId,
+    tlsRefId: existing?.tlsRefId ?? prompt?.tlsRefId ?? '',
+    caSecret: '',
+    clearCaSecret: false,
     sshHost: existing?.sshHost ?? prompt?.sshHost ?? '',
     sshPort: String(existing?.sshPort ?? prompt?.sshPort ?? 22),
     sshUser: existing?.sshUser ?? prompt?.sshUser ?? 'root',
@@ -74,10 +85,17 @@ export function validateConnectorForm(
   const cleanId = form.id.trim().toLowerCase()
   const cleanSec = form.secret.trim()
   const cleanSec2 = form.secondarySecret.trim()
+  const cleanRef = form.secretRefId.trim()
+  const cleanTlsRef = form.tlsRefId.trim()
+  const cleanCa = form.caSecret.trim()
   const isDual = form.authKind === 'key_secret_headers' || form.authKind === 'basic'
-  if (!cleanId) return form.kind === 'http' ? '请先填写连接器 ID 或有效 Base URL' : '请先填写安全卡名称或 ID'
+  if (!cleanId) return form.kind === 'http' || form.kind === 'ssh' ? '请先填写连接器 ID 或有效目标地址' : '请先填写凭据名称或 ID'
   if (form.kind === 'http') {
-    if (!extractOrigin(form.baseUrl)) return '请输入合法的 http(s):// Base URL'
+    const origin = extractOrigin(form.baseUrl)
+    if (!origin) return '请输入合法的 http(s):// Base URL'
+    const useRef = form.authKind !== 'none' && form.secretMode === 'ref'
+    if (useRef && !cleanRef) return '请选择要复用的安全存储凭据'
+    const isHttps = origin.startsWith('https://')
     return {
       kind: 'http', name: form.name.trim() || cleanId, preset: form.preset, baseUrl: form.baseUrl.trim(),
       authKind: form.authKind,
@@ -90,21 +108,30 @@ export function validateConnectorForm(
       probePath: form.probePath.trim() || '/',
       allowPrivateHost: overridePrivate ?? form.allowPrivateHost,
       readOnly: form.readOnly,
-      ...(cleanSec ? { secret: cleanSec } : {}),
-      ...(isDual && cleanSec2 ? { secondarySecret: cleanSec2 } : {}),
+      ...(useRef ? { secretRefId: cleanRef } : {
+        ...(existing?.secretRefId ? { clearSecretRef: true } : {}),
+        ...(cleanSec ? { secret: cleanSec } : {}),
+        ...(isDual && cleanSec2 ? { secondarySecret: cleanSec2 } : {}),
+      }),
+      ...(isHttps && cleanTlsRef ? { tlsRefId: cleanTlsRef } : (existing?.tlsRefId ? { clearTlsRef: true } : {})),
     }
   }
   if (form.kind === 'ssh') {
     if (!form.sshHost.trim()) return '请填写 SSH 主机 IP 或域名'
     const portNum = Number(form.sshPort.trim() || '22')
     if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return 'SSH 端口需为 1–65535 整数'
-    if (!existing && !cleanSec) return form.sshAuthType === 'password' ? '请填写 SSH 登录密码' : '请粘贴或读取 SSH 私钥 PEM'
+    const useRef = form.secretMode === 'ref'
+    if (useRef && !cleanRef) return '请选择要复用的安全存储凭据'
+    if (!useRef && !existing && !cleanSec) return form.sshAuthType === 'password' ? '请填写 SSH 登录密码' : '请粘贴或读取 SSH 私钥 PEM'
     return {
       kind: 'ssh', name: form.name.trim() || cleanId, preset: 'custom', readOnly: form.readOnly,
       sshHost: form.sshHost.trim(), sshPort: portNum, sshUser: form.sshUser.trim() || 'root', sshAuthType: form.sshAuthType,
       ...(form.sshProxyJump.trim() ? { sshProxyJump: form.sshProxyJump.trim() } : {}),
-      ...(cleanSec ? { secret: cleanSec } : {}),
-      ...(form.sshAuthType === 'private_key' && cleanSec2 ? { secondarySecret: cleanSec2 } : {}),
+      ...(useRef ? { secretRefId: cleanRef } : {
+        ...(existing?.secretRefId ? { clearSecretRef: true } : {}),
+        ...(cleanSec ? { secret: cleanSec } : {}),
+        ...(form.sshAuthType === 'private_key' && cleanSec2 ? { secondarySecret: cleanSec2 } : {}),
+      }),
     }
   }
   if (form.kind === 'token') {
@@ -127,5 +154,7 @@ export function validateConnectorForm(
     ...(form.serviceHint.trim() ? { serviceHint: form.serviceHint.trim() } : {}),
     ...(cleanSec ? { secret: cleanSec } : {}),
     ...(cleanSec2 ? { secondarySecret: cleanSec2 } : {}),
+    ...(cleanCa ? { caSecret: cleanCa } : {}),
+    ...(form.clearCaSecret ? { clearCaSecret: true } : {}),
   }
 }
