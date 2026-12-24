@@ -188,6 +188,7 @@ export const api = {
     }),
   listGrants: () => request<{ items?: ApprovalGrant[] }>('/api/grants').then(r => r.items ?? []),
   revokeGrant: (id: string) => request<{ ok: boolean; items: ApprovalGrant[] }>(`/api/grants/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  revokeAllGrants: (opts?: { resetApprovalMode?: boolean }) => request<{ ok: boolean; items: ApprovalGrant[]; clearedCount: number; clearedThreadCount?: number; clearedPersistentCount?: number; approvalMode?: AppSettings['approvalMode'] }>(`/api/grants${opts?.resetApprovalMode ? '?resetApprovalMode=1' : ''}`, { method: 'DELETE' }),
   listWatches: (includeClosed = false) => request<{ items?: WatchItem[] }>(`/api/watches${includeClosed ? '?includeClosed=1' : ''}`).then(r => r.items ?? []),
   createWatch: (body: { title: string; kind: WatchItem['kind']; urgency?: 'now' | 'digest'; workspaceId?: string; threadId?: string; targetUrl?: string; checkCommand?: string; onlyWhen?: string; dueAt?: string; intervalMinutes?: number }) =>
     request<{ watch: WatchItem }>('/api/watches', { method: 'POST', body: JSON.stringify(body) }).then(r => r.watch),
