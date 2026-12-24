@@ -33,6 +33,7 @@ import { MobileAuthService } from './mobile-auth.ts'
 import { MobileWanManager, type MobileWanTunnelOptions } from './mobile-wan.ts'
 import { createMemoryRoutes } from './memory-routes.ts'
 import { createNotificationRoutes } from './notification-routes.ts'
+import { createRoutingRoutes } from './routing-routes.ts'
 import { createScreenRoutes } from './screen-routes.ts'
 import { createStage4Routes } from './stage4-routes.ts'
 import { createStage6bRoutes } from './stage6b-routes.ts'
@@ -186,7 +187,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     ...(host.webFetchImpl ? { fetchImpl: host.webFetchImpl } : {}), ...(options.now ? { now: options.now } : {}),
   })
   connectors = new ConnectorGateway({
-    stateDir, store: host.store, appender: host.appender, bus: host.bus, rulings: host.rulings,
+    stateDir, vault: host.vault, store: host.store, appender: host.appender, bus: host.bus, rulings: host.rulings,
     ...(host.webFetchImpl ? { fetchImpl: host.webFetchImpl } : {}), ...(options.now ? { now: options.now } : {}),
   })
 
@@ -282,7 +283,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       createV4PersistentRoutes(persistent), createV4RaceRoutes(races), createV4SwarmRoutes(swarms),
       createV4Routes(host, threads, attachments), createV4MobileWorkspaceRoutes(host, threads), createFocusRoutes(host, watches),
       createConnectorRoutes(connectors), createBrowserCheckRoutes(host), createScreenRoutes(host),
-      createGitHubRoutes(host, threads, connectors), createNotificationRoutes(notifier),
+      createGitHubRoutes(host, threads, connectors), createNotificationRoutes(notifier), createRoutingRoutes(host),
       createWorkflowRoutes(host, workflows, threads),
       createExtensibilityRoutes({ skills: skills!, mcp, getSettings: () => host.getSettings() }),
       async (req, _res, url, _readJson, sendJson) => {

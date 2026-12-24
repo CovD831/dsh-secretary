@@ -2,6 +2,7 @@
 import type { CapabilityId } from '../../policy.ts'
 import type { WorkerHarnessId } from '../cli-adapters/types.ts'
 import type { AcceptanceContract, AcceptanceReport } from '../work-item-acceptance.ts'
+import type { TurnTelemetrySnapshot } from '../turn-telemetry.ts'
 import type { TaskTokenUsage } from '../worker-guard.ts'
 
 export type ThreadStatus = 'idle' | 'running' | 'waiting_approval' | 'resting' | 'error'
@@ -120,6 +121,7 @@ export interface ThreadRecord {
   readonly activePgidIdentity?: { readonly lstart: string; readonly comm: string }
   readonly tokens?: TaskTokenUsage
   readonly costTotal?: number
+  readonly lastTelemetry?: TurnTelemetrySnapshot
   readonly lastError?: string
   readonly queueHeld?: boolean
   readonly queuedMessages?: readonly QueuedThreadMessage[]
@@ -154,6 +156,7 @@ export interface AssistantMessageItem {
   readonly streaming?: boolean
   readonly harness?: WorkerHarnessId
   readonly model?: string
+  readonly telemetry?: TurnTelemetrySnapshot
 }
 
 export interface ReasoningItem {

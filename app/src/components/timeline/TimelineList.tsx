@@ -1,14 +1,18 @@
 /** 统一主时间线视图：支持直连线程 Paseo 级回合折叠与总秘结构化交付卡，内置 Disclosure Hold 与回底胶囊。 */
 import { ArrowDown, ArrowRightLeft, FileCode2, ShieldAlert } from 'lucide-react'
 import { memo, useMemo, useState } from 'react'
+import type { LivePulseItem } from '../../hooks/useLiveActivityPulse'
 import { DisclosureProvider, useTimelineScrollController } from '../../hooks/useDisclosureHold'
 import { isAnnotatablePlan } from '../../lib/plan-sections'
-import type { ConnectorPromptMeta, FeedEntry, PublicConnectorView, TaskDetailTab, TaskRecord, ThreadRecord, ThreadTimelineItem } from '../../types'
+import type { ConnectorPromptMeta, FeedEntry, PublicConnectorView, RulingItem, TaskDetailTab, TaskRecord, ThreadRecord, ThreadTimelineItem } from '../../types'
 import type { DesktopSessionView } from '../DesktopSessionStage'
 import { HarnessIcon, harnessDisplayName } from '../HarnessIcon'
+import { EmptyStageCards } from './EmptyStageCards'
+import { MessageTelemetryFooter } from './MessageTelemetryFooter'
 import { PlanAnnotator } from './PlanAnnotator'
 import { SecretaryFeed } from './SecretaryFeed'
 import { StreamingMarkdown } from './StreamingMarkdown'
+import { ThreadLiveStatusStrip } from './ThreadLiveStatusStrip'
 import { ReasoningBlock, ToolCallCard } from './ToolCallCard'
 import { groupTimelineItems, TurnCollapseGroup } from './TurnCollapseGroup'
 
@@ -21,11 +25,14 @@ interface TimelineListProps {
   readonly feed: readonly FeedEntry[]
   readonly tasks?: readonly TaskRecord[]
   readonly threads?: readonly ThreadRecord[]
+  readonly rulings?: readonly RulingItem[]
+  readonly livePulseItems?: readonly LivePulseItem[]
   readonly secretaryStreamText: string
   readonly secretaryTools: readonly { readonly toolName: string; readonly phase: string }[]
   readonly hasMore?: boolean
   readonly onLoadMore?: () => void
   readonly onStarterPick?: (prompt: string) => void
+  readonly onStarterSend?: (prompt: string) => void | Promise<void>
   readonly onOpenTask?: (taskId?: string, tab?: TaskDetailTab) => void
   readonly onOpenThread?: (threadId: string, view?: DesktopSessionView) => void
   readonly onOpenFocus?: () => void
@@ -39,12 +46,6 @@ interface TimelineListProps {
   readonly onThreadUpdated?: () => void
   readonly onToast?: (msg: string) => void
 }
-
-const STARTERS = [
-  { label: '梳理项目结构', text: '先只读梳理当前项目的核心目录、入口与数据流，用简洁要点汇报。' },
-  { label: '排查最近改动', text: '帮我检查当前仓库最近的改动与潜在边界问题，列出优先级建议。' },
-  { label: '记一条工程习惯', text: '帮我记住一条习惯：核心改动交付前必须跑通类型检查与相关单测。' },
-]
 
 export const TimelineList = memo(function TimelineList(props: TimelineListProps) {
   const lastItem = props.items[props.items.length - 1]
@@ -86,13 +87,7 @@ export const TimelineList = memo(function TimelineList(props: TimelineListProps)
                   ? '直接说目标，总秘自动派发工位，完工主动向你汇报。'
                   : '首条消息自动命名会话，支持 @ 引用文件、贴图与 / 命令。'}
               </p>
-              <div className="starter-grid">
-                {STARTERS.map(s => (
-                  <button key={s.label} type="button" className="btn btn-sm" onClick={() => props.onStarterPick?.(s.text)}>
-                    {s.label}
-                  </button>
-                ))}
-              </div>
+              <EmptyStageCards mode={props.mode} onStarterPick={props.onStarterPick} onStarterSend={props.onStarterSend} />
             </div>
           )}
 
@@ -169,6 +164,9 @@ export const TimelineList = memo(function TimelineList(props: TimelineListProps)
                   {isAnnotating
                     ? <PlanAnnotator text={item.text} onSubmitFeedback={props.onSendPlanFeedback!} onClose={() => setAnnotatingId(null)} />
                     : <StreamingMarkdown text={item.text} streaming={Boolean(item.streaming)} />}
+                  {!item.streaming && (
+                    <MessageTelemetryFooter text={item.text} telemetry={item.telemetry} model={item.model} onToast={props.onToast} />
+                  )}
                 </article>
               )
             }
@@ -197,6 +195,8 @@ export const TimelineList = memo(function TimelineList(props: TimelineListProps)
               feed={props.feed}
               tasks={props.tasks}
               threads={props.threads}
+              rulings={props.rulings}
+              livePulseItems={props.livePulseItems}
               secretaryStreamText={props.secretaryStreamText}
               secretaryTools={props.secretaryTools}
               onOpenTask={props.onOpenTask}
@@ -215,13 +215,15 @@ export const TimelineList = memo(function TimelineList(props: TimelineListProps)
           )}
         </div>
       </div>
-
       {!isPinnedBottom && (
         <button type="button" className="scroll-end-pill" onClick={scrollToBottom}>
           <ArrowDown size={13} /> 回到底部
         </button>
       )}
       </div>
+      {props.mode === 'thread' && (
+        <ThreadLiveStatusStrip thread={props.thread} items={props.items} pulseItems={props.livePulseItems} />
+      )}
     </DisclosureProvider>
   )
 })

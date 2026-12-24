@@ -1,8 +1,9 @@
-/** 设置与工位配置页签：执行器三态与测通、模型与审批、工作区、联网/巡检/校准与推送通知。 */
 import { Plus, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { api } from '../../lib/api'
 import { WORKER_HARNESS_IDS, type AgentProfile, type AppSettings, type CapabilityId, type HarnessProbe, type ProviderSummary, type WorkerHarnessId } from '../../types'
+import { ModelPickerPopover } from '../model-picker/ModelPickerPopover'
+import { SegmentedControl, type SegmentedOption } from './SegmentedControl'
 import { SettingsHarnessesPanel } from './SettingsHarnessesPanel'
 import { SettingsNotificationsPanel } from './SettingsNotificationsPanel'
 import { SettingsOpsPanel } from './SettingsOpsPanel'
@@ -12,9 +13,14 @@ import { SettingsWorkspacesPanel } from './SettingsWorkspacesPanel'
 type SettingsSubTab = 'harnesses' | 'routing' | 'workspaces' | 'ops' | 'notifications'
 const CAP_OPTIONS: readonly CapabilityId[] = ['gflow', 'colab', 'web', 'github', 'cloudflare']
 const ROLE_PRESETS = ['lead', 'ideator', 'executor', 'reviewer'] as const
+const EFFORT_OPTIONS: readonly SegmentedOption<'' | 'low' | 'medium' | 'high' | 'xhigh'>[] = [
+  { value: '', label: '默认' }, { value: 'low', label: 'low' }, { value: 'medium', label: 'medium' },
+  { value: 'high', label: 'high' }, { value: 'xhigh', label: 'xhigh' },
+]
 
 export function SettingsTab(props: {
   readonly initialSubTab?: SettingsSubTab
+  readonly hideSubTabs?: boolean
   readonly settings: AppSettings
   readonly providers: readonly ProviderSummary[]
   readonly harnesses: readonly HarnessProbe[]
@@ -29,22 +35,19 @@ export function SettingsTab(props: {
   const [profModel, setProfModel] = useState('')
   const [profEffort, setProfEffort] = useState<'low' | 'medium' | 'high' | 'xhigh' | 'max' | ''>('medium')
   const [profFallback, setProfFallback] = useState('')
+  const [profStrict, setProfStrict] = useState(false)
   const [profCaps, setProfCaps] = useState<CapabilityId[]>([])
 
   const profiles = props.settings.profiles ?? {}
-  const allModels = useMemo(() => {
-    const out: Array<{ providerId: string; modelId: string }> = []
-    for (const p of props.providers) {
-      if (profProvider && p.id !== profProvider) continue
-      for (const m of p.models) out.push({ providerId: p.id, modelId: m.id })
-    }
-    return out
-  }, [props.providers, profProvider])
+  const scopedProviders = useMemo(
+    () => (profProvider ? props.providers.filter(p => p.id === profProvider) : props.providers),
+    [props.providers, profProvider],
+  )
 
   const loadProfileForEdit = (id: string, p?: AgentProfile) => {
     setProfId(id); setProfLabel(p?.label ?? id); setProfHarness(p?.harness ?? 'pi')
     setProfProvider(p?.provider ?? ''); setProfModel(p?.model ?? ''); setProfEffort(p?.effort ?? '')
-    setProfFallback(p?.fallbackProfile ?? ''); setProfCaps([...(p?.capabilities ?? [])])
+    setProfFallback(p?.fallbackProfile ?? ''); setProfStrict(Boolean(p?.strictIsolation)); setProfCaps([...(p?.capabilities ?? [])])
   }
 
   const toggleCap = (c: CapabilityId) => setProfCaps(prev => (prev.includes(c) ? prev.filter(x => x !== c) : [...prev, c]))
@@ -61,6 +64,7 @@ export function SettingsTab(props: {
         ...(profModel.trim() ? { model: profModel.trim() } : {}),
         ...(profEffort ? { effort: profEffort } : {}),
         ...(profCaps.length ? { capabilities: profCaps } : {}),
+        ...(profStrict ? { strictIsolation: true } : {}),
         ...(profFallback.trim() ? { fallbackProfile: profFallback.trim() } : {}),
       })
       props.onMessage(`已保存工位预设「${cleanId}」(${profHarness}${profModel ? ` · ${profModel}` : ''})`)
@@ -78,19 +82,21 @@ export function SettingsTab(props: {
 
   return (
     <div className="gov-section">
-      <div className="gov-subtabs" role="tablist">
-        {([
-          ['harnesses', '执行器'],
-          ['routing', '模型与审批'],
-          ['workspaces', `工作区 (${props.settings.workspaces.length})`],
-          ['ops', '体检 · 联网 · 巡检'],
-          ['notifications', '推送通知'],
-        ] as const).map(([k, label]) => (
-          <button key={k} type="button" role="tab" className={`btn btn-xs btn-ghost${subTab === k ? ' is-active' : ''}`} onClick={() => setSubTab(k)}>
-            {label}
-          </button>
-        ))}
-      </div>
+      {!props.hideSubTabs && (
+        <div className="gov-subtabs" role="tablist">
+          {([
+            ['harnesses', '执行器'],
+            ['routing', '模型与审批'],
+            ['workspaces', `工作区 (${props.settings.workspaces.length})`],
+            ['ops', '体检 · 联网 · 巡检'],
+            ['notifications', '推送通知'],
+          ] as const).map(([k, label]) => (
+            <button key={k} type="button" role="tab" className={`btn btn-xs btn-ghost${subTab === k ? ' is-active' : ''}`} onClick={() => setSubTab(k)}>
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {subTab === 'harnesses' && (
         <>
@@ -125,17 +131,34 @@ export function SettingsTab(props: {
                 </select>
               </div>
               <div className="field-row">
-                <input className="input mono" list="dsh-synced-models" value={profModel} onChange={e => setProfModel(e.target.value)} placeholder="模型 ID（可留空或下拉选择）" />
-                <datalist id="dsh-synced-models">
-                  {allModels.slice(0, 120).map(m => <option key={`${m.providerId}/${m.modelId}`} value={m.modelId} />)}
-                </datalist>
-                <select className="select" value={profEffort} onChange={e => setProfEffort(e.target.value as typeof profEffort)}>
-                  <option value="">推理深度：默认</option>
-                  <option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option>
-                </select>
+                <ModelPickerPopover
+                  testId="profile-model-picker"
+                  ariaLabel="预设模型 ID"
+                  valueMode="bare-model"
+                  allowCustomInput
+                  emptyLabel="跟随执行器默认模型"
+                  value={profModel}
+                  providers={scopedProviders}
+                  onChange={setProfModel}
+                />
+                <div className="gov-role-controls">
+                  <span className="field-label">推理深度</span>
+                  <SegmentedControl
+                    size="xs"
+                    testId="profile-effort"
+                    ariaLabel="预设推理深度"
+                    options={EFFORT_OPTIONS}
+                    value={profEffort}
+                    onChange={setProfEffort}
+                  />
+                </div>
               </div>
               <div className="topbar-group">
                 <input className="input mono" value={profFallback} onChange={e => setProfFallback(e.target.value)} placeholder="语义降级目标（如 ideator）" />
+                <label className="check-label">
+                  <input type="checkbox" checked={profStrict} onChange={e => setProfStrict(e.target.checked)} />
+                  严格沙箱隔离
+                </label>
                 {CAP_OPTIONS.map(c => (
                   <button key={c} type="button" className={`btn btn-xs btn-ghost${profCaps.includes(c) ? ' is-active' : ''}`} onClick={() => toggleCap(c)}>
                     +{c}

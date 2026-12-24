@@ -18,7 +18,8 @@ export function LiveActivityBar(props: LiveActivityBarProps) {
         <button
           key={item.key}
           type="button"
-          className="live-activity-item"
+          className={`live-activity-item${item.stalled ? ' is-stalled' : ''}`}
+          title={item.stalled?.detail}
           onClick={() => (item.kind === 'task' ? props.onOpenTask?.(item.targetId) : props.onOpenThread?.(item.targetId))}
         >
           <span className={`pulse-dot ${item.tone === 'approval' ? 'is-approval' : 'is-running'}`} />

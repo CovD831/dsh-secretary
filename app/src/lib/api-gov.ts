@@ -4,7 +4,7 @@ import type {
   BrowserCheckResponse, BrowserCheckSpec, CalibrationStatus, DoctorReport, DoctorTier, EvalCaseSummary,
   EvalProposalsResponse, GuardDraftPrefill, LoadedModuleInfo, MemoryBelievabilityMetrics, MemoryCommitInfo,
   MemoryListResponse, MemoryRecallResponse, ModuleInspectResult, ModuleLedgerReport, ModuleStage,
-  PairedReplayReport, PatrolStatusView, ProviderPreset, SopDraftsResponse, WebSearchConfigView, WorkspaceDef,
+  PairedReplayReport, PatrolStatusView, ProviderPreset, RoutingPoolSummary, RoutingStatusResponse, SopDraftsResponse, WebSearchConfigView, WorkspaceDef,
 } from '../types'
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
@@ -79,10 +79,18 @@ export const govApi = {
   deletePatrolJob: (id: string) =>
     req<{ ok: boolean; status?: PatrolStatusView }>(`/api/patrol/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   providerPresets: () => req<{ items?: ProviderPreset[] }>('/api/providers/presets').then(r => r.items ?? []),
-  fetchProviderModels: (body: { providerId?: string; baseUrl: string; apiKey?: string }) =>
+  fetchProviderModels: (body: { providerId?: string; baseUrl: string; apiKey?: string; api?: string }) =>
     req<{ ok: boolean; models?: Array<{ id: string }>; error?: string }>('/api/providers/models', { method: 'POST', body: JSON.stringify(body) }),
   probeProviderModel: (body: { providerId?: string; baseUrl: string; apiKey?: string; model: string; api?: string }) =>
     req<{ ok: boolean; model?: string; latencyMs?: number; status?: number; error?: string }>('/api/providers/probe', { method: 'POST', body: JSON.stringify(body) }),
+  listRoutingPools: () => req<{ items: RoutingPoolSummary[] }>('/api/routing/pools').then(r => r.items ?? []),
+  saveRoutingPool: (id: string, body: Record<string, unknown>) =>
+    req<{ ok: boolean; pool: RoutingPoolSummary; pools: RoutingPoolSummary[] }>(`/api/routing/pools/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteRoutingPool: (id: string) =>
+    req<{ ok: boolean; pools: RoutingPoolSummary[] }>(`/api/routing/pools/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getRoutingStatus: () => req<RoutingStatusResponse>('/api/routing/status'),
+  resetRoutingState: (candidateId?: string) =>
+    req<RoutingStatusResponse & { ok: boolean }>('/api/routing/reset', { method: 'POST', body: JSON.stringify(candidateId ? { candidateId } : {}) }),
   putWorkspaces: (workspaces: readonly WorkspaceDef[]) =>
     req<{ items: WorkspaceDef[] }>('/api/workspaces', { method: 'PUT', body: JSON.stringify({ workspaces }) }),
   gcWorkspaces: () => req<{ ok?: boolean; removed?: number; pruned?: number }>('/api/workspaces/gc', { method: 'POST', body: '{}' }),

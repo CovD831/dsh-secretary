@@ -1,14 +1,17 @@
 /** Orca 悬浮输入台：@文件、贴图/附图、/命令、#执行器、语音听写、吸底裁决条与队列控制。 */
-import { ArrowUp, AtSign, FileCode2, FileText, Image as ImageIcon, Mic, MicOff, Paperclip, Slash, Square, Zap } from 'lucide-react'
+import { ArrowUp, FileCode2, FileText, Mic, MicOff, Square, Zap } from 'lucide-react'
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
 import { api } from '../../lib/api'
+import { createHistoryState, mergeRecalledDraft, mergeUniqueAttachments, mergeUniqueFiles, pushSentHistory, recallNextPrompt, recallPrevPrompt } from '../../lib/composer-history'
 import { isImeComposing } from '../../lib/ruling-dock'
-import type { AppSettings, AttachmentRef, HarnessProbe, ProviderSummary, QueuedMessage, ResolveRulingFn, RulingItem, ThreadRecord, WorkflowRecipe } from '../../types'
+import { getComposerPlaceholder, resolveComposerEnterDecision, useUiPrefs } from '../../lib/ui-prefs'
+import type { AppSettings, AttachmentRef, FeedEntry, HarnessProbe, ProviderSummary, QueuedMessage, ResolveRulingFn, RulingItem, ThreadRecord, ThreadTimelineItem, WorkflowRecipe } from '../../types'
 import { HASH_HARNESSES, matchSlashCommands, type PopoverOption } from './composer-commands'
-import { ComposerCapabilityMenu, ContextTelemetryChip } from './ComposerCapabilityMenu'
+import { ComposerCapabilityMenu } from './ComposerCapabilityMenu'
 import { ComposerContextBar } from './ComposerContextBar'
 import { ComposerHarnessMenu } from './ComposerHarnessMenu'
-import { DesktopQuickCommandsPopover } from './DesktopQuickCommandsPopover'
+import { ComposerPlusMenu } from './ComposerPlusMenu'
+import { ComposerTelemetryBar } from './ComposerTelemetryBar'
 import { RulingDock } from './RulingDock'
 import { COMPOSER_FILE_ACCEPT, isSupportedUploadFile, type ComposerCapabilitiesProps, type ComposerContextProps, type ComposerSendPayload } from './types'
 import { useRulingDockGuard } from './useRulingDockGuard'
@@ -16,39 +19,23 @@ import { useRulingDockGuard } from './useRulingDockGuard'
 interface SpeechRecLike { lang: string; interimResults: boolean; continuous: boolean; onresult: ((ev: { readonly results: ArrayLike<{ readonly isFinal: boolean; readonly 0: { readonly transcript: string } }> }) => void) | null; onerror: (() => void) | null; onend: (() => void) | null; start: () => void; stop: () => void; abort: () => void }
 
 export interface RichComposerProps {
-  readonly mode: 'thread' | 'secretary'
-  readonly threadId?: string
-  readonly workspaceId?: string
-  readonly harnessId?: string
-  readonly harnessLabel: string
-  readonly busy: boolean
-  readonly canSteer: boolean
-  readonly queuedMessages: readonly QueuedMessage[]
-  readonly queueHeld?: boolean
-  readonly pendingRulings: readonly RulingItem[]
-  readonly workflows?: readonly WorkflowRecipe[]
-  readonly thread?: ThreadRecord
-  readonly hasHistory?: boolean
-  readonly harnesses?: readonly HarnessProbe[]
-  readonly providers?: readonly ProviderSummary[]
-  readonly settings?: AppSettings
-  readonly draftValue: string
-  readonly composerContext?: ComposerContextProps
-  readonly capabilities?: ComposerCapabilitiesProps
-  readonly onDraftChange: (v: string) => void
-  readonly onSend: (payload: ComposerSendPayload) => Promise<void>
-  readonly onAbort: () => Promise<void>
-  readonly onPromoteQueue?: (qid: string) => Promise<void>
-  readonly onRemoveQueue?: (qid: string) => Promise<void>
-  readonly onSlashAction: (cmd: string, arg: string) => Promise<boolean>
-  readonly onHashSwitch: (target: string) => Promise<void>
-  readonly onThreadUpdated?: (th?: ThreadRecord) => void
-  readonly onOpenSettings?: () => void
-  readonly onToast?: (msg: string) => void
+  readonly mode: 'thread' | 'secretary'; readonly threadId?: string; readonly workspaceId?: string; readonly harnessId?: string; readonly harnessLabel: string
+  readonly busy: boolean; readonly canSteer: boolean; readonly queueHeld?: boolean; readonly hasHistory?: boolean
+  readonly queuedMessages: readonly QueuedMessage[]; readonly pendingRulings: readonly RulingItem[]
+  readonly workflows?: readonly WorkflowRecipe[]; readonly thread?: ThreadRecord
+  readonly timeline?: readonly ThreadTimelineItem[]; readonly feed?: readonly FeedEntry[]
+  readonly harnesses?: readonly HarnessProbe[]; readonly providers?: readonly ProviderSummary[]; readonly settings?: AppSettings
+  readonly draftValue: string; readonly lastUserPrompt?: string
+  readonly composerContext?: ComposerContextProps; readonly capabilities?: ComposerCapabilitiesProps
+  readonly onDraftChange: (v: string) => void; readonly onSend: (payload: ComposerSendPayload) => Promise<void>; readonly onAbort: () => Promise<void>
+  readonly onPromoteQueue?: (qid: string) => Promise<void>; readonly onRemoveQueue?: (qid: string) => Promise<void>
+  readonly onSlashAction: (cmd: string, arg: string) => Promise<boolean>; readonly onHashSwitch: (target: string) => Promise<void>
+  readonly onThreadUpdated?: (th?: ThreadRecord) => void; readonly onOpenSettings?: () => void; readonly onToast?: (msg: string) => void
   readonly onResolveRuling: ResolveRulingFn
 }
 
 export function RichComposer(props: RichComposerProps) {
+  const { prefs: uiPrefs } = useUiPrefs()
   const [files, setFiles] = useState<string[]>([])
   const [attachments, setAttachments] = useState<AttachmentRef[]>([])
   const [uploading, setUploading] = useState(false)
@@ -65,6 +52,8 @@ export function RichComposer(props: RichComposerProps) {
   const lastEnterClearAtRef = useRef(0)
   const searchSeqRef = useRef(0)
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const historyRef = useRef(createHistoryState())
+  const sessionKey = props.mode === 'thread' ? (props.threadId ?? 'thread') : 'secretary'
   const clearInput = () => { lastEnterClearAtRef.current = Date.now(); if (textareaRef.current) textareaRef.current.value = '' }
   const rulingGuard = useRulingDockGuard({ topRuling: props.pendingRulings[0], draftValue: props.draftValue, hasAttachments: files.length > 0 || attachments.length > 0, onDraftChange: props.onDraftChange, onResolveRuling: props.onResolveRuling, clearTextarea: clearInput })
 
@@ -80,14 +69,11 @@ export function RichComposer(props: RichComposerProps) {
     if (searchTimerRef.current) { clearTimeout(searchTimerRef.current); searchTimerRef.current = undefined }
     searchSeqRef.current += 1
   }, [props.threadId])
-
   useEffect(() => { setFiles([]) }, [effectiveWsId])
-
+  useEffect(() => { if (props.lastUserPrompt?.trim()) pushSentHistory(historyRef.current, sessionKey, props.lastUserPrompt) }, [sessionKey, props.lastUserPrompt])
   useEffect(() => () => { if (searchTimerRef.current) clearTimeout(searchTimerRef.current); stopSpeech(true) }, [])
-
   useEffect(() => {
-    const ta = textareaRef.current
-    if (!ta) return
+    const ta = textareaRef.current; if (!ta) return
     document.documentElement.style.setProperty('--composer-h', '40px')
     document.documentElement.style.setProperty('--composer-h', `${Math.max(40, Math.min(180, ta.scrollHeight || 40))}px`)
   }, [props.draftValue])
@@ -151,10 +137,7 @@ export function RichComposer(props: RichComposerProps) {
       targetWs = props.composerContext.workspaces[0]!.id
       props.composerContext.onSelectWorkspace(targetWs)
     }
-    if (!targetWs) {
-      if (props.mode === 'secretary') setNote('请先选择工作区，再 @ 引用文件')
-      return
-    }
+    if (!targetWs) { if (props.mode === 'secretary') setNote('请先选择工作区，再 @ 引用文件'); return }
     const cur = props.draftValue, next = cur && !/\s$/.test(cur) ? `${cur} @` : `${cur}@`
     setNote(''); props.onDraftChange(next); detectTrigger(next, next.length, targetWs); focusAtEnd(next.length)
   }
@@ -177,15 +160,11 @@ export function RichComposer(props: RichComposerProps) {
       baseDraftRef.current = props.draftValue; setNote('')
       rec.onresult = ev => {
         let finals = '', interim = ''
-        for (let i = 0; i < ev.results.length; i++) {
-          const r = ev.results[i]!, t = r[0]?.transcript ?? ''
-          if (r.isFinal) finals += t; else interim += t
-        }
+        for (let i = 0; i < ev.results.length; i++) { const r = ev.results[i]!, t = r[0]?.transcript ?? ''; if (r.isFinal) finals += t; else interim += t }
         const base = baseDraftRef.current, sep = base && !/\s$/.test(base) && (finals || interim) ? ' ' : ''
         props.onDraftChange(`${base}${sep}${finals}${interim}`)
       }
-      rec.onerror = () => { setRecording(false); recRef.current = null }
-      rec.onend = () => { setRecording(false); recRef.current = null }
+      rec.onerror = rec.onend = () => { setRecording(false); recRef.current = null }
       recRef.current = rec; rec.start(); setRecording(true)
     } catch { setRecording(false); setNote('无法启动语音听写，请检查麦克风权限') }
   }
@@ -195,9 +174,7 @@ export function RichComposer(props: RichComposerProps) {
     setUploading(true); setNote('')
     try {
       const b64 = await new Promise<string>((resolve, reject) => {
-        const r = new FileReader()
-        r.onload = () => resolve(String(r.result ?? '')); r.onerror = () => reject(new Error('文件读取失败'))
-        r.readAsDataURL(file)
+        const r = new FileReader(); r.onload = () => resolve(String(r.result ?? '')); r.onerror = () => reject(new Error('文件读取失败')); r.readAsDataURL(file)
       })
       const att = await api.uploadAttachment({ name: file.name || 'paste.png', mimeType: file.type || 'text/plain', dataBase64: b64 })
       setAttachments(prev => [...prev, att])
@@ -207,10 +184,9 @@ export function RichComposer(props: RichComposerProps) {
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     for (const item of Array.from(e.clipboardData.items)) {
-      if (item.kind === 'file') {
-        const f = item.getAsFile()
-        if (f && isSupportedUploadFile(f)) { e.preventDefault(); void uploadAttachmentFile(f) }
-      }
+      if (item.kind !== 'file') continue
+      const f = item.getAsFile()
+      if (f && isSupportedUploadFile(f)) { e.preventDefault(); void uploadAttachmentFile(f) }
     }
   }
 
@@ -232,8 +208,19 @@ export function RichComposer(props: RichComposerProps) {
       props.onDraftChange(text)
     }
     const sendFiles = [...files], sendAtts = attachments.map(a => a.id)
+    pushSentHistory(historyRef.current, sessionKey, text)
     clearInput(); props.onDraftChange(''); setFiles([]); setAttachments([]); rulingGuard.markDraftCleared()
     try { await props.onSend({ text, delivery, files: sendFiles, attachmentIds: sendAtts, workspaceId: effectiveWsId }) } catch (err) { props.onDraftChange(text); setNote(err instanceof Error ? err.message : String(err)) }
+  }
+
+  const handleRecallQueue = async (q: QueuedMessage) => {
+    if (!props.onRemoveQueue) return
+    try { await props.onRemoveQueue(q.id) } catch (err) { setNote(err instanceof Error ? err.message : String(err)); return }
+    const next = mergeRecalledDraft(textareaRef.current?.value ?? props.draftValue, q.text)
+    rulingGuard.markDraftCarried(); props.onDraftChange(next)
+    if (q.files?.length) setFiles(p => mergeUniqueFiles(p, q.files))
+    if (q.attachments?.length) setAttachments(p => mergeUniqueAttachments(p, q.attachments))
+    focusAtEnd(next.length)
   }
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -244,17 +231,29 @@ export function RichComposer(props: RichComposerProps) {
       if (e.key === 'Tab' || e.key === 'Enter') { e.preventDefault(); applyOption(popItems[popIdx]!); return }
       if (e.key === 'Escape') { e.preventDefault(); closePopover(); return }
     }
+    if (!popKind && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      const val = e.currentTarget.value ?? props.draftValue
+      const res = e.key === 'ArrowUp' ? recallPrevPrompt(historyRef.current, sessionKey, val, props.lastUserPrompt) : recallNextPrompt(historyRef.current, sessionKey, val)
+      if (res.handled) { e.preventDefault(); rulingGuard.markDraftCarried(); props.onDraftChange(res.text); focusAtEnd(res.text.length); return }
+    }
     if (e.key === 'Escape' && props.busy) { e.preventDefault(); void props.onAbort(); return }
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter') {
+      const decision = resolveComposerEnterDecision({
+        shiftKey: e.shiftKey, modKey: e.metaKey || e.ctrlKey,
+        isMultiline: (e.currentTarget.value ?? props.draftValue).includes('\n'),
+        busy: props.busy, canSteer: props.canSteer,
+        sendKey: uiPrefs.sendKey, busyFollowUp: uiPrefs.busyFollowUp,
+      })
+      if (decision === 'newline') return
       e.preventDefault()
       if (rulingGuard.handleEnter(e)) return
-      void submit(!props.busy ? 'auto' : (e.metaKey || e.ctrlKey) ? 'queue' : 'steer')
+      void submit(decision)
     }
   }
 
   return (
     <footer className="composer-area" onDragOver={e => e.preventDefault()} onDrop={handleDrop}>
-      <RulingDock pendingRulings={props.pendingRulings} queuedMessages={props.queuedMessages} queueHeld={props.queueHeld} {...rulingGuard.dockProps} onPromoteQueue={props.onPromoteQueue} onRemoveQueue={props.onRemoveQueue} />
+      <RulingDock pendingRulings={props.pendingRulings} queuedMessages={props.queuedMessages} queueHeld={props.queueHeld} {...rulingGuard.dockProps} onPromoteQueue={props.onPromoteQueue} onRemoveQueue={props.onRemoveQueue} onRecallQueue={props.onRemoveQueue ? handleRecallQueue : undefined} />
       <div className="composer-shell">
         {popKind && popItems.length > 0 && (
           <div className="mention-popover" role="listbox">
@@ -272,38 +271,30 @@ export function RichComposer(props: RichComposerProps) {
           </div>
         )}
         <div className="composer-input-row">
-          <textarea
-            ref={textareaRef} className="composer-textarea" rows={1} value={props.draftValue}
-            onChange={e => { const v = e.target.value; if (v === '\n' && Date.now() - lastEnterClearAtRef.current < 150) { props.onDraftChange(''); return }; props.onDraftChange(v); detectTrigger(v, e.target.selectionStart ?? v.length) }}
-            onKeyDown={handleKeyDown} onPaste={handlePaste}
-            placeholder={props.mode === 'thread'
-              ? (props.busy ? (props.canSteer ? '输出中：Enter 实时插队，⌘Enter 排到下轮，Esc 停止…' : '输出中：Enter 排入下轮队列，Esc 停止…') : '直接下达开发指令… 支持 @引用文件、⌘V 贴图、/命令、#切换执行器')
-              : '和总秘说一声就行… 支持指定工作区、@文件、拖拽/⌘V 附件'}
-          />
+          <textarea ref={textareaRef} className="composer-textarea" rows={1} value={props.draftValue} onChange={e => { const v = e.target.value; if (v === '\n' && Date.now() - lastEnterClearAtRef.current < 150) { props.onDraftChange(''); return }; props.onDraftChange(v); detectTrigger(v, e.target.selectionStart ?? v.length) }} onKeyDown={handleKeyDown} onPaste={handlePaste} placeholder={getComposerPlaceholder(props.mode, props.busy, props.canSteer, uiPrefs.sendKey, uiPrefs.busyFollowUp)} />
         </div>
         <div className="composer-foot">
           <div className="composer-foot-left">
-            <ComposerContextBar mode={props.mode} context={props.composerContext} />
-            <button type="button" className="composer-tool-btn" data-testid="composer-attach-btn" onClick={() => fileInputRef.current?.click()} disabled={uploading} title="添加图片或文本文件" aria-label="添加附件">{uploading ? <ImageIcon size={14} /> : <Paperclip size={14} />}</button>
+            <ComposerPlusMenu mode={props.mode} workspaceId={props.workspaceId} effectiveWsId={effectiveWsId} threadId={props.threadId} uploading={uploading} onPickFile={() => fileInputRef.current?.click()} onTriggerAt={triggerAtButton} onTriggerSlash={triggerSlashButton} onInsertDraft={t => { rulingGuard.markDraftCarried(); props.onDraftChange(t); focusAtEnd(t.length) }} onSendPrompt={t => props.onSend({ text: t, delivery: 'auto', files: [], attachmentIds: [], workspaceId: effectiveWsId })} onToast={props.onToast ?? setNote} />
             <input ref={fileInputRef} type="file" accept={COMPOSER_FILE_ACCEPT} hidden onChange={e => { const f = e.target.files?.[0]; if (f) void uploadAttachmentFile(f); e.target.value = '' }} />
+            <ComposerContextBar mode={props.mode} context={props.composerContext} />
             {props.mode === 'thread' && <ComposerHarnessMenu harnessId={props.harnessId} harnessLabel={props.harnessLabel} thread={props.thread} busy={props.busy} hasHistory={props.hasHistory} harnesses={props.harnesses} providers={props.providers} settings={props.settings} onHashSwitch={props.onHashSwitch} onThreadUpdated={props.onThreadUpdated} onOpenSettings={props.onOpenSettings} onToast={props.onToast ?? setNote} />}
             {props.mode === 'thread' && props.capabilities && <ComposerCapabilityMenu capabilities={props.capabilities} approvalMode={props.settings?.approvalMode} threadId={props.threadId} onToast={props.onToast ?? setNote} />}
-            {(props.mode === 'secretary' || Boolean(props.workspaceId)) && <button type="button" className="composer-tool-btn" data-testid="composer-at-btn" onClick={triggerAtButton} title="引用工作区文件 (@)" aria-label="引用文件"><AtSign size={14} /></button>}
-            <button type="button" className="composer-tool-btn" onClick={triggerSlashButton} title="快捷命令 (/)" aria-label="快捷命令"><Slash size={13} /></button>
-            <DesktopQuickCommandsPopover workspaceId={effectiveWsId} threadId={props.threadId} onInsertDraft={t => { props.onDraftChange(t); focusAtEnd(t.length) }} onSendPrompt={t => props.onSend({ text: t, delivery: 'auto', files: [], attachmentIds: [], workspaceId: effectiveWsId })} onToast={props.onToast ?? setNote} />
-            {props.mode === 'thread' && props.workspaceId && <span className="pill pill-slate mono">@{props.workspaceId}</span>}
             {note && <span className="pill pill-rust">{note}</span>}
           </div>
           <div className="composer-foot-right">
-            {props.mode === 'thread' && <ContextTelemetryChip thread={props.thread} maxTaskTokens={props.settings?.maxTaskTokens} onSuggestHandoff={() => { props.onDraftChange('/handoff '); focusAtEnd(9); (props.onToast ?? setNote)('接近上下文或预算上限，可选择 /handoff 交接或新开工位') }} />}
             <button type="button" className={`composer-tool-btn composer-mic-btn${recording ? ' is-recording' : ''}`} onClick={toggleVoice} title={recording ? '停止语音听写' : '语音听写'} aria-label="语音听写">{recording ? <MicOff size={14} /> : <Mic size={14} />}</button>
             {props.busy && <button type="button" className="composer-stop-btn" onClick={() => void props.onAbort()} title="停止生成 (Esc)"><Square size={11} /> 停止</button>}
-            <button type="button" className="composer-send-btn" data-testid="composer-submit" disabled={!props.draftValue.trim() || uploading} title={props.busy ? (props.canSteer ? '实时插队 (Enter)' : '排队发送 (Enter)') : '发送 (Enter)'} aria-label="发送" onMouseDown={e => e.preventDefault()} onClick={() => void submit(props.busy ? 'steer' : 'auto')}>
-              {props.busy && props.canSteer ? <Zap size={14} /> : <ArrowUp size={15} />}
-            </button>
+            <button type="button" className="composer-send-btn" data-testid="composer-submit" disabled={!props.draftValue.trim() || uploading} title={props.busy ? (props.canSteer ? (uiPrefs.busyFollowUp === 'steer' ? '实时插队' : '排队发送') : '排队发送') : '发送'} aria-label="发送" onMouseDown={e => e.preventDefault()} onClick={() => void submit(props.busy ? (props.canSteer ? uiPrefs.busyFollowUp : 'queue') : 'auto')}>{props.busy && props.canSteer && uiPrefs.busyFollowUp === 'steer' ? <Zap size={14} /> : <ArrowUp size={15} />}</button>
           </div>
         </div>
       </div>
+      {uiPrefs.showContextTelemetry && (
+        <ComposerTelemetryBar
+          mode={props.mode} thread={props.thread} timeline={props.timeline} feed={props.feed} maxTaskTokens={props.settings?.maxTaskTokens}
+          onSuggestHandoff={props.mode === 'thread' ? () => { props.onDraftChange('/handoff '); focusAtEnd(9); (props.onToast ?? setNote)('接近上下文或预算上限，可选择 /handoff 交接或新开工位') } : undefined}
+        />
+      )}
     </footer>
   )
 }

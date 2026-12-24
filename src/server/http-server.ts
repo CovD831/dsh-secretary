@@ -29,6 +29,10 @@ export interface SecretaryServerOptions {
   readonly onError?: (err: unknown) => void
 }
 
+function safeDecodeParam(raw: string): string {
+  try { return decodeURIComponent(raw) } catch { throw Object.assign(new Error('URL 参数编码非法'), { statusCode: 400 }) }
+}
+
 export class SecretaryHttpServer {
   private server?: Server
   private boundPort = 0
@@ -260,7 +264,7 @@ export class SecretaryHttpServer {
     }
     if (method === 'GET' && p === '/api/providers') { send(200, { items: host.providers.listProviders() }); return }
     if (method === 'POST' && p === '/api/providers/models') {
-      const body = await read<{ providerId?: string; baseUrl: string; apiKey?: string }>()
+      const body = await read<{ providerId?: string; baseUrl: string; apiKey?: string; api?: StoredProviderConfig['api'] }>()
       send(200, await host.providers.fetchModels(body))
       return
     }
@@ -272,10 +276,10 @@ export class SecretaryHttpServer {
     const providerMatch = /^\/api\/providers\/([^/]+)$/.exec(p)
     if (method === 'PUT' && providerMatch) {
       const body = await read<Omit<StoredProviderConfig, 'id'>>()
-      send(200, host.providers.upsertProvider({ ...body, id: decodeURIComponent(providerMatch[1]!) }))
+      send(200, host.providers.upsertProvider({ ...body, id: safeDecodeParam(providerMatch[1]!) }))
       return
     }
-    if (method === 'DELETE' && providerMatch) { send(200, { ok: host.providers.removeProvider(decodeURIComponent(providerMatch[1]!)) }); return }
+    if (method === 'DELETE' && providerMatch) { send(200, { ok: host.providers.removeProvider(safeDecodeParam(providerMatch[1]!)) }); return }
     if (method === 'GET' && p === '/api/memory/recall') {
       const q = url.searchParams.get('q') ?? '', caller = { role: 'secretary' as const, maxClearance: 'private' as const }
       const assembled = await assembleMemoryPrompt({ dir: host.memoryDir, caller, query: q, ftsIndex: host.ftsIndex })

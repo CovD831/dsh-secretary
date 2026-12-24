@@ -1,12 +1,17 @@
-/** 护栏规则 / 工作流沉淀模块化视图：按实际声明开放 hooks 动态分组、5 档 stage 切换、配对回放与评估闭环。 */
+/** 护栏规则 / 工作流沉淀模块化视图：四阶段生命周期轨道、按开放 hook 分组、5 档 stage 切换与评估闭环。 */
 import { Layers, List, RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { govApi } from '../../lib/api-gov'
+import {
+  computeModuleCounts, consumeExpandAdopt, filterModules, groupModulesByHook,
+  type LifecycleCheckpointId, type ModuleCapFilter,
+} from '../../lib/module-lifecycle'
 import type {
   EvalCaseSummary, EvalProposalsResponse, GuardDraftPrefill, LoadedModuleInfo,
   ModuleInspectResult, ModuleLedgerReport, ModuleLedgerRow, ModuleStage,
   PairedReplayReport, PlaybookDraftPrefill, SopDraftsResponse,
 } from '../../types'
+import { LifecycleStageRail } from './LifecycleStageRail'
 import { ModuleCard } from './ModuleCard'
 import { ModuleCreateForm, type CreatePrefill } from './ModuleCreateForm'
 import { ModulesEvalPanel } from './ModulesEvalPanel'
@@ -23,23 +28,13 @@ const HOOK_LABELS: Record<string, string> = {
   'deposit.friction': '经验沉淀提案',
   'intake.bug-quadruple': '高频问题入单',
 }
+
 function formatHookLabel(hook: string): string {
   if (HOOK_LABELS[hook]) return HOOK_LABELS[hook]!
   if (hook.startsWith('verify.')) return '交付核验门禁'
   if (hook.startsWith('intake.')) return '问题受理门禁'
   if (hook.startsWith('deposit.')) return '经验沉淀门禁'
   return '自定义触发时机'
-}
-
-function consumeExpandAdopt(): { readonly open: boolean; readonly prefill: CreatePrefill | null } {
-  try {
-    const raw = sessionStorage.getItem('dsh.modules.expand')
-    if (!raw) return { open: false, prefill: null }
-    sessionStorage.removeItem('dsh.modules.expand')
-    const parsed = JSON.parse(raw) as GuardDraftPrefill | boolean
-    if (parsed && typeof parsed === 'object') return { open: true, prefill: { kind: 'guard', draft: parsed, sourceLabel: '经验沉淀建议' } }
-    return { open: Boolean(parsed), prefill: null }
-  } catch { return { open: false, prefill: null } }
 }
 
 export function ModulesTab(props: { readonly initialSubTab?: 'modules' | 'skills'; readonly advancedMode?: boolean; readonly defaultExpandAdvanced?: boolean; readonly onMessage: (msg: string) => void }) {
@@ -49,7 +44,8 @@ export function ModulesTab(props: { readonly initialSubTab?: 'modules' | 'skills
   const [sopDrafts, setSopDrafts] = useState<SopDraftsResponse | null>(null)
   const [evalCases, setEvalCases] = useState<EvalCaseSummary[]>([])
   const [viewMode, setViewMode] = useState<'hooks' | 'flat'>('hooks')
-  const [capFilter, setCapFilter] = useState<'usable' | 'custom' | 'host_scope_only' | 'all'>('usable')
+  const [capFilter, setCapFilter] = useState<ModuleCapFilter>('usable')
+  const [selectedStage, setSelectedStage] = useState<LifecycleCheckpointId | null>(null)
   const [inspected, setInspected] = useState<Record<string, ModuleInspectResult>>({})
   const [modErrors, setModErrors] = useState<Record<string, string>>({})
   const [confirmDelId, setConfirmDelId] = useState<string | null>(null)
@@ -60,8 +56,15 @@ export function ModulesTab(props: { readonly initialSubTab?: 'modules' | 'skills
   const [prefill, setPrefill] = useState<CreatePrefill | null>(() => initialAdopt.prefill)
   const [busyReload, setBusyReload] = useState(false)
   const [subTab, setSubTab] = useState<'modules' | 'skills'>(props.initialSubTab ?? 'modules')
+  const detailsRef = useRef<HTMLDetailsElement>(null)
 
   useEffect(() => { if (props.defaultExpandAdvanced) setDetailsOpen(true) }, [props.defaultExpandAdvanced])
+
+  const openAndPrefill = useCallback((next: CreatePrefill) => {
+    setDetailsOpen(true)
+    setPrefill(next)
+    detailsRef.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [])
 
   const refreshEval = useCallback(async () => {
     const [l, c, p, s] = await Promise.all([
@@ -92,44 +95,9 @@ export function ModulesTab(props: { readonly initialSubTab?: 'modules' | 'skills
     return map
   }, [ledger])
 
-  const counts = useMemo(() => ({
-    usable: modules.filter(m => !m.builtin || m.runtimeCapability !== 'host_scope_only').length,
-    custom: modules.filter(m => !m.builtin).length,
-    host: modules.filter(m => m.runtimeCapability === 'host_scope_only').length,
-    all: modules.length,
-  }), [modules])
-
-  const filtered = useMemo(() => {
-    const list = modules.filter(m => {
-      if (capFilter === 'usable') return !m.builtin || m.runtimeCapability !== 'host_scope_only'
-      if (capFilter === 'custom') return !m.builtin
-      if (capFilter === 'host_scope_only') return m.runtimeCapability === 'host_scope_only'
-      return true
-    })
-    return [...list].sort((a, b) => Number(Boolean(a.builtin)) - Number(Boolean(b.builtin)) || a.id.localeCompare(b.id))
-  }, [modules, capFilter])
-
-  const hookGroups = useMemo(() => {
-    const buckets = new Map<string, LoadedModuleInfo[]>()
-    for (const m of filtered) {
-      const keys = m.hooks.length > 0 ? m.hooks : ['__unassigned__']
-      for (const h of keys) {
-        const arr = buckets.get(h) ?? []
-        arr.push(m)
-        buckets.set(h, arr)
-      }
-    }
-    const order = ['before_agent_start', 'tool_call', 'tool_result', 'agent_before_settle', 'pi.extension']
-    return [...buckets.entries()].sort(([a], [b]) => {
-      if (a === '__unassigned__') return 1
-      if (b === '__unassigned__') return -1
-      const ia = order.indexOf(a), ib = order.indexOf(b)
-      if (ia >= 0 && ib >= 0) return ia - ib
-      if (ia >= 0) return -1
-      if (ib >= 0) return 1
-      return a.localeCompare(b)
-    })
-  }, [filtered])
+  const counts = useMemo(() => computeModuleCounts(modules), [modules])
+  const filtered = useMemo(() => filterModules(modules, capFilter, selectedStage), [modules, capFilter, selectedStage])
+  const hookGroups = useMemo(() => groupModulesByHook(filtered, selectedStage), [filtered, selectedStage])
 
   const handleStageChange = async (id: string, nextStage: ModuleStage) => {
     setModErrors(prev => { const n = { ...prev }; delete n[id]; return n })
@@ -201,6 +169,18 @@ export function ModulesTab(props: { readonly initialSubTab?: 'modules' | 'skills
       </div>
       {subTab === 'skills' ? <SkillsPanel onMessage={props.onMessage} /> : (
       <>
+      <LifecycleStageRail
+        modules={modules}
+        ledger={ledger}
+        proposals={proposals}
+        sopDrafts={sopDrafts}
+        selectedStage={selectedStage}
+        onSelectStage={setSelectedStage}
+        onAdoptStage={(id, stage) => void handleStageChange(id, stage)}
+        onOpenAndPrefill={openAndPrefill}
+        onMessage={props.onMessage}
+      />
+
       <div className="gov-section-head">
         <div className="topbar-group">
           <button type="button" className={`btn btn-xs${viewMode === 'hooks' ? ' btn-primary' : ' btn-ghost'}`} onClick={() => setViewMode('hooks')}>
@@ -258,7 +238,7 @@ export function ModulesTab(props: { readonly initialSubTab?: 'modules' | 'skills
         </div>
       )}
 
-      <details className="gov-details" open={detailsOpen} onToggle={e => setDetailsOpen(e.currentTarget.open)}>
+      <details className="gov-details" ref={detailsRef} open={detailsOpen} onToggle={e => setDetailsOpen(e.currentTarget.open)}>
         <summary>高级规则、新建与回放验证</summary>
         <div className="gov-details-body">
           <div className="topbar-group">
@@ -266,7 +246,7 @@ export function ModulesTab(props: { readonly initialSubTab?: 'modules' | 'skills
               type="button"
               className={`btn btn-xs${capFilter === 'host_scope_only' ? ' btn-primary' : ' btn-ghost'}`}
               title="host_scope_only"
-              onClick={() => setCapFilter(capFilter === 'host_scope_only' ? 'usable' : 'host_scope_only')}
+              onClick={() => { setSelectedStage(null); setCapFilter(capFilter === 'host_scope_only' ? 'usable' : 'host_scope_only') }}
             >
               仅宿主域规则 {counts.host}
             </button>
@@ -285,8 +265,8 @@ export function ModulesTab(props: { readonly initialSubTab?: 'modules' | 'skills
             replayReport={replayReport}
             onRefreshEval={() => void refreshEval()}
             onAdoptStage={(id, stage) => void handleStageChange(id, stage)}
-            onPrefillGuard={(draft: GuardDraftPrefill, sourceLabel: string) => setPrefill({ kind: 'guard', draft, sourceLabel })}
-            onPrefillPlaybook={(draft: PlaybookDraftPrefill, sourceLabel: string) => setPrefill({ kind: 'playbook', draft, sourceLabel })}
+            onPrefillGuard={(draft: GuardDraftPrefill, sourceLabel: string) => openAndPrefill({ kind: 'guard', draft, sourceLabel })}
+            onPrefillPlaybook={(draft: PlaybookDraftPrefill, sourceLabel: string) => openAndPrefill({ kind: 'playbook', draft, sourceLabel })}
             onMessage={props.onMessage}
           />
         </div>

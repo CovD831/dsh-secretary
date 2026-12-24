@@ -31,6 +31,7 @@ export interface ConnectorGatewayDeps {
   readonly appender: SpineAppender
   readonly bus: RuntimeEventBus
   readonly rulings: RulingManager
+  readonly vault?: ConnectorVault
   readonly fetchImpl?: typeof fetch
   readonly lookupFn?: LookupFn
   readonly spawnImpl?: SpawnLike
@@ -98,7 +99,7 @@ export class ConnectorGateway {
   private readonly lookupFn: LookupFn
 
   constructor(private readonly deps: ConnectorGatewayDeps) {
-    this.vault = new ConnectorVault(deps.stateDir, deps.envVaultKey)
+    this.vault = deps.vault ?? new ConnectorVault(deps.stateDir, deps.envVaultKey)
     this.now = deps.now ?? (() => new Date())
     this.fetchImpl = deps.fetchImpl ?? fetch
     this.lookupFn = deps.lookupFn ?? (h => dnsLookup(h, { all: true }))

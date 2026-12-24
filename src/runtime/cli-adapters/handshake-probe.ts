@@ -7,7 +7,7 @@ import type { Settings } from '../../policy.ts'
 import { redactValue } from '../../spine/redact.ts'
 import { AcpRpcClient, parseAcpCapabilities } from '../direct-threads/acp-rpc.ts'
 import { asStr, CodexRpcClient, isRec } from '../direct-threads/codex-rpc.ts'
-import type { ProviderManager } from '../providers.ts'
+import type { ProviderManager, ReadinessProbeResult } from '../providers.ts'
 import { defaultAcpArgs, hasAcpFlag } from './acp-adapter.ts'
 import { buildCodexByokArgs } from './codex-adapter.ts'
 import { inspectLocalHarnessAuth, inspectLocalHarnessConfig } from './local-config.ts'
@@ -99,29 +99,31 @@ export async function testHarnessHandshake(input: {
     if (!resolved) return finish({ ok: false, status: 'needs_auth', summary: '尚未配置可用模型接口', detail: '请先在「模型与审批」添加 BYOK 接口或同步网关' })
     const prov = input.providers.listProviders().find(p => p.id === resolved.model.provider)
     const modelStr = `${resolved.model.provider}/${resolved.model.id}`
-    if (!prov?.baseUrl) return finish({ ok: true, status: 'ok', resolvedModel: modelStr, summary: `Pi 就绪：${modelStr}` })
-    const env = input.providers.resolveExternalCliEnv(prov.id, 'codex')
-    const ep = await probeHttpEndpoint(prov.baseUrl, env?.OPENAI_API_KEY, Math.min(timeoutMs, 4000))
+    const ep = await input.providers.probeTargetReadiness(resolved.model.provider, Math.min(timeoutMs, 4000))
     if (!ep.reachable) {
-      return finish({ ok: false, status: ep.authError ? 'needs_auth' : 'unreachable', resolvedModel: modelStr, summary: `${prov.id} (${prov.baseUrl}) 不可达`, detail: ep.error })
+      return finish({ ok: false, status: ep.authError ? 'needs_auth' : 'unreachable', resolvedModel: modelStr, summary: `${resolved.model.provider}${prov ? ` (${prov.baseUrl})` : ''} 不可达`, detail: ep.error })
     }
     return finish({ ok: true, status: 'ok', resolvedModel: modelStr, summary: `Pi 与网关连通正常（${modelStr}）` })
   }
 
   const extId = h as ExternalHarnessId
-  if (providerId && !byokProv) return finish({ ok: false, status: 'needs_auth', summary: `未找到自定义接口 ${providerId}` })
+  if (providerId && !input.providers.hasTarget(providerId)) return finish({ ok: false, status: 'needs_auth', summary: `未找到自定义接口 ${providerId}` })
   const overrideEnv = providerId ? input.providers.resolveExternalCliEnv(providerId, extId) : undefined
   const command = override?.command?.trim() || h
   const ver = await probeBinaryVersion(command, Math.min(timeoutMs, 2500))
   if (!ver.ok) return finish({ ok: false, status: ver.notFound ? 'uninstalled' : 'error', summary: ver.error ?? `无法启动 ${command}`, ...(ver.version ? { version: ver.version } : {}) })
 
-  const activeBaseUrl = providerId ? byokProv?.baseUrl : detected?.baseUrl
-  const authToken = overrideEnv?.OPENAI_API_KEY ?? overrideEnv?.ANTHROPIC_AUTH_TOKEN ?? overrideEnv?.ANTHROPIC_API_KEY ?? overrideEnv?.GEMINI_API_KEY
+  const activeBaseUrl = providerId
+    ? (overrideEnv?.OPENAI_BASE_URL ?? overrideEnv?.ANTHROPIC_BASE_URL ?? overrideEnv?.GOOGLE_GEMINI_BASE_URL ?? byokProv?.baseUrl)
+    : detected?.baseUrl
+  const probeEndpoint = (ms: number): Promise<ReadinessProbeResult> => providerId
+    ? input.providers.probeTargetReadiness(providerId, ms)
+    : (activeBaseUrl ? probeHttpEndpoint(activeBaseUrl, undefined, ms) : Promise.resolve({ reachable: true }))
 
   if (h === 'claude') {
-    if (activeBaseUrl) {
-      const ep = await probeHttpEndpoint(activeBaseUrl, authToken, Math.min(timeoutMs, 3500))
-      if (!ep.reachable) return finish({ ok: false, status: ep.authError ? 'needs_auth' : 'unreachable', version: ver.version, summary: `端点 ${activeBaseUrl} 不可达`, detail: ep.error })
+    if (providerId || activeBaseUrl) {
+      const ep = await probeEndpoint(Math.min(timeoutMs, 3500))
+      if (!ep.reachable) return finish({ ok: false, status: ep.authError ? 'needs_auth' : 'unreachable', version: ver.version, summary: `端点 ${activeBaseUrl ?? providerId} 不可达`, detail: ep.error })
     }
     if (authSource === 'none') return finish({ ok: false, status: 'needs_auth', version: ver.version, summary: 'Claude CLI 已安装，但未检测到原生登录或自定义接口' })
     return finish({ ok: true, status: 'ok', version: ver.version, summary: `Claude CLI 就绪${activeBaseUrl ? `（端点 ${activeBaseUrl} 在线）` : '（原生认证）'}` })
@@ -130,9 +132,9 @@ export async function testHarnessHandshake(input: {
   const tempDir = join(input.stateDir, 'probe-tmp')
   const extraDeny = [join(input.stateDir, 'connectors'), join(input.stateDir, 'models')]
   if (h === 'codex') {
-    if (activeBaseUrl) {
-      const ep = await probeHttpEndpoint(activeBaseUrl, authToken, Math.min(timeoutMs, 3500))
-      if (!ep.reachable) return finish({ ok: false, status: ep.authError ? 'needs_auth' : 'unreachable', version: ver.version, summary: `端点 ${activeBaseUrl} 不可达`, detail: ep.error })
+    if (providerId || activeBaseUrl) {
+      const ep = await probeEndpoint(Math.min(timeoutMs, 3500))
+      if (!ep.reachable) return finish({ ok: false, status: ep.authError ? 'needs_auth' : 'unreachable', version: ver.version, summary: `端点 ${activeBaseUrl ?? providerId} 不可达`, detail: ep.error })
     }
     let writeRaw = (_l: string) => {}
     const rpc = new CodexRpcClient(l => writeRaw(l), { onNotification: () => {}, onServerRequest: async () => ({ decision: 'decline' }) })
@@ -176,9 +178,9 @@ export async function testHarnessHandshake(input: {
     if (authSource === 'none') {
       return finish({ ok: false, status: 'needs_auth', version: ver.version, summary: `ACP 握手成功${capTags ? `（${capTags}）` : ''}，但尚未登录或绑定模型` })
     }
-    if (activeBaseUrl) {
-      const ep = await probeHttpEndpoint(activeBaseUrl, authToken, Math.min(timeoutMs, 3500))
-      if (!ep.reachable) return finish({ ok: false, status: ep.authError ? 'needs_auth' : 'unreachable', version: ver.version, summary: `端点 ${activeBaseUrl} 不可达`, detail: ep.error })
+    if (providerId || activeBaseUrl) {
+      const ep = await probeEndpoint(Math.min(timeoutMs, 3500))
+      if (!ep.reachable) return finish({ ok: false, status: ep.authError ? 'needs_auth' : 'unreachable', version: ver.version, summary: `端点 ${activeBaseUrl ?? providerId} 不可达`, detail: ep.error })
     }
     return finish({ ok: true, status: 'ok', version: ver.version, summary: `ACP 握手通过${capTags ? `（${capTags}）` : ''}` })
   } catch (err) {

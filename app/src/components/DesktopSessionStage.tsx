@@ -147,6 +147,11 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
     setScrollNonce(n => n + 1)
     await props.onSend(payload)
   }
+  const lastUserPrompt = useMemo(() => {
+    const it = th ? [...props.timeline].reverse().find(x => x.kind === 'user_message') : undefined
+    if (it && it.kind === 'user_message') return it.text
+    return !th ? [...props.feed].reverse().find(e => e.role === 'boss')?.text : undefined
+  }, [th, props.timeline, props.feed])
 
   return (
     <main className={`main-stage${isHomeEmpty ? ' is-empty-home' : ''}`}>
@@ -156,11 +161,11 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
             mode={th ? 'thread' : 'secretary'} thread={th} sessionKey={th ? th.id : 'secretary'} scrollNonce={scrollNonce}
             items={props.timeline} feed={props.feed} tasks={props.tasks} threads={props.threads}
             secretaryStreamText={props.secStream} secretaryTools={props.secTools} hasMore={props.hasMore}
-            onLoadMore={props.onLoadMore} onStarterPick={props.onDraftChange} onOpenTask={props.onOpenTask}
+            onLoadMore={props.onLoadMore} onStarterPick={props.onDraftChange} onStarterSend={text => handleSend({ text, delivery: 'auto', files: [], attachmentIds: [] })} onOpenTask={props.onOpenTask}
             onOpenThread={props.onOpenThread} onOpenFocus={props.onOpenFocus}
             onSendPlanFeedback={text => handleSend({ text, delivery: 'auto', files: [], attachmentIds: [] })}
             connectors={props.connectors} onConnectPrompt={props.onConnectPrompt} onOpenMemory={props.onOpenMemory}
-            onTombstoneMemory={props.onTombstoneMemory} onPinMemory={props.onPinMemory} onTaskUpdated={props.onTaskUpdated} onThreadUpdated={props.onThreadUpdated} onToast={props.onToast}
+            onTombstoneMemory={props.onTombstoneMemory} onPinMemory={props.onPinMemory} onTaskUpdated={props.onTaskUpdated} onThreadUpdated={props.onThreadUpdated} livePulseItems={props.livePulseItems} rulings={props.rulings} onToast={props.onToast}
           />
           {!th && <DoctorHealthStrip doctor={props.doctor ?? null} onOpenSettings={props.onOpenSettings} onRecheck={props.onRefreshDoctor} />}
           {!th && props.onResolveMemoryAttention && <MemoryConflictBanner items={props.memoryAttention ?? []} secBusy={props.secBusy} onResolve={props.onResolveMemoryAttention} onToast={props.onToast} />}
@@ -174,11 +179,11 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
           <RichComposer
             mode={th ? 'thread' : 'secretary'} threadId={th?.id} workspaceId={wsId} composerContext={props.composerContext} capabilities={props.capabilities}
             harnessId={th?.harness} harnessLabel={th ? `${th.harness} · ${th.editMode}` : '总秘 (零执行)'}
-            thread={th} hasHistory={props.timeline.length > 0} harnesses={props.harnesses} providers={props.providers} settings={props.settings}
+            thread={th} timeline={props.timeline} feed={props.feed} hasHistory={props.timeline.length > 0} harnesses={props.harnesses} providers={props.providers} settings={props.settings}
             busy={th ? (th.status === 'running' || th.status === 'waiting_approval') : props.secBusy}
             onThreadUpdated={props.onThreadUpdated} onOpenSettings={props.onOpenSettings} onToast={props.onToast}
             canSteer={th ? th.canSteer : true} queuedMessages={th?.queuedMessages ?? []} queueHeld={th?.queueHeld}
-            pendingRulings={props.rulings} workflows={props.workflows} draftValue={props.draftValue}
+            pendingRulings={props.rulings} workflows={props.workflows} draftValue={props.draftValue} lastUserPrompt={lastUserPrompt}
             onDraftChange={props.onDraftChange} onSend={handleSend} onAbort={props.onAbort}
             onPromoteQueue={props.onPromoteQueue} onRemoveQueue={props.onRemoveQueue}
             onSlashAction={props.onSlashAction} onHashSwitch={props.onHashSwitch} onResolveRuling={props.onResolveRuling}

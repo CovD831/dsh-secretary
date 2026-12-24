@@ -42,6 +42,7 @@ export function createWorkbenchBusHandler(deps: WorkbenchBusDeps): (ev: StreamEv
   return (ev: StreamEvent) => {
     const d = (ev.data ?? {}) as Record<string, unknown>
     if (ev.type === 'thread.updated') {
+      deps.onPulseBusEventRef.current?.(ev)
       const th = ev.data as ThreadRecord
       deps.setThreads(prev => {
         const existing = prev.find(x => x.id === th.id)
@@ -63,9 +64,12 @@ export function createWorkbenchBusHandler(deps: WorkbenchBusDeps): (ev: StreamEv
           return [...prev, item]
         })
       }
-    } else if (ev.type === 'thread.delta' && d.threadId === deps.activeIdRef.current) {
-      const itemId = String(d.itemId ?? ''), delta = String(d.delta ?? '')
-      deps.setTimeline(prev => prev.map(it => (it.id === itemId && (it.kind === 'assistant_message' || it.kind === 'reasoning') ? { ...it, text: it.text + delta } : it)))
+    } else if (ev.type === 'thread.delta') {
+      deps.onPulseBusEventRef.current?.(ev)
+      if (d.threadId === deps.activeIdRef.current) {
+        const itemId = String(d.itemId ?? ''), delta = String(d.delta ?? '')
+        deps.setTimeline(prev => prev.map(it => (it.id === itemId && (it.kind === 'assistant_message' || it.kind === 'reasoning') ? { ...it, text: it.text + delta } : it)))
+      }
     } else if (ev.type === 'feed.appended') {
       const entry = ev.data as FeedEntry
       deps.setFeed(prev => mergeFeedEntry(prev, entry))
@@ -106,6 +110,7 @@ export function createWorkbenchBusHandler(deps: WorkbenchBusDeps): (ev: StreamEv
         return (w.status === 'done' || w.status === 'cancelled') ? rest : [w, ...rest]
       })
     } else if (ev.type === 'task.started' || ev.type === 'task.updated' || ev.type === 'task.completed' || ev.type === 'task.failed' || ev.type === 'task.cancelled') {
+      if (ev.type === 'task.started') deps.onPulseBusEventRef.current?.(ev)
       if (d.id && (typeof d.prompt === 'string' || typeof d.mode === 'string')) {
         const rec = ev.data as TaskRecord
         deps.setTasks(prev => {
@@ -119,7 +124,7 @@ export function createWorkbenchBusHandler(deps: WorkbenchBusDeps): (ev: StreamEv
     } else if (ev.type === 'task.phase' || ev.type === 'task.tool') {
       deps.onPulseBusEventRef.current?.(ev)
     } else if (ev.type === 'task.text' || ev.type === 'task.usage') {
-      /* 增量事件不触发全量列表重拉 */
+      deps.onPulseBusEventRef.current?.(ev)
     } else if (ev.type === 'workflow.updated') {
       const run = ev.data as WorkflowRunRecord
       deps.setWorkflowRuns(prev => [run, ...prev.filter(r => r.id !== run.id)].slice(0, 60))

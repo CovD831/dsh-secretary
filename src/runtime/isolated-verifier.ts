@@ -10,6 +10,7 @@ import type { SpineAppender } from '../spine/types.ts'
 import { collectForkPointDiffSummary } from './git-diff.ts'
 import type { ProviderManager } from './providers.ts'
 import { checkReadonlyToolGuard } from './sandbox.ts'
+import { appendCustomReviewRules } from './settings-runtime.ts'
 import { computeBillableTaskTokens } from './worker-guard.ts'
 import { ACCEPTANCE_JUDGE_SYSTEM_HINT, buildAcceptanceJudgePrompt, parseAcceptanceVerdicts, type AcceptanceItem } from './work-item-acceptance.ts'
 
@@ -155,109 +156,127 @@ function buildReviewPrompt(input: IsolatedDiffReviewInput, diffText: string): st
 }
 
 export async function runIsolatedDiffReview(input: IsolatedDiffReviewInput): Promise<DiffReviewOutcome> {
-  const resolved = input.providers.resolveRoleModel(input.role ?? 'fastWorker', input.getSettings())
+  const role = input.role ?? 'reviewer', settings = input.getSettings()
+  if (!input.acceptanceItems?.length && settings.review?.deliveryMode === 'off') {
+    return { status: 'unavailable', detail: '用户设置已关闭独立 LLM Diff 复核' }
+  }
+  const resolved = input.providers.resolveRoleModel(role, settings)
   if (!resolved) return { status: 'unavailable', detail: '未配置独立复核模型接口' }
   if (input.signal?.aborted) return { status: 'unavailable', detail: '独立对抗 diff 复核已取消' }
 
-  const reviewerModel = `${resolved.model.provider}/${resolved.model.id}`
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS, maxTurns = input.maxTurns ?? DEFAULT_MAX_TURNS, maxTokens = input.maxTokens ?? DEFAULT_MAX_TOKENS
   const diffText = await collectReviewDiffText(input.workDir, input.baseBranch)
   if (input.signal?.aborted) return { status: 'unavailable', detail: '独立对抗 diff 复核已取消' }
+  const thinkingLevel = resolved.roleConfig?.thinkingLevel ?? 'low'
 
-  let session: Awaited<ReturnType<typeof createAgentSession>>['session'] | undefined
-  let timer: ReturnType<typeof setTimeout> | undefined, unsub: (() => void) | undefined, onExternalAbort: (() => void) | undefined
-  let timedOut = false, externalAborted = false, turns = 0, streamedText = ''
-  let breakerReason: string | undefined, modelError: string | undefined, thrownErr: unknown
+  const runAttempt = async (
+    model: typeof resolved.model,
+    reviewerModel: string,
+  ): Promise<{ readonly outcome: DiffReviewOutcome; readonly canFallback: boolean }> => {
+    let session: Awaited<ReturnType<typeof createAgentSession>>['session'] | undefined
+    let timer: ReturnType<typeof setTimeout> | undefined, unsub: (() => void) | undefined, onExternalAbort: (() => void) | undefined
+    let timedOut = false, externalAborted = false, turns = 0, streamedText = ''
+    let breakerReason: string | undefined, modelError: string | undefined, thrownErr: unknown
+    try {
+      const agentDir = join(input.stateDir, 'agent')
+      mkdirSync(agentDir, { recursive: true })
+      const piSettings = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } })
+      const guardExt: InlineExtension = {
+        name: 'v3-isolated-verifier-guard', hidden: true,
+        factory: pi => {
+          let guardTurns = 0
+          pi.on('tool_call', ev => {
+            const blocked = checkReadonlyToolGuard(ev.toolName, ev.input, input.workDir, false)
+            return blocked ? { block: true, reason: blocked } : undefined
+          })
+          if (maxTurns >= 3) {
+            pi.on('turn_end', () => {
+              guardTurns += 1
+              if (guardTurns !== maxTurns - 2) return undefined
+              return { entries: [{ type: 'custom_message', customType: 'verifier_wrapup', content: '[系统提醒] 审阅轮次接近上限，请立刻停止继续读文件，直接基于已查证事实输出最终严格 JSON 裁决。', display: false }] }
+            })
+          }
+        },
+      }
+      const baseSys = input.acceptanceItems?.length ? `${REVIEW_SYSTEM_PROMPT}\n${ACCEPTANCE_JUDGE_SYSTEM_HINT}` : REVIEW_SYSTEM_PROMPT
+      const loader = new DefaultResourceLoader({
+        cwd: input.workDir, agentDir, settingsManager: piSettings,
+        noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+        systemPrompt: appendCustomReviewRules(baseSys, settings), extensionFactories: [guardExt],
+      })
+      await loader.reload()
+      session = (await createAgentSession({
+        cwd: input.workDir, agentDir, modelRuntime: input.providers.runtime, model, thinkingLevel,
+        tools: input.zeroTools ? [] : ['read', 'grep', 'find', 'ls'],
+        resourceLoader: loader, sessionManager: SessionManager.inMemory(input.workDir), settingsManager: piSettings,
+      })).session
 
-  try {
-    const agentDir = join(input.stateDir, 'agent')
-    mkdirSync(agentDir, { recursive: true })
-    const piSettings = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } })
-    const guardExt: InlineExtension = {
-      name: 'v3-isolated-verifier-guard', hidden: true,
-      factory: pi => {
-        let guardTurns = 0
-        pi.on('tool_call', ev => {
-          const blocked = checkReadonlyToolGuard(ev.toolName, ev.input, input.workDir, false)
-          return blocked ? { block: true, reason: blocked } : undefined
-        })
-        if (maxTurns >= 3) {
-          pi.on('turn_end', () => {
-            guardTurns += 1
-            if (guardTurns !== maxTurns - 2) return undefined
-            return { entries: [{ type: 'custom_message', customType: 'verifier_wrapup', content: '[系统提醒] 审阅轮次接近上限，请立刻停止继续读文件，直接基于已查证事实输出最终严格 JSON 裁决。', display: false }] }
+      let resolveGuard: (() => void) | undefined
+      onExternalAbort = () => { externalAborted = true; void session?.abort(); resolveGuard?.() }
+      input.signal?.addEventListener('abort', onExternalAbort, { once: true })
+      if (input.signal?.aborted) return { outcome: { status: 'unavailable', detail: '独立对抗 diff 复核已取消' }, canFallback: false }
+
+      unsub = session.subscribe(ev => {
+        if (ev.type === 'message_update' && ev.assistantMessageEvent?.type === 'text_delta') {
+          streamedText += ev.assistantMessageEvent.delta
+        } else if (ev.type === 'message_end' && ev.message.role === 'assistant') {
+          modelError = ev.message.stopReason === 'error' ? (ev.message.errorMessage?.trim() || '模型请求异常中断') : undefined
+        } else if (ev.type === 'turn_end' && !breakerReason) {
+          turns += 1
+          const billable = computeBillableTaskTokens(session!.getSessionStats().tokens)
+          if (maxTokens > 0 && billable > maxTokens) {
+            breakerReason = `独立复核非缓存 Token 消耗 (${billable}) 超过上限 (${maxTokens})`; void session?.abort()
+          } else if (maxTurns > 0 && turns >= maxTurns && ev.toolResults.length > 0) {
+            breakerReason = `独立复核已达轮次上限 (${maxTurns} 轮)`; void session?.abort()
+          }
+        }
+      })
+
+      const waitGuard = new Promise<void>(resolve => {
+        resolveGuard = resolve
+        if (timeoutMs > 0) { timer = setTimeout(() => { timedOut = true; void session?.abort(); resolve() }, timeoutMs); timer.unref?.() }
+      })
+      const promptTask = session.prompt(buildReviewPrompt(input, diffText))
+      // 防止超时分支先胜出后，底层被中止的 promptTask 产生未捕获 rejection。
+      promptTask.catch(() => undefined)
+      try { await Promise.race([promptTask, waitGuard]) } catch (err) { thrownErr = err }
+      if (timedOut) return { outcome: { status: 'timeout', detail: `独立对抗 diff 复核超时（>${timeoutMs}ms）` }, canFallback: false }
+      if (externalAborted || input.signal?.aborted) return { outcome: { status: 'unavailable', detail: '独立对抗 diff 复核已被取消' }, canFallback: false }
+      if (breakerReason) return { outcome: { status: 'timeout', detail: breakerReason }, canFallback: false }
+      if (thrownErr) throw thrownErr
+      if (modelError) {
+        return { outcome: { status: 'unavailable', detail: `独立复核模型请求失败：${String(redactValue(modelError).value)}` }, canFallback: turns <= 1 && !streamedText.trim() }
+      }
+      return { outcome: parseDiffReviewOutcome(session.getLastAssistantText() ?? streamedText, reviewerModel), canFallback: false }
+    } catch (err) {
+      const msg = String(redactValue(err instanceof Error ? err.message : String(err)).value)
+      return { outcome: { status: 'unavailable', detail: `独立复核模型请求失败：${msg}` }, canFallback: turns <= 1 && !streamedText.trim() }
+    } finally {
+      if (session && input.appender) {
+        const stats = session.getSessionStats()
+        if (stats.tokens.total > 0) {
+          const billableTokens = computeBillableTaskTokens(stats.tokens)
+          const usageRole = input.acceptanceItems?.length ? 'acceptance_judge' : 'diff_review'
+          input.appender.append({
+            id: `usage:${input.taskId ?? 'review'}:${usageRole}:${randomUUID().slice(0, 8)}`,
+            at: (input.now?.() ?? new Date()).toISOString(),
+            stream: input.taskId ? `ticket:${input.taskId}` : 'system:diff-review',
+            type: 'usage.recorded', source: { kind: 'system', ref: 'diff-review' }, evidence: [], taint: 'trusted',
+            payload: { ...(input.taskId ? { taskId: input.taskId } : {}), mode: 'readonly', role: usageRole, harness: 'pi', model: reviewerModel, tokens: stats.tokens, billableTokens, costTotal: stats.cost },
           })
         }
-      },
-    }
-    const loader = new DefaultResourceLoader({
-      cwd: input.workDir, agentDir, settingsManager: piSettings,
-      noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
-      systemPrompt: input.acceptanceItems?.length ? `${REVIEW_SYSTEM_PROMPT}\n${ACCEPTANCE_JUDGE_SYSTEM_HINT}` : REVIEW_SYSTEM_PROMPT, extensionFactories: [guardExt],
-    })
-    await loader.reload()
-    session = (await createAgentSession({
-      cwd: input.workDir, agentDir, modelRuntime: input.providers.runtime, model: resolved.model,
-      thinkingLevel: resolved.roleConfig?.thinkingLevel ?? 'low',
-      tools: input.zeroTools ? [] : ['read', 'grep', 'find', 'ls'],
-      resourceLoader: loader, sessionManager: SessionManager.inMemory(input.workDir), settingsManager: piSettings,
-    })).session
-
-    let resolveGuard: (() => void) | undefined
-    onExternalAbort = () => { externalAborted = true; void session?.abort(); resolveGuard?.() }
-    input.signal?.addEventListener('abort', onExternalAbort, { once: true })
-    if (input.signal?.aborted) return { status: 'unavailable', detail: '独立对抗 diff 复核已取消' }
-
-    unsub = session.subscribe(ev => {
-      if (ev.type === 'message_update' && ev.assistantMessageEvent?.type === 'text_delta') {
-        streamedText += ev.assistantMessageEvent.delta
-      } else if (ev.type === 'message_end' && ev.message.role === 'assistant') {
-        modelError = ev.message.stopReason === 'error' ? (ev.message.errorMessage?.trim() || '模型请求异常中断') : undefined
-      } else if (ev.type === 'turn_end' && !breakerReason) {
-        turns += 1
-        const billable = computeBillableTaskTokens(session!.getSessionStats().tokens)
-        if (maxTokens > 0 && billable > maxTokens) {
-          breakerReason = `独立复核非缓存 Token 消耗 (${billable}) 超过上限 (${maxTokens})`; void session?.abort()
-        } else if (maxTurns > 0 && turns >= maxTurns && ev.toolResults.length > 0) {
-          breakerReason = `独立复核已达轮次上限 (${maxTurns} 轮)`; void session?.abort()
-        }
       }
-    })
-
-    const waitGuard = new Promise<void>(resolve => {
-      resolveGuard = resolve
-      if (timeoutMs > 0) { timer = setTimeout(() => { timedOut = true; void session?.abort(); resolve() }, timeoutMs); timer.unref?.() }
-    })
-    const promptTask = session.prompt(buildReviewPrompt(input, diffText))
-    // 防止超时分支先胜出后，底层被中止的 promptTask 产生未捕获 rejection。
-    promptTask.catch(() => undefined)
-    try { await Promise.race([promptTask, waitGuard]) } catch (err) { thrownErr = err }
-    if (timedOut) return { status: 'timeout', detail: `独立对抗 diff 复核超时（>${timeoutMs}ms）` }
-    if (externalAborted || input.signal?.aborted) return { status: 'unavailable', detail: '独立对抗 diff 复核已被取消' }
-    if (breakerReason) return { status: 'timeout', detail: breakerReason }
-    if (thrownErr) throw thrownErr
-    if (modelError) return { status: 'unavailable', detail: `独立复核模型请求失败：${String(redactValue(modelError).value)}` }
-    return parseDiffReviewOutcome(session.getLastAssistantText() ?? streamedText, reviewerModel)
-  } catch (err) {
-    const msg = String(redactValue(err instanceof Error ? err.message : String(err)).value)
-    return { status: 'unavailable', detail: `独立复核模型请求失败：${msg}` }
-  } finally {
-    if (session && input.appender) {
-      const stats = session.getSessionStats()
-      if (stats.tokens.total > 0) {
-        const billableTokens = computeBillableTaskTokens(stats.tokens)
-        const role = input.acceptanceItems?.length ? 'acceptance_judge' : 'diff_review'
-        input.appender.append({
-          id: `usage:${input.taskId ?? 'review'}:${role}:${randomUUID().slice(0, 8)}`,
-          at: (input.now?.() ?? new Date()).toISOString(),
-          stream: input.taskId ? `ticket:${input.taskId}` : 'system:diff-review',
-          type: 'usage.recorded', source: { kind: 'system', ref: 'diff-review' }, evidence: [], taint: 'trusted',
-          payload: { ...(input.taskId ? { taskId: input.taskId } : {}), mode: 'readonly', role, harness: 'pi', model: reviewerModel, tokens: stats.tokens, billableTokens, costTotal: stats.cost },
-        })
-      }
+      if (timer) clearTimeout(timer)
+      if (onExternalAbort) input.signal?.removeEventListener('abort', onExternalAbort)
+      unsub?.(); session?.dispose()
     }
-    if (timer) clearTimeout(timer)
-    if (onExternalAbort) input.signal?.removeEventListener('abort', onExternalAbort)
-    unsub?.(); session?.dispose()
   }
+
+  const primaryId = `${resolved.model.provider}/${resolved.model.id}`
+  const first = await runAttempt(resolved.model, primaryId)
+  if (first.canFallback) {
+    const fb = input.providers.resolveRoleFallbackModel(role, input.getSettings(), primaryId)
+    if (fb) return (await runAttempt(fb, `${fb.provider}/${fb.id}`)).outcome
+  }
+  return first.outcome
 }

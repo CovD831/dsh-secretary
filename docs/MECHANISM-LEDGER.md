@@ -142,3 +142,43 @@
 - **损害与代价**: 每次合入前增加若干次本地 `git rev-parse --git-path` 只读探针（`<10ms`）；手工改脏 worktree 后非强制清理接口会先被 `409` 拦停，须显式传 `discardUnmerged=true` 或先提交。
 - **证伪单测**: `tests/v79-claudeweb-absorption.spec.ts`
 - **淘汰条件**: 若未来全量任务运行于独立只读挂载或 ephemeral container 且不再由宿主共享 `.git` 对象库，可移除 `--git-path` 进行态探针（`Prune`）。
+
+## [MECH-015] Provider 密钥迁入共享 `ConnectorVault` 与外部 CLI 零明文回环代理边界
+- **状态**: active
+- **动作**: Tighten
+- **来源**: 自主路由演进 · `src/runtime/provider-store.ts` + `src/runtime/providers.ts` + `src/runtime/provider-role-resolver.ts` + `src/runtime/secretary-host.ts` + `src/server/app.ts`
+- **根因契约**: 此前 `byok-providers.json` 在磁盘以明文存储 `apiKey`，且 `resolveExternalCliEnv` 将真实上游 Key 注入 `claude`/`codex`/`gemini` 等外部子进程环境变量；同时 `ConnectorVault` 内存缓存导致双实例会互相覆盖 `vault.enc`。现由 `SecretaryHost` 唯一持有并向 `ProviderManager` 与 `ConnectorGateway` 共享注入同一 `ConnectorVault` 实例，启动时原子验证全部主键与备用密钥写回后方剥离磁盘明文并支持单接口多 Key 加密保管；所有路由异常、状态回执与模型探活错误信息均先经 `scrubSecretsFromText(..., vault.allValues())` 脱敏，消除短密钥及 URL `?token=` 泄露；`fetchModels`/`probeModel`/Anthropic 直连统一按协议规范化 `/v1` 路径并由非变更型 `probeTargetReadiness` 承接体检测通；除不支持自定义 `BASE_URL` 的 `mcode` 外，外部 CLI 一律只获发 `127.0.0.1` 回环代理地址与 32 字节临时会话 Token（`timingSafeEqual` 校验），真实上游 Key 永不出进程边界。
+- **提升了什么**: 消除模型明文 Key 落盘、接口报错回显与子进程环境变量泄露面，消除双 `ConnectorVault` 缓存覆写隐患，并让外部 CLI 自动顺带接入 SSH/HTTP 连接器回包脱敏与多中转站无缝切换。
+- **损害与代价**: 启动时对旧版明文配置执行一次不可逆原子去明文迁移；`mcode` CLI 因自身不支持环境变量覆盖 `BASE_URL` 仍维持直传或原生登录；独立进程不启动 `startProxy` 的旧单测保留直接构造语义。
+- **证伪单测**: `tests/v79-model-vault-routing.spec.ts`, `tests/v79-magpie-router-hardening.spec.ts`, `tests/v79-proxy-holdwriter-hardening.spec.ts`
+- **淘汰条件**: 若上游全部外部 CLI 原生支持独立 OS Keyring / 临时 Token 代理且 `mcode` 支持自定义 `BASE_URL` 时，可移除直传例外分支（`Simplify`）。
+
+## [MECH-016] 单协议同构路由池、同模成员过滤、5 角色异组备用与 `holdWriter` SSE 容灾
+- **状态**: active
+- **动作**: Add
+- **来源**: 吸收 `yetone/magpie` `v0.1.50`/`v0.1.200` 轻量骨架与 `ypyik0669/claude-web` 并发退避实践 · `src/runtime/model-router.ts` + `src/runtime/model-routing-rules.ts` + `src/runtime/model-proxy.ts` + `src/runtime/provider-role-resolver.ts` + `src/server/routing-routes.ts`
+- **根因契约**: 摆脱对重型外部网关的依赖同时严守模型诚实性：同协议路由池仅在提供所请求模型（或 `modelMap` 映射）的成员接口间调度，绝不将用户或默认角色指定模型静默替换为异名/异族模型（显式指定任务的模型保持 `0%` 代换）；跨协议/跨模型组高可用由 5 角色默认路由（`secretary`/`fastWorker`/`codingWorker`/`reviewer`/`dreamer`）的 `fallback` 槽位仅在主模型或路由池全成员不可用且尚未输出首包前的阶段显式触发。调度器 `ModelRouter` 实施亲和优先（`kept` 不消耗轮转或探测次数）、Magpie `fast`（10% 延迟带宽、1h 测速有效期与每 5 次 `1/5` 冷启动探测）、平滑加权轮转 `rotate`、以 `sentAt` 防并发 429 雪崩与同毫秒清冷却、`401/403` 即停用、`Retry-After`/`ratelimit-reset` 与假 `400/404` 识别、Cache-Aware（`>=1024 tokens` & `5m`）+ `firstWords` 子代理隔离；`ModelProxyServer` 经头尾流用量解析保活 `message_start` 缓存读命中，并在 `text/event-stream` 首内容前 `holdWriter` 捕获流内 `error` 无感切流、客户端早退不惩罚健康上游、已吐正文断流绝不拼接。
+- **提升了什么**: 零新依赖解决中转站 429 并发雪崩、假 400/404、假 200 空块流内报错、`fast` 冷启动饿死、大流缓存亲和丢失与 5 角色跨域兜底断链，同时确保用户显式指定的模型绝不被偷换。
+- **损害与代价**: 新增 `provider-store.ts` / `model-router.ts` / `model-proxy.ts` / `provider-role-resolver.ts` / `routing-routes.ts` 与设置页 5 角色备用及池管理面板；严格拒绝对 4×4 跨协议隐式互译与消费级 OAuth 爬虫的维护，跨组备用仅作用于尚未产生输出的默认角色。
+- **证伪单测**: `tests/v79-model-vault-routing.spec.ts`, `tests/v79-magpie-router-hardening.spec.ts`, `tests/v79-proxy-holdwriter-hardening.spec.ts`
+- **淘汰条件**: 若上游模型厂商和中转站全面统一原生无状态多端点路由协议且不再出现假 200 流内错，可简化 `holdWriter` 与协议路径兼容层（`Simplify`）。
+
+## [MECH-017] 双层配置解耦、左栏四分组模糊检索设置台、纪元安全个性化注入与底层焦点隔离
+- **状态**: active
+- **动作**: Add
+- **来源**: v84 设置工作台与外观偏好重构 · `src/policy.ts` + `src/runtime/settings-runtime.ts` + `src/runtime/secretary-context.ts` + `src/runtime/secretary-host.ts` + `src/runtime/worker-pi-exec.ts` + `src/runtime/isolated-verifier.ts` + `app/src/lib/ui-prefs.ts` + `app/src/lib/settings-catalog.ts` + `app/src/components/governance/GovernanceModal.tsx` + `app/src/components/governance/SettingsAppearancePanel.tsx` + `app/src/styles/tokens.css`
+- **根因契约**: 此前设置项分散在多层横向子页签且缺少统一检索、外观/交互偏好与后端运行参数边界混淆、全局个性化指令若直接拼入系统提示词或在压实边界丢失会击穿 KV-Cache 前缀缓存、且内置 `verify-diff-review` 处于 `observe` 阶段时会使 `review.deliveryMode='always'` / `advisorMode='pre-delivery'` 成为死开关，同时 `enforce` 阶段又会绕过 `deliveryMode='off'`。现采用严格双层解耦：前端纯视觉/交互偏好（主题、Palette、强调色、字号、密度、发送键、忙时跟进、`meta[name="theme-color"]` 动态 `--bg-desk` 同步）仅存客户端 `localStorage`（`dsh.ui.prefs.v1` -> `document.documentElement.dataset.*`），严禁写入 M0-M6/SQLite/后端真源，且弹窗开启时对主壳 `shellBgRef` 设置 `inert` 隔离底层焦点；后端持久化运行配置（`personalization` / `compaction` / `review`）仅经 `GET/PATCH /api/settings` 落 `KV_SETTINGS`，UTF-8 `Buffer.byteLength` 硬上限校验（16384 / 8192 字节），总秘会话通过 `staticPersonalization` 压实重锚 + 增量 delta 注入并原地调用 `secretaryPiSettings.applyOverrides` 保全 KV-Cache 前缀，Worker 通过 `shouldRunSettleDiffPipeline` 与 `isolated-verifier` `deliveryMode='off'` 短路为诚实 `unavailable -> unmeasured(no-evidence)`（保留 `acceptanceItems` 判定）；UI 收敛为左栏 4 分组 13 节模糊/拼音首字母检索工作台（零敏感值索引、2 秒 `.is-search-hit` 高亮与 2 步 IME 安全 Escape）。
+- **提升了什么**: 消除设置项跨页签迷航与弹窗打开时的背景误聚焦；实现全主题/配色/强调色（均过 WCAG AA >= 4.5:1）零刷新即时生效且零内联样式/零硬编码 `#hex`；打通个性化指令、Pi 压实阈值与独立 Diff 复核开关的真实生产调用链并维持 KV-Cache 稳定与三态诚实。
+- **损害与代价**: 新增 `src/runtime/settings-runtime.ts`、`app/src/lib/ui-prefs.ts`、`app/src/lib/settings-catalog.ts`、`SettingsAppearancePanel.tsx` / `SettingsPersonalizationPanel.tsx` / `SettingsCompactionPanel.tsx` 等模块化文件；`dsh.ui.prefs.v1` 为浏览器本地状态不随服务端跨设备同步；静态设置检索目录需随新增设置项同步维护 `data-setting-id` 锚点。
+- **证伪单测**: `tests/v84-settings-runtime.spec.ts`, `tests/v84-ui-prefs-appearance.spec.ts`, `tests/v84-settings-ia-search.spec.ts`, `tests/v84-settings-panels.spec.ts`
+- **淘汰条件**: 若未来全部前端外观与快捷键偏好迁入统一跨端用户偏好同步服务（仍独立于 M0-M6 事件真源），或上游 Pi 原生内建纪元安全个性化 delta 与统一复核门控时简化对应胶水（`Simplify`）。
+
+## [MECH-018] 防虚高流式首包/帧速双层诚实遥测、分层收藏/黑名单可搜索模型选择与低基数分段控件契约
+- **状态**: active
+- **动作**: Add
+- **来源**: v85 遥测与选择控件精修 · `src/runtime/turn-telemetry.ts` + `src/runtime/direct-threads/turn-executor.ts` + `src/runtime/secretary-host.ts` + `app/src/lib/context-telemetry.ts` + `app/src/components/composer/ComposerTelemetryBar.tsx` + `app/src/components/timeline/MessageTelemetryFooter.tsx` + `app/src/components/model-picker/model-picker-menu.ts` + `app/src/components/model-picker/ModelPickerPopover.tsx` + `app/src/components/governance/ProviderModelFilterPicker.tsx` + `app/src/components/governance/SegmentedControl.tsx` + `app/src/components/governance/GovernanceModal.tsx`
+- **根因契约**: 此前单回合遥测仅粗略展示总 Token、缺少首包延迟（TTFT）/吐字速度（`tokPerSec`）/缓存命中率且容易被单块突发 CLI 转储、推理块混入或排队分隔符 `'\n\n'` 虚高污染；零 Token 立即失败回合还会覆写会话先前有效的 `lastTelemetry`；模型下拉框缺乏搜索、收藏/最近分组与按供应商黑名单过滤；低基数固定枚举散落为笨重 `<select>`，且 `GovernanceModal` 弹窗关闭时因父级 `App` 异步解除 `inert` 易丢失焦点的回退。现规定：(1) 遥测严格保持派生只读（零反写 M0–M6/SQLite 定义），`createTurnTelemetryClock` 强制执行防突发门槛（`chunkCount >= 2 && decodeMs >= 200 && outTok >= 10`），分离 `onAssistantDelta` / `onReasoningDelta`、过滤 `'\n\n'` 队列分隔符、跳过退出后 `onUsage` 先行的缓冲式转储 `ttftMs`，且零 Token/零块错误回合保留既有 `lastTelemetry`；总秘遇 `sys-reset-*` 重置底部累计条并保留历史消息脚注。(2) `ModelPickerPopover` 与 `ProviderModelFilterPicker` 将 `favoriteModels` / `recentModels`（上限 5）/ `disabledModels`（`<providerId>::<modelId>`）纯存客户端 `localStorage`（`dsh.ui.prefs.v1`，外观重置时保留），保持当前已选模型不孤立，并在 `.mp-popover` 容器拦截 `Escape` 防误关外层弹窗、桌面端对右对齐触发器采用 `right: 0` 防横向裁切。(3) `<= 5` 固定枚举统一使用 `SegmentedControl`（`radiogroup`/`radio` + roving `tabIndex` + 方向键/Home/End），`GovernanceModal` 补齐 `defaultPrevented` 守卫、`contenteditable` 全匹配与卸载 `setTimeout(..., 0)` 焦点恢复兜底。
+- **提升了什么**: 消除单块突发/缓冲式 CLI/队列分隔符导致的虚高 `tokPerSec` 与假 `ttftMs`、消除失败回合抹掉历史有效遥测；长模型列表实现秒搜、收藏直达与按供应商去噪；低基数设置项切换更直观且满足完整键盘无障碍与真实浏览器 `inert` 焦点归还。
+- **损害与代价**: 新增 `turn-telemetry.ts`、`ComposerTelemetryBar.tsx`、`MessageTelemetryFooter.tsx`、`model-picker-menu.ts`、`ModelPickerPopover.tsx`、`ProviderModelFilterPicker.tsx`、`SegmentedControl.tsx` 与 3 组 `v85-*.spec.ts`；`favoriteModels`/`recentModels`/`disabledModels` 仅留存当前浏览器，不跨设备同步；无流式输出或未达防突发门槛的回合仅诚实省略 `tokPerSec`。
+- **证伪单测**: `tests/v85-telemetry.spec.ts`, `tests/v85-model-picker.spec.ts`, `tests/v85-segmented-craft.spec.ts`
+- **淘汰条件**: 若未来所有上游 CLI 与模型接口原生返回标准化服务端 `ttftMs`/decode 耗时且不再产生单块缓冲转储，或客户端偏好统一迁入跨端同步服务时，可简化防突发启发式计时与本地偏好胶水（`Simplify`）。

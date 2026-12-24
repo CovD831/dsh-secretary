@@ -12,7 +12,9 @@ import type { RuntimeEventBus } from '../event-bus.ts'
 import type { ProviderManager } from '../providers.ts'
 import { capturePgidIdentity } from '../long-run-control.ts'
 import type { RulingManager } from '../rulings.ts'
-import { buildUsageRecordedPayload, type TaskTokenUsage, type ToolRiskOracle } from '../worker-guard.ts'
+import { addTokenUsage, appendDirectThreadUsage, createTurnTelemetryClock } from '../turn-telemetry.ts'
+import type { ToolRiskOracle } from '../worker-guard.ts'
+import type { TaskTokenUsage } from '../worker-types.ts'
 import { AcpDirectDriver } from './acp-driver.ts'
 import { ClaudeDirectDriver } from './claude-driver.ts'
 import { CodexAppServerDriver } from './codex-driver.ts'
@@ -68,7 +70,7 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
   const origin: ThreadTurnOrigin = deps.origin ?? 'boss'
   let assistantId = `a-${randomUUID().slice(0, 10)}`
   let reasoningId = `r-${randomUUID().slice(0, 10)}`
-  let assistantItem: AssistantMessageItem | undefined
+  let assistantItem: AssistantMessageItem | undefined, lastSealedAssistant: AssistantMessageItem | undefined
   let reasoningItem: ReasoningItem | undefined, reasoningStartMs = 0
   const toolItems = new Map<string, ToolCallItem>()
   const toolSummaries: string[] = []
@@ -78,7 +80,7 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
   let lastAppendedItemId: string | undefined
   let turnTokens: TaskTokenUsage | undefined
   let turnCostTotal = 0
-  const startedAtMs = Date.now()
+  const startedAtMs = Date.now(), telemetryClock = createTurnTelemetryClock(startedAtMs)
   const DB_FLUSH_INTERVAL_MS = 500
   const unsubItem = deps.bus.subscribe(ev => {
     if (ev.type === 'thread.item' && ev.data && typeof ev.data === 'object') {
@@ -114,6 +116,7 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
     const finalItem: AssistantMessageItem = { ...assistantItem, streaming: false, updatedAt: deps.now().toISOString() }
     deps.threadStore.updateItem(threadId, finalItem)
     deps.bus.emit('thread.item', { threadId, seq: 0, item: finalItem })
+    lastSealedAssistant = finalItem
     assistantItem = undefined
     assistantId = `a-${randomUUID().slice(0, 10)}`
     lastAssistantDbMs = 0
@@ -195,9 +198,12 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
           activePgidIdentity: id ? { lstart: id.lstart, comm: id.comm } : undefined,
         })
       },
-      onAssistantDelta: d => { streamedAssistant += d; deltaBuf += d; scheduleFlush() },
+      onAssistantDelta: d => {
+        if (!(streamedAssistant === '' && turnTokens !== undefined)) telemetryClock.onChunk(d)
+        streamedAssistant += d; deltaBuf += d; scheduleFlush()
+      },
       onAssistantMessageEnd: () => { if (deps.isClosed()) return; flushDeltas(); sealActiveAssistant() },
-      onReasoningDelta: d => { reasonBuf += d; scheduleFlush() },
+      onReasoningDelta: d => { telemetryClock.onChunk(d); reasonBuf += d; scheduleFlush() },
       onToolStart: t => {
         flushDeltas()
         sealActiveAssistant()
@@ -224,15 +230,10 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
         }
       },
       onUsage: (tokens, costTotal) => {
-        const add = (base: TaskTokenUsage | undefined): TaskTokenUsage => ({
-          input: (base?.input ?? 0) + tokens.input, output: (base?.output ?? 0) + tokens.output,
-          cacheRead: (base?.cacheRead ?? 0) + (tokens.cacheRead ?? 0), cacheWrite: (base?.cacheWrite ?? 0) + (tokens.cacheWrite ?? 0),
-          total: (base?.total ?? 0) + tokens.total,
-        })
-        turnTokens = add(turnTokens)
+        turnTokens = addTokenUsage(turnTokens, tokens)
         turnCostTotal += costTotal ?? 0
         const cur = deps.isClosed() ? undefined : deps.getThread(threadId)
-        if (cur) deps.emitUpdated({ ...cur, tokens: add(cur.tokens), costTotal: (cur.costTotal ?? 0) + (costTotal ?? 0) })
+        if (cur) deps.emitUpdated({ ...cur, tokens: addTokenUsage(cur.tokens, tokens), costTotal: (cur.costTotal ?? 0) + (costTotal ?? 0) })
       },
       onWaitingApproval: waiting => {
         if (deps.isClosed()) return
@@ -253,6 +254,12 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
   flushDeltas()
   sealActiveAssistant()
   flushDirtyItems()
+  const turnTelemetry = telemetryClock.finalize({ model: deps.getThread(threadId)?.model, tokens: turnTokens, costTotal: turnCostTotal })
+  if (!result.aborted && lastSealedAssistant) {
+    const stamped: AssistantMessageItem = { ...lastSealedAssistant, telemetry: turnTelemetry }
+    deps.threadStore.updateItem(threadId, stamped)
+    deps.bus.emit('thread.item', { threadId, seq: 0, item: stamped })
+  }
   const endToolStatus: ToolCallItem['status'] = result.aborted ? 'canceled' : result.error ? 'failed' : 'completed'
   for (const tc of toolItems.values()) {
     if (tc.status === 'running') appendLocal({ ...tc, status: endToolStatus, updatedAt: deps.now().toISOString() })
@@ -263,8 +270,10 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
   const latest = deps.getThread(threadId)
   if (!latest || deps.isClosed()) return
   const isCurrent = deps.isCurrentTurn ? deps.isCurrentTurn() : true
+  const shouldRecordLastTelemetry = !result.aborted && (!errMsg || turnTelemetry.ttftMs !== undefined || (turnTelemetry.tokens?.total ?? 0) > 0)
   const settled = isCurrent ? deps.emitUpdated({
     ...latest, status: errMsg ? 'error' : 'idle', lastError: errMsg,
+    ...(shouldRecordLastTelemetry ? { lastTelemetry: turnTelemetry } : {}),
     ...(result.aborted && latest.queuedMessages?.length ? { queueHeld: true } : {}),
     activePgid: undefined, activePgidIdentity: undefined,
   }) : latest
@@ -277,16 +286,7 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
     payload: { threadId, turnId, origin, harness: settled.harness, workspaceId: settled.workspaceId, ...(sid ? { sessionId: sid } : {}), aborted: Boolean(result.aborted), error: errMsg },
   })
   if (turnTokens && turnTokens.total > 0) {
-    const usagePayload = buildUsageRecordedPayload({
-      taskId: threadId, mode: 'coding', harness: settled.harness,
-      ...(settled.model ? { model: settled.model } : {}), ...(settled.workspaceId ? { workspaceId: settled.workspaceId } : {}),
-      tokens: turnTokens, ...(turnCostTotal > 0 ? { costTotal: turnCostTotal } : {}), durationMs: Math.max(0, Date.now() - startedAtMs),
-    })
-    deps.appender.append({
-      id: `usage:thread:${threadId}:${turnId}`, at: endedAt, stream: `thread:${threadId}`,
-      type: 'usage.recorded', source: { kind: 'system', ref: 'direct-threads' }, evidence: sessionEv, taint: 'trusted',
-      payload: { ...usagePayload, role: 'direct_thread', threadId, turnId },
-    })
+    appendDirectThreadUsage(deps.appender, { thread: settled, turnId, endedAt, sessionEv, tokens: turnTokens, costTotal: turnCostTotal, durationMs: turnTelemetry.durationMs })
   }
   if (!isCurrent) return
   deps.onTurnEnded?.(settled, {

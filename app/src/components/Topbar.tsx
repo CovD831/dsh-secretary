@@ -1,34 +1,29 @@
 /** 极简 44px 顶栏：默认简洁模式（≤4 控件）、工位三段视图切换、工坊/主题/设置直达。 */
 import { ArrowLeft, Bell, BookmarkPlus, Columns2, GitBranch, Monitor, Moon, MoreHorizontal, PanelLeft, Repeat, Settings, Sun, Users, Zap } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
-import type { ThreadRecord } from '../types'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { buildTopbarIslandModel, type IslandPulseLike } from '../lib/topbar-island'
+import type { ResolveRulingFn, RulingItem, TaskRecord, ThreadRecord, WorkflowRunRecord } from '../types'
 import type { DesktopSessionView } from './DesktopSessionStage'
 import type { DockTabId } from './dock/DiffDock'
 import { ExternalOpenMenu } from './dock/ExternalOpenMenu'
 import type { GovTabId } from './governance/GovernanceModal'
 import { HarnessIcon } from './HarnessIcon'
+import { TopbarFocusPopover } from './TopbarFocusPopover'
 
 interface TopbarProps {
-  readonly activeThread?: ThreadRecord
-  readonly toast: string
-  readonly desktopView: DesktopSessionView
-  readonly dockOpen: boolean
-  readonly dockTab: DockTabId
-  readonly theme: 'light' | 'dark'
-  readonly focusBadgeCount: number
-  readonly advancedMode: boolean
-  readonly sidebarCollapsed?: boolean
-  readonly onToggleViewport: () => void
-  readonly onToggleSidebar: () => void
-  readonly onChangeDesktopView: (view: DesktopSessionView) => void
-  readonly onToggleInspector: () => void
-  readonly onOpenSwarms: () => void
-  readonly onOpenRace: () => void
-  readonly onOpenPersist?: () => void
-  readonly onToggleTheme: () => void
-  readonly onOpenGov: (tab: GovTabId) => void
-  readonly onBackToSecretary: () => void
-  readonly onPrecipitateThread?: () => void
+  readonly activeThread?: ThreadRecord; readonly toast: string; readonly desktopView: DesktopSessionView
+  readonly dockOpen: boolean; readonly dockTab: DockTabId; readonly theme: 'light' | 'dark'
+  readonly focusBadgeCount: number; readonly advancedMode: boolean; readonly sidebarCollapsed?: boolean
+  readonly rulings?: readonly RulingItem[]; readonly threads?: readonly ThreadRecord[]; readonly tasks?: readonly TaskRecord[]
+  readonly workflowRuns?: readonly WorkflowRunRecord[]; readonly livePulseItems?: readonly IslandPulseLike[]
+  readonly onToggleViewport: () => void; readonly onToggleSidebar: () => void
+  readonly onChangeDesktopView: (view: DesktopSessionView) => void; readonly onToggleInspector: () => void
+  readonly onOpenSwarms: () => void; readonly onOpenRace: () => void; readonly onOpenPersist?: () => void
+  readonly onToggleTheme: () => void; readonly onOpenGov: (tab: GovTabId) => void
+  readonly onBackToSecretary: () => void; readonly onPrecipitateThread?: () => void
+  readonly onResolveRuling?: ResolveRulingFn; readonly onOpenFocusDock?: () => void
+  readonly onOpenThread?: (id: string) => void; readonly onOpenTask?: (id: string) => void
+  readonly onOpenWorkflows?: () => void; readonly onWorkflowRefresh?: () => void; readonly onFocusRefresh?: () => void
   readonly onToast: (msg: string) => void
 }
 
@@ -40,25 +35,67 @@ function formatTokensTelemetry(th: ThreadRecord): string {
 
 export function Topbar(props: TopbarProps) {
   const [moreOpen, setMoreOpen] = useState(false)
+  const [focusOpen, setFocusOpen] = useState(false)
   const moreRef = useRef<HTMLDivElement | null>(null)
+  const focusRef = useRef<HTMLDivElement | null>(null)
   const th = props.activeThread
 
-  useEffect(() => { setMoreOpen(false) }, [th?.id])
+  const island = useMemo(() => buildTopbarIslandModel({
+    rulings: props.rulings ?? [],
+    threads: props.threads ?? [],
+    tasks: props.tasks ?? [],
+    workflowRuns: props.workflowRuns,
+    livePulseItems: props.livePulseItems,
+    focusBadgeCount: props.focusBadgeCount,
+  }), [props.rulings, props.threads, props.tasks, props.workflowRuns, props.livePulseItems, props.focusBadgeCount])
+
+  useEffect(() => { setMoreOpen(false); setFocusOpen(false) }, [th?.id])
+  useEffect(() => { if (props.dockOpen && props.dockTab === 'focus') setFocusOpen(false) }, [props.dockOpen, props.dockTab])
+  useEffect(() => { if (island.totalQuickCount === 0) setFocusOpen(false) }, [island.totalQuickCount])
 
   useEffect(() => {
-    if (!moreOpen) return
-    const onDoc = (e: MouseEvent) => { if (moreRef.current && !moreRef.current.contains(e.target as Node)) setMoreOpen(false) }
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMoreOpen(false) }
+    if (!moreOpen && !focusOpen) return
+    const onDoc = (e: MouseEvent) => {
+      const target = e.target as Node
+      if (moreOpen && moreRef.current && !moreRef.current.contains(target)) setMoreOpen(false)
+      if (focusOpen && focusRef.current && !focusRef.current.contains(target)) setFocusOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.stopPropagation()
+      setMoreOpen(false); setFocusOpen(false)
+    }
     document.addEventListener('mousedown', onDoc)
-    document.addEventListener('keydown', onKey)
-    return () => { document.removeEventListener('mousedown', onDoc); document.removeEventListener('keydown', onKey) }
-  }, [moreOpen])
+    document.addEventListener('keydown', onKey, true)
+    return () => { document.removeEventListener('mousedown', onDoc); document.removeEventListener('keydown', onKey, true) }
+  }, [moreOpen, focusOpen])
 
   const shortBranch = th?.branch ? th.branch.replace(/^sec\//, '') : ''
   const hasDiff = Boolean(th?.diffStat && (th.diffStat.additions > 0 || th.diffStat.deletions > 0))
   const showPersistTab = Boolean(th && (th.persistent?.enabled || th.status === 'resting' || props.desktopView === 'persist'))
   const viewportActive = props.dockOpen && (props.dockTab === 'studio' || props.dockTab === 'screen')
+  const focusDockOpen = props.dockOpen && props.dockTab === 'focus'
   const inspectorActive = props.dockOpen && (th ? props.dockTab === 'diff' : props.dockTab === 'focus')
+  const canQuickPopover = !focusDockOpen && island.totalQuickCount > 0 && Boolean(props.onResolveRuling)
+  const handleBellClick = () => {
+    if (canQuickPopover) setFocusOpen(v => !v)
+    else { setFocusOpen(false); (th ? props.onOpenFocusDock ?? props.onToggleInspector : props.onToggleInspector)() }
+  }
+  const bellBadge = props.focusBadgeCount > 0
+    ? <span className="pill pill-rust tabular topbar-count">{props.focusBadgeCount}</span>
+    : island.stalledCount > 0
+      ? <span className="pill pill-brass tabular topbar-count" data-testid="topbar-stalled-count">慢 {island.stalledCount}</span>
+      : null
+  const focusPopover = focusOpen && props.onResolveRuling ? (
+    <TopbarFocusPopover
+      rulings={island.rulings} gates={island.gates} attentionRows={island.attentionRows}
+      activeThreadId={th?.id} hiddenCount={island.hiddenCount} extraInboxCount={island.extraInboxCount}
+      onResolveRuling={props.onResolveRuling} onOpenThread={props.onOpenThread} onOpenTask={props.onOpenTask}
+      onOpenWorkflows={props.onOpenWorkflows} onWorkflowRefresh={props.onWorkflowRefresh}
+      onFocusRefresh={props.onFocusRefresh} onOpenFocusDock={props.onOpenFocusDock ?? props.onToggleInspector}
+      onClose={() => setFocusOpen(false)} onToast={props.onToast}
+    />
+  ) : null
 
   return (
     <header className="topbar">
@@ -112,15 +149,26 @@ export function Topbar(props: TopbarProps) {
         >
           <Monitor size={15} />
         </button>
-        <button
-          type="button" className={`btn btn-ghost btn-sm topbar-badge-btn${inspectorActive ? ' is-active' : ''}`}
-          onClick={props.onToggleInspector}
-          title={th ? '并排切换 Live Diff 面板 (⌘⇧D)' : '切换待你处理与审批'}
-          aria-label={th ? '并排切换 Diff 面板' : '切换待办面板'}
-        >
-          {th ? <Columns2 size={15} /> : <Bell size={15} />}
-          {!th && props.focusBadgeCount > 0 && <span className="pill pill-rust tabular topbar-count">{props.focusBadgeCount}</span>}
-        </button>
+        {th && (
+          <button
+            type="button" className={`btn btn-ghost btn-sm topbar-badge-btn${inspectorActive ? ' is-active' : ''}`}
+            onClick={props.onToggleInspector} title="并排切换 Live Diff 面板 (⌘⇧D)" aria-label="并排切换 Diff 面板"
+          >
+            <Columns2 size={15} />
+          </button>
+        )}
+        {(!th || props.focusBadgeCount > 0 || island.totalQuickCount > 0) && (
+          <div ref={focusRef} className="menu-wrap">
+            <button
+              type="button" className={`btn btn-ghost btn-sm topbar-badge-btn${focusDockOpen || focusOpen ? ' is-active' : ''}`}
+              data-testid={th ? 'topbar-thread-focus-btn' : undefined} onClick={handleBellClick}
+              title={th ? '待你拍板速批' : '切换待你处理与审批'} aria-label={th ? '待你拍板速批' : '切换待办面板'} aria-expanded={focusOpen}
+            >
+              <Bell size={15} />{bellBadge}
+            </button>
+            {focusPopover}
+          </div>
+        )}
 
         {!th && props.sidebarCollapsed !== false && (
           <>

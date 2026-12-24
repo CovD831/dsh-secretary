@@ -19,12 +19,21 @@ export interface WorkspaceDef {
   readonly repository: string
   readonly baseBranch: string
   readonly branchPrefix?: string
+  readonly isolation?: 'I1' | 'I2' | 'I3' | 'I4' | 'I5'
   readonly editMode?: 'worktree' | 'in-place'
   readonly approvalMode?: 'always-ask' | 'smart-auto' | 'full-trust'
   readonly prepare?: string
   readonly cowPaths?: readonly string[]
   readonly verifyCommands?: readonly string[]
   readonly maxConcurrentCoding?: number
+}
+
+export interface ProviderKeySummary {
+  readonly id: string
+  readonly name?: string
+  readonly enabled: boolean
+  readonly keyConfigured: boolean
+  readonly keyMasked?: string
 }
 
 export interface ProviderSummary {
@@ -34,7 +43,65 @@ export interface ProviderSummary {
   readonly baseUrl?: string
   readonly keyConfigured?: boolean
   readonly keyMasked?: string
+  readonly keys?: readonly ProviderKeySummary[]
+  readonly keyCount?: number
   readonly models: readonly { readonly id: string; readonly name?: string }[]
+}
+
+export type RoutingStrategy = 'order' | 'rotate' | 'fast' | 'least-used'
+export type AffinityMode = 'auto' | 'session' | 'turn' | 'off'
+
+export interface RoutingPoolMember {
+  readonly providerId: string
+  readonly model?: string
+  readonly weight?: number
+  readonly enabled?: boolean
+}
+
+export interface RoutingPoolSummary {
+  readonly id: string
+  readonly name: string
+  readonly api: string
+  readonly strategy: RoutingStrategy
+  readonly affinity: AffinityMode
+  readonly members: readonly RoutingPoolMember[]
+  readonly modelMap?: Readonly<Record<string, string>>
+  readonly models: readonly { readonly id: string; readonly name?: string }[]
+}
+
+export interface RoutingCandidateStateView {
+  readonly strikes: number
+  readonly cooldownUntil: number
+  readonly coolingMs: number
+  readonly cooldownKind?: string
+  readonly disabled: boolean
+  readonly lastError?: string
+  readonly lastStatus?: number
+  readonly lastOkAt?: number
+  readonly latencyMs?: number
+  readonly decayedTokens: number
+}
+
+export interface RouteTraceEntryView {
+  readonly id: number
+  readonly at: string
+  readonly targetId: string
+  readonly requestedModel: string
+  readonly strategy: RoutingStrategy
+  readonly affinity: { readonly mode: AffinityMode; readonly kept: boolean; readonly why: string }
+  readonly lockedFamily?: string
+  readonly winnerId?: string
+  readonly status: number
+  readonly durationMs: number
+  readonly tries: readonly { readonly candidateId: string; readonly label: string; readonly model: string; readonly status?: number; readonly durationMs: number; readonly ok: boolean; readonly error?: string; readonly verdict?: string }[]
+}
+
+export interface RoutingStatusResponse {
+  readonly proxyActive: boolean
+  readonly pools: readonly RoutingPoolSummary[]
+  readonly providers?: readonly ProviderSummary[]
+  readonly states: Readonly<Record<string, RoutingCandidateStateView>>
+  readonly traces: readonly RouteTraceEntryView[]
 }
 
 export type HarnessReadiness = 'ready' | 'needs_auth' | 'uninstalled' | 'disabled'
@@ -133,3 +200,17 @@ export interface MemoryAttentionView extends MemoryAttentionItem {
   readonly question?: string
   readonly updatedAt?: string
 }
+
+export type DefaultModelRole = 'secretary' | 'fastWorker' | 'codingWorker' | 'reviewer' | 'dreamer'
+
+export interface RoleModelTarget {
+  readonly provider: string
+  readonly model: string
+}
+
+export interface RoleModelEntry extends RoleModelTarget {
+  readonly thinkingLevel?: string
+  readonly fallback?: RoleModelTarget
+}
+
+export type RoleModelsConfig = Readonly<Partial<Record<DefaultModelRole, RoleModelEntry>>>

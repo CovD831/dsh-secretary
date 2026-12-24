@@ -241,11 +241,8 @@ describe('v7.9.6 harness UX: readiness, handshake probe, settings & composer swi
     expect(cMount.host.querySelector('[data-testid="composer-harness-opt-codex"]')).toBeTruthy()
     expect(cMount.host.querySelector('[data-testid="composer-handoff-codex"]')).toBeTruthy()
 
-    await React.act(async () => {
-      const sel = cMount.host.querySelector('[data-testid="composer-model-select"]') as HTMLSelectElement
-      sel.value = 'pinhaozhan::gpt-6-astra'
-      sel.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    await React.act(async () => { (cMount.host.querySelector('[data-testid="composer-model-select"]') as HTMLButtonElement).click() })
+    await React.act(async () => { (cMount.host.querySelector('[data-testid="mp-opt-pinhaozhan::gpt-6-astra"]') as HTMLButtonElement).click() })
     expect(calls.some(c => c.url.includes('/api/threads/th-1') && c.body?.includes('gpt-6-astra'))).toBe(true)
 
     await React.act(async () => { (cMount.host.querySelector('[data-testid="composer-effort-high"]') as HTMLButtonElement).click() })
@@ -262,7 +259,12 @@ describe('v7.9.6 harness UX: readiness, handshake probe, settings & composer swi
       'src/runtime/cli-adapters/registry.ts', 'src/runtime/cli-adapters/handshake-probe.ts',
       'src/server/stage4-routes.ts', 'app/src/types.ts', 'app/src/types-collab.ts', 'app/src/lib/api.ts',
       'app/src/components/governance/SettingsHarnessesPanel.tsx', 'app/src/components/governance/SettingsTab.tsx',
-      'app/src/components/governance/SettingsRoutingPanel.tsx', 'app/src/components/sidebar/NewThreadModal.tsx',
+      'app/src/components/governance/SettingsRoutingPanel.tsx', 'app/src/components/governance/RoutingProvidersSection.tsx',
+      'app/src/components/governance/ProviderModelFilterPicker.tsx', 'app/src/components/governance/HarnessOverrideEditor.tsx',
+      'app/src/components/governance/SegmentedControl.tsx', 'app/src/components/model-picker/ModelPickerPopover.tsx',
+      'app/src/components/model-picker/model-picker-menu.ts', 'app/src/components/composer/ComposerTelemetryBar.tsx',
+      'app/src/components/timeline/MessageTelemetryFooter.tsx', 'src/runtime/turn-telemetry.ts',
+      'app/src/components/sidebar/NewThreadModal.tsx',
       'app/src/components/composer/ComposerHarnessMenu.tsx', 'app/src/components/composer/RichComposer.tsx',
       'app/src/components/DesktopSessionStage.tsx', 'app/src/App.tsx',
     ]

@@ -10,6 +10,7 @@ import { runExternalWorker } from './cli-adapters/registry.ts'
 import type { ExternalHarnessId, WorkerHarnessId } from './cli-adapters/types.ts'
 import { collectForkPointDiffSummary, type ForkPointDiffSummary } from './git-diff.ts'
 import { parseDiffReviewOutcome, runIsolatedDiffReview, type IsolatedDiffReviewInput } from './isolated-verifier.ts'
+import { appendCustomReviewRules, applyReviewSettingsToStage2 } from './settings-runtime.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import type { ProviderManager } from './providers.ts'
 import type { DiffReviewDelivery, VerifyCommandOutcome } from './worker-guard.ts'
@@ -200,7 +201,7 @@ async function executeStage3Review(
       maxTurns: budget.maxTurns, maxTokens: budget.maxTokens, timeoutMs: budget.timeoutMs, zeroTools: budget.zeroTools,
     })
   }
-  const settings = input.getSettings(), systemPrompt = '你是冷酷独立的对抗代码审阅者，只读核查改动并严格输出 JSON 裁决。'
+  const settings = input.getSettings(), systemPrompt = appendCustomReviewRules('你是冷酷独立的对抗代码审阅者，只读核查改动并严格输出 JSON 裁决。', settings)
   const prompt = buildStage3Prompt(input, stage0, callerContext, budget)
   const extExec = input.runExternalReview ?? (req => runDefaultExternalReview(req, settings, input.stateDir, input.providers))
   try {
@@ -243,16 +244,15 @@ export async function runDiffReviewPipeline(input: DiffReviewPipelineInput): Pro
     const verdict: Verdict = depositResult?.verdict.kind === 'unmeasured' ? depositResult.verdict : { kind: 'unmeasured', cause: 'no-evidence', detail: '无法采集 git fork-point diff，禁止洗白为 allow' }
     return { tier, stage0, dispatch: { shouldRun: false, execution: 'skip', blocking: false, reason: 'diff-unavailable' }, ...(depositResult ? { depositResult } : {}), callerContext: '', harness, verdict, blocking: false }
   }
-  const dispatch = resolveDiffReviewStageStrategy(input.stage, tier)
-  if (!dispatch.shouldRun || tier === 'fast') {
-    const verdict: DiffReviewVerdict = depositResult?.verdict.kind === 'unmeasured'
-      ? depositResult.verdict
-      : tier === 'fast'
-        ? evaluateDiffReview({ workflowRiskTier: 'fast', codeChangedPaths: stage0.realCodeFiles, changedPaths: stage0.summary.changedFiles })
-        : { kind: 'unmeasured', cause: 'no-evidence', detail: 'observe 模式仅记录 Stage 0/1 确定性指标，跳过 Stage 3 LLM 复核' }
+  const dispatch = applyReviewSettingsToStage2(resolveDiffReviewStageStrategy(input.stage, tier), input.getSettings(), tier, stage0.realCodeFiles.length > 0, input.stage)
+  if (!dispatch.shouldRun) {
+    const verdict: DiffReviewVerdict = depositResult?.verdict.kind === 'unmeasured' ? depositResult.verdict
+      : tier === 'fast' ? evaluateDiffReview({ workflowRiskTier: 'fast', codeChangedPaths: stage0.realCodeFiles, changedPaths: stage0.summary.changedFiles })
+        : { kind: 'unmeasured', cause: 'no-evidence', detail: dispatch.reason === 'review-disabled-by-settings' ? '用户设置已关闭 Diff 复核（仅保留确定性 Deposit 结论）' : 'observe 模式仅记录 Stage 0/1 确定性指标，跳过 Stage 3 LLM 复核' }
     return { tier, stage0, dispatch, ...(depositResult ? { depositResult } : {}), callerContext: '', harness, verdict, blocking: false }
   }
   const callerContext = await collectCallerContextSlice(input.workDir, stage0.realCodeFiles)
+  const reviewTier: Exclude<DiffPipelineRiskTier, 'fast'> = tier === 'fast' ? 'elevated' : tier
   const finish = (review: DiffReviewOutcome): DiffReviewPipelineResult => {
     const rawVerdict = evaluateDiffReview({ workflowRiskTier: 'elevated', codeChangedPaths: stage0.realCodeFiles, changedPaths: stage0.summary.changedFiles, review, ...(input.rejectedRounds !== undefined ? { rejectedRounds: input.rejectedRounds } : {}) })
     const verdict = rawVerdict.kind !== 'deny' && depositResult?.verdict.kind === 'unmeasured' ? depositResult.verdict : rawVerdict
@@ -261,7 +261,7 @@ export async function runDiffReviewPipeline(input: DiffReviewPipelineInput): Pro
   if (dispatch.execution === 'async_observe') {
     const runBg = async () => {
       let review: DiffReviewOutcome
-      try { review = await executeStage3Review(input, tier, stage0, callerContext, harness) }
+      try { review = await executeStage3Review(input, reviewTier, stage0, callerContext, harness) }
       catch (err) { review = { status: 'unavailable', detail: err instanceof Error ? err.message : String(err) } }
       await input.onObserveComplete?.(finish(review))
     }
@@ -270,7 +270,7 @@ export async function runDiffReviewPipeline(input: DiffReviewPipelineInput): Pro
     return { tier, stage0, dispatch, ...(depositResult ? { depositResult } : {}), callerContext, harness, verdict, blocking: false, backgroundReview }
   }
   input.onPhase?.('diff_review')
-  return finish(await executeStage3Review(input, tier, stage0, callerContext, harness))
+  return finish(await executeStage3Review(input, reviewTier, stage0, callerContext, harness))
 }
 
 export function toDiffReviewDelivery(res: DiffReviewPipelineResult, mode: string, at: string): DiffReviewDelivery {

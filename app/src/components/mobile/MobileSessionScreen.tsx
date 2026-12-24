@@ -187,11 +187,11 @@ export function MobileSessionScreen(props: MobileSessionScreenProps) {
               mode={th ? 'thread' : 'secretary'} thread={th} sessionKey={th ? th.id : 'secretary'} scrollNonce={scrollNonce}
               items={props.timeline} feed={props.feed} tasks={props.tasks}
               threads={props.threads} secretaryStreamText={props.secStream} secretaryTools={props.secTools} hasMore={props.hasMore}
-              onLoadMore={props.onLoadMore} onStarterPick={props.onDraftChange}
+              onLoadMore={props.onLoadMore} onStarterPick={props.onDraftChange} onStarterSend={text => handleSend({ text, delivery: 'auto', files: [], attachmentIds: [] })}
               onOpenTask={props.onOpenTask} onOpenThread={props.onOpenThread} onOpenFocus={props.onOpenFocus}
               onSendPlanFeedback={text => handleSend({ text, delivery: 'auto', files: [], attachmentIds: [] })}
               connectors={props.connectors} onConnectPrompt={props.onConnectPrompt}
-              onTaskUpdated={props.onTaskUpdated} onThreadUpdated={() => props.onThreadUpdated()} onToast={props.onToast}
+              onTaskUpdated={props.onTaskUpdated} onThreadUpdated={() => props.onThreadUpdated()} livePulseItems={props.livePulseItems} rulings={props.pendingRulings} onToast={props.onToast}
             />
           </div>
 

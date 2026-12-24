@@ -27,6 +27,15 @@ export interface TokenUsage {
   readonly billable?: number
 }
 
+export interface TurnTelemetrySnapshot {
+  readonly model?: string
+  readonly durationMs: number
+  readonly ttftMs?: number
+  readonly tokPerSec?: number
+  readonly tokens?: TokenUsage
+  readonly costTotal?: number
+}
+
 export interface AttachmentRef {
   readonly id: string
   readonly name: string
@@ -111,6 +120,7 @@ export interface ThreadRecord {
   readonly importedFrom?: { readonly provider: 'claude' | 'codex'; readonly sessionId: string; readonly importedAt: string }
   readonly tokens?: TokenUsage
   readonly costTotal?: number
+  readonly lastTelemetry?: TurnTelemetrySnapshot
   readonly lastError?: string
   readonly queueHeld?: boolean
   readonly queuedMessages?: readonly QueuedMessage[]
@@ -128,7 +138,7 @@ export interface ThreadRecord {
 
 export type ThreadTimelineItem =
   | { readonly id: string; readonly kind: 'user_message'; readonly createdAt: string; readonly text: string; readonly origin?: 'boss' | 'secretary' | 'handoff' | 'persistent' | 'swarm'; readonly delivery?: 'direct' | 'steer' | 'queue' | 'interrupt'; readonly files?: readonly string[]; readonly attachments?: readonly AttachmentRef[] }
-  | { readonly id: string; readonly kind: 'assistant_message'; readonly createdAt: string; readonly updatedAt?: string; readonly text: string; readonly streaming?: boolean; readonly harness?: WorkerHarnessId; readonly model?: string }
+  | { readonly id: string; readonly kind: 'assistant_message'; readonly createdAt: string; readonly updatedAt?: string; readonly text: string; readonly streaming?: boolean; readonly harness?: WorkerHarnessId; readonly model?: string; readonly telemetry?: TurnTelemetrySnapshot }
   | { readonly id: string; readonly kind: 'reasoning'; readonly createdAt: string; readonly text: string; readonly streaming?: boolean; readonly durationMs?: number }
   | { readonly id: string; readonly kind: 'tool_call'; readonly createdAt: string; readonly updatedAt?: string; readonly callId?: string; readonly name: string; readonly category: ToolCallCategory; readonly status: ToolCallStatus; readonly summary?: string; readonly inputPreview?: string; readonly outputPreview?: string; readonly diffPreview?: string; readonly durationMs?: number }
   | { readonly id: string; readonly kind: 'permission_request'; readonly createdAt: string; readonly rulingId: string; readonly toolName: string; readonly question: string; readonly status: 'pending' | 'approved' | 'rejected' | 'cancelled' }
@@ -136,13 +146,51 @@ export type ThreadTimelineItem =
   | { readonly id: string; readonly kind: 'notification'; readonly createdAt: string; readonly level: 'info' | 'warning' | 'error'; readonly message: string }
   | { readonly id: string; readonly kind: 'error'; readonly createdAt: string; readonly message: string }
 
+export type RoleThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
+
+export interface PersonalizationConfig {
+  readonly nickname?: string
+  readonly occupation?: string
+  readonly about?: string
+  readonly globalInstructions?: string
+  readonly applyToWorkers?: boolean
+}
+
+export interface ReviewSettings {
+  readonly deliveryMode?: 'auto' | 'always' | 'off'
+  readonly advisorMode?: 'off' | 'on-demand' | 'pre-delivery'
+  readonly customRules?: string
+}
+
+export interface CompactionConfig {
+  readonly enabled?: boolean
+  readonly reserveTokens?: number
+  readonly keepRecentTokens?: number
+  readonly cacheWarming?: 'off' | 'streaming' | 'idle'
+}
+
 export interface AppSettings {
   readonly approvalMode?: 'always-ask' | 'smart-auto' | 'full-trust'
   readonly briefingMode?: 'auto' | 'receipt'
   readonly maxTaskTokens?: number
   readonly paused?: boolean
+  readonly personalization?: PersonalizationConfig
+  readonly review?: ReviewSettings
+  readonly compaction?: CompactionConfig
   readonly models?: Record<string, { readonly provider: string; readonly model: string; readonly thinkingLevel?: string } | undefined>
-  readonly harnesses?: { readonly defaults?: Record<string, WorkerHarnessId | undefined>; readonly overrides?: Record<string, { readonly command?: string; readonly providerId?: string; readonly model?: string; readonly effort?: string; readonly strictIsolation?: boolean } | undefined> }
+  readonly harnesses?: {
+    readonly defaults?: Record<string, WorkerHarnessId | undefined>
+    readonly overrides?: Record<string, {
+      readonly enabled?: boolean
+      readonly command?: string
+      readonly extraArgs?: readonly string[]
+      readonly providerId?: string
+      readonly model?: string
+      readonly effort?: string
+      readonly strictIsolation?: boolean
+      readonly isolatedHome?: string
+    } | undefined>
+  }
   readonly profiles?: Record<string, AgentProfile>
   readonly workspaces: readonly WorkspaceDef[]
 }

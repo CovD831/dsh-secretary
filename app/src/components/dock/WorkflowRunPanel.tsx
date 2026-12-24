@@ -1,35 +1,26 @@
-/** 多步协同工作流实时进度面板：每步真实 (Harness+模型)、同源折叠标识、行内 Gate 拍板与一键沉淀。 */
+/** 多步协同工作流实时进度面板：上方阶段轨投影（含并行分叉点选），下方当前选中步骤/分支快照与行内 Gate 拍板。 */
 import { BookmarkPlus, Check, ExternalLink, MessageSquarePlus, SkipForward, Square, X } from 'lucide-react'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { api } from '../../lib/api'
+import { buildRailNodesFromRun, pickDefaultRunSelection, type WorkflowSelection } from '../../lib/workflow-rail'
 import type { WorkflowRecipe, WorkflowRunRecord, WorkflowStepRun } from '../../types'
+import { WorkflowStageRail } from '../governance/WorkflowStageRail'
 import { PlanAnnotator } from '../timeline/PlanAnnotator'
 import { StreamingMarkdown } from '../timeline/StreamingMarkdown'
 
-function statusPillClass(status: string): string {
-  if (status === 'completed') return 'pill-sage'
-  if (status === 'running') return 'pill-brass'
-  if (status === 'waiting_gate') return 'pill-rust'
-  if (status === 'failed' || status === 'cancelled') return 'pill-rust'
-  return 'pill-slate'
+const STATUS_MAP: Record<string, string> = {
+  pending: '待运行', running: '推进中', waiting_gate: '待拍板',
+  completed: '已完成', skipped: '已自动折叠', failed: '失败', cancelled: '已中止',
 }
+const statusLabel = (s: string) => STATUS_MAP[s] ?? s
+const statusPillClass = (s: string) => (s === 'completed' ? 'pill-sage' : s === 'running' ? 'pill-brass' : (s === 'waiting_gate' || s === 'failed' || s === 'cancelled') ? 'pill-rust' : 'pill-slate')
 
-function statusLabel(status: string): string {
-  const map: Record<string, string> = {
-    pending: '待运行', running: '推进中', waiting_gate: '待拍板',
-    completed: '已完成', skipped: '已自动折叠', failed: '失败', cancelled: '已中止',
-  }
-  return map[status] ?? status
-}
-
-/** 步骤产出按 Markdown 完整渲染（零字数硬截断），折叠时不挂载渲染树。 */
-function StepOutput(props: { readonly step: WorkflowStepRun; readonly defaultOpen: boolean }) {
+function StepOutput(props: { readonly text: string; readonly streaming: boolean; readonly label: string; readonly defaultOpen: boolean }) {
   const [open, setOpen] = useState(props.defaultOpen)
-  const out = props.step.output ?? ''
   return (
     <details className="wf-step-out" open={open} onToggle={e => setOpen(e.currentTarget.open)}>
-      <summary>查看本步输出（{out.length} 字）</summary>
-      {open && <div className="wf-step-md"><StreamingMarkdown text={out} streaming={props.step.status === 'running'} /></div>}
+      <summary>{props.label}（{props.text.length} 字）</summary>
+      {open && <div className="wf-step-md"><StreamingMarkdown text={props.text} streaming={props.streaming} /></div>}
     </details>
   )
 }
@@ -42,30 +33,45 @@ export function WorkflowRunPanel(props: {
   readonly onToast: (msg: string) => void
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [manualSel, setManualSel] = useState<{ readonly runId: string; readonly sel: WorkflowSelection } | null>(null)
   const [gateNotes, setGateNotes] = useState<Record<string, string>>({})
   const [annotatingGateId, setAnnotatingGateId] = useState<string | null>(null)
   const [busyId, setBusyId] = useState('')
 
   const activeRun = props.runs.find(r => r.id === selectedId) ?? props.runs[0]
+  const railNodes = useMemo(() => (activeRun ? buildRailNodesFromRun(activeRun) : []), [activeRun])
+  const defaultSel = useMemo(() => (activeRun ? pickDefaultRunSelection(activeRun) : null), [activeRun])
+
+  const selection = useMemo(() => {
+    if (!activeRun) return null
+    if (manualSel && manualSel.runId === activeRun.id) {
+      const st = activeRun.steps.find(s => s.id === manualSel.sel.stepId)
+      if (st) {
+        if (!manualSel.sel.branchId || st.branches?.some(b => b.id === manualSel.sel.branchId)) return manualSel.sel
+        return { stepId: st.id }
+      }
+    }
+    return defaultSel
+  }, [activeRun, manualSel, defaultSel])
+
+  const selectedIdx = activeRun && selection ? activeRun.steps.findIndex(s => s.id === selection.stepId) : -1
+  const selectedStep = selectedIdx >= 0 && activeRun ? activeRun.steps[selectedIdx] : undefined
+  const selectedBranch = selectedStep && selection?.branchId ? selectedStep.branches?.find(b => b.id === selection.branchId) : undefined
 
   const resolveGate = async (step: WorkflowStepRun, decision: 'approve' | 'reject') => {
     if (!step.rulingId) return
     setBusyId(step.rulingId)
     try {
-      const note = gateNotes[step.rulingId]?.trim()
-      await api.resolveRuling(step.rulingId, decision, note)
+      await api.resolveRuling(step.rulingId, decision, gateNotes[step.rulingId]?.trim())
       props.onToast(decision === 'approve' ? '已放行工作流继续推进' : '已中止工作流')
       props.onRefresh()
-    } catch (e) {
-      props.onToast(e instanceof Error ? e.message : String(e))
-    } finally { setBusyId('') }
+    } catch (e) { props.onToast(e instanceof Error ? e.message : String(e)) }
+    finally { setBusyId('') }
   }
 
   const precipitateRun = async (runId: string) => {
-    try {
-      const res = await api.precipitateWorkflow({ workflowRunId: runId })
-      props.onPrecipitate(res.draft)
-    } catch (e) { props.onToast(e instanceof Error ? e.message : String(e)) }
+    try { const res = await api.precipitateWorkflow({ workflowRunId: runId }); props.onPrecipitate(res.draft) }
+    catch (e) { props.onToast(e instanceof Error ? e.message : String(e)) }
   }
 
   if (props.runs.length === 0) {
@@ -77,16 +83,20 @@ export function WorkflowRunPanel(props: {
     )
   }
 
+  const gatePlanText = activeRun && selectedStep
+    ? (selectedStep.output?.trim() ? selectedStep.output : [...activeRun.steps.slice(0, selectedIdx)].reverse().find(s => Boolean(s.output?.trim()))?.output)
+    : undefined
+  const snapshotOutput = selectedBranch
+    ? selectedBranch.output
+    : (selectedStep?.output?.trim() ? selectedStep.output : (selectedStep?.status === 'waiting_gate' ? gatePlanText : undefined))
+  const snapshotError = selectedBranch?.error ?? selectedStep?.error
+  const isFallbackPreview = Boolean(!selectedBranch && selectedStep?.status === 'waiting_gate' && !selectedStep.output?.trim() && snapshotOutput)
+
   return (
     <div className="wf-panel">
       <div className="wf-run-strip">
         {props.runs.slice(0, 8).map(r => (
-          <button
-            key={r.id}
-            type="button"
-            className={`btn btn-xs${activeRun?.id === r.id ? ' btn-primary' : ' btn-ghost'}`}
-            onClick={() => setSelectedId(r.id)}
-          >
+          <button key={r.id} type="button" className={`btn btn-xs${activeRun?.id === r.id ? ' btn-primary' : ' btn-ghost'}`} onClick={() => { setSelectedId(r.id); setManualSel(null) }}>
             /{r.recipeId} <span className={`pill ${statusPillClass(r.status)}`}>{statusLabel(r.status)}</span>
           </button>
         ))}
@@ -96,9 +106,7 @@ export function WorkflowRunPanel(props: {
         <div className="wf-run-card">
           <div className="wf-run-head">
             <div className="gov-row-main">
-              <span className="gov-row-title">
-                <span className="pill mono">/{activeRun.recipeId}</span> {activeRun.recipeName}
-              </span>
+              <span className="gov-row-title"><span className="pill mono">/{activeRun.recipeId}</span> {activeRun.recipeName}</span>
               <span className="gov-row-sub">{activeRun.input}</span>
             </div>
             <div className="topbar-group">
@@ -115,89 +123,91 @@ export function WorkflowRunPanel(props: {
 
           {activeRun.error && <div className="banner-err">{activeRun.error}</div>}
 
-          <div className="wf-steps">
-            {activeRun.steps.map((step, idx) => (
-              <div key={step.id} className={`wf-step is-${step.status}`}>
-                <div className="wf-step-head">
-                  <span className="gov-row-title">
-                    <span className="mono muted">{idx + 1}.</span> {step.label}
-                    <span className={`pill ${statusPillClass(step.status)}`}>{statusLabel(step.status)}</span>
-                    {step.skippedReason === 'same_target' && (
-                      <span className="pill pill-slate"><SkipForward size={10} /> 同源折叠</span>
-                    )}
-                    {step.resolvedFromFallback && <span className="pill pill-brass">已语义降级</span>}
+          <WorkflowStageRail mode="run" nodes={railNodes} selection={selection} onSelect={sel => setManualSel({ runId: activeRun.id, sel })} />
+
+          {selectedStep && (
+            <div className={`wf-snapshot-card is-${selectedBranch?.status ?? selectedStep.status}`}>
+              <div className="wf-step-head">
+                <span className="gov-row-title">
+                  <span className="mono muted">{selectedIdx + 1}.</span> {selectedStep.label}
+                  {selectedBranch && <span className="muted"> / {selectedBranch.label}</span>}
+                  <span className={`pill ${statusPillClass(selectedBranch?.status ?? selectedStep.status)}`}>
+                    {statusLabel(selectedBranch?.status ?? selectedStep.status)}
                   </span>
-                  <div className="topbar-group">
-                    {step.harness && (
-                      <span className="pill mono">{step.harness}{step.model ? ` · ${step.model}` : ''}</span>
-                    )}
-                    {step.taskId && (
-                      <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onOpenTask(step.taskId!)}>
-                        <ExternalLink size={11} /> 详情
-                      </button>
-                    )}
-                  </div>
+                  {!selectedBranch && selectedStep.skippedReason === 'same_target' && (
+                    <span className="pill pill-slate"><SkipForward size={10} /> 同源折叠{selectedStep.collapsedFromStepId ? ` ← ${selectedStep.collapsedFromStepId}` : ''}</span>
+                  )}
+                  {!selectedBranch && selectedStep.resolvedFromFallback && <span className="pill pill-brass">已语义降级</span>}
+                </span>
+                <div className="topbar-group">
+                  {selectedBranch ? (
+                    <span className="pill mono">{selectedBranch.harness ?? selectedBranch.profile}{selectedBranch.model ? ` · ${selectedBranch.model}` : ''}</span>
+                  ) : selectedStep.harness ? (
+                    <span className="pill mono">{selectedStep.harness}{selectedStep.model ? ` · ${selectedStep.model}` : ''}</span>
+                  ) : null}
+                  {selectedBranch && (
+                    <button type="button" className="btn btn-ghost btn-xs" onClick={() => setManualSel({ runId: activeRun.id, sel: { stepId: selectedStep.id } })}>返回汇总</button>
+                  )}
+                  {(selectedBranch?.taskId ?? selectedStep.taskId) && (
+                    <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onOpenTask((selectedBranch?.taskId ?? selectedStep.taskId)!)}>
+                      <ExternalLink size={11} /> 详情
+                    </button>
+                  )}
                 </div>
+              </div>
 
-                {step.branches && step.branches.length > 0 && (
-                  <div className="wf-branches">
-                    {step.branches.map(b => (
-                      <div key={b.id} className="wf-branch-row">
-                        <span className="mono">{b.label}</span>
-                        <span className="muted mono">{b.harness ?? b.profile}{b.model ? ` / ${b.model}` : ''}</span>
-                        <span className={`pill ${statusPillClass(b.status)}`}>{statusLabel(b.status)}</span>
-                        {b.taskId && (
-                          <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onOpenTask(b.taskId!)}>查看</button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
+              {snapshotError && <div className="banner-err">{snapshotError}</div>}
+              {!selectedBranch && selectedStep.gateNote && selectedStep.status !== 'waiting_gate' && (
+                <div className="wf-gate-note muted">拍板意见：{selectedStep.gateNote}</div>
+              )}
 
-                {step.status === 'waiting_gate' && step.rulingId && (() => {
-                  const rulingId = step.rulingId
-                  const gatePlanText = step.output?.trim()
-                    ? step.output
-                    : [...activeRun.steps.slice(0, idx)].reverse().find(s => Boolean(s.output?.trim()))?.output
-                  const isAnnotating = annotatingGateId === rulingId && Boolean(gatePlanText)
-                  return (
-                    <div className="wf-gate-box">
-                      <textarea
-                        className="diff-cmt-input"
-                        rows={2}
-                        value={gateNotes[rulingId] ?? ''}
-                        onChange={e => setGateNotes(prev => ({ ...prev, [rulingId]: e.target.value }))}
-                        placeholder="可选：补充微调意见，将原样注入下游步骤…"
-                      />
-                      <div className="topbar-group">
-                        <button type="button" className="btn btn-primary btn-xs" disabled={busyId === rulingId} onClick={() => void resolveGate(step, 'approve')}>
-                          <Check size={12} /> 拍板放行
+              {!selectedBranch && selectedStep.status === 'waiting_gate' && selectedStep.rulingId && (() => {
+                const rulingId = selectedStep.rulingId
+                const isAnnotating = annotatingGateId === rulingId && Boolean(gatePlanText)
+                return (
+                  <div className="wf-gate-box">
+                    <textarea
+                      className="diff-cmt-input" rows={2} value={gateNotes[rulingId] ?? ''}
+                      onChange={e => setGateNotes(prev => ({ ...prev, [rulingId]: e.target.value }))}
+                      placeholder="可选：补充微调意见，将原样注入下游步骤…"
+                    />
+                    <div className="topbar-group">
+                      <button type="button" className="btn btn-primary btn-xs" disabled={busyId === rulingId} onClick={() => void resolveGate(selectedStep, 'approve')}>
+                        <Check size={12} /> 拍板放行
+                      </button>
+                      <button type="button" className="btn btn-danger btn-xs" disabled={busyId === rulingId} onClick={() => void resolveGate(selectedStep, 'reject')}>
+                        <X size={12} /> 中止流水线
+                      </button>
+                      {gatePlanText && (
+                        <button type="button" className="btn btn-ghost btn-xs" onClick={() => setAnnotatingGateId(isAnnotating ? null : rulingId)}>
+                          <MessageSquarePlus size={12} /> {isAnnotating ? '收起批注' : '逐段批注方案'}
                         </button>
-                        <button type="button" className="btn btn-danger btn-xs" disabled={busyId === rulingId} onClick={() => void resolveGate(step, 'reject')}>
-                          <X size={12} /> 中止流水线
-                        </button>
-                        {gatePlanText && (
-                          <button type="button" className="btn btn-ghost btn-xs" onClick={() => setAnnotatingGateId(isAnnotating ? null : rulingId)}>
-                            <MessageSquarePlus size={12} /> {isAnnotating ? '收起批注' : '逐段批注方案'}
-                          </button>
-                        )}
-                      </div>
-                      {isAnnotating && gatePlanText && (
-                        <PlanAnnotator
-                          text={gatePlanText}
-                          submitLabel="填入拍板意见"
-                          onSubmitFeedback={text => setGateNotes(prev => ({ ...prev, [rulingId]: prev[rulingId] ? `${prev[rulingId]}\n\n${text}` : text }))}
-                          onClose={() => setAnnotatingGateId(null)}
-                        />
                       )}
                     </div>
-                  )
-                })()}
+                    {isAnnotating && gatePlanText && (
+                      <PlanAnnotator
+                        text={gatePlanText} submitLabel="填入拍板意见"
+                        onSubmitFeedback={text => setGateNotes(prev => ({ ...prev, [rulingId]: prev[rulingId] ? `${prev[rulingId]}\n\n${text}` : text }))}
+                        onClose={() => setAnnotatingGateId(null)}
+                      />
+                    )}
+                  </div>
+                )
+              })()}
 
-                {step.output && <StepOutput key={`${activeRun.id}-${step.id}`} step={step} defaultOpen={step.status === 'waiting_gate' || idx === activeRun.steps.length - 1} />}
-              </div>
-            ))}
-          </div>
+              {snapshotOutput ? (
+                <StepOutput
+                  key={`${activeRun.id}-${selectedStep.id}-${selectedBranch?.id ?? 'step'}-${Boolean(snapshotOutput)}`}
+                  text={snapshotOutput}
+                  streaming={(selectedBranch?.status ?? selectedStep.status) === 'running'}
+                  label={isFallbackPreview ? '前置方案预览' : '查看本步输出'}
+                  defaultOpen
+                />
+              ) : !snapshotError && selectedStep.status !== 'waiting_gate' && (
+                <div className="muted wf-snapshot-empty">暂无输出快照</div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

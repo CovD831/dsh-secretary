@@ -1,9 +1,15 @@
-/** 可沉淀多步工作流配方页签：浏览内置/自定义 /xxx 配方、一键启动、实时 Schema 校验 JSON 编辑与只读步骤流程图预览。 */
+/** 可沉淀多步工作流配方页签：浏览内置/自定义 /xxx 配方、可视化阶段轨编排与 JSON 源码双态切换编辑。 */
 import { Play, Plus, RotateCcw, Save, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api'
+import {
+  buildRailNodesFromSteps, insertWorkflowStep, moveWorkflowStep, parseEditableSteps,
+  removeWorkflowStep, serializeEditableSteps, type EditableWorkflowStep, type WorkflowSelection,
+} from '../../lib/workflow-rail'
 import type { WorkflowRecipe, WorkspaceDef } from '../../types'
-import { validateRecipeDraft, type RecipeStepPreview } from './recipe-validate'
+import { validateRecipeDraft } from './recipe-validate'
+import { WorkflowStageRail } from './WorkflowStageRail'
+import { WorkflowStepEditor } from './WorkflowStepEditor'
 
 const NEW_RECIPE_TEMPLATE: Omit<WorkflowRecipe, 'builtin' | 'overridden'> = {
   id: 'my-flow',
@@ -14,49 +20,6 @@ const NEW_RECIPE_TEMPLATE: Omit<WorkflowRecipe, 'builtin' | 'overridden'> = {
     { kind: 'gate', id: 'confirm', label: '老板拍板', showStepOutput: 'plan', question: '确认方案后开始编码？' },
     { kind: 'agent', id: 'code', label: '隔离实现', profile: 'executor', mode: 'coding', editMode: 'worktree', prompt: '按方案实现：\n{{steps.plan.output}}\n补充：{{gate.confirm.note}}' },
   ],
-}
-
-function StepPreviewCard(props: { readonly step: RecipeStepPreview; readonly index: number }) {
-  const { step, index } = props
-  const kindPill = step.kind === 'gate' ? 'pill-rust' : step.kind === 'parallel' ? 'pill-brass' : 'pill-sage'
-  return (
-    <div className="recipe-flow-step">
-      <div className="gov-card-head">
-        <span className="gov-row-title">
-          <span className="muted mono">#{index + 1}</span>{' '}
-          <span className={`pill mono ${kindPill}`}>{step.kind}</span>{' '}
-          {step.label} <span className="muted mono">({step.id})</span>
-        </span>
-        <div className="topbar-group">
-          {step.profile && <span className="pill mono">@{step.profile}</span>}
-          {step.mode && <span className="pill pill-slate mono">{step.mode}{step.editMode ? `/${step.editMode}` : ''}</span>}
-          {step.authorizesSpend && <span className="pill pill-rust">扣费授权门</span>}
-        </div>
-      </div>
-      <div className="gov-card-meta mono">
-        {step.capabilities?.length ? <span>能力包: [{step.capabilities.join(', ')}]</span> : null}
-        {step.cwdFromStep ? <span>复用目录: {step.cwdFromStep}</span> : null}
-        {step.skipIfSameTargetAs ? <span>同源折叠: {step.skipIfSameTargetAs}</span> : null}
-        {step.showStepOutput ? <span>审阅前置: {step.showStepOutput}</span> : null}
-      </div>
-      {step.question && <div className="gov-row-sub">门禁提问：{step.question}</div>}
-      {step.branches && step.branches.length > 0 && (
-        <div className="wf-branches">
-          {step.branches.map(b => (
-            <div key={b.id} className="wf-branch-row mono">
-              <span className="pill">{b.id}</span>
-              <span>{b.label}</span>
-              <span className="pill pill-slate">@{b.profile}</span>
-              <span className="muted">{b.mode}{b.editMode ? `/${b.editMode}` : ''}</span>
-              {b.capabilities.length > 0 && <span className="pill pill-brass">+{b.capabilities.join(',+')}</span>}
-              {b.cwdFromStep && <span className="muted">cwd←{b.cwdFromStep}</span>}
-              {b.skipIfSameTargetAs && <span className="muted">同源折叠:{b.skipIfSameTargetAs}</span>}
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  )
 }
 
 export function WorkflowRecipesTab(props: {
@@ -73,16 +36,18 @@ export function WorkflowRecipesTab(props: {
   const [editName, setEditName] = useState('')
   const [editDesc, setEditDesc] = useState('')
   const [editStepsJson, setEditStepsJson] = useState('')
+  const [editorView, setEditorView] = useState<'visual' | 'json'>('visual')
+  const [selection, setSelection] = useState<WorkflowSelection | null>(null)
   const [runInput, setRunInput] = useState('')
   const [runWsId, setRunWsId] = useState(props.workspaces[0]?.id ?? '')
   const [busy, setBusy] = useState(false)
 
   const openEditor = (r: Omit<WorkflowRecipe, 'builtin' | 'overridden'>) => {
-    setSelectedId(r.id)
-    setEditId(r.id)
-    setEditName(r.name)
-    setEditDesc(r.description)
+    const parsed = parseEditableSteps(r.steps)
+    setSelectedId(r.id); setEditId(r.id); setEditName(r.name); setEditDesc(r.description)
     setEditStepsJson(JSON.stringify(r.steps, null, 2))
+    setEditorView(parsed ? 'visual' : 'json')
+    setSelection(parsed?.[0] ? { stepId: parsed[0].id } : null)
   }
 
   useEffect(() => {
@@ -97,22 +62,37 @@ export function WorkflowRecipesTab(props: {
     () => (selectedId === null ? null : validateRecipeDraft({ id: editId, name: editName, description: editDesc, stepsJson: editStepsJson })),
     [selectedId, editId, editName, editDesc, editStepsJson],
   )
+  const editableSteps = useMemo(
+    () => (selectedId === null ? null : parseEditableSteps(editStepsJson)),
+    [selectedId, editStepsJson],
+  )
+  const railNodes = useMemo(
+    () => (editableSteps ? buildRailNodesFromSteps(editableSteps) : []),
+    [editableSteps],
+  )
+  const activeSelection = useMemo(() => {
+    if (!editableSteps?.length) return null
+    if (selection && editableSteps.some(s => s.id === selection.stepId)) return selection
+    return { stepId: editableSteps[0]!.id }
+  }, [editableSteps, selection])
+
+  const applyVisualSteps = (next: EditableWorkflowStep[], nextSel?: WorkflowSelection | null) => {
+    setEditStepsJson(serializeEditableSteps(next))
+    if (nextSel !== undefined) setSelection(nextSel)
+  }
 
   const saveEditor = async () => {
     if (!validation || !validation.ok || !validation.parsedSteps) {
-      props.onMessage(validation?.errors[0] ?? '配方校验未通过')
-      return
+      props.onMessage(validation?.errors[0] ?? '配方校验未通过'); return
     }
     const cleanId = editId.trim().toLowerCase()
     setBusy(true); props.onMessage('')
     try {
       await api.saveWorkflow(cleanId, { id: cleanId, name: editName.trim(), description: editDesc.trim(), steps: validation.parsedSteps })
       props.onMessage(`已保存工作流 /${cleanId}，现在可在主输入框敲 /${cleanId} 直接调用`)
-      setSelectedId(null)
-      props.onRefresh()
-    } catch (e) {
-      props.onMessage(e instanceof Error ? e.message : String(e))
-    } finally { setBusy(false) }
+      setSelectedId(null); props.onRefresh()
+    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
+    finally { setBusy(false) }
   }
 
   const deleteOrReset = async (r: WorkflowRecipe) => {
@@ -125,13 +105,9 @@ export function WorkflowRecipesTab(props: {
 
   const enableRecipe = async (id: string) => {
     setBusy(true); props.onMessage('')
-    try {
-      await api.setWorkflowEnabled(id, true)
-      props.onMessage(`已启用工作流 /${id}`)
-      props.onRefresh()
-    } catch (e) {
-      props.onMessage(e instanceof Error ? e.message : String(e))
-    } finally { setBusy(false) }
+    try { await api.setWorkflowEnabled(id, true); props.onMessage(`已启用工作流 /${id}`); props.onRefresh() }
+    catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
+    finally { setBusy(false) }
   }
 
   const runRecipe = async (id: string) => {
@@ -139,50 +115,69 @@ export function WorkflowRecipesTab(props: {
     setBusy(true); props.onMessage('')
     try {
       await api.runWorkflow(id, { input: runInput.trim(), ...(runWsId ? { workspaceId: runWsId } : {}) })
-      setRunInput('')
-      props.onRefresh()
-      props.onStartedRun()
-    } catch (e) {
-      props.onMessage(e instanceof Error ? e.message : String(e))
-    } finally { setBusy(false) }
+      setRunInput(''); props.onRefresh(); props.onStartedRun()
+    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
+    finally { setBusy(false) }
   }
 
   if (selectedId !== null && validation) {
+    const jsonBroken = editableSteps === null
+    const effectiveView = jsonBroken ? 'json' : editorView
     return (
       <div className="gov-section">
         <div className="gov-section-head">
           <strong className="gov-section-title">编辑工作流配方</strong>
-          <button type="button" className="btn btn-ghost btn-xs" onClick={() => setSelectedId(null)}>返回列表</button>
+          <div className="topbar-group">
+            <div className="wf-seg-toggle" role="group" aria-label="编辑视图切换">
+              <button type="button" className={`wf-seg-btn${effectiveView === 'visual' ? ' is-active' : ''}`} disabled={jsonBroken} aria-pressed={effectiveView === 'visual'} onClick={() => setEditorView('visual')}>
+                可视化编排
+              </button>
+              <button type="button" className={`wf-seg-btn${effectiveView === 'json' ? ' is-active' : ''}`} aria-pressed={effectiveView === 'json'} onClick={() => setEditorView('json')}>
+                JSON 源码
+              </button>
+            </div>
+            <button type="button" className="btn btn-ghost btn-xs" onClick={() => setSelectedId(null)}>返回列表</button>
+          </div>
         </div>
-        <div className="field-row">
-          <input className="input mono" value={editId} onChange={e => setEditId(e.target.value)} placeholder="命令 ID（如 my-ship）" />
-          <input className="input" value={editName} onChange={e => setEditName(e.target.value)} placeholder="工作流名称" />
-        </div>
-        <input className="input" value={editDesc} onChange={e => setEditDesc(e.target.value)} placeholder="一句话说明用途" />
-        <label className="field-label">步骤定义 JSON（支持 agent / parallel / gate、cwdFromStep、authorizesSpend 与 {'{{input}}'} 模板）</label>
-        <textarea className="wf-json-editor mono" rows={11} value={editStepsJson} onChange={e => setEditStepsJson(e.target.value)} />
 
-        {!validation.ok && (
+        <div className="field-row">
+          <input className="input mono" aria-label="命令 ID" value={editId} onChange={e => setEditId(e.target.value)} placeholder="命令 ID（如 my-ship）" />
+          <input className="input" aria-label="工作流名称" value={editName} onChange={e => setEditName(e.target.value)} placeholder="工作流名称" />
+        </div>
+        <input className="input" aria-label="工作流说明" value={editDesc} onChange={e => setEditDesc(e.target.value)} placeholder="一句话说明用途" />
+
+        {(!validation.ok || jsonBroken) && (
           <div className="banner-err">
-            <strong>配方校验未通过（{validation.errors.length} 处）</strong>
+            <strong>配方校验未通过{validation.errors.length ? `（${validation.errors.length} 处）` : ''}</strong>
             <ul className="recipe-err-list mono">
-              {validation.errors.slice(0, 8).map((err, i) => <li key={i}>{err}</li>)}
+              {validation.errors.length > 0
+                ? validation.errors.slice(0, 8).map((err, i) => <li key={i}>{err}</li>)
+                : <li>步骤定义须为有效步骤对象数组，请修正 JSON 后再切回可视化编排</li>}
             </ul>
           </div>
         )}
 
-        {validation.steps.length > 0 && (
-          <div className="recipe-preview">
-            <div className="gov-section-head">
-              <span className="field-label">只读步骤流预览（{validation.steps.length} 步）</span>
-              <span className={`pill ${validation.ok ? 'pill-sage' : 'pill-rust'}`}>{validation.ok ? 'Schema 通过' : '存在错误'}</span>
-            </div>
-            {validation.steps.map((st, idx) => (
-              <div key={`${st.id}-${idx}`}>
-                {idx > 0 && <div className="recipe-flow-arrow">↓</div>}
-                <StepPreviewCard step={st} index={idx} />
-              </div>
-            ))}
+        {effectiveView === 'visual' && editableSteps ? (
+          <div className="wf-workbench-grid">
+            <WorkflowStageRail
+              mode="edit" nodes={railNodes} selection={activeSelection} onSelect={setSelection}
+              onInsertStep={(idx, kind) => {
+                const next = insertWorkflowStep(editableSteps, idx, kind)
+                applyVisualSteps(next, next[idx] ? { stepId: next[idx]!.id } : activeSelection)
+              }}
+              onMoveStep={(from, to) => applyVisualSteps(moveWorkflowStep(editableSteps, from, to))}
+              onRemoveStep={idx => {
+                const next = removeWorkflowStep(editableSteps, idx)
+                const fb = next[Math.min(idx, next.length - 1)]
+                applyVisualSteps(next, fb ? { stepId: fb.id } : null)
+              }}
+            />
+            <WorkflowStepEditor steps={editableSteps} selection={activeSelection} onChangeSteps={next => applyVisualSteps(next)} onSelect={setSelection} />
+          </div>
+        ) : (
+          <div className="field">
+            <label className="field-label">步骤定义 JSON（支持 agent / parallel / gate、cwdFromStep、authorizesSpend 与 {'{{input}}'} 模板）</label>
+            <textarea className="wf-json-editor mono" aria-label="步骤定义 JSON" rows={13} value={editStepsJson} onChange={e => setEditStepsJson(e.target.value)} />
           </div>
         )}
 
@@ -206,9 +201,7 @@ export function WorkflowRecipesTab(props: {
               {props.workspaces.map(w => <option key={w.id} value={w.id}>{w.id}</option>)}
             </select>
           )}
-          <button type="button" className="btn btn-primary btn-sm" onClick={() => openEditor(NEW_RECIPE_TEMPLATE)}>
-            <Plus size={13} /> 新建配方
-          </button>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => openEditor(NEW_RECIPE_TEMPLATE)}><Plus size={13} /> 新建配方</button>
         </div>
       </div>
 
@@ -226,11 +219,7 @@ export function WorkflowRecipesTab(props: {
               </span>
             </div>
             <div className="topbar-group">
-              {r.enabled === false && (
-                <button type="button" className="btn btn-primary btn-xs" disabled={busy} onClick={() => void enableRecipe(r.id)}>
-                  启用
-                </button>
-              )}
+              {r.enabled === false && <button type="button" className="btn btn-primary btn-xs" disabled={busy} onClick={() => void enableRecipe(r.id)}>启用</button>}
               <button type="button" className={r.enabled === false ? 'btn btn-ghost btn-xs' : 'btn btn-primary btn-xs'} disabled={busy || r.enabled === false} onClick={() => void runRecipe(r.id)}>
                 <Play size={12} /> 运行
               </button>

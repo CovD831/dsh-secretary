@@ -1,5 +1,5 @@
 /** 工位上下文/缓存水位格式化与 Browser Check 报错回传文本构造器。 */
-import type { BrowserCheckResponse, TokenUsage } from '../types.ts'
+import type { BrowserCheckResponse, FeedEntry, ThreadRecord, ThreadTimelineItem, TokenUsage, TurnTelemetrySnapshot } from '../types.ts'
 
 export interface ContextTelemetryView {
   readonly label: string
@@ -64,4 +64,164 @@ export function formatBrowserCheckFeedback(resp: BrowserCheckResponse): string {
   }
   if (result.screenshotFile) lines.push(`- 截图文件：${result.screenshotFile}${screenshotUrl ? ` (${screenshotUrl})` : ''}`)
   return lines.join('\n')
+}
+
+export interface ComposerTelemetryView {
+  readonly ttftText?: string
+  readonly speedText?: string
+  readonly totalTokText?: string
+  readonly cacheHitText?: string
+  readonly warn: boolean
+  readonly detailRows: ReadonlyArray<readonly [string, string]>
+}
+
+export function fmtCompactTokens(n: number): string {
+  const safe = Math.max(0, n)
+  if (safe >= 1_000_000) return `${(safe / 1_000_000).toFixed(safe >= 100_000_000 ? 0 : 1).replace(/\.0$/, '')}M`
+  if (safe >= 100_000) return `${Math.round(safe / 1000)}k`
+  if (safe >= 1_000) return `${(safe / 1000).toFixed(1).replace(/\.0$/, '')}k`
+  return `${Math.round(safe)}`
+}
+
+export function fmtDurationCompact(ms: number): string {
+  const safe = Math.max(0, Math.round(ms))
+  if (safe < 1000) return `${safe}ms`
+  if (safe < 60_000) return `${(safe / 1000).toFixed(1).replace(/\.0$/, '')}s`
+  const totalSec = Math.round(safe / 1000)
+  return `${Math.floor(totalSec / 60)}m ${totalSec % 60}s`
+}
+
+export function computeCacheHitPct(tokens?: TokenUsage): number | undefined {
+  if (!tokens) return undefined
+  const cacheRead = tokens.cacheRead ?? 0
+  const promptTotal = (tokens.input ?? 0) + cacheRead + (tokens.cacheWrite ?? 0)
+  if (promptTotal <= 0) return undefined
+  if (cacheRead > 0) return Math.round((cacheRead / promptTotal) * 100)
+  if (typeof tokens.cacheRead === 'number' && (tokens.input ?? 0) >= 20_000) return 0
+  return undefined
+}
+
+function shortModelName(model?: string): string | undefined {
+  const m = model?.trim()
+  if (!m) return undefined
+  const idx = m.lastIndexOf('/')
+  return idx >= 0 ? (m.slice(idx + 1).trim() || m) : m
+}
+
+function isTokenUsageLike(v: unknown): v is TokenUsage {
+  return Boolean(v && typeof v === 'object' && typeof (v as TokenUsage).total === 'number' && typeof (v as TokenUsage).input === 'number' && typeof (v as TokenUsage).output === 'number')
+}
+
+export function extractTurnTelemetry(meta?: Record<string, unknown>): TurnTelemetrySnapshot | undefined {
+  const raw = meta?.telemetry
+  if (!raw || typeof raw !== 'object') return undefined
+  return typeof (raw as TurnTelemetrySnapshot).durationMs === 'number' ? raw as TurnTelemetrySnapshot : undefined
+}
+
+function sumTokens(list: readonly TokenUsage[]): TokenUsage | undefined {
+  if (list.length === 0) return undefined
+  let input = 0, output = 0, cacheRead = 0, cacheWrite = 0, total = 0, billable = 0, hasBillable = false
+  for (const t of list) {
+    input += t.input; output += t.output; cacheRead += t.cacheRead ?? 0; cacheWrite += t.cacheWrite ?? 0; total += t.total
+    if (typeof t.billable === 'number') { billable += t.billable; hasBillable = true }
+  }
+  if (total <= 0) return undefined
+  return { input, output, ...(cacheRead > 0 ? { cacheRead } : {}), ...(cacheWrite > 0 ? { cacheWrite } : {}), ...(hasBillable ? { billable } : {}), total }
+}
+
+function latestAssistantTelemetry(timeline?: readonly ThreadTimelineItem[]): TurnTelemetrySnapshot | undefined {
+  if (!timeline) return undefined
+  for (let i = timeline.length - 1; i >= 0; i--) {
+    const it = timeline[i]!
+    if (it.kind === 'assistant_message' && !it.streaming && it.telemetry) return it.telemetry
+  }
+  return undefined
+}
+
+export function resolveComposerTelemetry(input: {
+  readonly mode: 'thread' | 'secretary'
+  readonly thread?: ThreadRecord
+  readonly timeline?: readonly ThreadTimelineItem[]
+  readonly feed?: readonly FeedEntry[]
+  readonly maxTaskTokens?: number | null
+}): ComposerTelemetryView | null {
+  let tokens: TokenUsage | undefined
+  let costTotal = 0
+  let lastTurn: TurnTelemetrySnapshot | undefined
+  let turns = 0
+
+  if (input.mode === 'thread') {
+    tokens = input.thread?.tokens
+    costTotal = input.thread?.costTotal ?? 0
+    lastTurn = input.thread?.lastTelemetry ?? latestAssistantTelemetry(input.timeline)
+    turns = (input.timeline ?? []).filter(i => i.kind === 'user_message').length
+  } else {
+    const feed = input.feed ?? []
+    let startIdx = 0
+    for (let i = feed.length - 1; i >= 0; i--) {
+      if (feed[i]!.role === 'system' && feed[i]!.id.startsWith('sys-reset-')) { startIdx = i + 1; break }
+    }
+    const postReset = feed.slice(startIdx)
+    const turnTokList: TokenUsage[] = []
+    let latestSessionTokens: TokenUsage | undefined
+    for (const entry of postReset) {
+      if (entry.role === 'boss') turns += 1
+      if (entry.role !== 'secretary' || entry.kind !== 'message') continue
+      const tel = extractTurnTelemetry(entry.meta)
+      if (tel) {
+        lastTurn = tel
+        if (tel.tokens && tel.tokens.total > 0) turnTokList.push(tel.tokens)
+        if ((tel.costTotal ?? 0) > 0) costTotal += tel.costTotal!
+      }
+      if (isTokenUsageLike(entry.meta?.sessionTokens) && entry.meta.sessionTokens.total > 0) {
+        latestSessionTokens = entry.meta.sessionTokens
+      }
+    }
+    tokens = latestSessionTokens ?? sumTokens(turnTokList)
+  }
+
+  const ttftText = lastTurn?.ttftMs !== undefined ? `TTFT ${fmtDurationCompact(lastTurn.ttftMs)}` : undefined
+  const speedText = lastTurn?.tokPerSec !== undefined ? `${lastTurn.tokPerSec} token/s` : undefined
+  const hasTokens = Boolean(tokens && tokens.total > 0)
+  const totalTokText = hasTokens ? `${fmtCompactTokens(tokens!.total)} tok` : undefined
+  const cachePct = hasTokens ? computeCacheHitPct(tokens) : undefined
+  const cacheHitText = cachePct !== undefined ? `缓存命中 ${cachePct}%` : undefined
+  if (!ttftText && !speedText && !totalTokText) return null
+
+  const billable = tokens?.billable ?? tokens?.total ?? 0
+  const hasCap = typeof input.maxTaskTokens === 'number' && input.maxTaskTokens > 0
+  const warn = hasTokens && ((hasCap && billable >= input.maxTaskTokens! * 0.8) || tokens!.total >= 120_000)
+
+  const detailRows: Array<readonly [string, string]> = []
+  if (hasTokens) detailRows.push(['输入 / 输出', `${fmtCompactTokens(tokens!.input)} / ${fmtCompactTokens(tokens!.output)}`])
+  if (cachePct !== undefined) detailRows.push(['缓存命中', `${cachePct}%${tokens?.cacheRead ? ` (${fmtCompactTokens(tokens.cacheRead)})` : ''}`])
+  if (lastTurn?.ttftMs !== undefined) detailRows.push(['首包延迟 (TTFT)', fmtDurationCompact(lastTurn.ttftMs)])
+  if (lastTurn?.tokPerSec !== undefined) detailRows.push(['输出速度', `${lastTurn.tokPerSec} token/s`])
+  if (lastTurn?.durationMs !== undefined) detailRows.push(['上一轮耗时', fmtDurationCompact(lastTurn.durationMs)])
+  if (costTotal > 0) detailRows.push(['累计费用', `$${costTotal.toFixed(costTotal >= 1 ? 2 : 4)}`])
+  if (turns > 0) detailRows.push(['对话轮数', `${turns} 轮`])
+
+  return {
+    ...(ttftText ? { ttftText } : {}),
+    ...(speedText ? { speedText } : {}),
+    ...(totalTokText ? { totalTokText } : {}),
+    ...(cacheHitText ? { cacheHitText } : {}),
+    warn,
+    detailRows,
+  }
+}
+
+export function formatMessageTelemetryParts(telemetry?: TurnTelemetrySnapshot, fallbackModel?: string): string[] {
+  if (!telemetry) return []
+  const cachePct = computeCacheHitPct(telemetry.tokens)
+  const tokPart = telemetry.tokens && telemetry.tokens.total > 0
+    ? `${fmtCompactTokens(telemetry.tokens.total)} tok${cachePct !== undefined && cachePct > 0 ? ` (缓存 ${cachePct}%)` : ''}`
+    : ''
+  return [
+    shortModelName(telemetry.model ?? fallbackModel) ?? '',
+    fmtDurationCompact(telemetry.durationMs),
+    telemetry.ttftMs !== undefined ? `TTFT ${fmtDurationCompact(telemetry.ttftMs)}` : '',
+    telemetry.tokPerSec !== undefined ? `${telemetry.tokPerSec} token/s` : '',
+    tokPart,
+  ].filter(Boolean)
 }

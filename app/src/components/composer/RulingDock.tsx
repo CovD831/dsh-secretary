@@ -14,6 +14,7 @@ export interface RulingDockProps {
   readonly onResolveRuling: ResolveRulingFn
   readonly onPromoteQueue?: (qid: string) => Promise<void>
   readonly onRemoveQueue?: (qid: string) => Promise<void>
+  readonly onRecallQueue?: (q: QueuedMessage) => Promise<void> | void
 }
 
 function cleanGateSummary(raw: string): string {
@@ -65,12 +66,22 @@ export function RulingDock(props: RulingDockProps) {
       )}
       {props.queuedMessages.length > 0 && (
         <div className="queue-strip">
+          {props.queueHeld && (
+            <div className="queue-held-hint">队列已暂停（上轮中断或异常）· 可撤回编辑或点「立即切入」继续</div>
+          )}
           {props.queuedMessages.map(q => (
             <div key={q.id} className="queue-row">
               <span className="queue-text"><span className={`pill ${props.queueHeld ? 'pill-rust' : 'pill-brass'}`}>{props.queueHeld ? '已挂起' : '排队中'}</span> {q.text}</span>
               <span className="topbar-group">
                 <button type="button" className="btn btn-ghost btn-xs" onClick={() => void props.onPromoteQueue?.(q.id)}>立即切入</button>
-                <button type="button" className="btn btn-ghost btn-xs" onClick={() => void props.onRemoveQueue?.(q.id)}>撤回</button>
+                {props.onRecallQueue ? (
+                  <>
+                    <button type="button" className="btn btn-ghost btn-xs" data-testid={`queue-recall-${q.id}`} onClick={() => void props.onRecallQueue!(q)}>撤回编辑</button>
+                    <button type="button" className="btn btn-ghost btn-xs" data-testid={`queue-drop-${q.id}`} onClick={() => void props.onRemoveQueue?.(q.id)}>丢弃</button>
+                  </>
+                ) : (
+                  <button type="button" className="btn btn-ghost btn-xs" onClick={() => void props.onRemoveQueue?.(q.id)}>撤回</button>
+                )}
               </span>
             </div>
           ))}

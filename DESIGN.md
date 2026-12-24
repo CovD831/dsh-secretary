@@ -211,3 +211,27 @@
 4. **文件体量与 CSP 红线**：所有 `app/src/**/*.{ts,tsx}` 产品代码单文件非空物理行 **≤ 300 行**，注释占比 **≤ 15%**；严格遵守 `style-src 'self'`，禁止任何内联 `style=` / `style={{...}}` / `cssText`。
 5. **交互与可访问性底线**：禁止 `window.alert` / `window.confirm`、禁止 `transition: all`、禁止 `< 12px` 文字、禁止 `< 15px` 文字加 `text-shadow`、禁止框套框、禁止内置 Monaco / xterm / Electron 重壳。
 6. **只读投影诚实性**：绝不把 `unmeasured`、缺失权限或未连通状态伪装成绿灯；任何后台静默抓屏一律禁止。
+
+---
+
+## 六、受控个性化与四组设置工作台（v84 · Controlled Customization & Settings IA）
+
+> **边界**：所有外观与交互偏好仅通过 `document.documentElement.dataset.*` 投影到 `app/src/styles/tokens.css` 预审核令牌，**严禁任意自定义色值输入或内联样式**；每套色板与强调色双模均须实算 WCAG AA `≥ 4.5:1`。
+
+| 属性 (`dataset.*`) | 允许取值 | 默认 | 作用域 / 令牌映射 |
+| :--- | :--- | :--- | :--- |
+| `data-theme` | `dark` / `light`（偏好支持 `system`） | `dark` | 暗/亮双模基底与 `color-scheme` |
+| `data-palette` | 未设(`atelier`) / `graphite` / `terracotta` | `atelier` | 中性表面、边框、文字与基础 CTA |
+| `data-accent` | 未设(`ink`) / `sage` / `slate` / `brass` / `rust` | `ink` | 仅覆盖 `--cta-bg` / `--cta-hover` / `--cta-ink` |
+| `data-ui-size` | `sm` / `md` / `lg` | `md` | `--text-body` / `--text-sm` / `--text-heading` |
+| `data-code-size` | `sm` / `md` / `lg` | `md` | `--text-code`（作用于 `.code-pre` / `.tool-pre`） |
+| `data-density` | `comfortable` / `compact` | `comfortable` | `--ctrl-md`（34→30px）/ `--ctrl-sm`（28→26px） |
+| `data-chat-width` | `standard` / `wide` | `standard` | `--stage-max-w`（720→900px） |
+
+- **设置工作台 4 组信息架构**：① 常规与外观（主题/色板/强调色/字号/密度/栏宽/发信键与追问模式/工具默认展开/上下文遥测）、② 对话与个性化（系统提示偏好与预算策略）、③ 工作区与能力（项目目录、MCP、技能与执行器）、④ 高级与治理（路由、模块、记忆、连接器与安全策略）。
+- **模态焦点隔离**：设置弹窗打开期间（`govTab !== null`），主背景壳容器挂 `inert` 与 `aria-hidden="true"`，防止后台裁决条抢占焦点；卸载时同步并经 `setTimeout(0)` 兜底归还触发元素焦点。
+
+## 七、v85 遥测诚实性、分层模型选择器与低基数分段控件
+- **低基数 vs 长列表控件边界**：`<= 5` 项固定枚举一律采用可访问 `SegmentedControl`（`role="radiogroup"` / `radio`、roving `tabIndex`、方向键/`Home`/`End` 导航）；动态或长列表（模型、路由池、供应商过滤）统一采用 `ModelPickerPopover`（搜索直达、分组折叠、`.mp-popover` 容器级 `Escape` 阻断冒泡、桌面右对齐触发器 `right: 0` 防横向裁切）。
+- **双层诚实遥测**：输入台底栏 `ComposerTelemetryBar` 展示会话/线程累计 Token、首包延迟、帧速与缓存命中率（含详情浮层）；回复底栏 `MessageTelemetryFooter` 仅在存在真实遥测快照时展示 Mira 风格单行脚注，历史无遥测消息只留复制按钮。流式 `tokPerSec` 严格受防突发门槛（`chunkCount >= 2 && decodeMs >= 200 && outTok >= 10`）约束，缓冲式转储不伪造 `ttftMs`，零 Token 错误回合不覆写既有 `lastTelemetry`。
+- **模型策划偏好（`disabledModels` / 收藏 / 最近）**：`favoriteModels`、`recentModels`（上限 5）与按 `<providerId>::<modelId>` 隔离的 `disabledModels` 仅存于 `dsh.ui.prefs.v1`（重置外观时保留）；当前生效或已选中的模型永不因黑名单而失联成为孤儿。

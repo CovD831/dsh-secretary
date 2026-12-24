@@ -1,17 +1,72 @@
-/** 模型与审批子面板：总秘/Pi 角色模型路由、全局审批/汇报/Token 预算与 BYOK 模型接口维护（含可选本机网关导入）。 */
-import { Plug, RefreshCw, Save, Trash2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { RotateCcw, Save } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api'
 import { govApi } from '../../lib/api-gov'
-import type { AppSettings, HarnessProbe, ProviderPreset, ProviderSummary } from '../../types'
+import { requestGovSection } from '../../lib/gov-deep-link'
+import type { AppSettings, HarnessProbe, ProviderSummary, RoleModelsConfig, RoleModelTarget, RoutingPoolSummary } from '../../types'
+import { ModelPickerPopover } from '../model-picker/ModelPickerPopover'
+import { RoutingPoolsSection } from './RoutingPoolsSection'
+import { RoutingProvidersSection } from './RoutingProvidersSection'
+import { SegmentedControl, type SegmentedOption } from './SegmentedControl'
 
-const PROTOCOLS = ['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai'] as const
+const THINKING_OPTIONS: readonly SegmentedOption<string>[] = [
+  { value: '', label: '默认' }, { value: 'off', label: 'off' }, { value: 'minimal', label: 'minimal' },
+  { value: 'low', label: 'low' }, { value: 'medium', label: 'medium' }, { value: 'high', label: 'high' }, { value: 'xhigh', label: 'xhigh' },
+]
+const APPROVAL_OPTIONS: ReadonlyArray<readonly [NonNullable<AppSettings['approvalMode']>, string, string]> = [
+  ['always-ask', '逐次确认', '写文件与执行命令前每次弹窗确认'],
+  ['smart-auto', '智能审批', '常规读写放行，高风险命令与越界动作触发审批'],
+  ['full-trust', '全自动', '全自动执行，仅确定性安全硬红线做事前拦截'],
+]
+const APPROVAL_SEG_OPTIONS: readonly SegmentedOption<NonNullable<AppSettings['approvalMode']>>[] =
+  APPROVAL_OPTIONS.map(([value, label]) => ({ value, label }))
 const ROLES = [
-  ['secretary', '秘书主会话'],
-  ['fastWorker', '只读轻轨 Worker'],
+  ['secretary', '秘书主会话 (大脑)'],
+  ['fastWorker', '只读轻轨 (查文献/检索)'],
   ['codingWorker', '编码重轨 Worker'],
+  ['reviewer', '独立审核 Reviewer'],
   ['dreamer', '记忆做梦 Dreamer'],
 ] as const
+
+interface RoutingSnapshot {
+  readonly approvalMode: NonNullable<AppSettings['approvalMode']>
+  readonly maxTaskTokens: string
+  readonly roleModels: Record<string, string>
+  readonly roleFallbacks: Record<string, string>
+  readonly roleThinking: Record<string, string>
+}
+
+function parseRolePair(raw: string): RoleModelTarget | undefined {
+  const i = raw.indexOf('::')
+  return i > 0 && i + 2 < raw.length ? { provider: raw.slice(0, i), model: raw.slice(i + 2) } : undefined
+}
+
+function initRoleMap(models: RoleModelsConfig | undefined, pick: (m: NonNullable<RoleModelsConfig[keyof RoleModelsConfig]>) => string): Record<string, string> {
+  const init: Record<string, string> = {}
+  for (const [k] of ROLES) {
+    const cur = models?.[k]
+    init[k] = cur ? pick(cur) : ''
+  }
+  return init
+}
+
+function snapshotFromSettings(settings: AppSettings): RoutingSnapshot {
+  const models = settings.models as RoleModelsConfig | undefined
+  return {
+    approvalMode: settings.approvalMode ?? 'smart-auto',
+    maxTaskTokens: settings.maxTaskTokens ? String(settings.maxTaskTokens) : '',
+    roleModels: initRoleMap(models, c => `${c.provider}::${c.model}`),
+    roleFallbacks: initRoleMap(models, c => c.fallback ? `${c.fallback.provider}::${c.fallback.model}` : ''),
+    roleThinking: initRoleMap(models, c => c.thinkingLevel ?? ''),
+  }
+}
+
+function serializeSnap(s: RoutingSnapshot): string {
+  return JSON.stringify([
+    s.approvalMode, s.maxTaskTokens.trim(),
+    ROLES.map(([k]) => [s.roleModels[k] ?? '', s.roleFallbacks[k] ?? '', s.roleThinking[k] ?? '']),
+  ])
+}
 
 export function SettingsRoutingPanel(props: {
   readonly settings: AppSettings
@@ -20,222 +75,214 @@ export function SettingsRoutingPanel(props: {
   readonly onMessage: (msg: string) => void
   readonly onRefresh: () => void
 }) {
-  const [presets, setPresets] = useState<ProviderPreset[]>([])
-  const [editingId, setEditingId] = useState<string | null>(null)
-  const [pId, setPId] = useState('')
-  const [pName, setPName] = useState('')
-  const [pApi, setPApi] = useState<string>('openai-completions')
-  const [pUrl, setPUrl] = useState('')
-  const [pKey, setPKey] = useState('')
-  const [pModels, setPModels] = useState('')
-  const [probeModel, setProbeModel] = useState('')
-  const [confirmProv, setConfirmProv] = useState<string | null>(null)
-  const [gwUrl, setGwUrl] = useState('http://127.0.0.1:3425')
-  const [gwId, setGwId] = useState('magpie')
-  const [gwKey, setGwKey] = useState('')
-  const [gwBusy, setGwBusy] = useState(false)
+  const [pools, setPools] = useState<readonly RoutingPoolSummary[]>([])
+  const [baseline, setBaseline] = useState<RoutingSnapshot>(() => snapshotFromSettings(props.settings))
+  const [approvalMode, setApprovalMode] = useState<NonNullable<AppSettings['approvalMode']>>(baseline.approvalMode)
+  const [maxTaskTokens, setMaxTaskTokens] = useState(baseline.maxTaskTokens)
+  const [roleModels, setRoleModels] = useState<Record<string, string>>(baseline.roleModels)
+  const [roleFallbacks, setRoleFallbacks] = useState<Record<string, string>>(baseline.roleFallbacks)
+  const [roleThinking, setRoleThinking] = useState<Record<string, string>>(baseline.roleThinking)
+  const [expandedFallbacks, setExpandedFallbacks] = useState<Record<string, boolean>>({})
 
-  const [approvalMode, setApprovalMode] = useState(props.settings.approvalMode ?? 'smart-auto')
-  const [briefingMode, setBriefingMode] = useState(props.settings.briefingMode ?? 'auto')
-  const [maxTaskTokens, setMaxTaskTokens] = useState(props.settings.maxTaskTokens ? String(props.settings.maxTaskTokens) : '')
-  const [roleModels, setRoleModels] = useState<Record<string, string>>(() => {
-    const init: Record<string, string> = {}
+  useEffect(() => {
+    void govApi.listRoutingPools().then(list => setPools(Array.isArray(list) ? list : [])).catch(() => undefined)
+  }, [])
+
+  const applySnapshot = useCallback((snap: RoutingSnapshot) => {
+    setBaseline(snap)
+    setApprovalMode(snap.approvalMode)
+    setMaxTaskTokens(snap.maxTaskTokens)
+    setRoleModels({ ...snap.roleModels })
+    setRoleFallbacks({ ...snap.roleFallbacks })
+    setRoleThinking({ ...snap.roleThinking })
+  }, [])
+
+  const currentSnap: RoutingSnapshot = useMemo(() => ({
+    approvalMode, maxTaskTokens, roleModels, roleFallbacks, roleThinking,
+  }), [approvalMode, maxTaskTokens, roleModels, roleFallbacks, roleThinking])
+
+  const isDirty = serializeSnap(currentSnap) !== serializeSnap(baseline)
+  const incomingSnap = useMemo(() => snapshotFromSettings(props.settings), [props.settings])
+  const incomingKey = serializeSnap(incomingSnap)
+  useEffect(() => {
+    if (!isDirty && incomingKey !== serializeSnap(baseline)) applySnapshot(incomingSnap)
+  }, [applySnapshot, baseline, incomingKey, incomingSnap, isDirty])
+  const safePools: readonly RoutingPoolSummary[] = Array.isArray(pools) ? pools : []
+  const approvalHint = APPROVAL_OPTIONS.find(([id]) => id === approvalMode)?.[2] ?? ''
+  const briefingLabel = props.settings.briefingMode === 'receipt' ? '仅在右侧工坊与交付条展示回执' : '总秘主动大白话汇报'
+
+  const saveRoles = useCallback(async () => {
+    const models: Record<string, { provider: string; model: string; thinkingLevel?: string; fallback?: RoleModelTarget }> = {}
     for (const [k] of ROLES) {
-      const cur = props.settings.models?.[k]
-      init[k] = cur ? `${cur.provider}::${cur.model}` : ''
-    }
-    return init
-  })
-
-  useEffect(() => { void govApi.providerPresets().then(setPresets).catch(() => undefined) }, [])
-
-  const modelOpts = props.providers.flatMap(p => p.models.map(m => ({ value: `${p.id}::${m.id}`, label: `${p.id} / ${m.id}` })))
-
-  const handleSyncGateway = async () => {
-    setGwBusy(true); props.onMessage('')
-    try {
-      const res = await api.syncGateway({
-        baseUrl: gwUrl.trim() || undefined,
-        providerId: gwId.trim() || undefined,
-        ...(gwKey.trim() ? { apiKey: gwKey.trim() } : {}),
-      })
-      if (!res.ok) props.onMessage(`网关未连通：${res.error ?? res.discovery?.error ?? '请确认网关已启动'}`)
-      else {
-        props.onMessage(`已从 ${res.discovery.origin} 同步 ${res.discovery.models.length} 个模型至接口 ${res.provider?.id ?? gwId}`)
-        props.onRefresh()
+      const primary = parseRolePair(roleModels[k] ?? '')
+      if (!primary) continue
+      const fb = parseRolePair(roleFallbacks[k] ?? '')
+      const thinking = roleThinking[k]?.trim()
+      models[k] = {
+        ...primary,
+        ...(thinking ? { thinkingLevel: thinking } : {}),
+        ...(fb && `${fb.provider}::${fb.model}` !== roleModels[k] ? { fallback: fb } : {}),
       }
-    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
-    finally { setGwBusy(false) }
-  }
-
-  const fetchModels = async () => {
-    try {
-      const res = await govApi.fetchProviderModels({ ...(editingId ? { providerId: editingId } : {}), baseUrl: pUrl.trim(), ...(pKey.trim() ? { apiKey: pKey.trim() } : {}) })
-      if (!res.ok) { props.onMessage(`获取模型失败：${res.error ?? '未知错误'}`); return }
-      const ids = (res.models ?? []).map(m => m.id)
-      if (ids.length) {
-        if (!pModels.trim()) setPModels(ids.join(', '))
-        if (!probeModel.trim()) setProbeModel(ids[0]!)
-      }
-      props.onMessage(`已从 /models 拉取 ${ids.length} 个模型`)
-    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
-  }
-
-  const probe = async () => {
-    const target = (probeModel || pModels.split(',')[0] || '').trim()
-    if (!target) { props.onMessage('请先填写待探活模型 ID'); return }
-    try {
-      const res = await govApi.probeProviderModel({ ...(editingId ? { providerId: editingId } : {}), baseUrl: pUrl.trim(), ...(pKey.trim() ? { apiKey: pKey.trim() } : {}), model: target, api: pApi })
-      props.onMessage(res.ok ? `连通正常 · ${res.model} (${res.latencyMs ?? 0}ms)` : `连通失败：${res.error ?? `HTTP ${res.status ?? ''}`}`)
-    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
-  }
-
-  const saveProvider = async () => {
-    const id = pId.trim(), baseUrl = pUrl.trim()
-    const models = pModels.split(',').map(s => s.trim()).filter(Boolean).map(m => ({ id: m, name: m }))
-    if (!id || !baseUrl || !models.length) { props.onMessage('请填写接口 ID、Base URL 和至少一个模型 ID'); return }
-    try {
-      await api.saveProvider(id, { name: pName.trim() || id, api: pApi, baseUrl, ...(pKey.trim() ? { apiKey: pKey.trim() } : {}), models })
-      setEditingId(id); setPKey('')
-      props.onMessage(`已保存接口 ${id}（含 ${models.length} 个模型）`)
-      props.onRefresh()
-    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
-  }
-
-  const saveRoles = async () => {
-    const models: Record<string, { provider: string; model: string }> = {}
-    for (const [k] of ROLES) {
-      if (roleModels[k]) { const [provider, model] = roleModels[k].split('::'); if (provider && model) models[k] = { provider, model } }
     }
     const parsedMax = Number(maxTaskTokens)
     const cleanMax = maxTaskTokens.trim() && Number.isFinite(parsedMax) && parsedMax > 0 ? Math.floor(parsedMax) : null
     try {
-      await api.patchSettings({ approvalMode, briefingMode, models, maxTaskTokens: cleanMax })
-      props.onMessage('已保存角色模型路由、汇报方式与审批档位')
+      await api.patchSettings({ approvalMode, models, maxTaskTokens: cleanMax })
+      setBaseline({
+        approvalMode,
+        maxTaskTokens: cleanMax ? String(cleanMax) : '',
+        roleModels: { ...roleModels },
+        roleFallbacks: { ...roleFallbacks },
+        roleThinking: { ...roleThinking },
+      })
+      props.onMessage('已保存角色模型路由与审批档位')
       props.onRefresh()
     } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
+  }, [approvalMode, maxTaskTokens, props, roleFallbacks, roleModels, roleThinking])
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && isDirty) {
+        e.preventDefault()
+        void saveRoles()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [isDirty, saveRoles])
+
+  const jumpToBriefing = () => {
+    const navBtn = document.querySelector<HTMLButtonElement>('[data-testid="gov-nav-interaction"]')
+    if (navBtn) {
+      navBtn.click()
+      window.requestAnimationFrame(() => {
+        const row = document.querySelector<HTMLElement>('[data-setting-id="interaction-briefing"]')
+        row?.scrollIntoView?.({ block: 'center' })
+        row?.classList.add('is-search-hit')
+        window.setTimeout(() => row?.classList.remove('is-search-hit'), 2000)
+      })
+      return
+    }
+    requestGovSection('interaction', 'interaction-briefing')
   }
 
   return (
     <div className="gov-section">
       <section className="gov-section">
         <div className="gov-section-head">
-          <h3 className="gov-section-title">内置引擎角色模型、汇报方式与审批档位</h3>
-          <button type="button" className="btn btn-primary btn-xs" onClick={() => void saveRoles()}><Save size={12} /> 保存路由</button>
+          <h3 className="gov-section-title">内置引擎角色模型与审批档位</h3>
+          <div className="topbar-group">
+            {isDirty && <span className="pill pill-brass" data-testid="routing-dirty-pill">有未保存更改</span>}
+            {isDirty && (
+              <button type="button" className="btn btn-ghost btn-xs" data-testid="routing-discard" onClick={() => { applySnapshot(baseline); setExpandedFallbacks({}) }}>
+                <RotateCcw size={12} /> 放弃修改
+              </button>
+            )}
+            <button type="button" className="btn btn-primary btn-xs" onClick={() => void saveRoles()}>
+              <Save size={12} /> 保存路由
+            </button>
+          </div>
         </div>
-        <div className="field-row">
-          <label className="field">
+
+        <div className="field-row" data-setting-id="routing-approval">
+          <div className="field">
             <span className="field-label">全局审批档位</span>
-            <select className="select" value={approvalMode} onChange={e => setApprovalMode(e.target.value as AppSettings['approvalMode'] & string)}>
-              <option value="always-ask">always-ask（写/命令每次审批）</option>
-              <option value="smart-auto">smart-auto（风险动作触发审批）</option>
-              <option value="full-trust">full-trust（仅硬红线拦截）</option>
-            </select>
-          </label>
+            <SegmentedControl
+              testId="routing-approval"
+              ariaLabel="全局审批档位"
+              options={APPROVAL_SEG_OPTIONS}
+              value={approvalMode}
+              onChange={setApprovalMode}
+            />
+            <span className="gov-row-sub">{approvalHint}</span>
+          </div>
           <label className="field">
             <span className="field-label">单任务 Token 熔断上限</span>
             <input className="input mono" type="number" value={maxTaskTokens} onChange={e => setMaxTaskTokens(e.target.value)} placeholder="留空不限，如 120000" />
           </label>
         </div>
-        <label className="field">
-          <span className="field-label">子进程完工汇报方式</span>
-          <select className="select" value={briefingMode} onChange={e => setBriefingMode(e.target.value as 'receipt' | 'auto')}>
-            <option value="auto">完工后总秘主动大白话汇报（推荐）</option>
-            <option value="receipt">仅在右侧工坊与交付条展示回执</option>
-          </select>
-        </label>
-        <div className="field-row">
-          {ROLES.map(([key, label]) => (
-            <label key={key} className="field">
-              <span className="field-label">{label}</span>
-              <select className="select mono" value={roleModels[key] ?? ''} onChange={e => setRoleModels(prev => ({ ...prev, [key]: e.target.value }))}>
-                <option value="">自动回退</option>
-                {modelOpts.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-              </select>
-            </label>
-          ))}
-        </div>
-      </section>
 
-      <section className="gov-section">
-        <div className="gov-section-head">
-          <h3 className="gov-section-title">BYOK 模型接口（{props.providers.length}）</h3>
+        <div className="gov-row-sub">
+          子任务完工汇报方式（当前：{briefingLabel}）{' '}
+          <button type="button" className="btn btn-ghost btn-xs" onClick={jumpToBriefing}>
+            前往「对话与输入」设置
+          </button>
         </div>
-        {props.providers.length > 0 && (
-          <div className="gov-list">
-            {props.providers.map(p => (
-              <div key={p.id} className="gov-row">
-                <div className="gov-row-main">
-                  <span className="gov-row-title">{p.name ?? p.id} <span className="pill mono">{p.api ?? 'openai'}</span> <span className="pill mono">{p.keyConfigured ? (p.keyMasked ?? '已配密钥') : '无密钥'}</span></span>
-                  <span className="gov-row-sub mono">{p.baseUrl} · {p.models.length} 个模型</span>
+
+        <div className="gov-role-list" data-setting-id="routing-thinking">
+          {ROLES.map(([key, label]) => {
+            const primary = roleModels[key] ?? ''
+            const fallback = roleFallbacks[key] ?? ''
+            const showFallback = Boolean(fallback) || Boolean(expandedFallbacks[key])
+            return (
+              <div key={key} className="gov-role-card">
+                <div className="gov-role-head">
+                  <span className="gov-role-title">{label}</span>
+                  <ModelPickerPopover
+                    testId={`role-model-${key}`}
+                    ariaLabel={`${label}主模型`}
+                    providers={props.providers}
+                    pools={safePools}
+                    emptyLabel="自动回退"
+                    value={primary}
+                    onChange={val => {
+                      setRoleModels(prev => ({ ...prev, [key]: val }))
+                      if (!val || roleFallbacks[key] === val) {
+                        setRoleFallbacks(prev => ({ ...prev, [key]: '' }))
+                        setExpandedFallbacks(prev => ({ ...prev, [key]: false }))
+                      }
+                    }}
+                  />
                 </div>
-                <div className="topbar-group">
-                  <button type="button" className="btn btn-ghost btn-xs" onClick={() => {
-                    setEditingId(p.id); setPId(p.id); setPName(p.name ?? p.id); setPApi(p.api ?? 'openai-completions')
-                    setPUrl(p.baseUrl ?? ''); setPKey(''); setPModels(p.models.map(m => m.id).join(', ')); setProbeModel(p.models[0]?.id ?? '')
-                  }}>编辑</button>
-                  {confirmProv === p.id ? (
-                    <>
-                      <button type="button" className="btn btn-danger btn-xs" onClick={async () => { setConfirmProv(null); await api.deleteProvider(p.id); props.onRefresh() }}>确认删除</button>
-                      <button type="button" className="btn btn-ghost btn-xs" onClick={() => setConfirmProv(null)}>取消</button>
-                    </>
+                <div className="gov-role-controls">
+                  <span className="field-label">思考深度</span>
+                  <SegmentedControl
+                    size="xs"
+                    testId={`role-thinking-${key}`}
+                    ariaLabel={`${label}思考深度`}
+                    disabled={!primary}
+                    options={THINKING_OPTIONS}
+                    value={primary ? (roleThinking[key] ?? '') : ''}
+                    onChange={lv => setRoleThinking(prev => ({ ...prev, [key]: lv }))}
+                  />
+                </div>
+                <div className="gov-role-fallback-row">
+                  {!showFallback ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-xs"
+                      data-testid={`role-add-fallback-${key}`}
+                      disabled={!primary}
+                      onClick={() => setExpandedFallbacks(prev => ({ ...prev, [key]: true }))}
+                    >
+                      + 设置异常备用模型
+                    </button>
                   ) : (
-                    <button type="button" className="btn btn-ghost btn-xs" onClick={() => setConfirmProv(p.id)}><Trash2 size={12} /></button>
+                    <>
+                      <span className="field-label">异常备用</span>
+                      <ModelPickerPopover
+                        testId={`role-fallback-${key}`}
+                        ariaLabel={`${label}异常备用模型`}
+                        providers={props.providers}
+                        pools={safePools}
+                        emptyLabel="不设备用"
+                        excludeValue={primary}
+                        disabled={!primary}
+                        value={primary ? fallback : ''}
+                        onChange={val => setRoleFallbacks(prev => ({ ...prev, [key]: val }))}
+                      />
+                    </>
                   )}
                 </div>
               </div>
-            ))}
-          </div>
-        )}
-        <details className="gov-details" open={editingId !== null}>
-          <summary>{editingId ? `编辑接口：${editingId}` : '手动添加 / 探活 BYOK 模型接口'}</summary>
-          <div className="gov-details-body">
-            {presets.length > 0 && !editingId && (
-              <select className="select" value="" onChange={e => {
-                const hit = presets.find(x => x.id === e.target.value)
-                if (hit) { setPId(hit.id); setPName(hit.name); setPApi(hit.api); setPUrl(hit.baseUrl) }
-              }}>
-                <option value="">选择常用厂商预设快速填入…</option>
-                {presets.map(p => <option key={p.id} value={p.id}>{p.name}（{p.api}）</option>)}
-              </select>
-            )}
-            <div className="field-row">
-              <input className="input mono" value={pId} disabled={Boolean(editingId)} onChange={e => setPId(e.target.value)} placeholder="接口 ID（如 deepseek）" />
-              <input className="input" value={pName} onChange={e => setPName(e.target.value)} placeholder="显示名称" />
-            </div>
-            <div className="field-row">
-              <select className="select mono" value={pApi} onChange={e => setPApi(e.target.value)}>
-                {PROTOCOLS.map(pr => <option key={pr} value={pr}>{pr}</option>)}
-              </select>
-              <input className="input mono" type="password" value={pKey} onChange={e => setPKey(e.target.value)} placeholder={editingId ? '留空保留已保存密钥' : 'sk-...'} />
-            </div>
-            <input className="input mono" value={pUrl} onChange={e => setPUrl(e.target.value)} placeholder="https://api.example.com/v1" />
-            <input className="input mono" value={pModels} onChange={e => setPModels(e.target.value)} placeholder="逗号分隔模型 ID，或点获取模型" />
-            <div className="topbar-group">
-              <input className="input mono" value={probeModel} onChange={e => setProbeModel(e.target.value)} placeholder="待探活模型 ID" />
-              <button type="button" className="btn btn-xs" onClick={() => void fetchModels()}>获取模型</button>
-              <button type="button" className="btn btn-xs" onClick={() => void probe()}>1-token 探活</button>
-              <button type="button" className="btn btn-primary btn-xs" onClick={() => void saveProvider()}>{editingId ? '更新接口' : '保存接口'}</button>
-              {editingId && <button type="button" className="btn btn-ghost btn-xs" onClick={() => { setEditingId(null); setPId(''); setPName(''); setPUrl(''); setPKey(''); setPModels('') }}>新建</button>}
-            </div>
-          </div>
-        </details>
-        <details className="gov-details">
-          <summary>可选：一键从本机网关导入（Magpie / 兼容中转站）</summary>
-          <div className="gov-details-body">
-            <div className="field-row">
-              <input className="input mono" value={gwUrl} onChange={e => setGwUrl(e.target.value)} placeholder="http://127.0.0.1:3425" />
-              <input className="input mono" value={gwId} onChange={e => setGwId(e.target.value)} placeholder="接口 ID（如 magpie）" />
-            </div>
-            <div className="topbar-group">
-              <input className="input" type="password" value={gwKey} onChange={e => setGwKey(e.target.value)} placeholder="API Key（本机 Magpie 可留空）" />
-              <button type="button" className="btn btn-primary btn-sm" disabled={gwBusy} onClick={() => void handleSyncGateway()}>
-                {gwBusy ? <RefreshCw size={13} /> : <Plug size={13} />} {gwBusy ? '同步中…' : '探测并同步模型'}
-              </button>
-            </div>
-          </div>
-        </details>
+            )
+          })}
+        </div>
+        <span className="gov-row-sub">注：异常备用模型仅在默认角色主模型（或路由池全成员）不可用时于首包前触发；用户在工位/任务显式指定的模型绝不代换。</span>
       </section>
+
+      <RoutingProvidersSection providers={props.providers} onMessage={props.onMessage} onRefresh={props.onRefresh} />
+      <RoutingPoolsSection providers={props.providers} onMessage={props.onMessage} onPoolsChange={setPools} onRefresh={props.onRefresh} />
     </div>
   )
 }

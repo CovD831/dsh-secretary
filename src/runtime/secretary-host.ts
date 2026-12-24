@@ -15,10 +15,14 @@ import { registerWorkspaceGcGate } from '../workspaces/gc.ts'
 import { RuntimeEventBus } from './event-bus.ts'
 import type { BriefingExecutor } from './briefing-executor.ts'
 import { createHostBriefingSubsystem } from './host-briefing.ts'
+import { ConnectorVault } from './connectors/vault.ts'
 import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
+import { isRoleFallbackError } from './provider-role-resolver.ts'
+import { startSecretaryTurnTelemetry } from './turn-telemetry.ts'
 import { ProviderManager } from './providers.ts'
 import { RulingManager } from './rulings.ts'
 import { attachSecretaryUsageTracker, buildStaticSecretaryAppendPrompt, createSecretaryMemoryExtension, executeSecretarySteer, formatWorkspaceSnapshot, runBossChatWithQueueDrain } from './secretary-context.ts'
+import { buildPiSessionSettings, formatPersonalizationPrompt } from './settings-runtime.ts'
 import { buildSecretaryTools } from './secretary-tools.ts'
 import { SECRETARY_SYSTEM, type OwedThreadBriefingItem, type TaskBriefingScheduler } from './task-briefing.ts'
 import { prepareSecretaryChatTurn, type SecretaryChatOptions } from './secretary-chat-context.ts'
@@ -54,18 +58,18 @@ export class SecretaryHost {
   readonly appender: SpineAppender; readonly flusher: SpineFlusher
   readonly memory: MemoryWriter; readonly ftsIndex: MemoryFtsIndex; readonly transcriptFts: TranscriptFtsIndex
   readonly epochInjector: EpochMemoryInjector; readonly dreamer: MemoryDreamer
-  readonly traceStore: PiSessionTraceStore; readonly providers: ProviderManager
+  readonly traceStore: PiSessionTraceStore; readonly vault: ConnectorVault; readonly providers: ProviderManager
   readonly rulings: RulingManager; readonly tasks: TaskRunner; readonly workItems: WorkItemManager; readonly registry: ExtendedJudgementRegistry
   readonly webSearch: WebSearchConfigStore; readonly webFetchImpl?: typeof fetch; readonly attachments: AttachmentStore
 
   private readonly now: () => Date; private readonly releaseLock: () => void; private readonly opts: SecretaryHostOptions
   private readonly briefingExec: BriefingExecutor; private readonly briefing: TaskBriefingScheduler; private readonly distiller: TaskBriefDistiller
   private readonly inlineDeliveredTaskIds = new Set<string>(); private readonly activeTurnDispatchedIds = new Set<string>(); private activeTurnStatusPolls = 0
-  private secretarySession?: AgentSession; private secretarySessionManager?: SessionManager
+  private secretarySession?: AgentSession; private secretarySessionManager?: SessionManager; private secretaryPiSettings?: SettingsManager
   private secretaryModelKey = ''; private bossChatInFlight = false; private bossChatAborted = false
   private activeTurnId?: string; private activeTurnWorkspaceId?: string; private lastBossText = ''; private closed = false; private lastTurnRecalled: readonly RecalledMemorySummary[] = []
 
-  private constructor(stateDir: string, releaseLock: () => void, providers: ProviderManager, opts: SecretaryHostOptions) {
+  private constructor(stateDir: string, releaseLock: () => void, vault: ConnectorVault, providers: ProviderManager, opts: SecretaryHostOptions) {
     this.opts = opts; this.stateDir = stateDir; this.releaseLock = releaseLock
     this.now = opts.now ?? (() => new Date())
     this.memoryDir = join(stateDir, 'memory'); this.sessionsDir = join(stateDir, 'sessions')
@@ -87,7 +91,7 @@ export class SecretaryHost {
     this.ftsIndex = new MemoryFtsIndex({ memoryDir: this.memoryDir, dbPath: join(stateDir, 'derived', 'memory-fts.sqlite'), now: this.now })
     this.transcriptFts = new TranscriptFtsIndex({ dbPath: join(stateDir, 'derived', 'transcript-fts.sqlite'), now: this.now })
     this.traceStore = new PiSessionTraceStore(this.sessionsDir)
-    this.providers = providers; this.webSearch = new WebSearchConfigStore(stateDir); this.webFetchImpl = opts.webFetchImpl; this.attachments = new AttachmentStore(stateDir)
+    this.vault = vault; this.providers = providers; this.webSearch = new WebSearchConfigStore(stateDir); this.webFetchImpl = opts.webFetchImpl; this.attachments = new AttachmentStore(stateDir)
     this.registry = createJudgementRegistry(); registerWorkspaceGcGate(this.registry, 'enforce')
 
     const masterPolicy = createSecretaryMemoryPolicy('secretary-main')
@@ -127,8 +131,9 @@ export class SecretaryHost {
     mkdirSync(stateDir, { recursive: true, mode: 0o700 })
     const release = lockSync(stateDir, { stale: 30_000 })
     try {
-      const providers = await ProviderManager.create(stateDir)
-      const host = new SecretaryHost(stateDir, release, providers, options)
+      const vault = new ConnectorVault(stateDir)
+      const providers = await ProviderManager.create(stateDir, { vault, startProxy: true })
+      const host = new SecretaryHost(stateDir, release, vault, providers, options)
       const bootStaleIds = host.tasks.list().filter(t => t.status === 'running' || t.status === 'queued' || t.status === 'waiting_approval' || t.status === 'waiting_quota').map(t => t.id)
       host.tasks.reconcileStaleOnBoot()
       for (const id of bootStaleIds) { const rec = host.tasks.get(id); if (rec?.status === 'cancelled') host.bus.emit('task.cancelled', rec, rec.endedAt) }
@@ -147,7 +152,7 @@ export class SecretaryHost {
     return buildWebTools({ configStore: this.webSearch, appender: this.appender, now: this.now, ...(this.webFetchImpl ? { fetchImpl: this.webFetchImpl } : {}), ...(ctx?.taskId ? { taskId: ctx.taskId } : {}), getSessionId: ctx?.getSessionId ?? (() => this.getActiveSecretarySessionId()), getContextText: () => this.lastBossText })
   }
   updateSettings(patch: Partial<Settings>): Settings {
-    const merged = SettingsSchema.parse({ ...this.getSettings(), ...patch }); this.store.setRaw(KV_SETTINGS, merged); this.bus.emit('settings.updated', merged); return merged
+    const merged = SettingsSchema.parse({ ...this.getSettings(), ...patch }); this.store.setRaw(KV_SETTINGS, merged); this.secretaryPiSettings?.applyOverrides(buildPiSessionSettings(merged, 'secretary')); this.bus.emit('settings.updated', merged); return merged
   }
 
   getFeed(limit = 100): FeedEntry[] { const list = this.store.getRaw<FeedEntry[]>(KV_FEED) ?? []; return limit > 0 ? list.slice(-limit) : list }
@@ -165,7 +170,7 @@ export class SecretaryHost {
   private async rollbackSessionToLeaf(prevLeafId: string | null): Promise<void> {
     if (!this.secretarySession) return
     if (prevLeafId) { await this.secretarySession.navigateTree(prevLeafId, { summarize: false }).catch(() => undefined); return }
-    this.secretarySession.dispose(); this.secretarySession = undefined; this.secretarySessionManager = undefined; this.secretaryModelKey = ''
+    this.secretarySession.dispose(); this.secretarySession = undefined; this.secretarySessionManager = undefined; this.secretaryPiSettings = undefined; this.secretaryModelKey = ''
   }
 
   private async ensureSecretarySession(): Promise<AgentSession> {
@@ -179,15 +184,16 @@ export class SecretaryHost {
 
     const agentDir = join(this.stateDir, 'agent')
     mkdirSync(agentDir, { recursive: true })
-    const piSettings = SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: true, maxRetries: 3 }, cacheWarming: 'off' })
+    const piSettings = this.secretaryPiSettings = SettingsManager.inMemory(buildPiSessionSettings(this.getSettings(), 'secretary'))
     if (this.epochInjector.isResidentDirty) await this.epochInjector.refreshResidentCache().catch(() => undefined)
-    const wsList = this.getSettings().workspaces, initialWsSnapshot = formatWorkspaceSnapshot(wsList), initialResident = this.epochInjector.residentSection()
-    const staticAppend = buildStaticSecretaryAppendPrompt(wsList, initialResident)
+    const wsList = this.getSettings().workspaces, initialWsSnapshot = formatWorkspaceSnapshot(wsList), initialResident = this.epochInjector.residentSection(), initialPersonalization = formatPersonalizationPrompt(this.getSettings(), 'secretary')
+    const staticAppend = buildStaticSecretaryAppendPrompt(wsList, initialResident, initialPersonalization)
     const memoryHook = createSecretaryMemoryExtension({
       epochInjector: this.epochInjector, store: this.store, tasks: this.tasks, rulings: this.rulings,
       waitForPendingDistill: (ids, ms) => this.distiller.waitForPending(ids, ms),
       ...(this.opts.consumeExtraTurnContext ? { consumeExtraTurnContext: this.opts.consumeExtraTurnContext } : {}),
       getWorkspaces: () => this.getSettings().workspaces, getSessionId: () => this.getActiveSecretarySessionId(),
+      getPersonalization: () => formatPersonalizationPrompt(this.getSettings(), 'secretary'), initialPersonalization,
       onCompactionDream: sid => { if (!this.closed) this.emitDreamIfUpdated(this.dreamer.onCompactionEnded(sid)) },
       onTurnRecall: entries => { this.lastTurnRecalled = entries }, initialWorkspaceSnapshot: initialWsSnapshot, initialResidentSection: initialResident,
     })
@@ -230,7 +236,7 @@ export class SecretaryHost {
     this.briefing.resetSessionEpoch(); clearPendingTaskContext(this.store); this.opts.onSecretarySessionReset?.()
     await this.briefingExec.preempt()
     const prev = this.secretarySessionManager?.getSessionFile() ?? this.store.getRaw<{ sessionFile?: string }>(KV_SECRETARY_SESSION)?.sessionFile
-    this.secretarySession?.dispose(); this.secretarySession = undefined; this.secretarySessionManager = undefined; this.secretaryModelKey = ''
+    this.secretarySession?.dispose(); this.secretarySession = undefined; this.secretarySessionManager = undefined; this.secretaryPiSettings = undefined; this.secretaryModelKey = ''
     this.store.setRaw(KV_SECRETARY_SESSION, {})
     await this.epochInjector.resetSession().catch(() => undefined)
     this.appendFeed({ id: `sys-reset-${randomUUID().slice(0, 8)}`, at: this.now().toISOString(), role: 'system', kind: 'message', text: '已开启新对话上下文（历史会话已无损归档，长期记忆 M1–M6 保持生效）。' })
@@ -273,14 +279,22 @@ export class SecretaryHost {
       let session: AgentSession
       try { session = await this.ensureSecretarySession() } catch (err) { this.bus.emit('chat.error', { attemptId, error: err instanceof Error ? err.message : String(err) }); throw err }
       this.bus.emit('chat.started', { attemptId, bossEntryId: bossEntry.id, source: 'boss' })
-      let reply = ''
-      try { reply = await runBossChatWithQueueDrain(session, prep.promptText, this.bus, attemptId, () => this.bossChatAborted, prep.images) } catch (err) {
-        if (!this.bossChatAborted) { this.bus.emit('chat.error', { attemptId, error: err instanceof Error ? err.message : String(err) }); throw err }
-      }
+      let reply = ''; const tel = startSecretaryTurnTelemetry(session, this.bus, attemptId, this.now)
+      try {
+        reply = await runBossChatWithQueueDrain(session, prep.promptText, this.bus, attemptId, () => this.bossChatAborted, prep.images)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err), curId = session.model ? `${session.model.provider}/${session.model.id}` : undefined
+        const fb = !this.bossChatAborted && !tel.hasStreamed() && isRoleFallbackError(msg) ? this.providers.resolveRoleFallbackModel('secretary', this.getSettings(), curId) : undefined
+        if (fb) {
+          await session.setModel(fb); this.secretaryModelKey = ''; tel.reset()
+          try { reply = await runBossChatWithQueueDrain(session, prep.promptText, this.bus, attemptId, () => this.bossChatAborted, prep.images) }
+          catch (err2) { if (!this.bossChatAborted) { this.bus.emit('chat.error', { attemptId, error: err2 instanceof Error ? err2.message : String(err2) }); throw err2 } }
+        } else if (!this.bossChatAborted) { this.bus.emit('chat.error', { attemptId, error: msg }); throw err }
+      } finally { tel.dispose() }
       const aborted = this.bossChatAborted, sessionId = this.secretarySessionManager?.getSessionId() ?? 'secretary', trimmed = reply.trim()
       const recalled = this.lastTurnRecalled; this.lastTurnRecalled = []
       const finalText = aborted ? (trimmed ? `${trimmed}\n\n（已中止）` : '（已中止）') : (trimmed || '（无回复内容）')
-      const replyEntry = this.appendFeed({ id: `sec-${randomUUID().slice(0, 10)}`, at: this.now().toISOString(), role: 'secretary', kind: 'message', text: finalText, meta: { attemptId, sessionId, ...(aborted ? { aborted: true } : {}), ...(recalled.length > 0 ? { recalledMemories: recalled } : {}) } })
+      const replyEntry = this.appendFeed({ id: `sec-${randomUUID().slice(0, 10)}`, at: this.now().toISOString(), role: 'secretary', kind: 'message', text: finalText, meta: { attemptId, sessionId, ...(aborted ? { aborted: true } : {}), ...(recalled.length > 0 ? { recalledMemories: recalled } : {}), ...tel.finish(aborted) } })
       return { bossEntry, replyEntry, sessionId, ...(aborted ? { aborted: true } : {}) }
     } finally {
       this.activeTurnId = undefined; this.activeTurnWorkspaceId = undefined; this.bossChatInFlight = false; this.bossChatAborted = false; this.lastTurnRecalled = []
@@ -300,7 +314,7 @@ export class SecretaryHost {
     if (this.closed) return
     this.closed = true; this.dreamer.shutdown(); this.distiller.dispose(); this.briefing.dispose()
     await this.briefingExec.preempt(); this.rulings.dispose(); this.secretarySession?.dispose()
-    await this.tasks.shutdown(); await this.flusher.flush().catch(() => undefined)
+    await this.tasks.shutdown(); await this.providers.close(); await this.flusher.flush().catch(() => undefined)
     this.ftsIndex.close(); this.transcriptFts.close(); this.store.close()
     try { this.releaseLock() } catch { /* ignore */ }
   }

@@ -1,9 +1,10 @@
-/** 本机异构执行器管理面板：三态分层（已就绪 / 需登录 / 折叠未安装）、原生登录优先、内联 BYOK 覆盖与一键真实握手测通。 */
 import { Play, RefreshCw, Save, SlidersHorizontal } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api'
-import type { AppSettings, HarnessHandshakeResult, HarnessProbe, HarnessReadiness, ProviderSummary, WorkerHarnessId } from '../../types'
+import { govApi } from '../../lib/api-gov'
+import type { AppSettings, HarnessHandshakeResult, HarnessProbe, HarnessReadiness, ProviderSummary, RoutingPoolSummary, WorkerHarnessId } from '../../types'
 import { HarnessIcon, harnessDisplayName } from '../HarnessIcon'
+import { HarnessOverrideEditor } from './HarnessOverrideEditor'
 
 const DEFAULT_ROLES: ReadonlyArray<readonly ['coding' | 'readonly' | 'diffReview', string]> = [
   ['coding', '编码实施默认'],
@@ -21,6 +22,19 @@ function rankReadiness(r: HarnessReadiness): number {
   return r === 'ready' ? 0 : r === 'needs_auth' ? 1 : r === 'disabled' ? 2 : 3
 }
 
+function parseExtraArgs(raw: string): string[] {
+  const out: string[] = []
+  const re = /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^']*)'|(\S+)/g
+  for (let m: RegExpExecArray | null; (m = re.exec(raw)) !== null;) {
+    out.push(m[1] !== undefined ? m[1].replace(/\\(["\\])/g, '$1') : (m[2] ?? m[3]!))
+  }
+  return out
+}
+
+function formatExtraArgs(args: readonly string[] | undefined): string {
+  return (args ?? []).map(a => (!a || /[\s"']/.test(a)) ? `"${a.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"` : a).join('\n')
+}
+
 export function SettingsHarnessesPanel(props: {
   readonly settings: AppSettings
   readonly providers: readonly ProviderSummary[]
@@ -36,6 +50,11 @@ export function SettingsHarnessesPanel(props: {
   const [draftProvider, setDraftProvider] = useState('')
   const [draftModel, setDraftModel] = useState('')
   const [draftEffort, setDraftEffort] = useState('')
+  const [draftEnabled, setDraftEnabled] = useState(true)
+  const [draftStrict, setDraftStrict] = useState(false)
+  const [draftCommand, setDraftCommand] = useState('')
+  const [draftExtraArgs, setDraftExtraArgs] = useState('')
+  const [pools, setPools] = useState<readonly RoutingPoolSummary[]>([])
   const [saving, setSaving] = useState(false)
   const [defaults, setDefaults] = useState<Record<string, string>>(() => ({
     coding: props.settings.harnesses?.defaults?.coding ?? '',
@@ -44,6 +63,7 @@ export function SettingsHarnessesPanel(props: {
   }))
 
   useEffect(() => { setProbes(props.harnesses) }, [props.harnesses])
+  useEffect(() => { void govApi.listRoutingPools().then(setPools).catch(() => undefined) }, [props.providers])
   useEffect(() => {
     setDefaults({
       coding: props.settings.harnesses?.defaults?.coding ?? '',
@@ -61,6 +81,7 @@ export function SettingsHarnessesPanel(props: {
   const uninstalled = sorted.filter(h => readinessOf(h) === 'uninstalled')
   const readyCount = primary.filter(h => readinessOf(h) === 'ready').length
   const attentionCount = primary.filter(h => readinessOf(h) === 'needs_auth').length
+  const enabledHarnesses = primary.filter(h => readinessOf(h) !== 'disabled')
 
   const rescan = async () => {
     setScanning(true); props.onMessage('')
@@ -75,44 +96,51 @@ export function SettingsHarnessesPanel(props: {
   const openEditor = (id: WorkerHarnessId) => {
     if (editingId === id) { setEditingId(null); return }
     const cur = overrides[id]
-    setEditingId(id)
-    setDraftProvider(cur?.providerId ?? '')
-    setDraftModel(cur?.model ?? '')
-    setDraftEffort(cur?.effort ?? '')
+    setEditingId(id); setDraftProvider(cur?.providerId ?? ''); setDraftModel(cur?.model ?? ''); setDraftEffort(cur?.effort ?? '')
+    setDraftEnabled(cur?.enabled !== false); setDraftStrict(Boolean(cur?.strictIsolation))
+    setDraftCommand(cur?.command ?? ''); setDraftExtraArgs(formatExtraArgs(cur?.extraArgs))
+  }
+
+  const buildDraftOverride = (id: WorkerHarnessId) => {
+    const merged: Record<string, unknown> = { ...(overrides[id] ?? {}) }
+    const args = parseExtraArgs(draftExtraArgs)
+    if (draftProvider) merged.providerId = draftProvider; else delete merged.providerId
+    if (draftModel.trim()) merged.model = draftModel.trim(); else delete merged.model
+    if (draftEffort) merged.effort = draftEffort; else delete merged.effort
+    if (draftEnabled === false) merged.enabled = false; else delete merged.enabled
+    if (draftStrict) merged.strictIsolation = true; else delete merged.strictIsolation
+    if (draftCommand.trim()) merged.command = draftCommand.trim(); else delete merged.command
+    if (args.length > 0) merged.extraArgs = args; else delete merged.extraArgs
+    return merged
   }
 
   const runTest = async (id: WorkerHarnessId) => {
     setTestingId(id); props.onMessage('')
-    const draft = editingId === id
-      ? { ...(overrides[id] ?? {}), ...(draftProvider ? { providerId: draftProvider } : { providerId: undefined }), ...(draftModel.trim() ? { model: draftModel.trim() } : { model: undefined }), ...(draftEffort ? { effort: draftEffort } : { effort: undefined }) }
-      : undefined
+    const draft = editingId === id ? buildDraftOverride(id) : undefined
     try {
       const res = await api.testHarness(id, draft)
       setTestResults(prev => ({ ...prev, [id]: res }))
-    } catch (e) {
-      props.onMessage(e instanceof Error ? e.message : String(e))
-    } finally { setTestingId(null) }
+    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
+    finally { setTestingId(null) }
   }
 
   const saveOverride = async (id: WorkerHarnessId, resetNative = false) => {
     setSaving(true); props.onMessage('')
     try {
       const nextOverrides = { ...overrides }
-      const existing = nextOverrides[id]
-      if (resetNative) {
-        delete nextOverrides[id]
-      } else {
-        const merged: Record<string, unknown> = { ...(existing ?? {}) }
-        if (draftProvider) merged.providerId = draftProvider; else delete merged.providerId
-        if (draftModel.trim()) merged.model = draftModel.trim(); else delete merged.model
-        if (draftEffort) merged.effort = draftEffort; else delete merged.effort
+      if (resetNative) delete nextOverrides[id]
+      else {
+        const merged = buildDraftOverride(id)
         if (Object.keys(merged).length === 0) delete nextOverrides[id]
-        else nextOverrides[id] = merged as typeof existing
+        else nextOverrides[id] = merged as (typeof overrides)[string]
       }
       await api.patchSettings({ harnesses: { defaults: props.settings.harnesses?.defaults ?? {}, overrides: nextOverrides } })
       const refreshed = await api.listHarnesses(true)
       setProbes(refreshed); props.onRefresh()
-      if (resetNative) { setDraftProvider(''); setDraftModel(''); setDraftEffort(''); setEditingId(null) }
+      if (resetNative) {
+        setDraftProvider(''); setDraftModel(''); setDraftEffort(''); setDraftEnabled(true)
+        setDraftStrict(false); setDraftCommand(''); setDraftExtraArgs(''); setEditingId(null)
+      }
       props.onMessage(resetNative ? `已将 ${harnessDisplayName(id)} 恢复为原生登录与默认配置` : `已保存 ${harnessDisplayName(id)} 配置`)
     } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
     finally { setSaving(false) }
@@ -141,7 +169,7 @@ export function SettingsHarnessesPanel(props: {
         </button>
       </div>
 
-      <div className="gov-list">
+      <div className="gov-list" data-setting-id="harnesses-advanced">
         {primary.map(h => {
           const r = readinessOf(h), ov = overrides[h.id], isByok = Boolean(ov?.providerId) || h.authSource === 'byok'
           const testRes = testResults[h.id], isEdit = editingId === h.id
@@ -150,9 +178,6 @@ export function SettingsHarnessesPanel(props: {
           const subText = ov?.providerId
             ? `当前覆盖：${ov.providerId}${ov.model ? ` / ${ov.model}` : ''}${ov.effort ? ` · ${ov.effort}` : ''}`
             : [h.detectedConfig?.model ? `默认模型 ${h.detectedConfig.model}` : '', h.authHint ?? h.reason ?? '就绪'].filter(Boolean).join(' · ')
-          const modelSuggestions = draftProvider
-            ? (props.providers.find(p => p.id === draftProvider)?.models.map(m => m.id) ?? [])
-            : [...(h.detectedConfig?.availableModels ?? [])]
           return (
             <div key={h.id} className="harness-card" data-testid={`harness-card-${h.id}`}>
               <div className="harness-card-head">
@@ -184,40 +209,14 @@ export function SettingsHarnessesPanel(props: {
               )}
 
               {isEdit && (
-                <div className="harness-card-editor">
-                  <div className="field-row">
-                    <label className="field">
-                      <span className="field-label">认证与模型来源</span>
-                      <select className="select" value={draftProvider} onChange={e => setDraftProvider(e.target.value)}>
-                        <option value="">使用原生登录与配置（默认，保留官方订阅/折扣）</option>
-                        {props.providers.map(p => <option key={p.id} value={p.id}>自定义接口：{p.name ?? p.id} ({p.models.length})</option>)}
-                      </select>
-                    </label>
-                    <label className="field">
-                      <span className="field-label">指定模型 ID（可留空）</span>
-                      <input className="input mono" list={`dsh-hm-${h.id}`} value={draftModel} onChange={e => setDraftModel(e.target.value)} placeholder="留空沿用客户端默认模型" />
-                      <datalist id={`dsh-hm-${h.id}`}>
-                        {modelSuggestions.slice(0, 80).map(m => <option key={m} value={m} />)}
-                      </datalist>
-                    </label>
-                  </div>
-                  <div className="harness-card-head">
-                    <select className="select select-sm" value={draftEffort} onChange={e => setDraftEffort(e.target.value)}>
-                      <option value="">推理强度：默认</option>
-                      <option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option>
-                    </select>
-                    <div className="topbar-group">
-                      {ov && (
-                        <button type="button" className="btn btn-ghost btn-xs" disabled={saving} onClick={() => void saveOverride(h.id, true)}>
-                          恢复原生默认
-                        </button>
-                      )}
-                      <button type="button" className="btn btn-primary btn-xs" disabled={saving} onClick={() => void saveOverride(h.id, false)}>
-                        <Save size={11} /> 保存配置
-                      </button>
-                    </div>
-                  </div>
-                </div>
+                <HarnessOverrideEditor
+                  harness={h} providers={props.providers} pools={pools} hasOverride={Boolean(ov)} saving={saving}
+                  draftProvider={draftProvider} draftModel={draftModel} draftEffort={draftEffort}
+                  draftEnabled={draftEnabled} draftStrict={draftStrict} draftCommand={draftCommand} draftExtraArgs={draftExtraArgs}
+                  onProvider={setDraftProvider} onModel={setDraftModel} onEffort={setDraftEffort}
+                  onEnabled={setDraftEnabled} onStrict={setDraftStrict} onCommand={setDraftCommand} onExtraArgs={setDraftExtraArgs}
+                  onSave={resetNative => void saveOverride(h.id, resetNative)}
+                />
               )}
             </div>
           )
@@ -235,7 +234,7 @@ export function SettingsHarnessesPanel(props: {
               <span className="field-label">{label}</span>
               <select className="select select-sm" value={defaults[role] ?? ''} onChange={e => setDefaults(prev => ({ ...prev, [role]: e.target.value }))}>
                 <option value="">自动（Pi 内置）</option>
-                {primary.filter(h => readinessOf(h) !== 'disabled').map(h => (
+                {enabledHarnesses.map(h => (
                   <option key={h.id} value={h.id}>{harnessDisplayName(h.id)}{readinessOf(h) === 'needs_auth' ? '（待登录）' : ''}</option>
                 ))}
               </select>

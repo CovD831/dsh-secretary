@@ -7,8 +7,10 @@ import type { QuickCommandItem } from '../../types'
 export function DesktopQuickCommandsPopover(props: {
   readonly workspaceId?: string
   readonly threadId?: string
+  readonly asMenuItem?: boolean
   readonly onInsertDraft: (text: string) => void
   readonly onSendPrompt: (text: string) => Promise<void>
+  readonly onAfterInsert?: () => void
   readonly onToast?: (msg: string) => void
 }) {
   const [open, setOpen] = useState(false)
@@ -54,6 +56,7 @@ export function DesktopQuickCommandsPopover(props: {
   const runItem = async (item: QuickCommandItem) => {
     if (item.kind === 'prompt') {
       setOpen(false)
+      props.onAfterInsert?.()
       await props.onSendPrompt(item.body)
       return
     }
@@ -73,17 +76,31 @@ export function DesktopQuickCommandsPopover(props: {
 
   return (
     <div ref={wrapRef} className="composer-pop-anchor">
-      <button
-        type="button"
-        className={`composer-tool-btn${open ? ' is-open' : ''}`}
-        data-testid="composer-quick-cmds-btn"
-        aria-expanded={open}
-        title="快捷提示词与安全只读命令"
-        aria-label="快捷指令"
-        onClick={() => setOpen(v => !v)}
-      >
-        <Terminal size={13} />
-      </button>
+      {props.asMenuItem ? (
+        <button
+          type="button"
+          role="menuitem"
+          className="composer-pop-item"
+          data-testid="composer-quick-cmds-btn"
+          aria-expanded={open}
+          aria-label="快捷指令"
+          onClick={() => setOpen(v => !v)}
+        >
+          <span className="composer-pop-title"><Terminal size={13} /> 快捷指令与只读命令…</span>
+        </button>
+      ) : (
+        <button
+          type="button"
+          className={`composer-tool-btn${open ? ' is-open' : ''}`}
+          data-testid="composer-quick-cmds-btn"
+          aria-expanded={open}
+          title="快捷提示词与安全只读命令"
+          aria-label="快捷指令"
+          onClick={() => setOpen(v => !v)}
+        >
+          <Terminal size={13} />
+        </button>
+      )}
 
       {open && (
         <div className="composer-ctx-popover composer-qc-popover" role="dialog" aria-label="快捷指令面板">
@@ -120,7 +137,7 @@ export function DesktopQuickCommandsPopover(props: {
                   <button
                     type="button"
                     className="btn btn-ghost btn-xs"
-                    onClick={() => { props.onInsertDraft(`【${runOut.label} 输出】\n\`\`\`\n${runOut.output}\n\`\`\`\n`); setOpen(false) }}
+                    onClick={() => { props.onInsertDraft(`【${runOut.label} 输出】\n\`\`\`\n${runOut.output}\n\`\`\`\n`); setOpen(false); props.onAfterInsert?.() }}
                   >
                     引用到输入
                   </button>
@@ -147,7 +164,7 @@ export function DesktopQuickCommandsPopover(props: {
                 </div>
                 <div className="topbar-group">
                   {item.kind === 'prompt' && (
-                    <button type="button" className="btn btn-ghost btn-xs" onClick={() => { props.onInsertDraft(item.body); setOpen(false) }}>填入</button>
+                    <button type="button" className="btn btn-ghost btn-xs" onClick={() => { props.onInsertDraft(item.body); setOpen(false); props.onAfterInsert?.() }}>填入</button>
                   )}
                   <button
                     type="button"

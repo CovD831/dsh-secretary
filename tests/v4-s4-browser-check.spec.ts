@@ -52,7 +52,7 @@ describe('v4 S4 browser_check oracle', () => {
     const connRefused = await runBrowserCheck({ url: closedUrl, timeoutMs: 10_000 })
     expect(connRefused.status).toBe('unmeasured')
     expect(connRefused.reason).toBeTruthy()
-  })
+  }, 15_000)
 
   it.skipIf(!findChromiumBinary())('真实无头 Chrome CDP 端到端验收：健康页 pass + 截图落盘，故障页 fail', async () => {
     const stateDir = makeTempDir('dsh-bc-state-')

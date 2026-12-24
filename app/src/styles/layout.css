@@ -1,5 +1,6 @@
 /* 三栏极简指挥台骨架（44px 顶栏 + 可折叠左栏 + 主工作台 + 按需右栏 Dock） */
 .app-shell { display: flex; flex-direction: column; height: 100%; overflow: hidden; background: var(--bg-desk); }
+.app-shell-bg { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
 
 .topbar {
   height: 44px; flex: 0 0 44px; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
@@ -184,3 +185,44 @@
 .banner-err { padding: 8px 11px; border-radius: var(--r-sm); background: var(--rust-wash); color: var(--rust); font-size: var(--text-sm); }
 .banner-info { padding: 8px 11px; border-radius: var(--r-sm); background: var(--brass-wash); color: var(--brass); font-size: var(--text-sm); }
 @media (prefers-reduced-motion: reduce) { .pulse-dot { animation: none; } }
+
+.topbar-island-popover {
+  position: absolute; top: calc(100% + 6px); right: 0; width: min(440px, 92vw); max-height: min(74vh, 560px); z-index: 65;
+  background: var(--bg-sheet); border: 1px solid var(--line-mid); border-radius: var(--r-lg); box-shadow: var(--shadow-pop);
+  display: flex; flex-direction: column; overflow: hidden; color: var(--ink);
+  transition: opacity 140ms var(--ease), transform 140ms var(--ease);
+}
+.topbar-island-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 14px;
+  border-bottom: 1px solid var(--line-soft); background: var(--bg-panel); flex: 0 0 auto;
+}
+.topbar-island-title { font-size: var(--text-sm); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.topbar-island-body { flex: 1 1 auto; overflow-y: auto; display: flex; flex-direction: column; }
+.topbar-island-empty { padding: 18px 14px; font-size: var(--text-xs); color: var(--ink-muted); text-align: center; }
+.topbar-island-item { padding: 10px 14px; display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--line-soft); }
+.topbar-island-item:first-child { border-top: none; }
+.topbar-island-item-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.topbar-island-tags { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 0 0 auto; }
+.topbar-island-jump { max-width: min(195px, 52%); min-width: 0; flex: 0 1 auto; }
+.topbar-island-jump-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.topbar-island-label { font-size: var(--text-xs); font-weight: 500; color: var(--ink-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.topbar-island-question { font-size: var(--text-sm); font-weight: 500; color: var(--ink); line-height: 1.45; }
+.topbar-island-sub { font-size: var(--text-xs); color: var(--ink-secondary); line-height: 1.45; }
+.topbar-island-pre { margin: 0; max-height: 120px; overflow: auto; }
+.topbar-island-note { margin-top: 2px; }
+.topbar-island-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.topbar-island-attn {
+  padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  border-top: 1px solid var(--line-soft); transition: background-color 140ms var(--ease);
+}
+.topbar-island-attn:first-child { border-top: none; }
+.topbar-island-attn:hover { background: var(--bg-wash); }
+.topbar-island-attn-main { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; overflow: hidden; }
+.topbar-island-attn-title { font-size: var(--text-xs); font-weight: 500; color: var(--ink); white-space: nowrap; flex: 0 0 auto; }
+.topbar-island-attn-detail { font-size: var(--text-xs); color: var(--ink-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.topbar-island-foot {
+  padding: 8px 14px; border-top: 1px solid var(--line-soft); background: var(--bg-panel);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: 0 0 auto;
+}
+.topbar-island-extra { font-size: var(--text-xs); color: var(--ink-muted); }
+@media (prefers-reduced-motion: reduce) { .topbar-island-popover, .topbar-island-attn { transition: none; } }

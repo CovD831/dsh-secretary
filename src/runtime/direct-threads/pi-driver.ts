@@ -13,6 +13,7 @@ import type { ProviderManager } from '../providers.ts'
 import { resolveSessionMcpWiring, shutdownSessionExtensions } from '../mcp-registry.ts'
 import type { RulingManager } from '../rulings.ts'
 import { createBudgetedReadToolDefinition, createSandboxedBashOperations } from '../sandbox.ts'
+import { buildPiSessionSettings, formatPersonalizationPrompt } from '../settings-runtime.ts'
 import { buildCapabilityPrompt, resolveCapabilitySandboxOpts } from '../capabilities.ts'
 import { buildWorkspacePitfallAppend, createBudgetedSearchToolDefinitions, createContextMaskExtension } from '../worker-context.ts'
 import {
@@ -133,7 +134,7 @@ export class PiDirectDriver implements DirectSessionDriver {
     })
     const mcp = resolveSessionMcpWiring(this.deps.stateDir, 'coding')
     const extraExts = this.deps.getExtraExtensions?.({ mode: 'coding', taskId: this.deps.thread.id, workDir: this.deps.thread.workDir }) ?? []
-    const piSettings = SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: true, maxRetries: 2 }, cacheWarming: 'off' })
+    const piSettings = SettingsManager.inMemory(buildPiSessionSettings(settings, 'thread')), persPrompt = formatPersonalizationPrompt(settings, 'worker')
     const loader = new DefaultResourceLoader({
       cwd: this.deps.thread.workDir,
       agentDir,
@@ -144,7 +145,7 @@ export class PiDirectDriver implements DirectSessionDriver {
       noThemes: true,
       ...(skillPaths.length ? { additionalSkillPaths: [...skillPaths] } : {}),
       systemPrompt: '你是运行在本地受控工作区的工程协作助手，具备文件读写、搜索与终端执行能力。请先查证再修改，简洁直接汇报结果与文件路径。',
-      appendSystemPrompt: [buildCodingEnvPrompt(this.deps.thread.workDir), ...(capPrompt ? [capPrompt] : []), ...(pitfallPrompt ? [pitfallPrompt] : [])],
+      appendSystemPrompt: [buildCodingEnvPrompt(this.deps.thread.workDir), ...(capPrompt ? [capPrompt] : []), ...(pitfallPrompt ? [pitfallPrompt] : []), ...(persPrompt ? [persPrompt] : [])],
       extensionFactories: [
         createTraceRecorderExtension({ appender: this.deps.appender, streamId: `thread:${this.deps.thread.id}` }),
         createContextMaskExtension(),

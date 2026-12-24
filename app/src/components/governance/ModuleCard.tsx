@@ -1,5 +1,6 @@
 /** 单个护栏规则/沉淀模块卡片与五节 DEPOSIT.md 详情展开视图。 */
 import { ChevronDown, ChevronRight, Play, Trash2 } from 'lucide-react'
+import { formatModuleCheckpointBadge } from '../../lib/module-lifecycle'
 import type { LoadedModuleInfo, ModuleInspectResult, ModuleLedgerRow, ModuleStage } from '../../types'
 
 const STAGES: readonly ModuleStage[] = ['shadow', 'observe', 'active', 'enforce', 'disabled']
@@ -54,6 +55,7 @@ export function ModuleCard(props: {
   const { mod: m, currentHook, advancedMode, ledgerRow: row, detail, error: err } = props
   const hookText = props.formatHookLabel ?? defaultHookLabel
   const [capText, capPill] = CAP_BADGE[m.runtimeCapability ?? ''] ?? [m.kind, 'pill-slate']
+  const stageBadge = formatModuleCheckpointBadge(m.hooks)
   const canReplay = !m.error && (m.kind === 'sidecar' || (m.kind === 'deposit' && m.runtimeCapability === 'executable'))
   const otherHooks = currentHook ? m.hooks.filter(h => h !== currentHook) : m.hooks
 
@@ -64,6 +66,7 @@ export function ModuleCard(props: {
           <span className="gov-row-title">
             {m.name}{advancedMode && m.name !== m.id && <> <span className="pill mono">{m.id}</span></>}
             {' '}<span className={`pill ${capPill}`}>{capText}</span>
+            {stageBadge && <>{' '}<span className="pill lc-stage-pill" title={stageBadge.title}>{stageBadge.text}</span></>}
             {' '}<span className="pill pill-slate">{harnessCoverageLabel(m)}</span>
           </span>
           <div className="gov-card-meta">

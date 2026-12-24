@@ -95,6 +95,13 @@ export function useRulingDockGuard(input: UseRulingDockGuardInput) {
     }
   }
 
+  const markDraftCarried = () => {
+    if (seenRef.current) {
+      seenRef.current = { ...seenRef.current, carried: true }
+      setCarried(true)
+    }
+  }
+
   const trimmed = draftValue.trim()
   const sameRuling = Boolean(topRuling && seenRef.current?.rulingId === topRuling.id)
   const effectiveCarried = topRuling && trimmed.length > 0 ? (sameRuling ? carried : true) : false
@@ -153,6 +160,7 @@ export function useRulingDockGuard(input: UseRulingDockGuardInput) {
   return {
     handleEnter,
     markDraftCleared,
+    markDraftCarried,
     dockProps: {
       hintText,
       announceText,

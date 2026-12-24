@@ -1,14 +1,18 @@
 /** 总秘主时间线馈送：渲染总秘/系统/交付回执与流式输出，支持错误聚合与计划逐段批注。 */
 import { ChevronRight, Pin } from 'lucide-react'
 import { memo, useMemo, useState } from 'react'
+import { extractTurnTelemetry } from '../../lib/context-telemetry'
 import { digestSecretaryFeed, getDeliveryRawText } from '../../lib/feed-digest'
 import { isSecretaryPlanMessage } from '../../lib/plan-sections'
-import type { ConnectorPromptMeta, FeedEntry, PublicConnectorView, RecalledMemorySummary, TaskDetailTab, TaskRecord, ThreadRecord } from '../../types'
+import { resolveSecretaryDispatchBatches, type ParallelPulseLike } from '../../lib/secretary-dispatch'
+import type { ConnectorPromptMeta, FeedEntry, PublicConnectorView, RecalledMemorySummary, RulingItem, TaskDetailTab, TaskRecord, ThreadRecord } from '../../types'
 import { BossEntryChips } from './BossEntryChips'
 import { ConnectorPromptCard } from './ConnectorPromptCard'
 import { canRenderDeliveryReceipt, DeliveryReceiptCard, RawDetails } from './DeliveryReceiptCard'
+import { MessageTelemetryFooter } from './MessageTelemetryFooter'
 import { PlanAnnotator } from './PlanAnnotator'
 import { SecretaryDeliveryBar } from './SecretaryDeliveryBar'
+import { SecretaryParallelCard } from './SecretaryParallelCard'
 import { StreamingMarkdown } from './StreamingMarkdown'
 import type { DesktopSessionView } from '../DesktopSessionStage'
 
@@ -16,6 +20,8 @@ export interface SecretaryFeedProps {
   readonly feed: readonly FeedEntry[]
   readonly tasks?: readonly TaskRecord[]
   readonly threads?: readonly ThreadRecord[]
+  readonly rulings?: readonly RulingItem[]
+  readonly livePulseItems?: readonly ParallelPulseLike[]
   readonly secretaryStreamText: string
   readonly secretaryTools: readonly { readonly toolName: string; readonly phase: string }[]
   readonly onOpenTask?: (taskId?: string, tab?: TaskDetailTab) => void
@@ -52,6 +58,9 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
   const taskMap = useMemo(() => new Map((props.tasks ?? []).map(t => [t.id, t])), [props.tasks])
   const threadMap = useMemo(() => new Map((props.threads ?? []).map(t => [t.id, t])), [props.threads])
   const segments = useMemo(() => digestSecretaryFeed(props.feed), [props.feed])
+  const dispatchBatches = useMemo(() => resolveSecretaryDispatchBatches({
+    feed: props.feed, tasks: props.tasks ?? [], threads: props.threads ?? [], rulings: props.rulings, pulseItems: props.livePulseItems,
+  }), [props.feed, props.tasks, props.threads, props.rulings, props.livePulseItems])
   const [annotatingId, setAnnotatingId] = useState<string | null>(null)
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({})
   const [openWhispers, setOpenWhispers] = useState<Record<string, boolean>>({})
@@ -129,6 +138,9 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
           || (Array.isArray(entry.meta?.sourceTasks) && entry.meta.sourceTasks.length > 0)
           || (Array.isArray(entry.meta?.sourceThreads) && entry.meta.sourceThreads.length > 0),
         )
+        const parallelBatch = entry.role === 'secretary' && entry.kind === 'message' && !hasDeliveryBar
+          ? dispatchBatches.get(entry.id)
+          : undefined
         return (
           <article key={entry.id} className="msg-assistant">
             <div className="msg-meta">
@@ -213,6 +225,9 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
                 )}
               </div>
             )}
+            {parallelBatch && (
+              <SecretaryParallelCard batch={parallelBatch} onOpenTask={props.onOpenTask} onOpenThread={props.onOpenThread} />
+            )}
             {hasDeliveryBar && (
               <SecretaryDeliveryBar
                 entry={entry}
@@ -225,6 +240,9 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
                 onThreadUpdated={props.onThreadUpdated}
                 onToast={props.onToast}
               />
+            )}
+            {!isSystem && entry.kind === 'message' && (
+              <MessageTelemetryFooter text={entry.text} telemetry={extractTurnTelemetry(entry.meta)} onToast={props.onToast} />
             )}
           </article>
         )

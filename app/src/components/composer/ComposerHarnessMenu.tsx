@@ -1,9 +1,9 @@
-/** 桌面直连工位就地执行器、模型与推理强度快切胶囊弹窗（支持平滑切换与带上下文交接）。 */
 import { ArrowRightLeft, Check, ChevronDown, Settings2 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import type { AppSettings, HarnessProbe, ProviderSummary, ThreadRecord, WorkerHarnessId } from '../../types'
 import { HarnessIcon, harnessDisplayName } from '../HarnessIcon'
+import { ModelPickerPopover } from '../model-picker/ModelPickerPopover'
 
 const EFFORTS = [
   ['', '默认'],
@@ -69,11 +69,6 @@ export function ComposerHarnessMenu(props: {
 
   const nativeModels = curProbe?.detectedConfig?.availableModels ?? []
   const selectedModelVal = th?.model ? `${th.provider ?? ''}::${th.model}` : ''
-  const knownModelVals = useMemo(() => {
-    const s = new Set<string>(nativeModels.map(m => `::${m}`))
-    for (const p of props.providers ?? []) for (const m of p.models) s.add(`${p.id}::${m.id}`)
-    return s
-  }, [nativeModels, props.providers])
 
   const switchHarness = async (target: WorkerHarnessId, mode: 'switch' | 'handoff') => {
     if (pending) return
@@ -180,28 +175,17 @@ export function ComposerHarnessMenu(props: {
           {th && (
             <div className="composer-harness-sec">
               <span className="field-label">本工位模型</span>
-              <select
-                className="select select-sm mono"
-                data-testid="composer-model-select"
+              <ModelPickerPopover
+                testId="composer-model-select"
+                ariaLabel="本工位模型"
+                placement="up"
                 value={selectedModelVal}
+                onChange={v => void updateModel(v)}
+                providers={props.providers ?? []}
+                nativeModels={nativeModels}
+                emptyLabel="跟随执行器默认"
                 disabled={pending}
-                onChange={e => void updateModel(e.target.value)}
-              >
-                <option value="">跟随执行器默认</option>
-                {th.model && !knownModelVals.has(selectedModelVal) && (
-                  <option value={selectedModelVal}>{th.provider ? `${th.provider} / ${th.model}` : th.model}</option>
-                )}
-                {nativeModels.length > 0 && (
-                  <optgroup label="客户端原生模型">
-                    {nativeModels.map(m => <option key={`native::${m}`} value={`::${m}`}>{m}</option>)}
-                  </optgroup>
-                )}
-                {(props.providers ?? []).map(p => (
-                  <optgroup key={p.id} label={`自定义：${p.name ?? p.id}`}>
-                    {p.models.map(m => <option key={`${p.id}::${m.id}`} value={`${p.id}::${m.id}`}>{m.name ?? m.id}</option>)}
-                  </optgroup>
-                ))}
-              </select>
+              />
 
               <span className="field-label">推理强度</span>
               <div className="composer-effort-row">

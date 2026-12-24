@@ -18,9 +18,11 @@ import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
 import { isQuotaRateLimitError } from './long-run-control.ts'
 import { resolveSessionMcpWiring, shutdownSessionExtensions } from './mcp-registry.ts'
 import { createInactivityWatchdog, DEFAULT_IDLE_TIMEOUT_MS, type InactivityWatchdog } from './process-control.ts'
+import { isRoleFallbackError } from './provider-role-resolver.ts'
 import type { ProviderManager } from './providers.ts'
 import type { RulingManager } from './rulings.ts'
 import { createBudgetedReadToolDefinition, createSandboxedBashOperations } from './sandbox.ts'
+import { buildPiSessionSettings, formatPersonalizationPrompt, shouldRunSettleDiffPipeline } from './settings-runtime.ts'
 import { createBudgetedSearchToolDefinitions, createContextMaskExtension, filterSkillPathsForMode, resolveAdaptiveThinkingLevel } from './worker-context.ts'
 import { appendTicketEvent, appendUsageRecordedEvent, awaitQuotaBackoff, createDiffReviewTracker, createTaskStreamEmitter, injectCodingCapsule, parseRetryAfterMs } from './worker-exec-shared.ts'
 import { buildCodingEnvPrompt, computeBillableTaskTokens, createWorkerGuardExtension, TRANSIENT_STREAM_ERR_RE, type DeliveryCard, type TaskMode, type TaskRecord, type TaskTokenUsage, type ToolRiskOracle, type VerifyCommandOutcome } from './worker-guard.ts'
@@ -79,12 +81,12 @@ function computeDeltaTokens(cur: StatsTokens, base: StatsTokens, prior: TaskToke
 }
 
 export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskRecord> {
-  const initial = ctx.task, t0 = Date.now(), settings = ctx.getSettings()
+  const initial = ctx.task, t0 = Date.now(), settings = ctx.getSettings(), role = initial.mode === 'readonly' ? 'fastWorker' : 'codingWorker'
   const explicitModel = initial.model ? ctx.providers.resolveExplicitModel(initial.provider, initial.model) : undefined
-  const roleResolved = explicitModel ? { model: explicitModel } : ctx.providers.resolveRoleModel(initial.mode === 'readonly' ? 'fastWorker' : 'codingWorker', settings)
-  if (!roleResolved) return ctx.finishFailed(initial, initial.model ? `未找到指定模型 ${initial.provider ? `${initial.provider}/` : ''}${initial.model}，请先在设置中同步网关/模型` : '未配置可用模型接口，请先通过 /api/providers 添加模型')
-  const resolved = roleResolved
-  const modelId = `${resolved.model.provider}/${resolved.model.id}`
+  const resolved = explicitModel ? { model: explicitModel } : ctx.providers.resolveRoleModel(role, settings)
+  if (!resolved) return ctx.finishFailed(initial, initial.model ? `未找到指定模型 ${initial.provider ? `${initial.provider}/` : ''}${initial.model}，请先在设置中同步网关/模型` : '未配置可用模型接口，请先通过 /api/providers 添加模型')
+  let activeModel = resolved.model, usedRoleFallback = false
+  const modelId = () => `${activeModel.provider}/${activeModel.id}`
   const capSandbox = resolveCapabilitySandboxOpts(initial.capabilities)
   const capPrompt = buildCapabilityPrompt(initial.capabilities, initial.workDir)
   const taskTempDir = initial.mode === 'coding' ? join(ctx.stateDir, 'task-tmp', initial.id) : undefined
@@ -156,14 +158,12 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       hasDepositReview = extraExts.some(e => e.name === 'deposit:verify.diff-review')
       const hasSettle = extraExts.length > 0 || (initial.mode === 'coding' && ctx.verifyCommands.length > 0)
       const mkSettleHook = (name: string, fn: () => void): InlineExtension => ({ name, hidden: true, factory: pi => { pi.on('agent_before_settle', () => { fn(); return undefined }) } })
-      const piSettings = SettingsManager.inMemory({ compaction: { enabled: true }, retry: { enabled: false }, cacheWarming: 'off' })
+      const piSettings = SettingsManager.inMemory(buildPiSessionSettings(settings, 'worker')), persPrompt = formatPersonalizationPrompt(settings, 'worker')
       const extraExtPaths = [...(ctx.getExtraExtensionPaths?.() ?? [])], mcp = resolveSessionMcpWiring(ctx.stateDir, initial.mode)
       const loader = new DefaultResourceLoader({
         cwd: initial.workDir, agentDir, settingsManager: piSettings, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
         ...(extraExtPaths.length ? { additionalExtensionPaths: extraExtPaths } : {}), ...(extraSkillPaths.length ? { additionalSkillPaths: extraSkillPaths } : {}),
-        appendSystemPrompt: initial.mode === 'readonly'
-          ? [READONLY_SPEED_PROMPT, ...(capPrompt ? [capPrompt] : [])]
-          : [buildCodingEnvPrompt(initial.workDir), ...(capPrompt ? [capPrompt] : [])],
+        appendSystemPrompt: [initial.mode === 'readonly' ? READONLY_SPEED_PROMPT : buildCodingEnvPrompt(initial.workDir), ...(capPrompt ? [capPrompt] : []), ...(persPrompt ? [persPrompt] : [])],
         extensionFactories: [...(hasSettle ? [mkSettleHook('v3-settle-pause', () => activeWatchdog?.pause())] : []), createTraceRecorderExtension({ appender: ctx.appender, streamId: `ticket:${initial.id}` }), maskExt, ...extraExts, guardExt, ...mcp.extensions, ...(hasSettle ? [mkSettleHook('v3-settle-resume', () => { if (!ctx.signal.aborted) activeWatchdog?.touch() })] : [])],
       })
       await loader.reload()
@@ -178,7 +178,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       const customTools = [createBudgetedReadToolDefinition(initial.workDir, initial.mode) as unknown as ToolDefinition, ...createBudgetedSearchToolDefinitions(initial.workDir, initial.mode), ...readonlyGitTool, ...(sandbox ? [createBashToolDefinition(initial.workDir, { operations: sandbox.operations }) as unknown as ToolDefinition] : []), ...extraTools]
       const thinkingLevel = resolveAdaptiveThinkingLevel({ mode: initial.mode, prompt: initial.prompt, ...(initial.effort ? { effort: initial.effort } : {}), ...('roleConfig' in resolved && resolved.roleConfig?.thinkingLevel ? { roleThinkingLevel: resolved.roleConfig.thinkingLevel } : {}), ...(ctx.declaredPaths ? { declaredPaths: ctx.declaredPaths } : {}) })
       const { session } = await createAgentSession({
-        cwd: initial.workDir, agentDir, modelRuntime: ctx.providers.runtime, model: resolved.model, thinkingLevel,
+        cwd: initial.workDir, agentDir, modelRuntime: ctx.providers.runtime, model: activeModel, thinkingLevel,
         tools: [...(initial.mode === 'readonly' ? ['read', 'grep', 'find', 'ls', 'git_readonly', ...(sandbox ? ['bash'] : [])] : ['read', 'edit', 'write', 'grep', 'find', 'ls', 'bash']), ...extraTools.map(t => t.name), ...mcp.extraToolNames],
         customTools, resourceLoader: loader, sessionManager: sm, settingsManager: piSettings,
       })
@@ -188,7 +188,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       const syncUsage = () => { const st = session.getSessionStats(); totUsage = computeDeltaTokens(st?.tokens ?? ZERO_STATS, baseTokens, priorUsage); totCost = priorCost + Math.max(0, (st?.cost ?? 0) - baseCost) }
       ctx.registerPiSession(initial.id, { steer: async m => { await session.steer(m) }, followUp: async m => { await session.followUp(m) }, isStreaming: () => Boolean(session.isStreaming && promptActive) })
       const onAbort = () => { void session.abort() }; ctx.signal.addEventListener('abort', onAbort, { once: true })
-      let turns = 0, consecutiveErrors = 0, breakerReason: string | undefined, lastModelError: string | undefined, disposed = false
+      let turns = 0, consecutiveErrors = 0, breakerReason: string | undefined, lastModelError: string | undefined, disposed = false, toolCalled = false
       const idleMs = ctx.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS[initial.mode]
       const watchdog = activeWatchdog = createInactivityWatchdog({ idleMs, onTimeout: () => { if (!breakerReason && !ctx.signal.aborted) { breakerReason = `任务静默无进展超过 ${idleMs}ms（inactivity timeout），已自动中止`; void session.abort() } } })
       session.subscribe(ev => {
@@ -197,6 +197,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
         else if (ev.type === 'message_end' && ev.message.role === 'assistant') lastModelError = ev.message.stopReason === 'error' ? (ev.message.errorMessage?.trim() || '模型请求异常中断') : undefined
         else if (ev.type === 'auto_retry_end' && !ev.success && ev.finalError) lastModelError = ev.finalError.trim()
         else if (ev.type === 'tool_execution_start') {
+          toolCalled = true
           const summary = summarizePiToolArgs(ev.toolName, ev.args, initial.workDir)
           ctx.bus.emit('task.tool', { id: initial.id, phase: 'start', toolName: ev.toolName, toolCallId: ev.toolCallId, ...(summary ? { summary } : {}) })
         }
@@ -223,6 +224,10 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       } catch (err) { thrownErr = err } finally { promptActive = false }
       syncUsage()
       const errText = lastModelError ?? (thrownErr ? (thrownErr instanceof Error ? thrownErr.message : String(thrownErr)) : undefined)
+      if (!initial.model && !usedRoleFallback && !breakerReason && !ctx.signal.aborted && !ctx.isClosed() && errText && turns <= 1 && !toolCalled && !assistantText && patches.length === 0 && isRoleFallbackError(errText)) {
+        const fb = ctx.providers.resolveRoleFallbackModel(role, ctx.getSettings(), modelId())
+        if (fb) { usedRoleFallback = true; activeModel = fb; cleanupSession(); if (mcpShutdownPromise) await mcpShutdownPromise; priorUsage = totUsage; priorCost = totCost; continue }
+      }
       if (!breakerReason && !ctx.signal.aborted && !ctx.isClosed() && errText && isQuotaRateLimitError(errText) && quotaRetryCount < MAX_QUOTA_RETRIES) {
         cleanupSession(); if (mcpShutdownPromise) await mcpShutdownPromise; stream.flushText()
         const wait = await awaitQuotaBackoff({ retryCount: quotaRetryCount, retryAfterMs: parseRetryAfterMs(errText), baseMs: ctx.quotaBackoffBaseMs, maxMs: ctx.quotaBackoffMaxMs, signal: ctx.signal, bus: ctx.bus, stream, now: ctx.now, upsertPatch: p => patchTask({ ...p, sessionId, ...(sessionFile ? { sessionFile } : {}), tokens: totUsage }) })
@@ -231,7 +236,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
         priorUsage = totUsage; priorCost = totCost
         continue
       }
-      if (!ctx.isClosed() && !breakerReason && !errText && !ctx.signal.aborted && initial.mode === 'coding' && !hasDepositReview) {
+      if (!ctx.isClosed() && !breakerReason && !errText && !ctx.signal.aborted && initial.mode === 'coding' && shouldRunSettleDiffPipeline({ hasDepositReview, diffReviewStage: ctx.diffReviewStage, hasTrackedReview: Boolean(diffTracker.latest()), depositReviewInFlight, settings: ctx.getSettings() })) {
         watchdog.pause()
         const diffRes = await runSettleDiffPipeline({
           taskId: initial.id, taskPrompt: initial.prompt, workDir: initial.workDir, stateDir: ctx.stateDir, stage: ctx.diffReviewStage,
@@ -253,7 +258,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       cleanupSession(); if (mcpShutdownPromise) await mcpShutdownPromise; stream.flushText(); stream.emitUsage(totUsage, totCost)
       const endedAt = ctx.now().toISOString()
       if (ctx.isClosed()) return cancelOut(sessionId, sessionFile)
-      const recordUsage = (outcome: string) => appendUsageRecordedEvent(ctx.appender, { task: curTask(), tokens: totUsage, model: modelId, costTotal: totCost, durationMs: Date.now() - t0, sessionRef: `session:${sessionId}`, outcome }, endedAt)
+      const recordUsage = (outcome: string) => appendUsageRecordedEvent(ctx.appender, { task: curTask(), tokens: totUsage, model: modelId(), costTotal: totCost, durationMs: Date.now() - t0, sessionRef: `session:${sessionId}`, outcome }, endedAt)
       if (breakerReason) { failedOrCancelled = true; recordUsage('failed'); return ctx.finishFailed(curTask(), breakerReason, sessionId, sessionFile, totUsage) }
       if (errText && !ctx.signal.aborted) { failedOrCancelled = true; recordUsage('failed'); return ctx.finishFailed(curTask(), `上游模型请求中断：${errText}`, sessionId, sessionFile, totUsage) }
       if (ctx.signal.aborted) { failedOrCancelled = true; recordUsage('cancelled'); return cancelOut(sessionId, sessionFile) }

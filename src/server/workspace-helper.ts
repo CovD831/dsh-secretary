@@ -242,6 +242,7 @@ export async function pickDirectoryDialog(): Promise<PickDirectoryOutcome> {
 }
 
 export function formatHttpError(err: unknown): { readonly status: number; readonly message: string } {
+  if (err instanceof SyntaxError) return { status: 400, message: `JSON 请求体格式非法：${err.message}` }
   if (err instanceof Error) {
     const explicit = (err as { statusCode?: unknown }).statusCode
     if (typeof explicit === 'number' && explicit >= 400 && explicit < 600) {

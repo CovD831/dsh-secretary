@@ -43,10 +43,16 @@ export const AgentProfileSchema = z.object({
 })
 export type AgentProfile = z.infer<typeof AgentProfileSchema>
 
+export const RoleFallbackSchema = z.object({
+  provider: z.string().trim().min(1),
+  model: z.string().trim().min(1),
+})
+
 export const RoleModelSchema = z.object({
   provider: z.string().trim().min(1),
   model: z.string().trim().min(1),
   thinkingLevel: z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh']).optional(),
+  fallback: RoleFallbackSchema.optional(),
 })
 export type RoleModel = z.infer<typeof RoleModelSchema>
 
@@ -65,6 +71,30 @@ export const WorkspaceDefSchema = z.object({
   maxConcurrentCoding: z.number().int().min(1).max(4).optional(),
 })
 
+export const PersonalizationConfigSchema = z.object({
+  nickname: z.string().trim().max(80).optional(),
+  occupation: z.string().trim().max(120).optional(),
+  about: z.string().max(4000).optional(),
+  globalInstructions: z.string().max(16384).refine(s => Buffer.byteLength(s, 'utf8') <= 16384, 'globalInstructions exceeds 16384 UTF-8 bytes').optional(),
+  applyToWorkers: z.boolean().default(true),
+})
+export type PersonalizationConfig = z.infer<typeof PersonalizationConfigSchema>
+
+export const ReviewSettingsSchema = z.object({
+  deliveryMode: z.enum(['auto', 'always', 'off']).default('auto'),
+  advisorMode: z.enum(['off', 'on-demand', 'pre-delivery']).default('off'),
+  customRules: z.string().max(8192).refine(s => Buffer.byteLength(s, 'utf8') <= 8192, 'customRules exceeds 8192 UTF-8 bytes').optional(),
+})
+export type ReviewSettings = z.infer<typeof ReviewSettingsSchema>
+
+export const CompactionConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+  reserveTokens: z.number().int().min(1024).max(200000).optional(),
+  keepRecentTokens: z.number().int().min(1024).max(200000).optional(),
+  cacheWarming: z.enum(['off', 'streaming', 'idle']).default('off'),
+})
+export type CompactionConfig = z.infer<typeof CompactionConfigSchema>
+
 export const SettingsSchema = z.object({
   paused: z.boolean().default(false),
   approvalMode: ApprovalModeSchema.default('smart-auto'),
@@ -73,10 +103,14 @@ export const SettingsSchema = z.object({
     v => (v === null || v === 0 ? undefined : v),
     z.number().int().positive().optional(),
   ),
+  personalization: PersonalizationConfigSchema.optional(),
+  review: ReviewSettingsSchema.optional(),
+  compaction: CompactionConfigSchema.optional(),
   models: z.object({
     secretary: RoleModelSchema.optional(),
     fastWorker: RoleModelSchema.optional(),
     codingWorker: RoleModelSchema.optional(),
+    reviewer: RoleModelSchema.optional(),
     dreamer: RoleModelSchema.optional(),
   }).default({}),
   harnesses: z.object({
