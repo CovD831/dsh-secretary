@@ -223,6 +223,22 @@ export class ApprovalGrantStore {
     return true
   }
 
+  revokeAll(): { readonly clearedCount: number; readonly clearedThreadCount: number; readonly clearedPersistentCount: number } {
+    const at = this.now().toISOString()
+    const clearedThreadCount = this.threadGrants.size
+    const clearedPersistentCount = this.loadPersistent().length
+    const clearedCount = clearedThreadCount + clearedPersistentCount
+    this.threadGrants.clear()
+    this.savePersistent([])
+    this.appender.append({
+      id: `grant:reset:${Date.now()}:${randomUUID().slice(0, 6)}`, at, stream: 'ruling:global',
+      type: 'ruling.grants_reset', source: { kind: 'human', ref: 'boss' }, evidence: [], taint: 'trusted',
+      payload: { clearedCount, clearedThreadCount, clearedPersistentCount },
+    })
+    this.bus.emit('grants.updated', { items: [] }, at)
+    return { clearedCount, clearedThreadCount, clearedPersistentCount }
+  }
+
   private recordHit(grant: ApprovalGrant, taskId: string | undefined, at: string): void {
     this.appender.append({
       id: `grant:hit:${grant.id}:${grant.hitCount}:${Date.now()}`, at, stream: taskId ? `ticket:${taskId}` : 'ruling:global',

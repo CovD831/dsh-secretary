@@ -30,6 +30,20 @@ export function createFocusRoutes(host: SecretaryHost, watches: WatchManager): E
         return true
       }
 
+      if (method === 'DELETE' && path === '/api/grants') {
+        const qp = url.searchParams.get('resetApprovalMode')
+        let resetMode = qp === '1' || qp === 'true'
+        const ct = String(req.headers['content-type'] ?? '')
+        if (qp === null && req.headers['content-length'] !== '0' && ct.toLowerCase().includes('application/json')) {
+          const body = await readJson<{ resetApprovalMode?: unknown }>().catch(() => ({} as { resetApprovalMode?: unknown }))
+          resetMode = body.resetApprovalMode === true
+        }
+        const stats = host.rulings.grants.revokeAll()
+        if (resetMode) host.updateSettings({ approvalMode: 'smart-auto' })
+        sendJson(200, { ok: true, items: host.rulings.grants.list(), ...stats, ...(resetMode ? { approvalMode: host.getSettings().approvalMode } : {}) })
+        return true
+      }
+
       const delGrant = /^\/api\/grants\/([^/]+)$/.exec(path)
       if (method === 'DELETE' && delGrant) {
         const id = safeDecode(delGrant[1]!)
