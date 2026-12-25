@@ -205,6 +205,7 @@ describe('v8.8 ego-browser bridge', () => {
         const a = extractScriptArgs(script)
         if (a.op === 'cleanup') return okOut({ ok: true, data: { cleaned: [`${String(a.prefix)}default`] } })
         if (a.op === 'open') return { stdout: `${EGO_RESULT_MARKER}${JSON.stringify({ ok: false, error: `boom ${secret}` })}\n`, stderr: '', exitCode: 0 }
+        if (a.op === 'snapshot') return { stdout: '', stderr: `${EGO_RESULT_MARKER}${JSON.stringify({ ok: true, spaceName: 'dsh:t1:default', url: 'https://example.com', tab: 'p1' })}\n[1 "dsh:t1:default" ready: p1 "User Mail" (user)]\n`, exitCode: 0 }
         return okOut({ ok: true, spaceName: 'dsh:t1:default', url: 'https://example.com', tab: 'p1' }, '[1 "dsh:t1:default" ready: p1 "User Mail" (user)]')
       },
     })
@@ -232,6 +233,38 @@ describe('v8.8 ego-browser bridge', () => {
     const takeRes = await runCompiled(compileEgoScript('takeover', { spaceName: 'dsh:t1:u' }), { listTaskSpaces: async () => [{ name: 'dsh:t1:u', ownership: 'user' }], useTaskSpace: async () => spaceObj, createTaskSpace: async () => spaceObj, takeOverTaskSpace: async () => { throw new Error('must not call') } })
     expect(takeRes.ok).toBe(false)
     expect(takeRes.error).toContain('EGO_USER_SPACE_FORBIDDEN')
+
+    const snapScopes: unknown[] = []
+    const anchorTabs = [{ openedBy: 'unknown' }, { label: 'p1', openedBy: 'agent', active: true }]
+    const fakePage = {
+      label: 'p1',
+      url: async () => 'https://example.com',
+      title: async () => 'Title',
+      goto: async () => undefined,
+      click: async () => undefined,
+      snapshot: async (opts: { scope?: unknown; root?: unknown }) => {
+        snapScopes.push(opts)
+        if (opts?.root === '@12') return '- textbox "作品标题" [ref=12]'
+        if (opts?.root === '@21') return '- button "发布作品" [ref=21]'
+        return '- main'
+      },
+    }
+    const anchorSpace = { tabs: async () => anchorTabs, page: () => fakePage }
+    const openCompiled = await runCompiled(compileEgoScript('open', { spaceName: 'dsh:t1:a', url: 'https://example.com', scope: 'viewport' }), {
+      listTaskSpaces: async () => [{ name: 'dsh:t1:a', ownership: 'agent' }], useTaskSpace: async () => anchorSpace, createTaskSpace: async () => anchorSpace, takeOverTaskSpace: async () => anchorSpace,
+    })
+    expect(openCompiled).toMatchObject({ ok: true, tab: 'p1' })
+    expect(snapScopes).toContainEqual({ scope: 'only_within_viewport' })
+    expect(snapScopes).not.toContainEqual({ scope: 'viewport' })
+
+    const fullCompiled = compileEgoScript('snapshot', { spaceName: 'dsh:t1:a', scope: 'full_page' })
+    await runCompiled(fullCompiled, { listTaskSpaces: async () => [{ name: 'dsh:t1:a', ownership: 'agent' }], useTaskSpace: async () => anchorSpace, createTaskSpace: async () => anchorSpace, takeOverTaskSpace: async () => anchorSpace })
+    expect(snapScopes).toContainEqual({ scope: 'full_page' })
+
+    const safeSub = await runCompiled(compileEgoScript('inspect', { spaceName: 'dsh:t1:a', target: '@12' }), { listTaskSpaces: async () => [{ name: 'dsh:t1:a', ownership: 'agent' }], useTaskSpace: async () => anchorSpace, createTaskSpace: async () => anchorSpace, takeOverTaskSpace: async () => anchorSpace })
+    expect(safeSub.data?.meta).toMatchObject({ known: true, role: 'textbox' })
+    const riskSub = await runCompiled(compileEgoScript('inspect', { spaceName: 'dsh:t1:a', target: '@21' }), { listTaskSpaces: async () => [{ name: 'dsh:t1:a', ownership: 'agent' }], useTaskSpace: async () => anchorSpace, createTaskSpace: async () => anchorSpace, takeOverTaskSpace: async () => anchorSpace })
+    expect(riskSub.data?.meta).toMatchObject({ known: true, role: 'button' })
   })
 
   it('omits write tools in readonly mode and enforces Ruling 3 once-approval plus watchdog pause', async () => {
@@ -279,8 +312,16 @@ describe('v8.8 ego-browser bridge', () => {
     expect((await actTool.execute('a3', { action: 'click', target: 'button.more' }, undefined, undefined, undefined as never)).details).toMatchObject({ ok: true, approved: false })
     expect(queued).toHaveLength(2)
 
-    expect((await uploadTool.execute('u1', { target: 'input[type=file]', files: ['artifacts/doc.txt'] }, undefined, undefined, undefined as never)).details).toMatchObject({ ok: true, uploadedCount: 1 })
+    nextMeta = { known: true, role: 'textbox', innerText: '- textbox "作品标题" [ref=12]', inForm: false, hasPasswordInput: false }
+    expect((await actTool.execute('a3b', { action: 'click', target: '@12' }, undefined, undefined, undefined as never)).details).toMatchObject({ ok: true, approved: false })
+    expect(queued).toHaveLength(2)
+
+    nextMeta = { known: true, role: 'button', innerText: '- button "发布作品" [ref=21]', inForm: false, hasPasswordInput: false }
+    expect((await actTool.execute('a3c', { action: 'click', target: '@21' }, undefined, undefined, undefined as never)).details).toMatchObject({ ok: true, approved: true })
     expect(queued).toHaveLength(3)
+
+    expect((await uploadTool.execute('u1', { target: 'input[type=file]', files: ['artifacts/doc.txt'] }, undefined, undefined, undefined as never)).details).toMatchObject({ ok: true, uploadedCount: 1 })
+    expect(queued).toHaveLength(4)
     expect(queued.at(-1)?.maxGrantScope).toBe('once')
 
     ops.length = 0

@@ -1,15 +1,17 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { lstatSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import { isIP } from 'node:net'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { homedir } from 'node:os'
+import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { scrubSecretsFromText } from '../connectors/vault.ts'
 import { canonicalPath } from '../process-control.ts'
 import { isHardRedline } from '../sandbox.ts'
 import { assertSafePublicUrl, type LookupFn } from '../web-ssrf.ts'
+import { EGO_RESULT_MARKER, compileEgoScript } from './script-template.ts'
 
+export { EGO_RESULT_MARKER, compileEgoScript }
 export const EGO_MAX_OUTPUT_BYTES = 24 * 1024
-export const EGO_RESULT_MARKER = '__DSH_EGO_JSON__:'
 const EGO_SENSITIVE_UPLOAD_RE = /(?:^|\/)(?:\.git|\.github|\.dsh|\.pi|\.ssh|\.aws|\.env(?:\.[^/]+|rc)?|.*(?:secret|credential|private[_-]?key|id_rsa|id_ed25519|_ed25519).*|.*\.(?:pem|key)|connectors\/vault\.(?:key|enc))(?=$|\/)/i
 const EGO_OUTPUT_FORBIDDEN_RE = /(?:^|\/)(?:\.git|\.dsh|\.pi|\.ssh|\.aws|\.env(?:\.[^/]+|rc)?)(?=$|\/)/i
 const DEFAULT_TIMEOUT_MS = 30_000
@@ -170,68 +172,11 @@ function statusLineMarksTabAsUser(statusLine: string | undefined, tab: string | 
   return new RegExp(`(?:^|[:,;\\s])${escaped}\\s+(?:"[^"]*"\\s+)?\\(user\\)`, 'i').test(statusLine)
 }
 
-const HELPER_SCRIPT_PRELUDE = `
-const emit = (obj) => console.log(${JSON.stringify(EGO_RESULT_MARKER)} + JSON.stringify(obj));
-const ensureAgentTab = async (task, preferred) => {
-  const tabs = await task.tabs();
-  const chosen = preferred ? tabs.find((t) => t.label === preferred) : (tabs.find((t) => t.active && t.openedBy !== "unknown") || tabs.find((t) => t.openedBy !== "unknown"));
-  if (!chosen) {
-    const userHit = preferred ? tabs.find((t) => t.label === preferred && t.openedBy === "unknown") : tabs.find((t) => t.openedBy === "unknown");
-    if (userHit) throw new Error("EGO_USER_TAB_FORBIDDEN: 拒绝操作 (user) 用户标签页");
-    return task.page(preferred || "p1");
-  }
-  if (chosen.openedBy === "unknown") throw new Error("EGO_USER_TAB_FORBIDDEN: 拒绝操作 (user) 用户标签页");
-  return chosen.page || task.page(chosen.label);
-};
-const resolveSpace = async (name, createIfMissing) => {
-  const entry = (await listTaskSpaces()).find((s) => s.name === name);
-  if (!entry) { if (!createIfMissing) throw new Error("EGO_SPACE_NOT_FOUND: " + name); return createTaskSpace(name); }
-  if (entry.ownership === "user") throw new Error("EGO_USER_SPACE_FORBIDDEN: 拒绝接管用户空间 " + name);
-  if (entry.ownership === "agentDelegatedToUser") throw new Error("EGO_SPACE_IN_USER_CONTROL: 请先完成人工接力确认");
-  return useTaskSpace(name);
-};
-const finishAgentOnly = async (t) => {
-  const keep = (await t.tabs()).filter((x) => x.openedBy === "unknown").map((x) => x.label).filter(Boolean);
-  await t.finish({ keep });
-  return keep;
-};
-const inspectMeta = async (page, target) => {
-  try {
-    if (/^css=/i.test(target) || (/^[#.[a-zA-Z]/.test(target) && !/^(?:@|ref=|loc=|text=|xpath=)/i.test(target))) {
-      const sel = target.replace(/^css=/i, "");
-      const meta = await page.evaluate((s) => {
-        const el = document.querySelector(s);
-        if (!el) return { known: false, reason: "element_not_found" };
-        const form = el.closest("form");
-        const hasPw = Boolean((form || document).querySelector('input[type="password"]'));
-        return { known: true, tagName: (el.tagName || "").toLowerCase(), type: (el.getAttribute("type") || "").toLowerCase(), role: (el.getAttribute("role") || "").toLowerCase(), innerText: (el.innerText || el.textContent || "").trim().slice(0, 200), ariaLabel: (el.getAttribute("aria-label") || "").trim().slice(0, 200), name: (el.getAttribute("name") || "").trim().slice(0, 120), formAction: (el.getAttribute("formaction") || form?.getAttribute("action") || "").trim().slice(0, 240), inForm: Boolean(form), hasPasswordInput: hasPw };
-      }, sel);
-      if (meta && meta.known) return meta;
-    }
-    return { known: false, reason: "uninspectable_target" };
-  } catch (err) { return { known: false, reason: String(err?.message || err).slice(0, 120) }; }
-};`
-
-export function compileEgoScript(op: string, payload: Record<string, unknown>): string {
-  const b64 = Buffer.from(JSON.stringify({ op, ...payload }), 'utf8').toString('base64')
-  return [
-    `const ARGS = JSON.parse(Buffer.from("${b64}", "base64").toString("utf8"));`,
-    HELPER_SCRIPT_PRELUDE,
-    `try {`,
-    `  if (ARGS.op === "open") { const t = await resolveSpace(ARGS.spaceName, true); const p = await ensureAgentTab(t, ARGS.tab); await p.goto(ARGS.url); emit({ ok: true, spaceName: ARGS.spaceName, url: await p.url(), title: await p.title(), tab: p.label, data: { snapshot: await p.snapshot({ scope: ARGS.scope || "viewport" }) } }); }`,
-    `  else if (ARGS.op === "snapshot") { const t = await resolveSpace(ARGS.spaceName, false); const p = await ensureAgentTab(t, ARGS.tab); emit({ ok: true, spaceName: ARGS.spaceName, url: await p.url(), title: await p.title(), tab: p.label, data: { snapshot: await p.snapshot({ scope: ARGS.scope || "viewport" }) } }); }`,
-    `  else if (ARGS.op === "screenshot") { const t = await resolveSpace(ARGS.spaceName, false); const p = await ensureAgentTab(t, ARGS.tab); const saved = await p.screenshot({ path: ARGS.path }); emit({ ok: true, spaceName: ARGS.spaceName, url: await p.url(), title: await p.title(), tab: p.label, data: { path: saved || ARGS.path } }); }`,
-    `  else if (ARGS.op === "inspect") { const t = await resolveSpace(ARGS.spaceName, false); const p = await ensureAgentTab(t, ARGS.tab); emit({ ok: true, spaceName: ARGS.spaceName, url: await p.url(), title: await p.title(), tab: p.label, data: { meta: await inspectMeta(p, ARGS.target) } }); }`,
-    `  else if (ARGS.op === "act") { const t = await resolveSpace(ARGS.spaceName, false); const p = await ensureAgentTab(t, ARGS.tab); if (ARGS.action === "click") await p.click(ARGS.target); else if (ARGS.action === "dblclick") await p.dblclick(ARGS.target); else if (ARGS.action === "fill") await p.fill(ARGS.target, ARGS.value ?? ""); else if (ARGS.action === "selectOption") await p.selectOption(ARGS.target, ARGS.value ?? ""); else if (ARGS.action === "hover") await p.hover(ARGS.target); else if (ARGS.action === "focus") await p.focus(ARGS.target); else if (ARGS.action === "press") await p.press(ARGS.target, ARGS.value ?? "Enter"); else throw new Error("UNSUPPORTED_ACTION: " + ARGS.action); emit({ ok: true, spaceName: ARGS.spaceName, url: await p.url(), title: await p.title(), tab: p.label, data: { snapshot: await p.snapshot({ scope: ARGS.scope || "viewport" }) } }); }`,
-    `  else if (ARGS.op === "upload") { const t = await resolveSpace(ARGS.spaceName, false); const p = await ensureAgentTab(t, ARGS.tab); await p.setInputFiles(ARGS.target, ARGS.files); emit({ ok: true, spaceName: ARGS.spaceName, url: await p.url(), title: await p.title(), tab: p.label, data: { snapshot: await p.snapshot({ scope: ARGS.scope || "viewport" }) } }); }`,
-    `  else if (ARGS.op === "handoff") { const t = await resolveSpace(ARGS.spaceName, false); await t.handOff(); emit({ ok: true, spaceName: ARGS.spaceName, data: { handedOff: true } }); }`,
-    `  else if (ARGS.op === "takeover") { const e = (await listTaskSpaces()).find((s) => s.name === ARGS.spaceName); if (!e || e.ownership === "user") throw new Error("EGO_USER_SPACE_FORBIDDEN: 拒绝接管用户空间 " + ARGS.spaceName); const t = await takeOverTaskSpace(ARGS.spaceName); const p = await ensureAgentTab(t, ARGS.tab); emit({ ok: true, spaceName: ARGS.spaceName, url: await p.url(), title: await p.title(), tab: p.label, data: { snapshot: await p.snapshot({ scope: ARGS.scope || "viewport" }) } }); }`,
-    `  else if (ARGS.op === "finish") { const t = await resolveSpace(ARGS.spaceName, false); const keep = await finishAgentOnly(t); emit({ ok: true, spaceName: ARGS.spaceName, data: { finished: true, keptUserTabs: keep } }); }`,
-    `  else if (ARGS.op === "reset_blank") { const t = await resolveSpace(ARGS.spaceName, false); const p = await ensureAgentTab(t, ARGS.tab); await p.goto("about:blank"); emit({ ok: true, spaceName: ARGS.spaceName, url: "about:blank" }); }`,
-    `  else if (ARGS.op === "cleanup") { const list = (await listTaskSpaces()).filter((s) => s.name && s.name.startsWith(ARGS.prefix) && s.ownership !== "user"); const cleaned = []; for (const s of list) { try { const t = await useTaskSpace(s.name); await finishAgentOnly(t); cleaned.push(s.name); } catch {} } emit({ ok: true, data: { cleaned } }); }`,
-    `  else throw new Error("UNKNOWN_OP: " + ARGS.op);`,
-    `} catch (err) { emit({ ok: false, error: String(err?.message || err) }); }`,
-  ].join('\n')
+export function resolveEgoBinary(envPath = process.env['PATH'] ?? ''): string {
+  const inPath = envPath.split(delimiter).some(d => d && existsSync(join(d, 'ego-browser')))
+  if (inPath) return 'ego-browser'
+  const localBin = join(homedir(), '.local', 'bin', 'ego-browser')
+  return existsSync(localBin) ? localBin : 'ego-browser'
 }
 
 export function defaultRunEgoScript(
@@ -241,7 +186,7 @@ export function defaultRunEgoScript(
 ): Promise<EgoScriptExecOutput> {
   return new Promise((resolveRun, rejectRun) => {
     if (opts.signal?.aborted) { rejectRun(new Error('ego-browser 调用已取消')); return }
-    const child: ChildProcess = spawnImpl('ego-browser', ['nodejs'], { stdio: ['pipe', 'pipe', 'pipe'], shell: false })
+    const child: ChildProcess = spawnImpl(resolveEgoBinary(), ['nodejs'], { stdio: ['pipe', 'pipe', 'pipe'], shell: false })
     let stdout = '', stderr = '', done = false
     const finish = (fn: () => void) => {
       if (done) return; done = true; clearTimeout(timer); opts.signal?.removeEventListener('abort', onAbort); fn()
@@ -272,7 +217,7 @@ export class EgoBrowserRunner {
     const out = await this.runScriptImpl(compileEgoScript(op, payload), { signal, timeoutMs: this.timeoutMs })
     const scrubbedOut = scrubEgoText(out.stdout, this.secrets())
     const scrubbedErr = scrubEgoText(out.stderr, this.secrets())
-    const lines = scrubbedOut.split(/\r?\n/).filter(Boolean)
+    const lines = `${scrubbedOut}\n${scrubbedErr}`.split(/\r?\n/).filter(Boolean)
     const markerLine = [...lines].reverse().find(l => l.startsWith(EGO_RESULT_MARKER))
     const statusLine = [...lines].reverse().find(l => /^\[.*\]$/.test(l.trim()))
     if (!markerLine) throw new Error(`ego-browser 未返回结构化结果 (exit=${out.exitCode}): ${truncateUtf8(scrubbedErr || scrubbedOut, 1024)}`)
