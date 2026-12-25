@@ -131,7 +131,7 @@ export function SettingsRoutingPanel(props: {
         </div>
 
         <div className="gov-row-sub">
-          <button type="button" className="btn btn-ghost btn-xs" onClick={() => jumpToGov('permissions', 'permissions-surfaces')}>
+          <button type="button" className="btn btn-ghost btn-xs" onClick={() => jumpToGov('permissions', 'permissions-default-policy')}>
             前往「权限」设置审批与熔断
           </button>
           {' · '}子任务完工汇报方式（当前：{briefingLabel}）{' '}

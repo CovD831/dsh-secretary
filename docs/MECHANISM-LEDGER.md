@@ -192,3 +192,13 @@
 - **损害与代价**: ① 旧版明文 `mcp.json` 启动/保存时执行一次不可逆原子去明文迁移；② 已启动的常驻 stdio MCP 子进程在引用的 Vault Token 轮换后，须待下一轮新建会话或重连时方加载新环境变量；③ 新增 `mcp-secrets.ts`、`mtls-fetch.ts`、`SettingsVaultPanel.tsx`、`SettingsPermissionsPanel.tsx`、`PermissionsSurfaceList.tsx` 5 个模块化文件。
 - **证伪单测**: `tests/v86-vault-mtls-mcp.spec.ts`, `tests/v86-grants-reset.spec.ts`, `tests/v86-vault-connectors-ui.spec.ts`, `tests/v86-permissions-panel.spec.ts`
 - **淘汰条件**: 若未来上游 Pi 引擎与 MCP 规范统一内建 OS Keychain / 进程外零明文凭据注入代理及原生细粒度 Capability 账本，可移除 `mcp-secrets.ts` 迁移包装层与自研按前缀分组视图（`Simplify`）。
+
+## [MECH-020] 极简设置语法静态门禁、私人凭据库（`human_only`）与外脑记忆真闭环
+- **状态**: active
+- **动作**: Tighten
+- **来源**: v8.7 极简设置、私人凭据库与外脑记忆重构（吸收 Apple HIG / Bitwarden / 1Password / KeePassXC / Basic Memory）
+- **根因契约**: ① 设置页采用 Inset Grouped 单列语法、扁平 8 主项+折叠高级区、即改即存与 6 项静态门禁（`GOV_CARD_GRID` / `GOV_DUP_SETTING_ID` / `GOV_EN_PAREN_LABEL` / `GOV_EXPLICIT_SAVE_ALLOWLIST` / `GOV_ROW_PILL_BUDGET` / `GOV_SEARCH_PLACEHOLDER_LEN`）；② `v4-vault-items`（`login`/`note` 固定 `human_only`）与 `ConnectorGateway` 物理零交集、共享 `ConnectorVault` 自动脱敏、`/reveal` 物理回环+`X-DSH-Human-Reveal` 自定义头+M0 零明文审计；③ M6 `proposedStatement` 冲突采纳真替换（含幂等防双击）、双时态纠偏编辑与 `autoMemorize` 双点硬门。
+- **提升了什么**: 高频配置/凭据/记忆操作点击降 50%+，消除双真源分裂与切页丢草稿，补齐零依赖私人密码/TOTP/笔记加密箱与记忆真闭环。
+- **损害与代价**: 诚实声明 `vault.key` 与 `vault.enc` 同机同用户信任边界（防上下文/工具/日志/公网隧道泄露，不防本机整盘拷贝）、`/reveal` 禁止手机公网隧道远程调取、新增 6 个薄模块文件与静态语法守卫约束。
+- **证伪单测**: `tests/v87-memory-crud.spec.ts`, `tests/v87-private-vault.spec.ts`, `tests/v87-vault-memory-ui.spec.ts`, `tests/v87-settings-guards.spec.ts`
+- **淘汰条件**: 未来接入 OS Keychain/Touch ID 托管主密钥或全面转向 Schema 声明式设置行渲染器时简化对应胶水与正则门禁（`Simplify`）。

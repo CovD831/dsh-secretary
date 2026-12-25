@@ -141,6 +141,7 @@ export async function approveConflictAttention(
 ): Promise<CrudFail | { readonly ok: true; readonly item: AttentionItem; readonly commit?: string; readonly updatedFacts: boolean; readonly entryId?: string; readonly tombstonedIds?: readonly string[] }> {
   const ledger = await readMemoryPage(deps.memoryDir, 'm6/ledger.md')
   const item = ledger?.layer === 'm6' ? (ledger as LedgerPage).items.find(i => i.id === attentionId) : undefined
+  if (item?.status === 'approved') return { ok: true, item, updatedFacts: false }
   const proposed = item?.kind === 'conflict' ? extractConflictProposedStatement(item, overrideStatement) : ''
   const oldEntries = item?.kind === 'conflict' ? await findFactEntriesByIds(deps.memoryDir, new Set(item.conflictingEntryIds ?? [])) : []
   if (!item || item.kind !== 'conflict' || oldEntries.length === 0 || !proposed) {

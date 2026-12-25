@@ -228,10 +228,17 @@
 | `data-density` | `comfortable` / `compact` | `comfortable` | `--ctrl-md`（34→30px）/ `--ctrl-sm`（28→26px） |
 | `data-chat-width` | `standard` / `wide` | `standard` | `--stage-max-w`（720→900px） |
 
-- **设置工作台 4 组信息架构**：① 常规与外观（主题/色板/强调色/字号/密度/栏宽/发信键与追问模式/工具默认展开/上下文遥测）、② 对话与个性化（系统提示偏好与预算策略）、③ 工作区与能力（项目目录、MCP、技能与执行器）、④ 高级与治理（路由、模块、记忆、连接器与安全策略）。
+- **设置工作台导航结构（v8.7 扁平 8 主项 + 折叠高级区）**：主栏默认去分组头，仅呈现扁平 8 个高频主项（`通用 / 个性化 / 模型 / 工作区 / 连接器 / 安全存储 / 权限 / 记忆`，其中「通用」合并原外观与对话并兼容旧深链别名）；低频治理项（技能 / 护栏 / 配方 / 运维）收纳于左栏底部折叠「高级」区（待审配方草稿或高级模式自动展开），右上角仅保留关闭键 `×`。
 - **模态焦点隔离**：设置弹窗打开期间（`govTab !== null`），主背景壳容器挂 `inert` 与 `aria-hidden="true"`，防止后台裁决条抢占焦点；卸载时同步并经 `setTimeout(0)` 兜底归还触发元素焦点。
 
 ## 七、v85 遥测诚实性、分层模型选择器与低基数分段控件
 - **低基数 vs 长列表控件边界**：`<= 5` 项固定枚举一律采用可访问 `SegmentedControl`（`role="radiogroup"` / `radio`、roving `tabIndex`、方向键/`Home`/`End` 导航）；动态或长列表（模型、路由池、供应商过滤）统一采用 `ModelPickerPopover`（搜索直达、分组折叠、`.mp-popover` 容器级 `Escape` 阻断冒泡、桌面右对齐触发器 `right: 0` 防横向裁切）。
 - **双层诚实遥测**：输入台底栏 `ComposerTelemetryBar` 展示会话/线程累计 Token、首包延迟、帧速与缓存命中率（含详情浮层）；回复底栏 `MessageTelemetryFooter` 仅在存在真实遥测快照时展示 Mira 风格单行脚注，历史无遥测消息只留复制按钮。流式 `tokPerSec` 严格受防突发门槛（`chunkCount >= 2 && decodeMs >= 200 && outTok >= 10`）约束，缓冲式转储不伪造 `ttftMs`，零 Token 错误回合不覆写既有 `lastTelemetry`。
 - **模型策划偏好（`disabledModels` / 收藏 / 最近）**：`favoriteModels`、`recentModels`（上限 5）与按 `<providerId>::<modelId>` 隔离的 `disabledModels` 仅存于 `dsh.ui.prefs.v1`（重置外观时保留）；当前生效或已选中的模型永不因黑名单而失联成为孤儿。
+
+## 八、设置工作台极简硬约束（Settings Grammar & Anti-Clutter Rules · v8.7）
+1. **单列内嵌分组律（Inset Grouped Only）**：设置与凭据/记忆列表统一采用单列内嵌行分组，**严禁**顶部多列说明大卡片墙（机检拦截 `conn-quick-grid` / `conn-quick-card`）。
+2. **单行信息熵硬上限**：单行 `.gov-row-title` 默认态徽标（`.pill`）**≤ 2 个**、行尾常驻动作 **≤ 2 个**；**严禁**同一页或跨面板重复渲染同一列表或配置项（机检跨 `governance/*.tsx` 强制 `data-setting-id` 唯一）。
+3. **即改即存律（Auto-Save & Single Source）**：开关、分段选择、模型选型与数字失焦（`onBlur`/`Enter`）**0 额外点击即时生效**并配失败乐观回滚与非法值 `role="alert"` 阻断；每项配置唯一主归属页，禁止退化回手动 `>保存` / `-dirty-pill` 按钮墙。
+4. **渐进式表单披露**：新建凭据/连接器弹窗首屏仅展示 **2–3 个必填框**，协议、匹配规则与校验等进阶细节一律折叠进「更多选项」抽屉。
+5. **去说明书黑话律**：默认 UI 标题与标签**严禁**出现 `中文（englishKey）` 工程标识符黑话（保留搜索索引 `keywords` 供直达）；左栏搜索框占位词 **≤ 8 字**（如「搜索设置」），严禁截断。

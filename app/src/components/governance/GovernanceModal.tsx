@@ -289,7 +289,7 @@ export function GovernanceModal(props: {
                 </div>
               )}
               {section === 'permissions' && <SettingsPermissionsPanel settings={props.settings} workflows={props.workflows} onMessage={setMsg} onRefresh={props.onRefresh} />}
-              {section === 'memory' && <div className="gov-section" data-setting-id="memory-panel"><MemoryTab onMessage={setMsg} /></div>}
+              {section === 'memory' && <div className="gov-section" data-setting-id="memory-panel"><MemoryTab settings={props.settings} onRefresh={props.onRefresh} onMessage={setMsg} /></div>}
               {section === 'modules' && <div className="gov-section" data-setting-id="modules-panel"><ModulesTab initialSubTab="modules" advancedMode={props.advancedMode} defaultExpandAdvanced={props.defaultExpandAdvanced} onMessage={setMsg} /></div>}
               {section === 'ops' && (
                 <div className="gov-section" data-setting-id="ops-panel">

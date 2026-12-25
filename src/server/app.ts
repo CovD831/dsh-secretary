@@ -8,6 +8,7 @@ import { extractPreToolGuardPolicy } from '../modules/flywheel.ts'
 import { buildModuleSecretaryTools, createModuleRoutes, ModuleManager } from '../modules/index.ts'
 import type { Settings } from '../policy.ts'
 import { buildConnectorSecretaryTools, buildConnectorWorkerTools, ConnectorGateway } from '../runtime/connectors/index.ts'
+import { PrivateVaultStore } from '../runtime/connectors/vault-items.ts'
 import {
   buildPersistentWorkerTools, buildThreadSecretaryTools, DirectThreadManager,
   PersistentThreadController, ThreadRaceManager, ThreadSupervisorBridge,
@@ -38,6 +39,7 @@ import { createScreenRoutes } from './screen-routes.ts'
 import { createStage4Routes } from './stage4-routes.ts'
 import { createStage6bRoutes } from './stage6b-routes.ts'
 import { createStage7Routes } from './stage7-routes.ts'
+import { createVaultRoutes } from './vault-routes.ts'
 import { createV4MobileRoutes } from './v4-mobile-routes.ts'
 import { createV4MobileWorkspaceRoutes } from './v4-mobile-workspace-routes.ts'
 import { createV4PersistentRoutes } from './v4-persistent-routes.ts'
@@ -161,7 +163,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     appendFeed: entry => host.appendFeed(entry),
     listTasks: () => host.tasks.list(),
     listPendingRulings: () => host.rulings.list({ status: 'pending' }),
-    hasDreamerModel: () => Boolean(host.providers.resolveRoleModel('dreamer', host.getSettings())),
+    hasDreamerModel: () => host.getSettings().autoMemorize !== false && Boolean(host.providers.resolveRoleModel('dreamer', host.getSettings())),
     getActiveSessionId: () => host.getActiveSecretarySessionId(),
     isDreamDue: sid => {
       const cur = (host.store.get(KV.governance.dreamCursors) ?? {})[sid]
@@ -191,6 +193,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     getExternalRefs: () => mcp.listVaultRefs(),
     ...(host.webFetchImpl ? { fetchImpl: host.webFetchImpl } : {}), ...(options.now ? { now: options.now } : {}),
   })
+  const vaultItems = new PrivateVaultStore(host.store, host.vault, options.now ? { now: options.now } : undefined)
 
   const attachments = host.attachments
   threadBridge = new ThreadSupervisorBridge({
@@ -270,7 +273,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       createStage6bRoutes(host, { modules }), createStage7Routes(host, modules, patrol),
       createV4PersistentRoutes(persistent), createV4RaceRoutes(races), createV4SwarmRoutes(swarms),
       createV4Routes(host, threads, attachments), createV4MobileWorkspaceRoutes(host, threads), createFocusRoutes(host, watches),
-      createConnectorRoutes(connectors, { providers: host.providers, mcp }), createBrowserCheckRoutes(host), createScreenRoutes(host),
+      createConnectorRoutes(connectors, { providers: host.providers, mcp, vaultItems }), createVaultRoutes({ items: vaultItems, appender: host.appender, ...(options.now ? { now: options.now } : {}) }), createBrowserCheckRoutes(host), createScreenRoutes(host),
       createGitHubRoutes(host, threads, connectors), createNotificationRoutes(notifier), createRoutingRoutes(host),
       createWorkflowRoutes(host, workflows, threads),
       createExtensibilityRoutes({ skills: skills!, mcp, getSettings: () => host.getSettings() }),

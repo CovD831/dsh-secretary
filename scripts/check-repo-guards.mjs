@@ -39,16 +39,50 @@ const FORBIDDEN_DIALOG_RE = /\bwindow\.(?:alert|confirm)\s*\(/
 const FORBIDDEN_COLD_HEX_RE = /#(?:0d0f12|12151a|3b82f6|c084fc)\b/i
 const FORBIDDEN_TRANSITION_ALL_RE = /transition\s*:\s*all\b/i
 const RAW_HEX_RE = /#[0-9a-f]{3,8}\b/i
+const GOV_CARD_GRID_RE = /\bconn-quick-(?:grid|card)\b/
+const GOV_SETTING_ID_RE = /\bdata-setting-id="([^"$]+)"/g
+const GOV_EN_PAREN_RE = /(?:<(?:span|div|h[2-4]|summary)\b[^>]*>|\blabel=")[^<"\n]*[\u4e00-\u9fa5][^<"\n]*[（(](?:[a-z]+[A-Z][A-Za-z0-9]*|Nickname|Occupation|Web Search|Patrol|Calibration|Doctor|Profile|Capabilities|Origin|WAN|Relay|Skills|Modules|allowPrivateHost|strictIsolation|command|prepare|isolation)[)）]/
+const GOV_EXPLICIT_SAVE_FILES = new Set(['SettingsRoutingPanel.tsx', 'SettingsPermissionsPanel.tsx', 'SettingsCompactionPanel.tsx', 'SettingsAppearancePanel.tsx', 'MemoryTab.tsx'])
+const GOV_EXPLICIT_SAVE_RE = /(?:>\s*保存|permissions-save-tokens|-dirty-pill)/
+const GOV_ROW_PILL_FILES = new Set(['ConnectorsTab.tsx', 'SettingsVaultPanel.tsx', 'MemoryTab.tsx', 'SettingsPermissionsPanel.tsx', 'SettingsAppearancePanel.tsx', 'SettingsRoutingPanel.tsx'])
+const GOV_ROW_TITLE_OPEN_RE = /<span\b[^>]*className=["'][^"']*\bgov-row-title\b[^"']*["'][^>]*>/g
+const GOV_SPAN_TAG_RE = /<\/?span\b[^>]*>/g
+const GOV_SEARCH_INPUT_RE = /<input\b[^>]*\bgov-settings-search\b[^>]*>/s
+const GOV_PLACEHOLDER_RE = /\bplaceholder=["']([^"']*)["']/
+
+function countPillsInRowTitles(raw) {
+  const counts = []
+  for (const m of raw.matchAll(GOV_ROW_TITLE_OPEN_RE)) {
+    if (m[0].endsWith('/>')) continue
+    const start = m.index + m[0].length
+    GOV_SPAN_TAG_RE.lastIndex = start
+    let depth = 1
+    let end = raw.length
+    let t
+    while ((t = GOV_SPAN_TAG_RE.exec(raw)) !== null) {
+      if (t[0].startsWith('</')) depth--
+      else if (!t[0].endsWith('/>')) depth++
+      if (depth === 0) { end = t.index; break }
+    }
+    const inner = raw.slice(start, end)
+    counts.push((inner.match(/\bpill(?!-)\b/g) ?? []).length)
+  }
+  return counts
+}
 
 const failures = []
 const srcFiles = walkFiles(join(repoRoot, 'src'), ['.ts'])
 const appTsFiles = walkFiles(appSrcDir, ['.ts', '.tsx'])
 const appCssFiles = walkFiles(appSrcDir, ['.css'])
 const prodFiles = [...srcFiles, ...appTsFiles]
+const govSettingIds = new Map()
 let prodNonEmptyTotal = 0
 for (const f of prodFiles) {
   const isAppFile = appSrcArg ? f.startsWith(appSrcDir) : f.startsWith(join(repoRoot, 'app', 'src'))
   const rel = isAppFile ? join('app/src', relative(appSrcDir, f)) : relative(repoRoot, f)
+  const normAppRel = isAppFile ? relative(appSrcDir, f).replace(/\\/g, '/') : ''
+  const isGovTsx = isAppFile && normAppRel.startsWith('components/governance/') && f.endsWith('.tsx')
+  const fileName = basename(f)
   const m = measureTsFile(f)
   prodNonEmptyTotal += m.nonEmpty
   if (m.nonEmpty > MAX_PROD_LINES) failures.push(`LINE_LIMIT(${m.nonEmpty}>${MAX_PROD_LINES}): ${rel}`)
@@ -58,6 +92,31 @@ for (const f of prodFiles) {
     if (FORBIDDEN_DIALOG_RE.test(m.raw)) failures.push(`FORBIDDEN_DIALOG: ${rel}`)
     if (FORBIDDEN_COLD_HEX_RE.test(m.raw)) failures.push(`FORBIDDEN_COLD_PALETTE: ${rel}`)
   }
+  if (isGovTsx) {
+    if (GOV_CARD_GRID_RE.test(m.raw)) failures.push(`GOV_CARD_GRID: ${rel}`)
+    for (const sm of m.raw.matchAll(GOV_SETTING_ID_RE)) {
+      const list = govSettingIds.get(sm[1]) ?? []
+      list.push(rel)
+      govSettingIds.set(sm[1], list)
+    }
+    if (GOV_EN_PAREN_RE.test(m.raw)) failures.push(`GOV_EN_PAREN_LABEL: ${rel}`)
+    if (GOV_EXPLICIT_SAVE_FILES.has(fileName) && GOV_EXPLICIT_SAVE_RE.test(m.raw)) {
+      failures.push(`GOV_EXPLICIT_SAVE_ALLOWLIST: ${rel}`)
+    }
+    if (GOV_ROW_PILL_FILES.has(fileName)) {
+      for (const count of countPillsInRowTitles(m.raw)) {
+        if (count > 2) failures.push(`GOV_ROW_PILL_BUDGET(${count}>2): ${rel}`)
+      }
+    }
+    if (fileName === 'GovernanceModal.tsx') {
+      const inputMatch = GOV_SEARCH_INPUT_RE.exec(m.raw)
+      const ph = inputMatch ? GOV_PLACEHOLDER_RE.exec(inputMatch[0])?.[1] : undefined
+      if (ph && ph.length > 8) failures.push(`GOV_SEARCH_PLACEHOLDER_LEN(${ph.length}>8): ${rel}`)
+    }
+  }
+}
+for (const [id, files] of govSettingIds) {
+  if (files.length > 1) failures.push(`GOV_DUP_SETTING_ID(${id}): ${files.join(', ')}`)
 }
 for (const f of appCssFiles) {
   const rel = join('app/src', relative(appSrcDir, f))
@@ -65,6 +124,7 @@ for (const f of appCssFiles) {
   if (FORBIDDEN_TRANSITION_ALL_RE.test(stripped)) failures.push(`FORBIDDEN_TRANSITION_ALL: ${rel}`)
   if (FORBIDDEN_COLD_HEX_RE.test(stripped)) failures.push(`FORBIDDEN_COLD_PALETTE: ${rel}`)
   if (basename(f) !== 'tokens.css' && RAW_HEX_RE.test(stripped)) failures.push(`RAW_HEX_IN_STYLES: ${rel}`)
+  if (GOV_CARD_GRID_RE.test(stripped)) failures.push(`GOV_CARD_GRID: ${rel}`)
 }
 
 const guardFiles = [

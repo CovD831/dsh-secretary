@@ -112,7 +112,7 @@ export function ConnectorsTab(props: { readonly initialSubTab?: 'connectors' | '
                     <span className="gov-row-title">
                       <strong>{c.name}</strong>
                       <span className={`pill ${isSsh ? 'pill-brass' : 'pill-slate'}`}>{isSsh ? 'SSH' : 'API'}</span>
-                      {!c.enabled ? <span className="pill pill-rust">已停用</span> : (!ready ? <span className="pill pill-brass">未设凭据</span> : null)}
+                      {(!c.enabled || !ready) && <span className={`pill ${!c.enabled ? 'pill-rust' : 'pill-brass'}`}>{!c.enabled ? '已停用' : '未设凭据'}</span>}
                     </span>
                     <span className="gov-row-sub mono">{connectorSummary(c)}</span>
                   </div>
