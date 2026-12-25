@@ -283,3 +283,24 @@
 - **证伪单测**: `tests/v810-loopforge-guards-workflow-check.spec.ts`, `tests/v80-workflow-stage-rail.spec.ts`
 - **淘汰条件**: 若未来底层 Pi 引擎原生统一托管容器级不可逆外部出站拦截与声明式检查点状态机，可收敛自研正则分段分类器与 `check-rework.ts` 胶水（`Simplify`）。
 
+## [MECH-029] 租约级越组子进程与双 Fork 孤儿树精确收割（Process Tree Reaper）
+- **状态**: active
+- **动作**: Tighten
+- **来源**: commit `cdde4af` · 对标 LoopForge 工程收敛（越组 `setsid` / 双 fork `ppid=1` 逃逸进程收割） · `src/runtime/process-reaper.ts` + `src/runtime/process-control.ts` + `src/runtime/sandbox.ts` + `src/runtime/cli-adapters/sandbox-cli.ts` + `src/runtime/long-run-control.ts`
+- **根因契约**: ① 此前 `killProcessGroup` 仅向 `-rootPid` 发送信号，一旦子命令内部调用 `setsid`/`detached: true` 或双 fork 脱离原进程组并被托管至 `ppid=1`，超时或中止后仍遗留孤儿进程；② 在 `buildSandboxChildEnv` 注入唯一 `DSH_PROC_LEASE`（`PROC_LEASE_ENV_KEY`）环境变量并贯通 `sandbox.ts`（含 macOS Seatbelt 与 `local-fallback`）、`sandbox-cli.ts` 与 `long-run-control.ts`（`runWorkspacePrepare`）；③ `reapProcessTree` 于发 `SIGTERM` 前先采样 `ps eww -x -o pid=,ppid=,pgid=,command=` 快照并递归收集与 `rootPid` / `DSH_PROC_LEASE` 关联的逃逸 `pid`/`pgid`（`collectEscapedProcessTargets` 构建含 `0/1`、自身 `selfPid` 及全量祖先链的 `protectedPids`/`protectedPgids` 防误杀），经可 `unref` 宽限窗后再采快照对存活及新派生后代补发 `SIGKILL`。
+- **提升了什么**: 封死沙箱 bash、外部 CLI 适配器及 `prepare` 钩子内 `setsid`/双 fork 孤儿进程逃逸泄露面，同时保障宿主自身、父进程链及同进程组无关兄弟进程零误杀。
+- **损害与代价**: 新增 `src/runtime/process-reaper.ts`（282 非空行）；每次进程终止/收割在 POSIX 宿主触发最多 2 次轻量 `ps eww` 快照采样（超时上限 1.5s），若被控子进程自行清空环境变量且脱离原 `pgid` 后父进程先于首拍退出，则无法按租约匹配；非 POSIX 平台依赖既有 `rootPid` 语义退化。
+- **证伪单测**: `tests/v810-process-tree-reaper.spec.ts`, `tests/stage5a-sandbox-watchdog.spec.ts`
+- **淘汰条件**: 若未来所有子命令与外部 CLI 统一运行于具备内核级 cgroup/PID namespace 整组原子销毁的容器或微虚拟机内，可移除用户态 `ps eww` 快照收割胶水（`Prune`）。
+
+## [MECH-030] 出站固定 DNS 与握手前 Connected-Socket 远端 IP 校验门禁（Socket SSRF & Anti-DNS-Rebinding）
+- **状态**: active
+- **动作**: Tighten
+- **来源**: commit `d388567` · 对标 LoopForge 工程收敛（出站 HTTP/HTTPS 连接前防 DNS 重绑定与私网/自身端口绕过） · `src/runtime/outbound-http.ts` + `src/runtime/web-ssrf.ts` + `src/runtime/connectors/mtls-fetch.ts` + `src/runtime/connectors/gateway.ts` + `src/runtime/notifications.ts` + `src/runtime/interconnect/a2a-client.ts`
+- **根因契约**: ① 此前 `ConnectorGateway` 非 mTLS 路径与 `NotificationDispatcher` 直接调用 `fetch()`、各模块独立封装 `http/https` 请求或仅在建连前做一次性 DNS 检查，无法阻止 TOCTOU DNS 重绑定或在连接建立阶段通过 `::ffff:127.0.0.1` 等映射地址打入私网；② 抽离共享出站原语 `src/runtime/outbound-http.ts`（`outboundHttpRequest` / `createPinnedLookup` / `attachSocketIpGuard`），基于独立非复用连接池（`keepAlive: false`）在 `connectValidatedTcp` 内于任何 HTTP 字节写出及 `tls.connect` TLS 握手启动前校验 `wrapLookup`、socket `'lookup'` / `'connectionAttempt'` / `'connect'` 事件与 `remoteAddress`（支持 `AbortSignal` 与 `redirect: 'manual'`）；③ 统一收口 `web-ssrf.ts`（`pinnedFetch`）、`mtls-fetch.ts`（`mtlsHttpsFetch`）、`ConnectorGateway`（`!deps.fetchImpl` 默认传输）、`NotificationDispatcher`（`!customFetch` 默认传输）与 `a2a-client.ts`（并修补 `allowPrivateHost: true` + `selfPort` 对域名解析到回环/未指定 IP 的越权漏放）。
+- **提升了什么**: 全量默认出站链（网页抓取、HTTP/mTLS 连接器、Webhook 通知、A2A 互联）在 TCP 连接就绪即刻、TLS 握手与 HTTP 首字节流出前统一阻断私网 IP 及 DNS 重绑定攻击（零字节漏出），并保持显式 `allowPrivateHost` 内网连通与测试桩 `fetchImpl` 兼容。
+- **损害与代价**: 新增 `src/runtime/outbound-http.ts`（255 非空行）；出站默认使用非连接复用 Agent（`keepAlive: false`）以杜绝跨校验边界连接池复用带来的状态污染，高频同域请求略增一次 TCP/TLS 建连开销；外部注入自定义 `fetchImpl` 的纯单测桩仍由调用方声明承担。
+- **证伪单测**: `tests/v810-socket-ssrf-rebinding.spec.ts`, `tests/stage7-web-tools.spec.ts`
+- **淘汰条件**: 若未来所有出站流量均强制经带策略执行能力的用户态安全透明代理/eBPF 出口网关统一拦截并固定解析，可收敛应用层自定义 `Agent` 与 socket 钩子（`Simplify`）。
+
+
