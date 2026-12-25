@@ -8,6 +8,7 @@ import { ModelPickerPopover } from '../model-picker/ModelPickerPopover'
 import { RoutingPoolsSection } from './RoutingPoolsSection'
 import { RoutingProvidersSection } from './RoutingProvidersSection'
 import { SegmentedControl, type SegmentedOption } from './SegmentedControl'
+import { SubagentRoutingSection } from './SubagentRoutingSection'
 
 const THINKING_OPTIONS: readonly SegmentedOption<string>[] = [
   { value: '', label: '默认' }, { value: 'off', label: 'off' }, { value: 'minimal', label: 'minimal' },
@@ -124,6 +125,7 @@ export function SettingsRoutingPanel(props: {
 
   return (
     <div className="gov-section">
+      <SubagentRoutingSection settings={props.settings} onMessage={props.onMessage} onRefresh={props.onRefresh} />
       <section className="gov-section">
         <div className="gov-section-head">
           <h3 className="gov-section-title">角色模型路由</h3>

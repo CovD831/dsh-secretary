@@ -1,16 +1,14 @@
-/** 工作区管理子面板：增删 Git 工作区、原地切换 editMode、配置 S2 编码并发上限（1–4）与清理过期 Worktree。 */
+/** 工作区管理子面板：增删 Git 工作区、收拢编辑模式到高级配置并清理过期 Worktree。 */
 import { FolderPlus, Save, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import { govApi } from '../../lib/api-gov'
+import { requestGovSection, type GovSectionId } from '../../lib/gov-deep-link'
 import type { WorkspaceDef } from '../../types'
 import { SegmentedControl, type SegmentedOption } from './SegmentedControl'
 
 const EDIT_MODE_OPTIONS: readonly SegmentedOption<'worktree' | 'in-place'>[] = [
-  { value: 'worktree', label: 'worktree' }, { value: 'in-place', label: 'in-place' },
-]
-const CONC_OPTIONS: readonly SegmentedOption<'1' | '2' | '3' | '4'>[] = [
-  { value: '1', label: '1' }, { value: '2', label: '2' }, { value: '3', label: '3' }, { value: '4', label: '4' },
+  { value: 'worktree', label: 'Worktree 隔离' }, { value: 'in-place', label: '原地修改' },
 ]
 const ISOLATION_OPTIONS: readonly SegmentedOption<'I1' | 'I2' | 'I3' | 'I4' | 'I5'>[] = [
   { value: 'I1', label: 'I1' }, { value: 'I2', label: 'I2' }, { value: 'I3', label: 'I3' },
@@ -33,6 +31,7 @@ function WorkspaceAdvancedEditor(props: {
   readonly busy: boolean
   readonly onSave: (patch: Partial<WorkspaceDef>) => Promise<void>
 }) {
+  const [editMode, setEditMode] = useState<'worktree' | 'in-place'>(props.ws.editMode ?? 'worktree')
   const [verifyText, setVerifyText] = useState((props.ws.verifyCommands ?? []).join('\n'))
   const [branchPrefix, setBranchPrefix] = useState(props.ws.branchPrefix ?? 'sec/')
   const [isolation, setIsolation] = useState<'I1' | 'I2' | 'I3' | 'I4' | 'I5'>(props.ws.isolation ?? 'I2')
@@ -41,6 +40,7 @@ function WorkspaceAdvancedEditor(props: {
   const [cowText, setCowText] = useState((props.ws.cowPaths ?? []).join(', '))
 
   useEffect(() => {
+    setEditMode(props.ws.editMode ?? 'worktree')
     setVerifyText((props.ws.verifyCommands ?? []).join('\n'))
     setBranchPrefix(props.ws.branchPrefix ?? 'sec/')
     setIsolation(props.ws.isolation ?? 'I2')
@@ -50,6 +50,7 @@ function WorkspaceAdvancedEditor(props: {
   }, [props.ws])
 
   const submit = () => void props.onSave({
+    editMode,
     verifyCommands: parseListInput(verifyText, true),
     branchPrefix: branchPrefix.trim() || 'sec/',
     isolation,
@@ -60,8 +61,16 @@ function WorkspaceAdvancedEditor(props: {
 
   return (
     <details className="gov-details" data-testid={`ws-advanced-${props.ws.id}`}>
-      <summary>高级配置（验证命令 · 分支前缀 · 隔离与单仓审批）</summary>
+      <summary>高级配置（编辑模式 · 验证命令 · 分支前缀 · 隔离与单仓审批）</summary>
       <div className="gov-details-body">
+        <div className="field">
+          <span className="field-label">编辑模式</span>
+          <SegmentedControl size="xs" testId={`ws-editmode-${props.ws.id}`} ariaLabel={`${props.ws.id} 编辑模式`}
+            options={EDIT_MODE_OPTIONS} value={editMode} onChange={setEditMode} />
+          {editMode === 'in-place' && (
+            <span className="gov-row-sub">原地修改直接在原目录读写，强制单任务互斥（并发为 1）</span>
+          )}
+        </div>
         <div className="field-row">
           <label className="field">
             <span className="field-label">分支前缀</span>
@@ -104,6 +113,7 @@ function WorkspaceAdvancedEditor(props: {
 
 export function SettingsWorkspacesPanel(props: {
   readonly workspaces: readonly WorkspaceDef[]
+  readonly onNavigate?: (section: GovSectionId, highlightSettingId?: string) => void
   readonly onMessage: (msg: string) => void
   readonly onRefresh: () => void
 }) {
@@ -111,9 +121,13 @@ export function SettingsWorkspacesPanel(props: {
   const [wsRepo, setWsRepo] = useState('')
   const [wsBranch, setWsBranch] = useState('main')
   const [wsEditMode, setWsEditMode] = useState<'worktree' | 'in-place'>('worktree')
-  const [wsMaxConc, setWsMaxConc] = useState(1)
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+
+  const jumpToSubagents = () => {
+    if (props.onNavigate) props.onNavigate('routing', 'routing-subagents')
+    else requestGovSection('routing', 'routing-subagents')
+  }
 
   const persistList = async (next: readonly WorkspaceDef[], okText: string) => {
     setBusy(true)
@@ -121,7 +135,8 @@ export function SettingsWorkspacesPanel(props: {
       await govApi.putWorkspaces(next)
       props.onMessage(okText)
       props.onRefresh()
-    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
+      return true
+    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)); return false }
     finally { setBusy(false) }
   }
 
@@ -130,10 +145,10 @@ export function SettingsWorkspacesPanel(props: {
     if (!id || !repository) { props.onMessage('请填写工作区别名和仓库绝对路径'); return }
     const next: WorkspaceDef[] = [
       ...props.workspaces,
-      { id, repository, baseBranch: wsBranch.trim() || 'main', editMode: wsEditMode, maxConcurrentCoding: wsMaxConc },
+      { id, repository, baseBranch: wsBranch.trim() || 'main', editMode: wsEditMode },
     ]
-    await persistList(next, `已保存工作区 ${id}`)
-    setWsId(''); setWsRepo('')
+    const ok = await persistList(next, `已保存工作区 ${id}`)
+    if (ok) { setWsId(''); setWsRepo(''); setWsEditMode('worktree') }
   }
 
   const pickRepoDir = async () => {
@@ -166,8 +181,13 @@ export function SettingsWorkspacesPanel(props: {
   return (
     <div className="gov-section">
       <div className="gov-section-head">
-        <h3 className="gov-section-title">工作区与并发上限（{props.workspaces.length}）</h3>
-        <button type="button" className="btn btn-ghost btn-xs" disabled={busy} onClick={() => void runGc()}>清理过期 Worktree</button>
+        <h3 className="gov-section-title">工作区（{props.workspaces.length}）</h3>
+        <div className="topbar-group">
+          <button type="button" className="btn btn-ghost btn-xs" data-testid="ws-jump-subagents" onClick={jumpToSubagents}>
+            子代理并发与递归在「模型」页设置
+          </button>
+          <button type="button" className="btn btn-ghost btn-xs" disabled={busy} onClick={() => void runGc()}>清理过期 Worktree</button>
+        </div>
       </div>
 
       <div className="field">
@@ -178,14 +198,6 @@ export function SettingsWorkspacesPanel(props: {
         <div className="topbar-group">
           <input className="input mono" value={wsRepo} onChange={e => setWsRepo(e.target.value)} placeholder="仓库绝对路径" />
           <button type="button" className="btn btn-sm" onClick={() => void pickRepoDir()}>选目录</button>
-          <SegmentedControl size="xs" testId="ws-add-editmode" ariaLabel="新建工作区编辑模式"
-            options={EDIT_MODE_OPTIONS} value={wsEditMode} onChange={setWsEditMode} />
-          <div className="gov-seg-labeled" title="编码并发槽上限">
-            <span className="gov-seg-label">并发</span>
-            <SegmentedControl size="xs" testId="ws-add-conc" ariaLabel="新建工作区并发上限"
-              options={CONC_OPTIONS} value={String(wsMaxConc) as '1' | '2' | '3' | '4'}
-              onChange={v => setWsMaxConc(Number(v))} />
-          </div>
           <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void addWorkspace()}>
             <FolderPlus size={13} /> 添加
           </button>
@@ -199,22 +211,13 @@ export function SettingsWorkspacesPanel(props: {
           <div key={w.id} className="gov-card">
             <div className="gov-card-head">
               <div className="gov-row-main">
-                <span className="gov-row-title">{w.id} <span className="pill mono">{w.baseBranch}</span></span>
+                <span className="gov-row-title">
+                  {w.id} <span className="pill mono">{w.baseBranch}</span>
+                  {w.editMode === 'in-place' && <span className="pill">原地互斥</span>}
+                </span>
                 <span className="gov-row-sub mono">{w.repository}</span>
               </div>
               <div className="topbar-group">
-                <SegmentedControl size="xs" testId={`ws-editmode-${w.id}`} ariaLabel={`${w.id} 编辑模式`}
-                  options={EDIT_MODE_OPTIONS} value={w.editMode ?? 'worktree'} disabled={busy}
-                  onChange={nextMode => void persistList(props.workspaces.map(x => x.id === w.id ? { ...x, editMode: nextMode } : x), `已切换 ${w.id} 为 ${nextMode}`)} />
-                <div className="gov-seg-labeled">
-                  <span className="gov-seg-label">并发</span>
-                  <SegmentedControl size="xs" testId={`ws-conc-${w.id}`} ariaLabel={`${w.id} 编码并发上限`}
-                    options={CONC_OPTIONS} value={String(w.maxConcurrentCoding ?? 1) as '1' | '2' | '3' | '4'} disabled={busy}
-                    onChange={v => {
-                      const nextMax = Number(v)
-                      void persistList(props.workspaces.map(x => x.id === w.id ? { ...x, maxConcurrentCoding: nextMax } : x), `已更新 ${w.id} 编码并发上限为 ${nextMax}`)
-                    }} />
-                </div>
                 {confirmRemoveId === w.id ? (
                   <>
                     <button
@@ -242,16 +245,18 @@ export function SettingsWorkspacesPanel(props: {
             <WorkspaceAdvancedEditor
               ws={w}
               busy={busy}
-              onSave={patch => persistList(
-                props.workspaces.map(x => {
-                  if (x.id !== w.id) return x
-                  const merged: WorkspaceDef = { ...x, ...patch }
-                  if (patch.approvalMode === undefined) delete (merged as { approvalMode?: unknown }).approvalMode
-                  if (patch.prepare === undefined) delete (merged as { prepare?: unknown }).prepare
-                  return merged
-                }),
-                `已保存 ${w.id} 高级配置`,
-              )}
+              onSave={async patch => {
+                await persistList(
+                  props.workspaces.map(x => {
+                    if (x.id !== w.id) return x
+                    const merged: WorkspaceDef = { ...x, ...patch }
+                    if (patch.approvalMode === undefined) delete (merged as { approvalMode?: unknown }).approvalMode
+                    if (patch.prepare === undefined) delete (merged as { prepare?: unknown }).prepare
+                    return merged
+                  }),
+                  `已保存 ${w.id} 高级配置`,
+                )
+              }}
             />
           </div>
         ))}

@@ -316,6 +316,7 @@ describe('v84 settings panels', () => {
       'app/src/components/governance/SettingsCompactionPanel.tsx',
       'app/src/components/governance/SettingsWorkspacesPanel.tsx',
       'app/src/components/governance/SettingsRoutingPanel.tsx',
+      'app/src/components/governance/SubagentRoutingSection.tsx',
       'app/src/components/governance/RoutingProvidersSection.tsx',
       'app/src/components/governance/ProviderModelFilterPicker.tsx',
       'app/src/components/governance/HarnessOverrideEditor.tsx',
