@@ -96,7 +96,8 @@ export class ConnectorGateway {
     if (refId === cfg.id) throw httpErr(400, '禁止自引用 secretRefId')
     const target = list.find(x => x.id === refId)
     if (!target) throw httpErr(400, `引用的安全存储条目不存在: ${refId}`)
-    if ((target.kind ?? 'http') !== 'token') throw httpErr(400, `secretRefId 仅支持指向 token 类型条目: ${refId}`)
+    if ((target.kind ?? 'http') !== 'token' && (target.kind ?? 'http') !== 'ssh') throw httpErr(400, `secretRefId 仅支持指向 token 或 ssh 类型条目: ${refId}`)
+    if (target.secretRefId) throw httpErr(400, `secretRefId 仅支持单跳引用，目标「${target.id}」本身已是引用条目`)
     if (!target.enabled) throw httpErr(400, `引用的安全存储条目已停用: ${refId}`)
     return this.vault.get(target.id)
   }
@@ -116,7 +117,7 @@ export class ConnectorGateway {
   private toPublic(c: StoredConnectorConfig, list: readonly StoredConnectorConfig[], refMap: Map<string, ConnectorRefTarget[]>): PublicConnectorView {
     const kind: ConnectorKind = c.kind ?? 'http'
     const ownSec = this.vault.get(c.id)
-    const refTarget = !ownSec && c.secretRefId ? list.find(x => x.id === c.secretRefId && (x.kind ?? 'http') === 'token') : undefined
+    const refTarget = !ownSec && c.secretRefId ? list.find(x => x.id === c.secretRefId && ((x.kind ?? 'http') === 'token' || (x.kind ?? 'http') === 'ssh')) : undefined
     const refSec = refTarget ? this.vault.get(refTarget.id) : undefined
     const sec = ownSec ?? refSec
     const baseMasked = formatSecretMask(sec, kind, { sshAuthType: c.sshAuthType })
@@ -150,7 +151,8 @@ export class ConnectorGateway {
     const next = buildStoredConnector(id, input, existing, nowIso)
     if (next.secretRefId) {
       const t = list.find(x => x.id === next.secretRefId)
-      if (!t || (t.kind ?? 'http') !== 'token') throw httpErr(400, `secretRefId 目标不存在或非 token 类型: ${next.secretRefId}`)
+      if (!t || ((t.kind ?? 'http') !== 'token' && (t.kind ?? 'http') !== 'ssh')) throw httpErr(400, `secretRefId 目标不存在或非 token/ssh 类型: ${next.secretRefId}`)
+      if (t.secretRefId) throw httpErr(400, `secretRefId 仅支持单跳引用，目标「${t.id}」本身已是引用条目`)
     }
     if (next.tlsRefId) {
       const t = list.find(x => x.id === next.tlsRefId)

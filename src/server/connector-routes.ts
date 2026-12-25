@@ -4,6 +4,7 @@ import type {
 } from '../runtime/connectors/index.ts'
 import { CONNECTOR_PRESETS } from '../runtime/connectors/index.ts'
 import { buildVaultOverview } from '../runtime/connectors/mtls-fetch.ts'
+import type { PrivateVaultStore } from '../runtime/connectors/vault-items.ts'
 import type { McpRegistry } from '../runtime/mcp-registry.ts'
 import type { ProviderManager } from '../runtime/providers.ts'
 import type { ExtraRouteHandler } from './http-server.ts'
@@ -11,6 +12,7 @@ import type { ExtraRouteHandler } from './http-server.ts'
 export interface ConnectorRoutesExtras {
   readonly providers?: ProviderManager
   readonly mcp?: McpRegistry
+  readonly vaultItems?: PrivateVaultStore
 }
 
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
@@ -101,6 +103,7 @@ export function createConnectorRoutes(connectors: ConnectorGateway, extras?: Con
         const entries = buildVaultOverview({
           vault: connectors.vault,
           connectors: connectors.listPublic(),
+          vaultItems: extras?.vaultItems?.listPublic(),
           providers: extras?.providers?.listProviders(),
           mcpServers: extras?.mcp?.listServers().servers,
         })

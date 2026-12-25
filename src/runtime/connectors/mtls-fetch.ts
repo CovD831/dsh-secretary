@@ -74,6 +74,9 @@ function maskSystemValue(slot: string, raw: string | undefined): string {
 export interface VaultOverviewInput {
   readonly vault: ConnectorVault
   readonly connectors: readonly PublicConnectorView[]
+  readonly vaultItems?: readonly {
+    readonly id: string; readonly name: string; readonly kind: 'login' | 'note'; readonly secretMasked?: string
+  }[]
   readonly providers?: readonly {
     readonly id: string; readonly name: string; readonly keyConfigured: boolean; readonly keyMasked?: string
     readonly keys?: readonly { readonly id: string; readonly name?: string; readonly keyConfigured: boolean; readonly keyMasked?: string }[]
@@ -100,8 +103,17 @@ export function buildVaultOverview(input: VaultOverviewInput): ManagedVaultEntry
     for (const [k, v] of Object.entries(s.headersMasked)) entries.push({ domain: 'mcp', ownerId: s.name, ownerName: s.name, slot: `hdr:${k}`, masked: v, configured: true })
     if (s.secretRefId) entries.push({ domain: 'mcp', ownerId: s.name, ownerName: s.name, slot: `ref:${s.secretRefId}`, masked: `ref:${s.secretRefId}`, configured: true })
   }
+  const vaultItemMap = new Map((input.vaultItems ?? []).map(i => [i.id, i]))
   for (const id of input.vault.listIds().sort()) {
-    if (id.startsWith('notif:')) {
+    if (id.startsWith('vault_item:')) {
+      const rest = id.slice('vault_item:'.length), sep = rest.indexOf(':')
+      const ownerId = sep >= 0 ? rest.slice(0, sep) : rest, slot = sep >= 0 ? rest.slice(sep + 1) : 'secret'
+      const item = vaultItemMap.get(ownerId), raw = input.vault.get(id)
+      const masked = slot === 'totp' ? 'TOTP · ***'
+        : slot === 'notes' ? `NOTE · ${raw?.length ?? 0} chars`
+          : (item?.secretMasked ?? (item?.kind === 'note' ? `NOTE · ${raw?.length ?? 0} chars` : (maskSecret(raw) ?? '***')))
+      entries.push({ domain: 'vault', ownerId, ownerName: item?.name ?? ownerId, slot, masked, configured: true })
+    } else if (id.startsWith('notif:')) {
       const parts = id.split(':'), ownerId = parts[1] ?? id, slot = parts.slice(2).join(':') || 'secret'
       entries.push({ domain: 'system', ownerId, ownerName: `notif:${ownerId}`, slot, masked: maskSystemValue(slot, input.vault.get(id)), configured: true })
     } else if (id.startsWith('mobile:')) {
