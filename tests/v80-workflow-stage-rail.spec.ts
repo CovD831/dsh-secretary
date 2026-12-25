@@ -341,4 +341,55 @@ describe('v8.0 Track A: Workflow Stage Rail & Run Snapshot Playback', () => {
     expect(css).not.toMatch(/#[0-9a-f]{3,8}\b/i)
     expect(css).not.toMatch(/transition\s*:\s*all/i)
   })
+
+  it('supports check step editing in WorkflowStepEditor and renders 打回返工 vs 中止流水线 + exit badge in WorkflowRunPanel', async () => {
+    const { WorkflowStepEditor } = await loadMod<{ WorkflowStepEditor: unknown }>('app/src/components/governance/WorkflowStepEditor.tsx')
+    const { WorkflowRunPanel } = await loadMod<{ WorkflowRunPanel: unknown }>('app/src/components/dock/WorkflowRunPanel.tsx')
+
+    const steps: EditableWorkflowStep[] = [
+      { kind: 'agent', id: 'impl', label: '实现', profile: 'executor', mode: 'coding', editMode: 'worktree', prompt: 'go' },
+      { kind: 'check', id: 'chk', label: '单测门', command: 'pnpm test', cwdFromStep: 'impl', reworkToStep: 'impl', maxReworks: 2 },
+    ]
+    const onChangeSteps = vi.fn()
+    const ed = mountTest()
+    await ed.render(React.createElement(WorkflowStepEditor, {
+      steps, selection: { stepId: 'chk' }, onChangeSteps, onSelect: () => {},
+    }))
+    expect(ed.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="校验命令"]')?.value).toBe('pnpm test')
+    expect(ed.host.querySelector<HTMLSelectElement>('select[aria-label="失败打回步骤"]')?.value).toBe('impl')
+    expect(ed.host.querySelector<HTMLSelectElement>('select[aria-label="返工上限"]')?.value).toBe('2')
+
+    const runs: WorkflowRunRecord[] = [
+      {
+        id: 'run-rw-open', recipeId: 'rw-flow', recipeName: '可打回流', input: 'test', status: 'waiting_gate', currentStepIndex: 2,
+        createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+        steps: [
+          { id: 'impl', kind: 'agent', label: '实现', status: 'completed', reworkCount: 1 },
+          { id: 'chk', kind: 'check', label: '脚本门', status: 'completed', command: 'pnpm test', exitCode: 0, reworkCount: 1, maxReworks: 2, reworkToStep: 'impl' },
+          { id: 'gt', kind: 'gate', label: '验收', status: 'waiting_gate', rulingId: 'rul-open', reworkToStep: 'impl', maxReworks: 1 },
+        ],
+      },
+      {
+        id: 'run-rw-exhausted', recipeId: 'rw-exhausted', recipeName: '已达上限流', input: 'test2', status: 'waiting_gate', currentStepIndex: 1,
+        createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+        steps: [
+          { id: 'impl', kind: 'agent', label: '实现', status: 'completed', reworkCount: 1 },
+          { id: 'gt', kind: 'gate', label: '验收', status: 'waiting_gate', rulingId: 'rul-ex', reworkToStep: 'impl', maxReworks: 1, reworkCount: 1 },
+        ],
+      },
+    ]
+    const panel = mountTest()
+    await panel.render(React.createElement(WorkflowRunPanel, {
+      runs, onOpenTask: () => {}, onPrecipitate: () => {}, onRefresh: () => {}, onToast: () => {},
+    }))
+    expect(panel.host.textContent).toContain('exit=0')
+    expect(panel.host.textContent).toContain('返工 1/2')
+    expect(panel.host.textContent).toContain('打回返工')
+
+    await React.act(async () => {
+      const btn = [...panel.host.querySelectorAll<HTMLButtonElement>('.wf-run-strip button')].find(b => b.textContent?.includes('/rw-exhausted'))!
+      btn.click()
+    })
+    expect(panel.host.textContent).toContain('中止流水线')
+  })
 })

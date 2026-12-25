@@ -60,10 +60,11 @@ export function WorkflowRunPanel(props: {
 
   const resolveGate = async (step: WorkflowStepRun, decision: 'approve' | 'reject') => {
     if (!step.rulingId) return
+    const canRework = Boolean(step.reworkToStep) && (step.reworkCount ?? 0) < (step.maxReworks ?? 1)
     setBusyId(step.rulingId)
     try {
       await api.resolveRuling(step.rulingId, decision, gateNotes[step.rulingId]?.trim())
-      props.onToast(decision === 'approve' ? '已放行工作流继续推进' : '已中止工作流')
+      props.onToast(decision === 'approve' ? '已放行工作流继续推进' : (canRework ? '已打回上游步骤返工' : '已中止工作流'))
       props.onRefresh()
     } catch (e) { props.onToast(e instanceof Error ? e.message : String(e)) }
     finally { setBusyId('') }
@@ -138,6 +139,9 @@ export function WorkflowRunPanel(props: {
                     <span className="pill pill-slate"><SkipForward size={10} /> 同源折叠{selectedStep.collapsedFromStepId ? ` ← ${selectedStep.collapsedFromStepId}` : ''}</span>
                   )}
                   {!selectedBranch && selectedStep.resolvedFromFallback && <span className="pill pill-brass">已语义降级</span>}
+                  {!selectedBranch && selectedStep.exitCode !== undefined && selectedStep.exitCode !== null && (
+                    <span className={`pill mono ${selectedStep.exitCode === 0 ? 'pill-sage' : 'pill-rust'}`}>exit={selectedStep.exitCode}</span>
+                  )}
                 </span>
                 <div className="topbar-group">
                   {selectedBranch ? (
@@ -164,6 +168,7 @@ export function WorkflowRunPanel(props: {
               {!selectedBranch && selectedStep.status === 'waiting_gate' && selectedStep.rulingId && (() => {
                 const rulingId = selectedStep.rulingId
                 const isAnnotating = annotatingGateId === rulingId && Boolean(gatePlanText)
+                const canRework = Boolean(selectedStep.reworkToStep) && (selectedStep.reworkCount ?? 0) < (selectedStep.maxReworks ?? 1)
                 return (
                   <div className="wf-gate-box">
                     <textarea
@@ -176,7 +181,7 @@ export function WorkflowRunPanel(props: {
                         <Check size={12} /> 拍板放行
                       </button>
                       <button type="button" className="btn btn-danger btn-xs" disabled={busyId === rulingId} onClick={() => void resolveGate(selectedStep, 'reject')}>
-                        <X size={12} /> 中止流水线
+                        <X size={12} /> {canRework ? '打回返工' : '中止流水线'}
                       </button>
                       {gatePlanText && (
                         <button type="button" className="btn btn-ghost btn-xs" onClick={() => setAnnotatingGateId(isAnnotating ? null : rulingId)}>

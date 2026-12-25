@@ -272,3 +272,14 @@
 - **损害与代价**: 新增 `src/server/storage-routes.ts`、`src/cli-clean.ts` 与 `SettingsStorageCard.tsx`；巡检周期内多一次轻量只读扫描与受管清理；外部历史删除须显式两步确认（CLI 需双旗标）。
 - **证伪单测**: `tests/v89-worktree-lifecycle-gc.spec.ts`, `tests/v89-storage-hygiene.spec.ts`, `tests/v89-repo-slim.spec.ts`, `tests/v89-storage-routes-ui.spec.ts`
 - **淘汰条件**: 若未来全量会话、附件与隔离工作树统一迁入具备原生生命周期 TTL 与配额回收的容器/对象存储底座，可收敛自研扫描器与 UI 卡片（`Simplify`）。
+
+## [MECH-028] 跨沙箱外部不可逆写命令补盲与工作流零 Token 脚本门有界打回
+- **状态**: active
+- **动作**: Tighten
+- **来源**: 对标 Tencent/LoopForge 工程长处收敛落地（拒收 DAG 重画布/MySQL/LLM 互审，吸收外部副作用围栏与确定性脚本门打回） · `src/runtime/sandbox-risk.ts` + `src/runtime/sandbox.ts` + `src/runtime/capabilities.ts` + `src/runtime/workflows/{types,check-rework,runner,store,index}.ts` + `app/src/lib/workflow-rail.ts` + `app/src/components/governance/{recipe-validate,WorkflowStageRail,WorkflowStepEditor,WorkflowRecipesTab}.tsx` + `app/src/components/dock/{WorkflowRunPanel,FocusWorkflowCards}.tsx`
+- **根因契约**: ① 将风险分类拆分至 `src/runtime/sandbox-risk.ts`，按 Shell 分段（`&&`/`||`/`;`/`|`/`\n`）补齐 `curl -d/-F/-T/-X/--json/--form/--upload-file`（大小写精准区分保住只读 `curl -fsSL`）、`wget --post-*`、`npm/pnpm/yarn/bun/cargo/poetry/vsce/ovsx publish`（仅精确匹配同段 `--dry-run` 放行）、`twine upload`/`gem push`/`docker|podman|helm push`/`kubectl`/`helm`/`terraform|tofu` 外部写 `ask` 审批门，并修复 `classifyCapabilityCommand` 串联命令前段 `readonly` 洗白后段 `spend` 的绕过缺陷；② `WorkflowStepSchema` 新增零 Token `kind: 'check'` 脚本校验步（严禁命令字符串模板插值防注入，走 `isHardRedline` + `classifyToolRisk` + `isUnmeasuredExit` 三态诚实 + Seatbelt 沙箱），并支持 `check`/`gate` 配置指向前置 `agent` 的有界打回 `reworkToStep`（`maxReworks` 硬顶 `1..2`，未测/硬红线禁返工），返工时复用上游同一 `worktree` 与 `taskId` 原地续修、记录 `workflow.rework` M0 事件并注入截断脱敏报错/驳回意见（`{{rework.feedback}}`），前端工作流编辑与焦点收件箱同步支持编排与「打回返工」状态投影。
+- **提升了什么**: 堵住包发布/容器推送/HTTP 写请求与复合能力命令的事前审批盲区；在不引入复杂 DAG 与额外模型开销的前提下，让声明式工作流具备确定性测试守门与受控原地自愈返工能力。
+- **损害与代价**: 新增 `src/runtime/sandbox-risk.ts` 与 `src/runtime/workflows/check-rework.ts` 两个薄模块；串联命令含非 `--dry-run` 发布/外写词段时统一要求老板拍板一次；工作流返工单步骤触发上限硬锁 2 次以防死循环烧 Token。
+- **证伪单测**: `tests/v810-loopforge-guards-workflow-check.spec.ts`, `tests/v80-workflow-stage-rail.spec.ts`
+- **淘汰条件**: 若未来底层 Pi 引擎原生统一托管容器级不可逆外部出站拦截与声明式检查点状态机，可收敛自研正则分段分类器与 `check-rework.ts` 胶水（`Simplify`）。
+

@@ -176,7 +176,7 @@ export function WorkflowRecipesTab(props: {
           </div>
         ) : (
           <div className="field">
-            <label className="field-label">步骤定义 JSON（支持 agent / parallel / gate、cwdFromStep、authorizesSpend 与 {'{{input}}'} 模板）</label>
+            <label className="field-label">步骤定义 JSON（支持 agent / parallel / gate / check、cwdFromStep、reworkToStep、authorizesSpend 与 {'{{input}}'} 模板）</label>
             <textarea className="wf-json-editor mono" aria-label="步骤定义 JSON" rows={13} value={editStepsJson} onChange={e => setEditStepsJson(e.target.value)} />
           </div>
         )}

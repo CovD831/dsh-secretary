@@ -18,7 +18,7 @@ export interface RecipeBranchPreview {
 
 export interface RecipeStepPreview {
   readonly id: string
-  readonly kind: 'agent' | 'parallel' | 'gate'
+  readonly kind: 'agent' | 'parallel' | 'gate' | 'check'
   readonly label: string
   readonly profile?: string
   readonly mode?: string
@@ -29,6 +29,10 @@ export interface RecipeStepPreview {
   readonly showStepOutput?: string
   readonly authorizesSpend?: boolean
   readonly question?: string
+  readonly command?: string
+  readonly timeoutSeconds?: number
+  readonly reworkToStep?: string
+  readonly maxReworks?: number
   readonly branches?: readonly RecipeBranchPreview[]
 }
 
@@ -135,26 +139,62 @@ export function validateRecipeDraft(input: {
       if (!STEP_ID_RE.test(id)) errors.push(`${p}.id: 须字母开头，仅含字母/数字/下划线/连字符`)
       if (!nonEmptyStr(raw.question) || raw.question.trim().length > 400) errors.push(`${p}.question: 必须为 1–400 字非空字符串`)
       if (raw.authorizesSpend !== undefined && typeof raw.authorizesSpend !== 'boolean') errors.push(`${p}.authorizesSpend: 必须为布尔值`)
+      if (raw.reworkToStep !== undefined && (typeof raw.reworkToStep !== 'string' || !STEP_ID_RE.test(raw.reworkToStep))) {
+        errors.push(`${p}.reworkToStep: 非法步骤 ID 引用`)
+      }
+      if (raw.maxReworks !== undefined && (!Number.isInteger(raw.maxReworks) || Number(raw.maxReworks) < 1 || Number(raw.maxReworks) > 2)) {
+        errors.push(`${p}.maxReworks: 须为 1–2 的整数`)
+      }
       previews.push({
         id: id || '?', kind: 'gate', label: nonEmptyStr(raw.label) ? raw.label.trim() : (id || '?'),
         ...(nonEmptyStr(raw.question) ? { question: raw.question.trim() } : {}),
         ...(nonEmptyStr(raw.showStepOutput) ? { showStepOutput: raw.showStepOutput.trim() } : {}),
         ...(raw.authorizesSpend === true ? { authorizesSpend: true } : {}),
+        ...(typeof raw.reworkToStep === 'string' ? { reworkToStep: raw.reworkToStep } : {}),
+        ...(typeof raw.maxReworks === 'number' ? { maxReworks: raw.maxReworks } : {}),
+      })
+    } else if (kind === 'check') {
+      if (!STEP_ID_RE.test(id)) errors.push(`${p}.id: 须字母开头，仅含字母/数字/下划线/连字符`)
+      if (!nonEmptyStr(raw.command) || raw.command.trim().length > 2000) errors.push(`${p}.command: 必须为 1–2000 字非空字符串`)
+      if (raw.cwdFromStep !== undefined && (typeof raw.cwdFromStep !== 'string' || !STEP_ID_RE.test(raw.cwdFromStep))) {
+        errors.push(`${p}.cwdFromStep: 非法步骤 ID 引用`)
+      }
+      if (raw.timeoutSeconds !== undefined && (!Number.isInteger(raw.timeoutSeconds) || Number(raw.timeoutSeconds) < 1 || Number(raw.timeoutSeconds) > 600)) {
+        errors.push(`${p}.timeoutSeconds: 须为 1–600 的整数`)
+      }
+      if (raw.reworkToStep !== undefined && (typeof raw.reworkToStep !== 'string' || !STEP_ID_RE.test(raw.reworkToStep))) {
+        errors.push(`${p}.reworkToStep: 非法步骤 ID 引用`)
+      }
+      if (raw.maxReworks !== undefined && (!Number.isInteger(raw.maxReworks) || Number(raw.maxReworks) < 1 || Number(raw.maxReworks) > 2)) {
+        errors.push(`${p}.maxReworks: 须为 1–2 的整数`)
+      }
+      previews.push({
+        id: id || '?', kind: 'check', label: nonEmptyStr(raw.label) ? raw.label.trim() : (id || '?'),
+        ...(nonEmptyStr(raw.command) ? { command: raw.command.trim() } : {}),
+        ...(typeof raw.cwdFromStep === 'string' ? { cwdFromStep: raw.cwdFromStep } : {}),
+        ...(typeof raw.timeoutSeconds === 'number' ? { timeoutSeconds: raw.timeoutSeconds } : {}),
+        ...(typeof raw.reworkToStep === 'string' ? { reworkToStep: raw.reworkToStep } : {}),
+        ...(typeof raw.maxReworks === 'number' ? { maxReworks: raw.maxReworks } : {}),
       })
     } else {
-      errors.push(`${p}.kind: 仅支持 agent / parallel / gate（收到 "${String(kind)}"）`)
+      errors.push(`${p}.kind: 仅支持 agent / parallel / gate / check（收到 "${String(kind)}"）`)
     }
   })
 
   // 检查跨步骤引用是否在前面已定义
   const priorIds = new Set<string>()
+  const priorAgents = new Set<string>()
   previews.forEach((s, idx) => {
     if (s.cwdFromStep && !priorIds.has(s.cwdFromStep)) errors.push(`steps[${idx}].cwdFromStep: 引用的前置步骤 "${s.cwdFromStep}" 不存在`)
     if (s.showStepOutput && !priorIds.has(s.showStepOutput)) errors.push(`steps[${idx}].showStepOutput: 引用的前置步骤 "${s.showStepOutput}" 不存在`)
+    if (s.reworkToStep && !priorAgents.has(s.reworkToStep)) errors.push(`steps[${idx}].reworkToStep: 必须指向前置的 agent 步骤（未找到 "${s.reworkToStep}"）`)
     s.branches?.forEach((b, bi) => {
       if (b.cwdFromStep && !priorIds.has(b.cwdFromStep)) errors.push(`steps[${idx}].branches[${bi}].cwdFromStep: 引用的前置步骤 "${b.cwdFromStep}" 不存在`)
     })
-    if (s.id !== '?') priorIds.add(s.id)
+    if (s.id !== '?') {
+      priorIds.add(s.id)
+      if (s.kind === 'agent') priorAgents.add(s.id)
+    }
   })
 
   return {

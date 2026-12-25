@@ -28,7 +28,7 @@ export interface WorkflowBranchRun {
 
 export interface WorkflowStepRun {
   readonly id: string
-  readonly kind: 'agent' | 'parallel' | 'gate'
+  readonly kind: 'agent' | 'parallel' | 'gate' | 'check'
   readonly label: string
   readonly status: string
   readonly profile?: string
@@ -42,6 +42,11 @@ export interface WorkflowStepRun {
   readonly gateNote?: string
   readonly skippedReason?: string
   readonly collapsedFromStepId?: string
+  readonly command?: string
+  readonly exitCode?: number | null
+  readonly reworkToStep?: string
+  readonly maxReworks?: number
+  readonly reworkCount?: number
   readonly output?: string
   readonly error?: string
   readonly branches?: readonly WorkflowBranchRun[]

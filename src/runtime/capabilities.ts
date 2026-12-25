@@ -24,18 +24,13 @@ const COLAB_KIT_SAFE_RE = /\bcolab-kit\b[^\n;&|]*\b(?:status|doctor|ls|pull|stop
 const COLAB_SPEND_RE = /\bcolab\b[^\n;&|]*\b(?:new|exec|install|drivemount|edit|pay|restart-kernel)\b/i
 const COLAB_SAFE_RE = /\bcolab\b[^\n;&|]*\b(?:ls|log|help|readme|download|--help|-h)\b/i
 
-const GH_MUTATE_RE = /\bgh\b[^\n;&|]*(?:\b(?:pr|issue)\s+(?:create|merge|close|reopen|edit|comment|review|ready|checkout)|(?:\brepo|\brelease|\bgist|\bsecret|\bvariable|\bssh-key|\bgpg-key)\s+(?:create|delete|edit|set|remove|rename|archive|fork)|(?:\bworkflow\s+(?:run|enable|disable))|(?:\brun\s+(?:rerun|cancel|delete))|(?:\bauth\s+(?:login|logout|token|refresh))|\bapi\b[^\n;&|]*(?:-X\s*(?:POST|PUT|PATCH|DELETE)|--method(?:=|\s+)(?:POST|PUT|PATCH|DELETE)|(?:^|\s)(?:-f|-F|--field|--raw-field|--input)\b))/i
+const GH_MUTATE_RE = /\bgh\b[^\n;&|]*(?:\b(?:pr|issue)\s+(?:create|merge|close|reopen|edit|comment|review|ready|checkout|delete|transfer|pin|unpin|lock|unlock)|(?:\brepo|\brelease|\bgist|\bsecret|\bvariable|\bssh-key|\bgpg-key)\s+(?:create|delete|edit|set|remove|rename|archive|fork|upload)|(?:\bworkflow\s+(?:run|enable|disable))|(?:\brun\s+(?:rerun|cancel|delete))|(?:\bauth\s+(?:login|logout|token|refresh))|\bapi\b[^\n;&|]*(?:-X\s*(?:POST|PUT|PATCH|DELETE)|--method(?:=|\s+)(?:POST|PUT|PATCH|DELETE)|(?:^|\s)(?:-f|-F|--field|--raw-field|--input)\b))/i
 const GH_SAFE_RE = /\bgh\b[^\n;&|]*(?:\b(?:pr|issue)\s+(?:list|view|status|checks|diff)|\brepo\s+(?:view|list)|\brun\s+(?:list|view)|\brelease\s+(?:list|view)|\bworkflow\s+(?:list|view)|\bauth\s+status|\bstatus\b|\bsearch\s+(?:repos|issues|prs|code|commits)|\bapi\b|--help|-h|--version)/i
 
 const WRANGLER_MUTATE_RE = /\bwrangler\b[^\n;&|]*\b(?:deploy|publish|delete|destroy|rollback|secret\s+(?:put|delete|bulk)|pages\s+(?:deploy|project\s+create|project\s+delete)|d1\s+(?:execute|create|delete|migrations\s+apply)|kv(?::|\s+)(?:key\s+(?:put|delete)|namespace\s+(?:create|delete)|bulk\s+(?:put|delete))|r2\s+(?:bucket\s+(?:create|delete)|object\s+(?:put|delete))|queues\s+(?:create|delete)|login|logout)\b/i
 const WRANGLER_SAFE_RE = /\bwrangler\b[^\n;&|]*(?:\bwhoami\b|\bdeployments\s+list\b|\bversions\s+list\b|\bpages\s+(?:project\s+list|deployment\s+list)\b|\bd1\s+(?:list|info)\b|\bkv(?::|\s+)(?:namespace\s+list|key\s+(?:list|get))\b|\br2\s+bucket\s+list\b|\bsecret\s+list\b|--help|-h|--version|-v)/i
 
-/** 识别命令是否触发 gflow / colab / colab-kit 扣费或算力启停；未知子命令按三态诚实保守视为 spend（必须审批）。 */
-export function classifyCapabilityCommand(command: string): CapabilityCommandClassification | undefined {
-  const cmd = command.trim()
-  if (!cmd) return undefined
-
-  const hits: CapabilityCommandClassification[] = []
+function classifyCommandSegment(cmd: string, hits: CapabilityCommandClassification[]): void {
   if (GFLOW_CMD_RE.test(cmd)) {
     if (GFLOW_SPEND_RE.test(cmd)) {
       hits.push({ capability: 'gflow', action: 'spend', reason: 'Google Flow 扣积分/生成或变更操作（需老板事前确认）' })
@@ -63,7 +58,6 @@ export function classifyCapabilityCommand(command: string): CapabilityCommandCla
       hits.push({ capability: 'colab', action: 'spend', reason: '未在只读白名单内的 colab 命令（保守要求审批）' })
     }
   }
-
   if (GH_CMD_RE.test(cmd)) {
     if (GH_MUTATE_RE.test(cmd)) {
       hits.push({ capability: 'github', action: 'spend', reason: 'GitHub CLI 外部写/发布/变更操作（需老板事前确认）' })
@@ -82,7 +76,17 @@ export function classifyCapabilityCommand(command: string): CapabilityCommandCla
       hits.push({ capability: 'cloudflare', action: 'spend', reason: '未在只读白名单内的 wrangler 命令（保守要求审批）' })
     }
   }
+}
 
+/** 识别命令是否触发 gflow / colab / colab-kit / gh / wrangler 扣费或外发变更；按命令分段聚合，任一段命中 spend 即升级。 */
+export function classifyCapabilityCommand(command: string): CapabilityCommandClassification | undefined {
+  const trimmed = command.trim()
+  if (!trimmed) return undefined
+  const hits: CapabilityCommandClassification[] = []
+  for (const seg of trimmed.split(/(?:&&|\|\||[;&|\n])+/)) {
+    const clean = seg.trim()
+    if (clean) classifyCommandSegment(clean, hits)
+  }
   if (hits.length === 0) return undefined
   return hits.find(h => h.action === 'spend') ?? hits[0]
 }
@@ -183,6 +187,6 @@ export const EXTERNAL_CAPABILITY_SPEND_PATTERNS: readonly string[] = [
   '\\bgflow\\b[^\\n;&|]*\\b(?:image|video|movie|run|audio|scene|upscale|media\\s+trash)\\b',
   '\\bcolab-kit\\b[^\\n;&|]*\\b(?:launch|stage-data|build-env)\\b',
   '\\bcolab\\b[^\\n;&|]*\\b(?:new|exec|install|pay)\\b',
-  '\\bgh\\b[^\\n;&|]*\\b(?:pr\\s+(?:create|merge|close)|issue\\s+(?:create|close)|release\\s+(?:create|delete)|auth\\s+token)\\b',
+  '\\bgh\\b[^\\n;&|]*(?:\\b(?:pr|issue)\\s+(?:create|merge|close|reopen|edit|comment|review|delete|transfer|pin|unpin|lock|unlock)|\\brelease\\s+(?:create|delete|upload)|\\bauth\\s+token\\b|\\bapi\\b[^\\n;&|]*(?:-X\\s*(?:POST|PUT|PATCH|DELETE)|--method(?:=|\\s+)(?:POST|PUT|PATCH|DELETE)|(?:^|\\s)(?:-f|-F|--field|--raw-field|--input)\\b))',
   '\\bwrangler\\b[^\\n;&|]*\\b(?:deploy|publish|delete|destroy|secret\\s+(?:put|delete)|pages\\s+deploy|d1\\s+execute)\\b',
 ]

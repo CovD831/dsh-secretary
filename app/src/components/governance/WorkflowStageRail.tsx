@@ -6,9 +6,9 @@ const STATUS_LABELS: Record<string, string> = {
   pending: '待运行', running: '推进中', waiting_gate: '待拍板',
   completed: '已完成', skipped: '已自动折叠', failed: '失败', cancelled: '已中止',
 }
-const INSERT_KINDS: ReadonlyArray<readonly [WorkflowStepKind, string]> = [['agent', '步骤'], ['parallel', '并行'], ['gate', '拍板门']]
+const INSERT_KINDS: ReadonlyArray<readonly [WorkflowStepKind, string]> = [['agent', '步骤'], ['parallel', '并行'], ['check', '脚本门'], ['gate', '拍板门']]
 const statusPill = (s?: string) => (s === 'completed' ? 'pill-sage' : s === 'running' ? 'pill-brass' : (s === 'waiting_gate' || s === 'failed' || s === 'cancelled') ? 'pill-rust' : 'pill-slate')
-const kindPill = (k: WorkflowStepKind) => (k === 'gate' ? 'pill-rust' : k === 'parallel' ? 'pill-brass' : 'pill-sage')
+const kindPill = (k: WorkflowStepKind) => (k === 'gate' ? 'pill-rust' : k === 'parallel' ? 'pill-brass' : k === 'check' ? 'pill-slate' : 'pill-sage')
 const dotStatus = (s?: string) => (s === 'running' ? 'is-running' : s === 'waiting_gate' ? 'is-approval' : s === 'failed' ? 'is-error' : s === 'completed' ? 'is-idle' : '')
 
 function StepConnector() {
@@ -98,6 +98,12 @@ export function WorkflowStageRail(props: {
                     )}
                     {node.resolvedFromFallback && <span className="pill pill-brass">已语义降级</span>}
                     {node.authorizesSpend && <span className="pill pill-rust">扣费授权门</span>}
+                    {!isEdit && node.exitCode !== undefined && node.exitCode !== null && (
+                      <span className={`pill mono ${node.exitCode === 0 ? 'pill-sage' : 'pill-rust'}`}>exit={node.exitCode}</span>
+                    )}
+                    {!isEdit && node.reworkCount && node.reworkCount > 0 ? (
+                      <span className="pill pill-brass mono">返工 {node.reworkCount}{node.reworkToStep ? `/${node.maxReworks ?? 1}` : ''}</span>
+                    ) : null}
                     {!isEdit && node.rulingId && <span className="pill pill-rust mono">{node.rulingId}</span>}
                     {!isEdit && node.taskId && <span className="pill mono">{node.taskId}</span>}
                   </span>
@@ -118,12 +124,14 @@ export function WorkflowStageRail(props: {
                 )}
               </div>
 
-              {isEdit && (node.cwdFromStep || node.skipIfSameTargetAs || node.showStepOutput || node.capabilities?.length || node.question) && (
+              {isEdit && (node.cwdFromStep || node.skipIfSameTargetAs || node.showStepOutput || node.capabilities?.length || node.question || node.command || node.reworkToStep) && (
                 <div className="wf-node-meta mono">
                   {node.capabilities?.length ? <span className="pill">+{node.capabilities.join(',+')}</span> : null}
                   {node.cwdFromStep ? <span>cwd←{node.cwdFromStep}</span> : null}
                   {node.skipIfSameTargetAs ? <span>同源折叠:{node.skipIfSameTargetAs}</span> : null}
                   {node.showStepOutput ? <span>审阅:{node.showStepOutput}</span> : null}
+                  {node.reworkToStep ? <span>打回→{node.reworkToStep}×{node.maxReworks ?? 1}</span> : null}
+                  {node.command ? <span className="wf-node-q">$ {node.command}</span> : null}
                   {node.question ? <span className="wf-node-q">{node.question}</span> : null}
                 </div>
               )}

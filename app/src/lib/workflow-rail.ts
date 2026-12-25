@@ -1,7 +1,7 @@
 /** 工作流可视化编排轨道的数据模型、双向序列化、引用自清理、模板芯片推导与运行态只读投影。 */
 import type { WorkflowRunRecord } from '../types.ts'
 
-export type WorkflowStepKind = 'agent' | 'parallel' | 'gate'
+export type WorkflowStepKind = 'agent' | 'parallel' | 'gate' | 'check'
 export type WorkflowAgentMode = 'readonly' | 'coding'
 export type WorkflowEditMode = 'worktree' | 'in-place'
 
@@ -14,7 +14,8 @@ export interface EditableAgentBranch {
 export type EditableWorkflowStep =
   | (EditableAgentBranch & { readonly kind: 'agent' })
   | { readonly kind: 'parallel'; readonly id: string; readonly label?: string; readonly branches: readonly EditableAgentBranch[] }
-  | { readonly kind: 'gate'; readonly id: string; readonly label?: string; readonly question: string; readonly showStepOutput?: string; readonly authorizesSpend?: boolean }
+  | { readonly kind: 'gate'; readonly id: string; readonly label?: string; readonly question: string; readonly showStepOutput?: string; readonly authorizesSpend?: boolean; readonly reworkToStep?: string; readonly maxReworks?: number }
+  | { readonly kind: 'check'; readonly id: string; readonly label?: string; readonly command: string; readonly cwdFromStep?: string; readonly timeoutSeconds?: number; readonly reworkToStep?: string; readonly maxReworks?: number }
 
 export interface TemplateChip { readonly expr: string; readonly label: string; readonly sourceStepId?: string }
 export interface WorkflowSelection { readonly stepId: string; readonly branchId?: string }
@@ -35,12 +36,15 @@ export interface WorkflowRailNode {
   readonly capabilities?: readonly string[]; readonly cwdFromStep?: string; readonly skipIfSameTargetAs?: string
   readonly collapsedFromStepId?: string; readonly skippedReason?: string; readonly showStepOutput?: string
   readonly authorizesSpend?: boolean; readonly question?: string; readonly gateNote?: string
+  readonly command?: string; readonly exitCode?: number | null; readonly reworkToStep?: string
+  readonly maxReworks?: number; readonly reworkCount?: number
   readonly rulingId?: string; readonly taskId?: string; readonly hasOutput?: boolean
   readonly error?: string; readonly branches?: readonly WorkflowRailBranchNode[]
 }
 
 const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v))
 const optStr = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v : undefined)
+const optReworkCap = (v: unknown): number | undefined => (typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 2 ? v : undefined)
 const nextUniqueId = (base: string, used: ReadonlySet<string>) => { let i = 1; while (used.has(`${base}_${i}`)) i += 1; return `${base}_${i}` }
 
 function parseBranch(raw: unknown, allowSkip: boolean): EditableAgentBranch | null {
@@ -76,10 +80,19 @@ export function parseEditableSteps(stepsOrParsed: unknown): EditableWorkflowStep
       out.push({ kind: 'parallel', id: typeof item.id === 'string' ? item.id : '', ...(label ? { label } : {}), branches })
     } else if (item.kind === 'gate') {
       if (item.authorizesSpend !== undefined && typeof item.authorizesSpend !== 'boolean') return null
-      const label = optStr(item.label), show = optStr(item.showStepOutput)
+      const label = optStr(item.label), show = optStr(item.showStepOutput), rw = optStr(item.reworkToStep), cap = rw ? optReworkCap(item.maxReworks) : undefined
       out.push({
         kind: 'gate', id: typeof item.id === 'string' ? item.id : '', question: typeof item.question === 'string' ? item.question : '',
         ...(label ? { label } : {}), ...(show ? { showStepOutput: show } : {}), ...(item.authorizesSpend === true ? { authorizesSpend: true } : {}),
+        ...(rw ? { reworkToStep: rw } : {}), ...(cap ? { maxReworks: cap } : {}),
+      })
+    } else if (item.kind === 'check') {
+      const label = optStr(item.label), cwd = optStr(item.cwdFromStep), rw = optStr(item.reworkToStep), cap = rw ? optReworkCap(item.maxReworks) : undefined
+      const timeout = typeof item.timeoutSeconds === 'number' && Number.isInteger(item.timeoutSeconds) && item.timeoutSeconds >= 1 && item.timeoutSeconds <= 600 ? item.timeoutSeconds : undefined
+      out.push({
+        kind: 'check', id: typeof item.id === 'string' ? item.id : '', command: typeof item.command === 'string' ? item.command : '',
+        ...(label ? { label } : {}), ...(cwd ? { cwdFromStep: cwd } : {}), ...(timeout ? { timeoutSeconds: timeout } : {}),
+        ...(rw ? { reworkToStep: rw } : {}), ...(cap ? { maxReworks: cap } : {}),
       })
     } else return null
   }
@@ -100,7 +113,11 @@ function serializeBranch(b: EditableAgentBranch, allowSkip: boolean): Record<str
 export const serializeEditableSteps = (steps: readonly EditableWorkflowStep[]): string => JSON.stringify(steps.map(s => {
   if (s.kind === 'agent') return { kind: 'agent', ...serializeBranch(s, true) }
   if (s.kind === 'parallel') return { kind: 'parallel', id: s.id, ...(s.label?.trim() ? { label: s.label } : {}), branches: s.branches.map(b => serializeBranch(b, false)) }
-  return { kind: 'gate', id: s.id, ...(s.label?.trim() ? { label: s.label } : {}), ...(s.showStepOutput?.trim() ? { showStepOutput: s.showStepOutput.trim() } : {}), ...(s.authorizesSpend === true ? { authorizesSpend: true } : {}), question: s.question }
+  const rw = s.reworkToStep?.trim() ? { reworkToStep: s.reworkToStep.trim(), ...(s.maxReworks ? { maxReworks: Math.min(2, Math.max(1, s.maxReworks)) } : {}) } : {}
+  if (s.kind === 'check') {
+    return { kind: 'check', id: s.id, ...(s.label?.trim() ? { label: s.label } : {}), ...(s.cwdFromStep?.trim() ? { cwdFromStep: s.cwdFromStep.trim() } : {}), ...(s.timeoutSeconds ? { timeoutSeconds: s.timeoutSeconds } : {}), ...rw, command: s.command }
+  }
+  return { kind: 'gate', id: s.id, ...(s.label?.trim() ? { label: s.label } : {}), ...(s.showStepOutput?.trim() ? { showStepOutput: s.showStepOutput.trim() } : {}), ...(s.authorizesSpend === true ? { authorizesSpend: true } : {}), ...rw, question: s.question }
 }), null, 2)
 
 function cleanBranch(b: EditableAgentBranch, priorAgents: ReadonlySet<string>, allowSkip: boolean): EditableAgentBranch {
@@ -117,8 +134,17 @@ export function cleanStepReferences(steps: readonly EditableWorkflowStep[]): Edi
     const id = s.id.trim()
     if (s.kind === 'agent') { const c = cleanBranch(s, priorAgents, true); if (id) { priorAgents.add(id); priorOutputs.add(id) } return { ...c, kind: 'agent' } }
     if (s.kind === 'parallel') { const br = s.branches.map(b => cleanBranch(b, priorAgents, false)); if (id) priorOutputs.add(id); return { ...s, branches: br } }
+    if (s.kind === 'check') {
+      const cwd = s.cwdFromStep && priorAgents.has(s.cwdFromStep) ? s.cwdFromStep : undefined
+      const rw = s.reworkToStep && priorAgents.has(s.reworkToStep) ? s.reworkToStep : undefined
+      if (id) priorOutputs.add(id)
+      const { cwdFromStep: _c, reworkToStep: _r, maxReworks: _m, ...rest } = s
+      return { ...rest, ...(cwd ? { cwdFromStep: cwd } : {}), ...(rw ? { reworkToStep: rw, ...(s.maxReworks ? { maxReworks: s.maxReworks } : {}) } : {}) }
+    }
     const show = s.showStepOutput && priorOutputs.has(s.showStepOutput) ? s.showStepOutput : undefined
-    const { showStepOutput: _sh, ...rest } = s; return { ...rest, ...(show ? { showStepOutput: show } : {}) }
+    const rw = s.reworkToStep && priorAgents.has(s.reworkToStep) ? s.reworkToStep : undefined
+    const { showStepOutput: _sh, reworkToStep: _r, maxReworks: _m, ...rest } = s
+    return { ...rest, ...(show ? { showStepOutput: show } : {}), ...(rw ? { reworkToStep: rw, ...(s.maxReworks ? { maxReworks: s.maxReworks } : {}) } : {}) }
   })
 }
 
@@ -126,11 +152,14 @@ export function insertWorkflowStep(steps: readonly EditableWorkflowStep[], index
   if (steps.length >= 16) return [...steps]
   const at = Math.max(0, Math.min(index, steps.length)), used = new Set(steps.map(s => s.id))
   const prevOut = [...steps.slice(0, at)].reverse().find(s => (s.kind === 'agent' || s.kind === 'parallel') && s.id.trim())?.id
+  const prevAgent = [...steps.slice(0, at)].reverse().find(s => s.kind === 'agent' && s.id.trim())?.id
   const step: EditableWorkflowStep = kind === 'agent'
     ? { kind: 'agent', id: nextUniqueId('step', used), label: '新步骤', profile: 'executor', mode: 'readonly', prompt: '{{input}}' }
     : kind === 'parallel'
       ? { kind: 'parallel', id: nextUniqueId('parallel', used), label: '并行会诊', branches: [{ id: 'branch_1', label: '视角 1', profile: 'lead', mode: 'readonly', prompt: '{{input}}' }, { id: 'branch_2', label: '视角 2', profile: 'ideator', mode: 'readonly', prompt: '{{input}}' }] }
-      : { kind: 'gate', id: nextUniqueId('gate', used), label: '人工拍板', question: '确认继续执行下游步骤？', ...(prevOut ? { showStepOutput: prevOut } : {}) }
+      : kind === 'check'
+        ? { kind: 'check', id: nextUniqueId('check', used), label: '脚本校验', command: 'pnpm test', ...(prevAgent ? { cwdFromStep: prevAgent, reworkToStep: prevAgent, maxReworks: 1 } : {}) }
+        : { kind: 'gate', id: nextUniqueId('gate', used), label: '人工拍板', question: '确认继续执行下游步骤？', ...(prevOut ? { showStepOutput: prevOut } : {}) }
   const next = [...steps]; next.splice(at, 0, step); return cleanStepReferences(next)
 }
 
@@ -153,9 +182,11 @@ export function changeWorkflowStepKind(steps: readonly EditableWorkflowStep[], i
   })
   const converted: EditableWorkflowStep = nextKind === 'gate'
     ? { kind: 'gate', id: prev.id, ...lbl, question: '确认继续执行下游步骤？' }
-    : nextKind === 'parallel'
-      ? { kind: 'parallel', id: prev.id, ...lbl, branches: [{ id: 'branch_1', ...(prev.kind === 'agent' ? { ...lbl, ...fromBr(prev) } : { label: '分支 1', profile: 'executor', mode: 'readonly', prompt: '{{input}}' }) }] }
-      : { kind: 'agent', id: prev.id, ...lbl, ...(prev.kind === 'parallel' ? fromBr(prev.branches[0]) : { profile: 'executor', mode: 'readonly', prompt: '{{input}}' }) }
+    : nextKind === 'check'
+      ? { kind: 'check', id: prev.id, ...lbl, command: 'pnpm test' }
+      : nextKind === 'parallel'
+        ? { kind: 'parallel', id: prev.id, ...lbl, branches: [{ id: 'branch_1', ...(prev.kind === 'agent' ? { ...lbl, ...fromBr(prev) } : { label: '分支 1', profile: 'executor', mode: 'readonly', prompt: '{{input}}' }) }] }
+        : { kind: 'agent', id: prev.id, ...lbl, ...(prev.kind === 'parallel' ? fromBr(prev.branches[0]) : { profile: 'executor', mode: 'readonly', prompt: '{{input}}' }) }
   return cleanStepReferences(steps.map((s, i) => (i === index ? converted : s)))
 }
 
@@ -201,6 +232,8 @@ export function listAvailableTemplateChips(steps: readonly EditableWorkflowStep[
     } else if (s.kind === 'parallel') {
       chips.push({ expr: `{{steps.${sid}.output}}`, label: `${title} 汇总`, sourceStepId: sid })
       for (const b of s.branches) if (b.id.trim()) chips.push({ expr: `{{steps.${sid}.${b.id.trim()}.output}}`, label: `${b.label?.trim() || b.id.trim()} 输出`, sourceStepId: sid })
+    } else if (s.kind === 'check') {
+      chips.push({ expr: `{{steps.${sid}.output}}`, label: `${title} 校验输出`, sourceStepId: sid })
     } else chips.push({ expr: `{{gate.${sid}.note}}`, label: `${title} 批注`, sourceStepId: sid })
   }
   return chips
@@ -216,7 +249,8 @@ export const buildRailNodesFromSteps = (steps: readonly EditableWorkflowStep[]):
   const label = s.label?.trim() || s.id
   if (s.kind === 'agent') return { ...mapEditableBranch(s), index, kind: 'agent', label, ...(s.skipIfSameTargetAs ? { skipIfSameTargetAs: s.skipIfSameTargetAs } : {}) }
   if (s.kind === 'parallel') return { index, id: s.id, kind: 'parallel', label, branches: s.branches.map(mapEditableBranch) }
-  return { index, id: s.id, kind: 'gate', label, question: s.question, ...(s.showStepOutput ? { showStepOutput: s.showStepOutput } : {}), ...(s.authorizesSpend === true ? { authorizesSpend: true } : {}) }
+  if (s.kind === 'check') return { index, id: s.id, kind: 'check', label, command: s.command, ...(s.cwdFromStep ? { cwdFromStep: s.cwdFromStep } : {}), ...(s.reworkToStep ? { reworkToStep: s.reworkToStep, maxReworks: s.maxReworks ?? 1 } : {}) }
+  return { index, id: s.id, kind: 'gate', label, question: s.question, ...(s.showStepOutput ? { showStepOutput: s.showStepOutput } : {}), ...(s.authorizesSpend === true ? { authorizesSpend: true } : {}), ...(s.reworkToStep ? { reworkToStep: s.reworkToStep, maxReworks: s.maxReworks ?? 1 } : {}) }
 })
 
 export const buildRailNodesFromRun = (run: WorkflowRunRecord): WorkflowRailNode[] => run.steps.map((s, index) => ({
@@ -224,6 +258,9 @@ export const buildRailNodesFromRun = (run: WorkflowRunRecord): WorkflowRailNode[
   ...(s.profile ? { profile: s.profile } : {}), ...(s.resolvedProfileId ? { resolvedProfileId: s.resolvedProfileId } : {}),
   ...(s.resolvedFromFallback ? { resolvedFromFallback: true } : {}), ...(s.harness ? { harness: s.harness } : {}),
   ...(s.provider ? { provider: s.provider } : {}), ...(s.model ? { model: s.model } : {}),
+  ...(s.command ? { command: s.command } : {}), ...(s.exitCode !== undefined ? { exitCode: s.exitCode } : {}),
+  ...(s.reworkToStep ? { reworkToStep: s.reworkToStep } : {}), ...(s.maxReworks !== undefined ? { maxReworks: s.maxReworks } : {}),
+  ...(s.reworkCount !== undefined ? { reworkCount: s.reworkCount } : {}),
   ...(s.taskId ? { taskId: s.taskId } : {}), ...(s.rulingId ? { rulingId: s.rulingId } : {}),
   ...(s.gateNote !== undefined ? { gateNote: s.gateNote } : {}), ...(s.skippedReason ? { skippedReason: s.skippedReason } : {}),
   ...(s.collapsedFromStepId ? { collapsedFromStepId: s.collapsedFromStepId } : {}), hasOutput: Boolean(s.output?.trim()), ...(s.error ? { error: s.error } : {}),

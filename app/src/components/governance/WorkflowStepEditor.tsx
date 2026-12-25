@@ -154,6 +154,7 @@ export function WorkflowStepEditor(props: {
         <select className="select select-sm wf-kind-select" aria-label="步骤类型" value={step.kind} onChange={e => handleKindChange(e.target.value as WorkflowStepKind)}>
           <option value="agent">agent（单工位执行）</option>
           <option value="parallel">parallel（并行会诊）</option>
+          <option value="check">check（零 Token 脚本校验）</option>
           <option value="gate">gate（老板拍板门）</option>
         </select>
       </div>
@@ -210,6 +211,55 @@ export function WorkflowStepEditor(props: {
         </>
       )}
 
+      {step.kind === 'check' && (
+        <>
+          <div className="field-row">
+            <label className="field"><span className="field-label">步骤 ID</span>
+              <input className="input input-sm mono" aria-label="步骤 ID" value={step.id} onChange={e => {
+                props.onChangeSteps(updateWorkflowStep(props.steps, stepIndex, { id: e.target.value })); props.onSelect({ stepId: e.target.value })
+              }} />
+            </label>
+            <label className="field"><span className="field-label">显示名称</span>
+              <input className="input input-sm" aria-label="显示名称" value={step.label ?? ''} onChange={e => props.onChangeSteps(updateWorkflowStep(props.steps, stepIndex, { label: e.target.value }))} placeholder="可选" />
+            </label>
+          </div>
+          <div className="field-row">
+            <label className="field"><span className="field-label">复用工作目录</span>
+              <select className="select select-sm mono" aria-label="复用工作目录" value={step.cwdFromStep ?? ''} onChange={e => props.onChangeSteps(updateWorkflowStep(props.steps, stepIndex, { cwdFromStep: e.target.value || undefined }))}>
+                <option value="">默认工作区根目录</option>
+                {precedingAgents.map(a => <option key={a.id} value={a.id}>{a.id} ({a.label || a.id})</option>)}
+              </select>
+            </label>
+            <label className="field"><span className="field-label">超时秒数</span>
+              <input className="input input-sm mono" type="number" min={1} max={600} aria-label="超时秒数" value={step.timeoutSeconds ?? ''} onChange={e => {
+                const n = Number(e.target.value)
+                props.onChangeSteps(updateWorkflowStep(props.steps, stepIndex, { timeoutSeconds: e.target.value && Number.isInteger(n) ? n : undefined }))
+              }} placeholder="默认 120" />
+            </label>
+          </div>
+          <div className="field-row">
+            <label className="field"><span className="field-label">失败打回步骤</span>
+              <select className="select select-sm mono" aria-label="失败打回步骤" value={step.reworkToStep ?? ''} onChange={e => {
+                const rw = e.target.value || undefined
+                props.onChangeSteps(updateWorkflowStep(props.steps, stepIndex, { reworkToStep: rw, maxReworks: rw ? (step.maxReworks ?? 1) : undefined }))
+              }}>
+                <option value="">不打回（直接失败）</option>
+                {precedingAgents.map(a => <option key={a.id} value={a.id}>{a.id} ({a.label || a.id})</option>)}
+              </select>
+            </label>
+            <label className="field"><span className="field-label">返工上限</span>
+              <select className="select select-sm mono" aria-label="返工上限" disabled={!step.reworkToStep} value={String(step.maxReworks ?? 1)} onChange={e => props.onChangeSteps(updateWorkflowStep(props.steps, stepIndex, { maxReworks: Number(e.target.value) === 2 ? 2 : 1 }))}>
+                <option value="1">最多 1 次</option>
+                <option value="2">最多 2 次</option>
+              </select>
+            </label>
+          </div>
+          <label className="field"><span className="field-label">校验命令</span>
+            <textarea className="wf-json-editor mono" rows={3} aria-label="校验命令" value={step.command} onChange={e => props.onChangeSteps(updateWorkflowStep(props.steps, stepIndex, { command: e.target.value }))} placeholder="例如：pnpm typecheck && pnpm test" />
+          </label>
+        </>
+      )}
+
       {step.kind === 'gate' && (
         <>
           <div className="field-row">
@@ -228,6 +278,23 @@ export function WorkflowStepEditor(props: {
               {precedingOutputs.map(p => <option key={p.id} value={p.id}>{p.id} ({p.label || p.id})</option>)}
             </select>
           </label>
+          <div className="field-row">
+            <label className="field"><span className="field-label">驳回打回步骤</span>
+              <select className="select select-sm mono" aria-label="驳回打回步骤" value={step.reworkToStep ?? ''} onChange={e => {
+                const rw = e.target.value || undefined
+                props.onChangeSteps(updateWorkflowStep(props.steps, stepIndex, { reworkToStep: rw, maxReworks: rw ? (step.maxReworks ?? 1) : undefined }))
+              }}>
+                <option value="">不打回（直接中止）</option>
+                {precedingAgents.map(a => <option key={a.id} value={a.id}>{a.id} ({a.label || a.id})</option>)}
+              </select>
+            </label>
+            <label className="field"><span className="field-label">返工上限</span>
+              <select className="select select-sm mono" aria-label="返工上限" disabled={!step.reworkToStep} value={String(step.maxReworks ?? 1)} onChange={e => props.onChangeSteps(updateWorkflowStep(props.steps, stepIndex, { maxReworks: Number(e.target.value) === 2 ? 2 : 1 }))}>
+                <option value="1">最多 1 次</option>
+                <option value="2">最多 2 次</option>
+              </select>
+            </label>
+          </div>
           <label className="check-label">
             <input type="checkbox" checked={step.authorizesSpend === true} onChange={e => props.onChangeSteps(updateWorkflowStep(props.steps, stepIndex, { authorizesSpend: e.target.checked ? true : undefined }))} />
             扣费 / 高危授权门

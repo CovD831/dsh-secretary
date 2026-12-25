@@ -228,11 +228,12 @@ export class WorkflowStore {
     if (baseRecipe) {
       return { id, name, description: `基于运行 ${run.id} 沉淀复用`, steps: baseRecipe.steps }
     }
-    const steps: WorkflowStep[] = run.steps.map(s => (
-      s.kind === 'gate'
-        ? { kind: 'gate', id: s.id, label: s.label, question: `请确认步骤「${s.label}」结果后继续` }
-        : { kind: 'agent', id: s.id, label: s.label, profile: s.profile || 'executor', mode: 'readonly', prompt: `执行步骤 ${s.label}：\n\n{{input}}` }
-    ))
+    const steps: WorkflowStep[] = run.steps.map(s => {
+      const rw = s.reworkToStep ? { reworkToStep: s.reworkToStep, ...(s.maxReworks ? { maxReworks: Math.min(2, Math.max(1, s.maxReworks)) } : {}) } : {}
+      if (s.kind === 'gate') return { kind: 'gate', id: s.id, label: s.label, question: `请确认步骤「${s.label}」结果后继续`, ...rw }
+      if (s.kind === 'check') return { kind: 'check', id: s.id, label: s.label, command: s.command || 'echo ok', ...rw }
+      return { kind: 'agent', id: s.id, label: s.label, profile: s.profile || 'executor', mode: 'readonly', prompt: `执行步骤 ${s.label}：\n\n{{input}}` }
+    })
     return { id, name, description: `基于运行 ${run.id} 沉淀复用`, steps: steps.length ? steps : BUILTIN_WORKFLOW_RECIPES[0]!.steps }
   }
 
