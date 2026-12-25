@@ -184,7 +184,8 @@ export class SecretaryHttpServer {
     }
     if (method === 'POST' && p === '/api/tasks') {
       const body = await read<StartTaskInput>()
-      if (!body.prompt?.trim()) { send(400, { error: 'prompt 不能为空' }); return }
+      if (typeof body.prompt !== 'string' || !body.prompt.trim()) { send(400, { error: 'prompt 不能为空' }); return }
+      if (body.title !== undefined && typeof body.title !== 'string') { send(400, { error: 'title 必须为字符串' }); return }
       send(202, await host.tasks.start({ ...body, mode: body.mode ?? 'readonly', title: body.title?.trim() || body.prompt.slice(0, 40) })); return
     }
     const taskTraceMatch = /^\/api\/tasks\/([^/]+)\/trace$/.exec(p)

@@ -10,6 +10,7 @@ import type { TaskRecord } from '../runtime/worker-guard.ts'
 import { cleanupWorktreeTask, mergeWorktreeTask } from '../runtime/worktree-delivery.ts'
 import { openInExternalApp, searchWorkspaceFiles, type AttachmentStore, type ExternalAppTarget } from '../runtime/workspace-files.ts'
 import type { ExtraRouteHandler } from './http-server.ts'
+import { formatHttpError } from './workspace-helper.ts'
 
 const MAX_ATTACHMENT_BODY_BYTES = 12 * 1024 * 1024
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
@@ -22,11 +23,9 @@ function safeDecode(raw: string): string {
 }
 
 function sendCaught(sendJson: (status: number, body: unknown) => void, err: unknown): void {
-  if (err instanceof SyntaxError) { sendJson(400, { error: `JSON 请求体格式非法：${err.message}` }); return }
-  const rec = err && typeof err === 'object' ? (err as { statusCode?: unknown; blockers?: unknown }) : undefined
-  const status = typeof rec?.statusCode === 'number' && rec.statusCode >= 400 && rec.statusCode < 600 ? rec.statusCode : 500
-  const message = err instanceof Error ? err.message : String(err)
-  const blockers = Array.isArray(rec?.blockers) ? rec.blockers.map(String) : undefined
+  const { status, message } = formatHttpError(err)
+  const blockers = err && typeof err === 'object' && Array.isArray((err as { blockers?: unknown }).blockers)
+    ? ((err as { blockers: unknown[] }).blockers).map(String) : undefined
   sendJson(status, { error: message, ...(blockers ? { blockers } : {}) })
 }
 

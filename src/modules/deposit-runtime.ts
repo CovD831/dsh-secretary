@@ -18,13 +18,27 @@ const TEST_PATH_RE = /(?:^|\/)(?:tests?|__tests__|spec)\/|\.(?:spec|test)\.[a-z0
 const DOC_PATH_RE = /\.(?:md|mdx|txt|rst)$/i
 export const VERIFY_LIKE_CMD_RE = /\b(?:test|vitest|jest|pytest|mocha|ava|tap|tsc|typecheck|check|build|lint|eslint|biome|mypy|ruff|phpunit|rspec|cargo\s+test|go\s+test|npm\s+run\s+(?:test|check|build|lint)|pnpm\s+(?:test|check|build|lint))\b/i
 const SHELL_GIT_META_RE = /(?:^|[\s/"'=])(?:\.git(?:\/|\b)|\.gitignore\b)/i
-const SHELL_GIT_STATE_MUTATE_RE = /\bgit\s+(?:-[A-Za-z]\s+\S+\s+)*(?:commit|reset|checkout|restore|clean|stash|rebase|merge|cherry-pick|apply|am|update-index|config|rm|mv|branch|tag)\b/i
+const SHELL_GIT_STATE_MUTATE_RE = /\bgit\s+(?:(?:-[A-Za-z]\s+\S+|--no-pager|-p|--paginate)\s+)*(?:commit|reset|checkout|restore|clean|stash|rebase|merge|cherry-pick|apply|am|update-index|config|rm|mv)\b/i
+const GIT_REF_CMD_RE = /\bgit\s+(?:(?:-[Cc]\s+\S+|--no-pager|-p|--paginate)\s+)*(branch|tag)\b([^;&|\n]*)/g
+const GIT_BRANCH_RO_RE = /^(?:--show-current|-a|--all|-r|--remotes|-v|-vv|--verbose|--list|-l|--no-color|--color(?:=\S+)?|--column(?:=\S+)?|--no-column|--abbrev(?:=\S+)?|--no-abbrev|--sort=\S+|--format=\S+)$/
+const GIT_TAG_MUTATE_RE = /^(?:-d|--delete|-a|--annotate|-s|--sign|-f|--force|-m|-F|-u)$/
+const GIT_TAG_RO_RE = /^(?:-l|--list|-n\d*|--sort=\S+|--format=\S+|--color(?:=\S+)?|--no-color|--column(?:=\S+)?|--no-column)$/
 const SHELL_OUTSIDE_REDIRECT_RE = /(?:[0-9]?>>?|\btee(?:\s+-[a-zA-Z]+)*)\s*['"]?(?:~\/|\.\.\/|\/(?!dev\/null\b))/i
 const SHELL_OUTSIDE_WRITE_CMD_RE = /\b(?:cp|mv|rm|touch|mkdir|ln|install|dd|truncate|patch)\b[^;&|\n]*(?:~\/|\.\.\/)/i
-const isGitObservationBlindCommand = (cmd: string | undefined): boolean => {
+function hasMutatingGitRefCommand(cmd: string): boolean {
+  for (const m of cmd.matchAll(GIT_REF_CMD_RE)) {
+    const rawArgs = (m[2] ?? '').replace(/(?:\s*(?:2>|1?>)\s*\/dev\/null(?:\s+2>&1)?|\s+2>&1)+\s*$/, '').trim()
+    if (!rawArgs) continue
+    const args = rawArgs.split(/\s+/)
+    if (m[1] === 'branch') { if (!args.every(a => GIT_BRANCH_RO_RE.test(a))) return true }
+    else if (args.some(a => GIT_TAG_MUTATE_RE.test(a)) || (args[0] !== '-l' && args[0] !== '--list' && !args.every(a => GIT_TAG_RO_RE.test(a)))) return true
+  }
+  return false
+}
+export const isGitObservationBlindCommand = (cmd: string | undefined): boolean => {
   const s = cmd?.trim()
   if (!s) return true
-  return SHELL_GIT_META_RE.test(s) || SHELL_GIT_STATE_MUTATE_RE.test(s) || SHELL_OUTSIDE_REDIRECT_RE.test(s) || SHELL_OUTSIDE_WRITE_CMD_RE.test(s)
+  return SHELL_GIT_META_RE.test(s) || SHELL_GIT_STATE_MUTATE_RE.test(s) || hasMutatingGitRefCommand(s) || SHELL_OUTSIDE_REDIRECT_RE.test(s) || SHELL_OUTSIDE_WRITE_CMD_RE.test(s)
 }
 const EXECUTABLE_BUILTIN_GATES = new Set([
   'verify.command-contract', 'verify.change-test-coverage', 'verify.changed-paths', 'verify.rerun', 'verify.diff-review',

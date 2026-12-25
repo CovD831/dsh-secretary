@@ -83,13 +83,15 @@ export function createMemoryRoutes(host: SecretaryHost): ExtraRouteHandler {
     if (method === 'POST' && (p === '/api/memory/tombstone' || p === '/api/memory/pin' || p === '/api/memory/unpin')) {
       const isPin = p === '/api/memory/pin'
       const isUnpin = p === '/api/memory/unpin'
-      const body = await readJson<{ id?: string; entryId?: string; reason?: string }>()
-      const entryId = (isUnpin ? body.id : body.entryId)?.trim() ?? ''
+      const body = await readJson<{ id?: unknown; entryId?: unknown; reason?: unknown }>()
+      const rawId = isUnpin ? body.id : body.entryId
+      const entryId = typeof rawId === 'string' ? rawId.trim() : ''
       if (!entryId) { sendJson(400, { error: isUnpin ? 'id 不能为空' : 'entryId 不能为空' }); return true }
+      if (body.reason !== undefined && typeof body.reason !== 'string') { sendJson(400, { error: 'reason 必须为字符串' }); return true }
       const target = await findFactEntryTarget(host.memoryDir, entryId)
       if (!target) { sendJson(404, { error: `未找到记忆条目: ${entryId}` }); return true }
       const action = isPin ? 'pin-resident' : isUnpin ? 'demote-resident' : 'tombstone'
-      const reason = body.reason?.trim() || (isPin ? '老板加锁为常驻记忆' : isUnpin ? '老板取消常驻记忆' : '老板通过记忆治理面手动撤销')
+      const reason = (typeof body.reason === 'string' ? body.reason.trim() : '') || (isPin ? '老板加锁为常驻记忆' : isUnpin ? '老板取消常驻记忆' : '老板通过记忆治理面手动撤销')
       const sourceRef = appendHumanMemoryRef(host, target.layer, { action, entryId, reason })
       try {
         const res = isPin
@@ -107,9 +109,10 @@ export function createMemoryRoutes(host: SecretaryHost): ExtraRouteHandler {
     }
 
     if (method === 'POST' && p === '/api/memory/dream') {
-      const body = await readJson<{ sessionId?: string; force?: boolean; runDeep?: boolean }>()
+      const body = await readJson<{ sessionId?: unknown; force?: boolean; runDeep?: boolean }>()
+      if (body.sessionId !== undefined && typeof body.sessionId !== 'string') { sendJson(400, { error: 'sessionId 必须为字符串' }); return true }
       const sessions = host.traceStore.listSessions()
-      const targetSession = body.sessionId?.trim() || host.getActiveSecretarySessionId() || sessions.at(-1)?.sessionId
+      const targetSession = (typeof body.sessionId === 'string' ? body.sessionId.trim() : '') || host.getActiveSecretarySessionId() || sessions.at(-1)?.sessionId
       if (!targetSession) {
         sendJson(200, { ok: true, skipped: true, reason: '尚无可巩固的历史会话记录', dreamer: host.dreamer.status() })
         return true
@@ -127,14 +130,18 @@ export function createMemoryRoutes(host: SecretaryHost): ExtraRouteHandler {
     const attMatch = /^\/api\/memory\/attention\/([^/]+)$/.exec(p)
     if (method === 'POST' && attMatch) {
       const id = decodeURIComponent(attMatch[1]!)
-      const body = await readJson<{ action?: string; statement?: string }>()
+      const body = await readJson<{ action?: string; statement?: unknown }>()
       const action = body.action
       if (action !== 'approve' && action !== 'dismiss' && action !== 'expire') {
         sendJson(400, { error: 'action 必须为 approve / dismiss / expire' })
         return true
       }
+      if (body.statement !== undefined && typeof body.statement !== 'string') {
+        sendJson(400, { error: 'statement 必须为字符串' })
+        return true
+      }
       if (action === 'approve') {
-        const res = await approveConflictAttention(crudDeps, id, body.statement)
+        const res = await approveConflictAttention(crudDeps, id, typeof body.statement === 'string' ? body.statement : undefined)
         if (!res.ok) { sendJson(res.status, { error: res.error, ...(res.code ? { code: res.code } : {}) }); return true }
         if (res.updatedFacts) { await host.ftsIndex.rebuild().catch(() => undefined); host.epochInjector.markResidentDirty() }
         host.bus.emit('memory.updated', { source: 'attention', attentionId: res.item.id, action, status: res.item.status })
