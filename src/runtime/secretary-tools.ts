@@ -91,7 +91,7 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
       execute: async (_id, params, signal, _onUpdate, ctx) => {
         const parentFile = host.getSessionFile(), wsId = params.workspace || host.getPinnedWorkspaceId?.()
         const rec = await host.tasks.start({
-          mode: 'readonly', title: params.title, prompt: params.prompt,
+          mode: 'readonly', title: params.title, prompt: params.prompt, depth: 1, delegated: true,
           ...(wsId ? { workspaceId: wsId } : {}),
           ...(params.harness ? { harness: params.harness } : {}),
           ...(params.workItemId ? { workItemId: params.workItemId } : {}),
@@ -149,6 +149,8 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
             mode: 'coding',
             title: params.title,
             prompt: params.prompt,
+            depth: 1,
+            delegated: true,
             ...(wsId ? { workspaceId: wsId } : {}),
             ...(params.verifyCommands ? { verifyCommands: params.verifyCommands } : {}),
             ...(params.harness ? { harness: params.harness } : {}),

@@ -120,6 +120,8 @@ export interface TaskRecord {
   readonly checkpoints?: readonly ReworkCheckpoint[]
   readonly prUrl?: string
   readonly retryOf?: string
+  readonly depth?: number
+  readonly parentTaskId?: string
   readonly sessionId?: string
   readonly sessionFile?: string
   readonly createdAt: string

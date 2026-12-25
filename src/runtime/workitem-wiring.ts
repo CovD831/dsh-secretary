@@ -121,10 +121,22 @@ const SYNC_EVENTS = new Set([
   'ruling.cancelled',
 ])
 
+function resolveRootTaskId(taskId: string, tasks: readonly TaskRecord[]): string {
+  const byId = new Map(tasks.map(t => [t.id, t]))
+  let cur = taskId
+  for (let i = 0; i < 5; i++) {
+    const parent = byId.get(cur)?.parentTaskId
+    if (!parent) break
+    cur = parent
+  }
+  return cur
+}
+
 export function attachHostEventWiring(deps: HostEventWiringDeps): () => void {
   return deps.bus.subscribe(ev => {
     if (ev.type === 'task.started') {
       const rec = ev.data as TaskRecord
+      if (rec.parentTaskId) return
       deps.briefing.trackTask(rec.id)
       const isWt = rec.editMode === 'worktree'
       const linked = rec.workItemId ? deps.workItems.linkTask(rec.workItemId, rec.id, isWt) : undefined
@@ -140,13 +152,15 @@ export function attachHostEventWiring(deps: HostEventWiringDeps): () => void {
       const ruling = ev.data as RulingRecord
       deps.briefing.trackRuling(ruling.id)
       if (ruling.taskId) {
-        const wi = deps.workItems.findByTask(ruling.taskId)
+        const rootTaskId = resolveRootTaskId(ruling.taskId, deps.tasks.list())
+        const wi = deps.workItems.findByTask(rootTaskId)
         if (wi) deps.workItems.linkRuling(wi.id, ruling.id)
       }
     } else if (ev.type === 'ruling.decided') {
       deps.briefing.onRulingDecided(ev.data as RulingRecord)
     } else if (ev.type === 'task.completed' || ev.type === 'task.failed' || (ev.type === 'task.cancelled' && (ev.data as TaskRecord)?.error?.includes('中断'))) {
       const rec = ev.data as TaskRecord
+      if (rec.parentTaskId) return
       if (ev.type === 'task.completed') {
         deps.onTaskDistill?.(rec)
         if (rec.mode === 'coding' && rec.sessionId) deps.onTaskDream?.(rec)

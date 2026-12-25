@@ -68,7 +68,7 @@ export const WorkspaceDefSchema = z.object({
   editMode: EditModeSchema.optional(),
   cowPaths: z.array(z.string().min(1)).optional(),
   verifyCommands: z.array(z.string().min(1)).optional(),
-  maxConcurrentCoding: z.number().int().min(1).max(4).optional(),
+  maxConcurrentCoding: z.number().int().min(1).max(16).optional(),
 })
 
 export const PersonalizationConfigSchema = z.object({
@@ -103,6 +103,14 @@ export const SettingsSchema = z.object({
   maxTaskTokens: z.preprocess(
     v => (v === null || v === 0 ? undefined : v),
     z.number().int().positive().optional(),
+  ),
+  maxConcurrentSubagents: z.preprocess(
+    v => (v === null || v === '' ? undefined : v),
+    z.number().int().min(1).max(16).optional(),
+  ),
+  maxSubagentDepth: z.preprocess(
+    v => (v === null || v === '' ? undefined : v),
+    z.number().int().min(0).max(3).optional(),
   ),
   personalization: PersonalizationConfigSchema.optional(),
   review: ReviewSettingsSchema.optional(),

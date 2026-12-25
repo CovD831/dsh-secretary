@@ -55,6 +55,7 @@ export interface StartTaskInput {
   readonly editMode?: 'worktree' | 'in-place'; readonly verifyCommands?: readonly string[]
   readonly declaredPaths?: readonly string[]; readonly maxTokens?: number; readonly maxTurns?: number
   readonly idleTimeoutMs?: number; readonly parentSessionFile?: string; readonly retryOf?: string
+  readonly depth?: number; readonly parentTaskId?: string; readonly delegated?: boolean
   readonly acceptance?: AcceptanceContract
 }
 
@@ -138,6 +139,10 @@ export async function dispatchTaskWorker(inp: {
   readonly onPendingAcceptance: (taskId: string, prompt: string) => void
   readonly setActivePgid: (taskId: string, pgid: number | null) => void
   readonly registerPiSession: (id: string, s: ActivePiSessionHandle) => void; readonly unregisterPiSession: (id: string) => void
+  readonly suspendParentSlot?: (opts?: { readonly retainExclusive?: boolean }) => (signal?: AbortSignal) => Promise<void>
+  readonly startSubagent?: (input: StartTaskInput) => Promise<TaskRecord>
+  readonly waitForSubagent?: (id: string) => Promise<TaskRecord | undefined>
+  readonly cancelSubagent?: (id: string) => boolean
 }): Promise<TaskRecord> {
   const { deps, active } = inp
   const stages = deps.store.getRaw<Record<string, ModuleStage>>(KV_MODULE_STAGES)
@@ -183,5 +188,9 @@ export async function dispatchTaskWorker(inp: {
     ...(deps.getExtraWorkerTools ? { getExtraWorkerTools: deps.getExtraWorkerTools } : {}),
     ...(deps.getRiskOracle ? { getRiskOracle: deps.getRiskOracle } : {}),
     registerPiSession: inp.registerPiSession, unregisterPiSession: inp.unregisterPiSession,
+    ...(inp.suspendParentSlot ? { suspendParentSlot: inp.suspendParentSlot } : {}),
+    ...(inp.startSubagent ? { startSubagent: inp.startSubagent } : {}),
+    ...(inp.waitForSubagent ? { waitForSubagent: inp.waitForSubagent } : {}),
+    ...(inp.cancelSubagent ? { cancelSubagent: inp.cancelSubagent } : {}),
   })
 }

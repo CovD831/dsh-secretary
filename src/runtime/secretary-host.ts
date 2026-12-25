@@ -23,6 +23,7 @@ import { ProviderManager } from './providers.ts'
 import { RulingManager } from './rulings.ts'
 import { attachSecretaryUsageTracker, buildStaticSecretaryAppendPrompt, createSecretaryMemoryExtension, executeSecretarySteer, formatWorkspaceSnapshot, runBossChatWithQueueDrain } from './secretary-context.ts'
 import { buildPiSessionSettings, formatPersonalizationPrompt } from './settings-runtime.ts'
+import { checkBootCrashLoopGuard, formatSubagentDispatchPolicyLine, markCleanHostShutdown } from './subagent-delegation.ts'
 import { buildSecretaryTools } from './secretary-tools.ts'
 import { SECRETARY_SYSTEM, type OwedThreadBriefingItem, type TaskBriefingScheduler } from './task-briefing.ts'
 import { prepareSecretaryChatTurn, type SecretaryChatOptions } from './secretary-chat-context.ts'
@@ -62,7 +63,7 @@ export class SecretaryHost {
   readonly rulings: RulingManager; readonly tasks: TaskRunner; readonly workItems: WorkItemManager; readonly registry: ExtendedJudgementRegistry
   readonly webSearch: WebSearchConfigStore; readonly webFetchImpl?: typeof fetch; readonly attachments: AttachmentStore
 
-  private readonly now: () => Date; private readonly releaseLock: () => void; private readonly opts: SecretaryHostOptions
+  private readonly now: () => Date; private readonly releaseLock: () => void; private readonly opts: SecretaryHostOptions; private readonly bootCrashLoopNotice?: string
   private readonly briefingExec: BriefingExecutor; private readonly briefing: TaskBriefingScheduler; private readonly distiller: TaskBriefDistiller
   private readonly inlineDeliveredTaskIds = new Set<string>(); private readonly activeTurnDispatchedIds = new Set<string>(); private activeTurnStatusPolls = 0
   private secretarySession?: AgentSession; private secretarySessionManager?: SessionManager; private secretaryPiSettings?: SettingsManager
@@ -87,6 +88,7 @@ export class SecretaryHost {
     this.gitLock = new GitRepoLock()
     this.flusher = createSpineFlusher(this.store.db, createGitShardSink({ dir: this.memoryDir, lock: this.gitLock }))
     this.appender = createSpineAppender(this.store, this.flusher)
+    this.bootCrashLoopNotice = checkBootCrashLoopGuard({ store: this.store, appender: this.appender, nowMs: this.now().getTime() }).notice
     this.memory = new MemoryWriter({ dir: this.memoryDir, lock: this.gitLock, now: this.now })
     this.ftsIndex = new MemoryFtsIndex({ memoryDir: this.memoryDir, dbPath: join(stateDir, 'derived', 'memory-fts.sqlite'), now: this.now })
     this.transcriptFts = new TranscriptFtsIndex({ dbPath: join(stateDir, 'derived', 'transcript-fts.sqlite'), now: this.now })
@@ -138,6 +140,7 @@ export class SecretaryHost {
       await host.memory.init(); await host.ftsIndex.open(); await host.transcriptFts.open()
       await host.epochInjector.refreshResidentCache().catch(() => undefined)
       host.briefing.restoreOwed()
+      if (host.bootCrashLoopNotice) host.appendFeed({ id: `sys-crash-loop-${randomUUID().slice(0, 8)}`, at: host.now().toISOString(), role: 'system', kind: 'message', text: host.bootCrashLoopNotice })
       return host
     } catch (err) { try { release() } catch { /* ignore */ } throw err }
   }
@@ -182,14 +185,15 @@ export class SecretaryHost {
     mkdirSync(agentDir, { recursive: true })
     const piSettings = this.secretaryPiSettings = SettingsManager.inMemory(buildPiSessionSettings(this.getSettings(), 'secretary'))
     if (this.epochInjector.isResidentDirty) await this.epochInjector.refreshResidentCache().catch(() => undefined)
-    const wsList = this.getSettings().workspaces, initialWsSnapshot = formatWorkspaceSnapshot(wsList), initialResident = this.epochInjector.residentSection(), initialPersonalization = formatPersonalizationPrompt(this.getSettings(), 'secretary')
+    const secPers = () => [formatPersonalizationPrompt(this.getSettings(), 'secretary'), formatSubagentDispatchPolicyLine(this.getSettings())].filter(Boolean).join('\n\n')
+    const wsList = this.getSettings().workspaces, initialWsSnapshot = formatWorkspaceSnapshot(wsList), initialResident = this.epochInjector.residentSection(), initialPersonalization = secPers()
     const staticAppend = buildStaticSecretaryAppendPrompt(wsList, initialResident, initialPersonalization)
     const memoryHook = createSecretaryMemoryExtension({
       epochInjector: this.epochInjector, store: this.store, tasks: this.tasks, rulings: this.rulings,
       waitForPendingDistill: (ids, ms) => this.distiller.waitForPending(ids, ms),
       ...(this.opts.consumeExtraTurnContext ? { consumeExtraTurnContext: this.opts.consumeExtraTurnContext } : {}),
       getWorkspaces: () => this.getSettings().workspaces, getSessionId: () => this.getActiveSecretarySessionId(),
-      getPersonalization: () => formatPersonalizationPrompt(this.getSettings(), 'secretary'), initialPersonalization,
+      getPersonalization: secPers, initialPersonalization,
       onCompactionDream: sid => { if (!this.closed) this.emitDreamIfUpdated(this.dreamer.onCompactionEnded(sid)) },
       onTurnRecall: entries => { this.lastTurnRecalled = entries }, initialWorkspaceSnapshot: initialWsSnapshot, initialResidentSection: initialResident,
     })
@@ -308,7 +312,7 @@ export class SecretaryHost {
     if (this.closed) return
     this.closed = true; this.dreamer.shutdown(); this.distiller.dispose(); this.briefing.dispose()
     await this.briefingExec.preempt(); this.rulings.dispose(); this.secretarySession?.dispose()
-    await this.tasks.shutdown(); await this.providers.close(); await this.flusher.flush().catch(() => undefined)
+    await this.tasks.shutdown(); await this.providers.close(); markCleanHostShutdown(this.store, this.now().getTime()); await this.flusher.flush().catch(() => undefined)
     this.ftsIndex.close(); this.transcriptFts.close(); this.store.close()
     try { this.releaseLock() } catch { /* ignore */ }
   }

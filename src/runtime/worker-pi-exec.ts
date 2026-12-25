@@ -23,6 +23,8 @@ import type { ProviderManager } from './providers.ts'
 import type { RulingManager } from './rulings.ts'
 import { createBudgetedReadToolDefinition, createSandboxedBashOperations } from './sandbox.ts'
 import { buildPiSessionSettings, formatPersonalizationPrompt, shouldRunSettleDiffPipeline } from './settings-runtime.ts'
+import { buildWorkerSubagentTool, DEFAULT_MAX_SUBAGENT_DEPTH } from './subagent-delegation.ts'
+import type { StartTaskInput } from './worker-runner-helpers.ts'
 import { createBudgetedSearchToolDefinitions, createContextMaskExtension, filterSkillPathsForMode, resolveAdaptiveThinkingLevel } from './worker-context.ts'
 import { appendTicketEvent, appendUsageRecordedEvent, awaitQuotaBackoff, createDiffReviewTracker, createTaskStreamEmitter, injectCodingCapsule, parseRetryAfterMs } from './worker-exec-shared.ts'
 import { buildCodingEnvPrompt, computeBillableTaskTokens, createWorkerGuardExtension, TRANSIENT_STREAM_ERR_RE, type DeliveryCard, type TaskMode, type TaskRecord, type TaskTokenUsage, type ToolRiskOracle, type VerifyCommandOutcome } from './worker-guard.ts'
@@ -50,6 +52,8 @@ export interface ExecutePiTaskContext {
   readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: (ctx?: { readonly workDir: string; readonly mode: TaskMode }) => readonly string[]; readonly getRiskOracle?: () => ToolRiskOracle | undefined
   readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string; readonly prompt: string; readonly getSessionId: () => string | undefined }) => readonly ToolDefinition[]
   readonly registerPiSession: (taskId: string, session: ActivePiSessionHandle) => void; readonly unregisterPiSession: (taskId: string) => void
+  readonly suspendParentSlot?: (opts?: { readonly retainExclusive?: boolean }) => (signal?: AbortSignal) => Promise<void>
+  readonly startSubagent?: (input: StartTaskInput) => Promise<TaskRecord>; readonly waitForSubagent?: (id: string) => Promise<TaskRecord | undefined>; readonly cancelSubagent?: (id: string) => boolean
 }
 type StatsTokens = { readonly input: number; readonly output: number; readonly cacheRead: number; readonly cacheWrite: number; readonly total: number }
 const ZERO_STATS: StatsTokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
@@ -106,7 +110,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
     if (ctx.isClosed()) return rec
     const saved = ctx.upsert(rec); ctx.bus.emit('task.cancelled', saved); return saved
   }
-  const maskExt = createContextMaskExtension()
+  const maskExt = createContextMaskExtension(), subagentBudget = { fanoutCount: 0, billable: 0 }
   let activeCleanup: (() => void) | undefined, activeShutdown: Promise<void> | undefined
 
   try {
@@ -173,19 +177,23 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       if (!canResume) sm.newSession({ ...(ctx.parentSessionFile ? { parentSession: ctx.parentSessionFile } : {}) })
       const sessionId = sm.getSessionId(), sessionFile = sm.getSessionFile()
       patchTask({ ...(sessionId ? { sessionId } : {}), ...(sessionFile ? { sessionFile } : {}) })
+      let syncUsage = () => {}
+      const subagentTools = ctx.startSubagent && ctx.waitForSubagent && ctx.cancelSubagent && ctx.suspendParentSlot && (initial.depth ?? 1) < (ctx.getSettings().maxSubagentDepth ?? DEFAULT_MAX_SUBAGENT_DEPTH)
+        ? [buildWorkerSubagentTool({ parent: initial, maxTokens: ctx.maxTokens, budgetState: subagentBudget, parentSignal: ctx.signal, getSettings: ctx.getSettings, syncParentUsage: () => syncUsage(), getParentBillable: () => totUsage.billable ?? computeBillableTaskTokens(totUsage), getWatchdog: () => activeWatchdog, suspendParentSlot: ctx.suspendParentSlot, startChild: ctx.startSubagent, waitForChild: ctx.waitForSubagent, cancelChild: ctx.cancelSubagent })]
+        : []
       const extraTools = ctx.getExtraWorkerTools?.({ taskId: initial.id, ...(initial.workspaceId ? { workspaceId: initial.workspaceId } : {}), prompt: ctx.prompt, getSessionId: () => sessionId }) ?? []
       const readonlyGitTool = initial.mode === 'readonly' ? [createGitReadonlyToolDefinition(initial.workDir) as unknown as ToolDefinition] : []
-      const customTools = [createBudgetedReadToolDefinition(initial.workDir, initial.mode) as unknown as ToolDefinition, ...createBudgetedSearchToolDefinitions(initial.workDir, initial.mode), ...readonlyGitTool, ...(sandbox ? [createBashToolDefinition(initial.workDir, { operations: sandbox.operations }) as unknown as ToolDefinition] : []), ...extraTools]
+      const customTools = [createBudgetedReadToolDefinition(initial.workDir, initial.mode) as unknown as ToolDefinition, ...createBudgetedSearchToolDefinitions(initial.workDir, initial.mode), ...readonlyGitTool, ...(sandbox ? [createBashToolDefinition(initial.workDir, { operations: sandbox.operations }) as unknown as ToolDefinition] : []), ...subagentTools, ...extraTools]
       const thinkingLevel = resolveAdaptiveThinkingLevel({ mode: initial.mode, prompt: initial.prompt, ...(initial.effort ? { effort: initial.effort } : {}), ...('roleConfig' in resolved && resolved.roleConfig?.thinkingLevel ? { roleThinkingLevel: resolved.roleConfig.thinkingLevel } : {}), ...(ctx.declaredPaths ? { declaredPaths: ctx.declaredPaths } : {}) })
       const { session } = await createAgentSession({
         cwd: initial.workDir, agentDir, modelRuntime: ctx.providers.runtime, model: activeModel, thinkingLevel,
-        tools: [...(initial.mode === 'readonly' ? ['read', 'grep', 'find', 'ls', 'git_readonly', ...(sandbox ? ['bash'] : [])] : ['read', 'edit', 'write', 'grep', 'find', 'ls', 'bash']), ...extraTools.map(t => t.name), ...mcp.extraToolNames],
+        tools: [...(initial.mode === 'readonly' ? ['read', 'grep', 'find', 'ls', 'git_readonly', ...(sandbox ? ['bash'] : [])] : ['read', 'edit', 'write', 'grep', 'find', 'ls', 'bash']), ...subagentTools.map(t => t.name), ...extraTools.map(t => t.name), ...mcp.extraToolNames],
         customTools, resourceLoader: loader, sessionManager: sm, settingsManager: piSettings,
       })
       if (mcp.enabledCount > 0) await session.bindExtensions({})
       const baseStats = session.getSessionStats(), baseTokens = baseStats?.tokens ?? ZERO_STATS, baseCost = baseStats?.cost ?? 0
       let promptActive = false
-      const syncUsage = () => { const st = session.getSessionStats(); totUsage = computeDeltaTokens(st?.tokens ?? ZERO_STATS, baseTokens, priorUsage); totCost = priorCost + Math.max(0, (st?.cost ?? 0) - baseCost) }
+      syncUsage = () => { const st = session.getSessionStats(); totUsage = computeDeltaTokens(st?.tokens ?? ZERO_STATS, baseTokens, priorUsage); totCost = priorCost + Math.max(0, (st?.cost ?? 0) - baseCost) }
       ctx.registerPiSession(initial.id, { steer: async m => { await session.steer(m) }, followUp: async m => { await session.followUp(m) }, isStreaming: () => Boolean(session.isStreaming && promptActive) })
       const onAbort = () => { void session.abort() }; ctx.signal.addEventListener('abort', onAbort, { once: true })
       let turns = 0, consecutiveErrors = 0, breakerReason: string | undefined, lastModelError: string | undefined, disposed = false, toolCalled = false
@@ -207,7 +215,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
           if (!breakerReason && consecutiveErrors >= MAX_CONSECUTIVE_TOOL_ERRORS) { breakerReason = `连续 ${consecutiveErrors} 次工具调用报错或被拦截，已自动熔断防止死循环`; void session.abort() }
         } else if (ev.type === 'turn_end' && !breakerReason) {
           turns += 1; syncUsage(); stream.emitUsage(totUsage, totCost)
-          if (totUsage.billable! > ctx.maxTokens) breakerReason = `任务非缓存 Token 消耗 (${totUsage.billable!}，含缓存总计 ${totUsage.total}) 超过预算上限 (${ctx.maxTokens})，已自动熔断止损`
+          if ((totUsage.billable! + subagentBudget.billable) > ctx.maxTokens) breakerReason = `任务非缓存 Token 消耗 (${totUsage.billable! + subagentBudget.billable}，含子代理 ${subagentBudget.billable}、缓存总计 ${totUsage.total}) 超过预算上限 (${ctx.maxTokens})，已自动熔断止损`
           else if (turns >= ctx.maxTurns) breakerReason = `任务执行已达轮次上限 (${ctx.maxTurns} 轮)，已自动熔断止损`
           if (breakerReason) void session.abort()
         }

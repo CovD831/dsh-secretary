@@ -14,7 +14,8 @@ import type { ActivePiSessionHandle } from './worker-pi-exec.ts'
 import { buildAcceptanceReworkPrompt, type AcceptanceContract } from './work-item-acceptance.ts'
 import { dispatchTaskWorker, reconcileStaleTasks, type StartTaskInput, type TaskRunnerDeps } from './worker-runner-helpers.ts'
 import { ACTIVE_TASK_STATUSES, assertReworkableWorktreeRecord, buildFollowupReworkLaunch, resolveReusableWorktreeCandidate } from './worktree-rework-helper.ts'
-import { WorkspaceCodingSemaphore } from './workspace-semaphore.ts'
+import { acquireOrEnqueueTaskSlot, assertSubagentDelegationAllowed } from './subagent-delegation.ts'
+import { WorkspaceSlotCoordinator } from './workspace-semaphore.ts'
 
 export { filterTransientChangedFiles, gitChangedFiles } from './external-worker-exec.ts'
 export { computeBillableTaskTokens, DEFAULT_TASK_TOKEN_BUDGET, type DeliveryCard, type DiffLineComment, type TaskMode, type TaskPhase, type TaskRecord, type TaskStatus, type TaskTokenUsage, type ToolRiskOracle, type VerifyCommandOutcome } from './worker-guard.ts'
@@ -38,7 +39,7 @@ export class TaskRunner {
   private readonly reservedTasks = new Set<string>()
   private readonly pendingAcceptance = new Map<string, string>()
   private readonly pendingObserveReviews = new Set<Promise<void>>()
-  private readonly codingSemaphore = new WorkspaceCodingSemaphore()
+  private readonly slots = new WorkspaceSlotCoordinator()
   private readonly shutdownCtrl = new AbortController()
   private readonly now: () => Date
   private pendingReap?: Promise<unknown>; private closed = false
@@ -49,14 +50,12 @@ export class TaskRunner {
   list(): TaskRecord[] { return this.closed ? [] : this.taskStore.list() }
   get(id: string): TaskRecord | undefined { return this.closed ? undefined : this.taskStore.get(id) }
   async waitFor(id: string): Promise<TaskRecord | undefined> { return this.activePromises.get(id) ?? this.get(id) }
-  isTaskBusy(taskId: string): boolean { return this.activeControllers.has(taskId) || this.reservedTasks.has(taskId) || this.codingSemaphore.isQueued(taskId) }
-  cancel(id: string): boolean { if (this.codingSemaphore.cancelQueued(id)) return true; const c = this.activeControllers.get(id); if (!c) return false; c.abort(); return true }
+  isTaskBusy(taskId: string): boolean { return this.activeControllers.has(taskId) || this.reservedTasks.has(taskId) || this.slots.isQueued(taskId) }
+  cancel(id: string): boolean { const unqueued = this.slots.cancelQueued(id); const c = this.activeControllers.get(id); if (c) c.abort(); return Boolean(c || unqueued) }
   private resolveWorkspace(id?: string): WorkspaceDef | undefined { const list = this.deps.getSettings().workspaces; return id ? list.find(w => w.id === id) : list[0] }
-  private codingSlotKey(rec: Pick<TaskRecord, 'workspaceId' | 'workDir'>, ws?: WorkspaceDef): string { return ws?.id ?? rec.workspaceId ?? rec.workDir }
-  private codingSlotLimit(ws?: WorkspaceDef): number { return ws?.maxConcurrentCoding ?? this.deps.maxConcurrentCodingPerWorkspace ?? 1 }
 
   async shutdown(timeoutMs = 3000): Promise<void> {
-    this.closed = true; this.shutdownCtrl.abort(); this.codingSemaphore.cancelAllQueued(); for (const ctrl of this.activeControllers.values()) ctrl.abort()
+    this.closed = true; this.shutdownCtrl.abort(); this.slots.close(); for (const ctrl of this.activeControllers.values()) ctrl.abort()
     const pending = [...this.activePromises.values(), ...this.pendingObserveReviews, ...(this.pendingReap ? [this.pendingReap] : [])]
     if (pending.length) await Promise.race([Promise.allSettled(pending), new Promise<void>(r => setTimeout(r, timeoutMs))])
   }
@@ -89,6 +88,7 @@ export class TaskRunner {
 
   async start(input: StartTaskInput): Promise<TaskRecord> {
     const settings = this.deps.getSettings()
+    assertSubagentDelegationAllowed(settings, input)
     if (input.workspaceId && !this.resolveWorkspace(input.workspaceId)) {
       const avail = settings.workspaces.map(w => w.id).join(', ')
       throw httpErr(400, `找不到工作区 "${input.workspaceId}"${avail ? `（当前可用：${avail}）` : '（尚未配置任何工作区）'}`)
@@ -102,7 +102,7 @@ export class TaskRunner {
     if (reuse.task) {
       if (input.acceptance && reuse.normalizedWorkItemId) this.deps.workItems?.updateAcceptance(reuse.normalizedWorkItemId, input.acceptance)
       return this.withTaskReservation(reuse.task.id, async () => {
-        const cur = this.get(reuse.task!.id), busy = Boolean(cur && (this.activeControllers.has(cur.id) || this.codingSemaphore.isQueued(cur.id) || ACTIVE_TASK_STATUSES.has(cur.status)))
+        const cur = this.get(reuse.task!.id), busy = Boolean(cur && (this.activeControllers.has(cur.id) || this.slots.isQueued(cur.id) || ACTIVE_TASK_STATUSES.has(cur.status)))
         const latest = assertReworkableWorktreeRecord(cur, reuse.task!.id, busy)
         const { updated, extra } = buildFollowupReworkLaunch(latest, input, await createReworkCheckpoint(latest, `followup-r${(latest.reworkCount ?? 0) + 1}`), reuse.normalizedWorkItemId)
         return this.dispatchRework(updated, extra)
@@ -126,6 +126,7 @@ export class TaskRunner {
       ...(input.workflowRunId ? { workflowRunId: input.workflowRunId } : {}),
       ...(input.workflowStepId ? { workflowStepId: input.workflowStepId } : {}),
       ...(workItemId ? { workItemId } : {}), ...(input.retryOf ? { retryOf: input.retryOf } : {}),
+      ...(input.depth !== undefined ? { depth: input.depth } : {}), ...(input.parentTaskId ? { parentTaskId: input.parentTaskId } : {}),
       ...(input.declaredPaths?.length ? { declaredPaths: input.declaredPaths } : {}), ...(ws ? { workspaceId: ws.id } : {}), ...(branch ? { branch } : {}),
     }
     if (input.acceptance && workItemId) this.deps.workItems?.updateAcceptance(workItemId, input.acceptance)
@@ -213,38 +214,23 @@ export class TaskRunner {
   }
 
   private launchExecution(rec: TaskRecord, ws: WorkspaceDef | undefined, extra: LaunchExtra): TaskRecord {
-    if (rec.mode !== 'coding') return this.runAcquiredExecution(rec, ws, extra)
-    const slotKey = this.codingSlotKey(rec, ws), limit = this.codingSlotLimit(ws)
-    let resolveWait!: (r: TaskRecord) => void
-    const waitPromise = new Promise<TaskRecord>(r => { resolveWait = r })
-    const acquired = this.codingSemaphore.tryAcquireOrEnqueue(slotKey, rec.id, limit, {
-      start: () => {
-        if (this.closed) { const c = this.finishCancelled(this.get(rec.id) ?? rec); resolveWait(c); return }
-        const cur = this.get(rec.id) ?? rec
-        const started = this.upsert({ ...cur, status: 'running', phase: rec.phase ?? 'running' })
-        this.deps.bus.emit('task.updated', started)
-        this.runAcquiredExecution(started, ws, extra, slotKey, limit)
-        void this.activePromises.get(rec.id)?.then(resolveWait, () => resolveWait(this.get(rec.id) ?? started))
-      },
-      cancel: () => {
-        const c = this.finishCancelled(this.get(rec.id) ?? rec)
-        if (this.activePromises.get(rec.id) === waitPromise) this.activePromises.delete(rec.id)
-        resolveWait(c)
-      },
+    const queued = acquireOrEnqueueTaskSlot({
+      slots: this.slots, rec, ws, getSettings: () => this.deps.getSettings(), fallbackPerWorkspace: this.deps.maxConcurrentCodingPerWorkspace,
+      isClosed: () => this.closed, getTask: id => this.get(id),
+      onQueued: (r, waitPromise) => { const q = this.upsert({ ...r, status: 'queued', phase: undefined }); this.activePromises.set(r.id, waitPromise); this.deps.bus.emit('task.updated', q); return q },
+      onStart: cur => { const s = this.upsert({ ...cur, status: 'running', phase: rec.phase ?? 'running' }); this.deps.bus.emit('task.updated', s); this.runAcquiredExecution(s, ws, extra); return this.activePromises.get(cur.id) },
+      onCancel: (cur, wp) => { const c = this.finishCancelled(cur); if (this.activePromises.get(cur.id) === wp) this.activePromises.delete(cur.id); return c },
     })
-    if (acquired) return this.runAcquiredExecution(rec, ws, extra, slotKey, limit)
-    const queued = this.upsert({ ...rec, status: 'queued', phase: undefined })
-    this.activePromises.set(rec.id, waitPromise); this.deps.bus.emit('task.updated', queued); return queued
+    return queued ?? this.runAcquiredExecution(rec, ws, extra)
   }
 
-  private runAcquiredExecution(rec: TaskRecord, ws: WorkspaceDef | undefined, extra: LaunchExtra, slotKey?: string, slotLimit = 1): TaskRecord {
+  private runAcquiredExecution(rec: TaskRecord, ws: WorkspaceDef | undefined, extra: LaunchExtra): TaskRecord {
     const { quotaRetryCount: _q, nextRetryAt: _n, ...clean } = rec
     const cleanRec: TaskRecord = (rec.quotaRetryCount !== undefined || rec.nextRetryAt !== undefined)
-      ? this.upsert({ ...clean, quotaRetryCount: undefined, nextRetryAt: undefined })
-      : rec
+      ? this.upsert({ ...clean, quotaRetryCount: undefined, nextRetryAt: undefined }) : rec
     const settings = this.deps.getSettings(), ctrl = new AbortController()
     this.activeControllers.set(cleanRec.id, ctrl)
-    const verifyCommands = cleanRec.mode === 'coding' ? filterNonAcceptanceCommands(extra.verifyCommands?.length ? extra.verifyCommands : (ws?.verifyCommands ?? []), this.deps.workItems, cleanRec) : []
+    const verifyCommands = cleanRec.mode === 'coding' ? filterNonAcceptanceCommands(extra.verifyCommands?.length ? extra.verifyCommands : (cleanRec.parentTaskId ? [] : (ws?.verifyCommands ?? [])), this.deps.workItems, cleanRec) : []
     const maxTokens = extra.maxTokens ?? settings.maxTaskTokens ?? DEFAULT_TASK_TOKEN_BUDGET[cleanRec.mode]
     const promise = this.execute(cleanRec, ws, { ...extra, approvalMode: ws?.approvalMode ?? settings.approvalMode, verifyCommands, signal: ctrl.signal, maxTurns: extra.maxTurns ?? DEFAULT_MAX_TURNS[cleanRec.mode], maxTokens }).then(async res => {
       const pendingPrompt = this.pendingAcceptance.get(res.id)
@@ -256,10 +242,7 @@ export class TaskRunner {
       return fin.rebased && res.delivery ? (this.patchRecord(res.id, { delivery: { ...res.delivery, changedFiles: fin.changedFiles!, patches: fin.patches! } }) ?? res) : res
     }).finally(() => {
       if (this.activeControllers.get(cleanRec.id) === ctrl) this.activeControllers.delete(cleanRec.id)
-      if (this.activePromises.get(cleanRec.id) === promise) {
-        this.activePromises.delete(cleanRec.id)
-        if (slotKey) this.codingSemaphore.release(slotKey, cleanRec.id, slotLimit)
-      }
+      if (this.activePromises.get(cleanRec.id) === promise) { this.activePromises.delete(cleanRec.id); this.slots.releaseAll(cleanRec.id) }
       this.taskStore.prune(200)
     })
     this.activePromises.set(cleanRec.id, promise); return cleanRec
@@ -278,7 +261,7 @@ export class TaskRunner {
         if (this.closed || opts.signal.aborted) return this.finishCancelled(active)
         active = this.patchRecord(active.id, { branch: prov.branch }) ?? { ...active, branch: prov.branch }
       }
-      if (active.mode === 'coding' && ws?.prepare?.trim() && !opts.isRework) {
+      if (active.mode === 'coding' && ws?.prepare?.trim() && !opts.isRework && !active.parentTaskId) {
         this.setPhase(active.id, 'preparing')
         const prep = await runWorkspacePrepare({ prepare: ws.prepare, workDir: active.workDir, stateDir: this.deps.stateDir, signal: opts.signal })
         const safePrepareOutput = prep.output ? redactValue(prep.output).value : undefined
@@ -306,6 +289,8 @@ export class TaskRunner {
       onPendingAcceptance: (id, prompt) => { this.pendingAcceptance.set(id, prompt) },
       setActivePgid: (id, pgid) => this.taskStore.setActivePgid(id, pgid),
       registerPiSession: (id, s) => this.activePiSessions.set(id, s), unregisterPiSession: id => this.activePiSessions.delete(id),
+      suspendParentSlot: opts => this.slots.suspend(active.id, opts), startSubagent: i => this.start(i),
+      waitForSubagent: id => this.waitFor(id), cancelSubagent: id => this.cancel(id),
     })
   }
 
