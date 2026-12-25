@@ -1,12 +1,17 @@
 /** 零依赖 mTLS HTTPS 客户端（强制独立连接池与证书校验）、动态引用扫描及托管凭据只读总览聚合。 */
-import { request as httpsRequest } from 'node:https'
+import type { RequestOptions } from 'node:http'
 import { isIP } from 'node:net'
-import { Readable } from 'node:stream'
+import { outboundHttpRequest, type IpGuard, type LookupEntry } from '../outbound-http.ts'
+import { isBlockedIp } from '../web-ssrf.ts'
 import type { ConnectorRefTarget, PublicConnectorView, StoredConnectorConfig } from './presets.ts'
 import { ConnectorVault, maskSecret } from './vault.ts'
 
 export interface MtlsCredentials { readonly cert: string; readonly key: string; readonly ca?: string }
-export interface MtlsFetchInit { readonly method: string; readonly headers: Record<string, string>; readonly body?: string; readonly signal?: AbortSignal; readonly mtls: MtlsCredentials }
+export interface MtlsFetchInit {
+  readonly method: string; readonly headers: Record<string, string>; readonly body?: string; readonly signal?: AbortSignal
+  readonly mtls: MtlsCredentials; readonly lookup?: RequestOptions['lookup']; readonly addrs?: readonly LookupEntry[]
+  readonly allowPrivateHost?: boolean; readonly validateRemoteIp?: IpGuard
+}
 export interface ExternalVaultRef { readonly refId: string; readonly ref: ConnectorRefTarget }
 export interface ManagedVaultEntryView {
   readonly domain: 'vault' | 'connector' | 'provider' | 'mcp' | 'system'
@@ -18,31 +23,23 @@ const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg
 export function mtlsHttpsFetch(url: URL | string, init: MtlsFetchInit): Promise<Response> {
   const parsed = typeof url === 'string' ? new URL(url) : url
   if (parsed.protocol !== 'https:') return Promise.reject(httpErr(400, 'mTLS 连接器仅允许 HTTPS 协议，禁止明文降级'))
-  const host = parsed.hostname.replace(/^\[|\]$/g, ''), headers: Record<string, string> = { ...init.headers }
-  if (init.body !== undefined && !Object.keys(headers).some(k => k.toLowerCase() === 'content-length')) {
-    headers['Content-Length'] = String(Buffer.byteLength(init.body, 'utf8'))
-  }
-  return new Promise((resolve, reject) => {
-    const req = httpsRequest({
-      protocol: parsed.protocol, hostname: host, port: parsed.port ? Number(parsed.port) : 443,
-      path: `${parsed.pathname}${parsed.search}`, method: init.method, headers, signal: init.signal,
-      agent: false, rejectUnauthorized: true, cert: init.mtls.cert, key: init.mtls.key,
-      ...(init.mtls.ca ? { ca: init.mtls.ca } : {}), ...(isIP(host) === 0 ? { servername: host } : {}),
-    }, res => {
-      try {
-        const status = res.statusCode ?? 0
-        if (status < 200 || status > 599) { res.destroy(); reject(new Error(`非法上游 HTTP 状态码: ${status}`)); return }
-        const resHeaders = new Headers()
-        for (const [k, v] of Object.entries(res.headers)) (Array.isArray(v) ? v : v !== undefined ? [v] : []).forEach(x => resHeaders.append(k, x))
-        if (status === 204 || status === 205 || status === 304 || (status >= 300 && status < 400 && resHeaders.has('location'))) {
-          res.destroy(); resolve(new Response(null, { status, headers: resHeaders })); return
-        }
-        resolve(new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>, { status, headers: resHeaders }))
-      } catch (err) { res.destroy(); reject(err) }
-    })
-    req.on('error', reject)
-    if (init.body !== undefined) req.write(init.body)
-    req.end()
+  const host = parsed.hostname.replace(/^\[|\]$/g, '')
+  const validateIp: IpGuard | undefined = init.allowPrivateHost
+    ? undefined
+    : (init.validateRemoteIp ?? (ip => { if (isBlockedIp(ip)) throw httpErr(403, `已拦截私网 IP ${ip}`) }))
+  return outboundHttpRequest(parsed, {
+    method: init.method,
+    headers: init.headers,
+    ...(init.body !== undefined ? { body: init.body } : {}),
+    ...(init.signal ? { signal: init.signal } : {}),
+    ...(init.addrs ? { addrs: init.addrs } : {}),
+    ...(init.lookup ? { lookup: init.lookup } : {}),
+    ...(validateIp ? { validateIp } : {}),
+    ...(init.mtls.ca ? { ca: init.mtls.ca } : {}),
+    cert: init.mtls.cert,
+    key: init.mtls.key,
+    rejectUnauthorized: true,
+    ...(isIP(host) === 0 ? { servername: host } : {}),
   })
 }
 

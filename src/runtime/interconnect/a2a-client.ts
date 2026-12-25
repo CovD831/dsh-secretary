@@ -1,15 +1,10 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
-import { request as httpRequest, type RequestOptions } from 'node:http'
-import { request as httpsRequest } from 'node:https'
 import { isIP } from 'node:net'
-import { Readable } from 'node:stream'
 import { redactValue } from '../../spine/redact.ts'
 import { ConnectorVault, scrubSecretsFromText } from '../connectors/vault.ts'
-import {
-  assertSafePublicUrl, createPinnedLookup, isBlockedIp, readStreamWithCap,
-  type LookupEntry, type LookupFn,
-} from '../web-ssrf.ts'
+import { outboundHttpRequest, type IpGuard, type LookupEntry, type LookupFn } from '../outbound-http.ts'
+import { isBlockedIp, readStreamWithCap, resolveSafePublicUrl } from '../web-ssrf.ts'
 import { A2A_DEFAULT_MAX_HOPS, A2A_HARD_MAX_HOPS, type AgentCard, type OutboundPeerRef } from './types.ts'
 
 const MAX_RESPONSE_BYTES = 256 * 1024
@@ -28,6 +23,7 @@ export interface PeerUrlCheckOptions {
   readonly allowPrivateHost?: boolean
   readonly selfPort?: number
   readonly lookupFn?: LookupFn
+  readonly fetchImpl?: typeof fetch
 }
 
 function isLoopbackOrUnspecifiedHost(rawHost: string): boolean {
@@ -38,13 +34,18 @@ function isLoopbackOrUnspecifiedHost(rawHost: string): boolean {
   if (host.startsWith('::ffff:')) {
     const rest = host.slice(7)
     if (/^(?:127|0)\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(rest)) return true
-    const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(rest)
+    const hex = /^(?:0:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(rest)
     if (hex) {
       const hi = Number.parseInt(hex[1]!, 16)
-      if ((hi >> 8) === 127 || (hi === 0 && Number.parseInt(hex[2]!, 16) === 0)) return true
+      if ((hi >> 8) === 127 || (hi >> 8) === 0) return true
     }
   }
   if (isIP(host) === 6) {
+    const v4Compat = /^::([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host)
+    if (v4Compat) {
+      const hi = Number.parseInt(v4Compat[1]!, 16)
+      if ((hi >> 8) === 127 || (hi >> 8) === 0) return true
+    }
     try {
       const norm = new URL(`http://[${host}]/`).hostname.replace(/^\[|\]$/g, '')
       if (norm !== host) return isLoopbackOrUnspecifiedHost(norm)
@@ -68,19 +69,50 @@ export async function assertSafePeerUrl(
   if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error(`禁止非 HTTP(S) 协议: ${url.protocol}`)
   if (url.username || url.password) throw new Error('禁止 URL 内嵌凭据')
   if (isSelfLoopbackTarget(url, opts.selfPort)) throw new Error(`禁止访问本机自身监听端口 (${opts.selfPort})`)
-  if (opts.allowPrivateHost) return { url }
-  const lookupFn = opts.lookupFn ?? defaultLookup
-  const safeUrl = await assertSafePublicUrl(rawUrl, lookupFn)
-  const host = safeUrl.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
   const ipKind = isIP(host)
-  const addrs = ipKind !== 0 ? [{ address: host, family: ipKind }] : await lookupFn(host)
-  if (!addrs.length) throw new Error(`DNS 无解析结果: ${host}`)
+  const lookupFn = opts.lookupFn ?? defaultLookup
+  if (opts.allowPrivateHost) {
+    const port = url.port ? Number(url.port) : (url.protocol === 'https:' ? 443 : 80)
+    const checksSelf = Boolean(opts.selfPort && opts.selfPort > 0 && port === opts.selfPort)
+    if (ipKind === 0 && (checksSelf || opts.lookupFn)) {
+      const addrs = await lookupFn(host)
+      if (!addrs.length) throw new Error(`DNS 无解析结果: ${host}`)
+      if (checksSelf) {
+        for (const a of addrs) {
+          if (isLoopbackOrUnspecifiedHost(a.address)) throw new Error(`禁止访问本机自身监听端口 (${opts.selfPort})`)
+        }
+      }
+      return { url, addrs }
+    }
+    return { url, ...(ipKind !== 0 ? { addrs: [{ address: host, family: ipKind }] } : {}) }
+  }
+  const { url: safeUrl, addrs } = await resolveSafePublicUrl(rawUrl, lookupFn)
   for (const a of addrs) {
     if (isBlockedIp(a.address) && !(a.address.startsWith('198.18.') || a.address.startsWith('198.19.'))) {
       throw new Error(`SSRF 拦截目标 IP ${a.address} (${host})`)
     }
   }
   return { url: safeUrl, addrs }
+}
+
+function buildPeerIpValidator(url: URL, opts: PeerUrlCheckOptions): IpGuard | undefined {
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
+  const port = url.port ? Number(url.port) : (url.protocol === 'https:' ? 443 : 80)
+  if (opts.allowPrivateHost) {
+    if (opts.selfPort && opts.selfPort > 0 && port === opts.selfPort) {
+      return ip => {
+        if (isLoopbackOrUnspecifiedHost(ip)) throw new Error(`禁止访问本机自身监听端口 (${opts.selfPort})`)
+      }
+    }
+    return undefined
+  }
+  const allowTunFakeIp = isIP(host) === 0 && host.includes('.')
+  return ip => {
+    if (isBlockedIp(ip) && !(allowTunFakeIp && (ip.startsWith('198.18.') || ip.startsWith('198.19.')))) {
+      throw new Error(`SSRF 拦截目标 IP ${ip} (${host})`)
+    }
+  }
 }
 
 function sendPinnedRequest(
@@ -90,39 +122,15 @@ function sendPinnedRequest(
   signal: AbortSignal,
   addrs?: readonly LookupEntry[],
   body?: string,
+  validateIp?: IpGuard,
 ): Promise<Response> {
-  return new Promise((resolve, reject) => {
-    const isHttps = url.protocol === 'https:'
-    const host = url.hostname.replace(/^\[|\]$/g, '')
-    const finalHeaders: Record<string, string> = { ...headers }
-    if (body !== undefined) finalHeaders['content-length'] = String(Buffer.byteLength(body, 'utf8'))
-    const reqOpts: RequestOptions = {
-      protocol: url.protocol,
-      hostname: host,
-      port: url.port ? Number(url.port) : (isHttps ? 443 : 80),
-      path: `${url.pathname}${url.search}`,
-      method,
-      headers: finalHeaders,
-      signal,
-      ...(addrs ? { lookup: createPinnedLookup(addrs) as unknown as RequestOptions['lookup'] } : {}),
-    }
-    const req = (isHttps ? httpsRequest : httpRequest)({
-      ...reqOpts,
-      ...(isHttps && isIP(host) === 0 ? { servername: host } : {}),
-    }, res => {
-      const status = res.statusCode ?? 0
-      const resHeaders = new Headers()
-      for (const [k, v] of Object.entries(res.headers)) {
-        for (const item of (Array.isArray(v) ? v : v !== undefined ? [v] : [])) resHeaders.append(k, item)
-      }
-      if (status === 204 || status === 205 || status === 304 || (status >= 300 && status < 400 && resHeaders.has('location'))) {
-        res.destroy(); resolve(new Response(null, { status, headers: resHeaders })); return
-      }
-      resolve(new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>, { status, headers: resHeaders }))
-    })
-    req.on('error', reject)
-    if (body !== undefined) req.write(body)
-    req.end()
+  return outboundHttpRequest(url, {
+    method,
+    headers,
+    signal,
+    ...(addrs ? { addrs } : {}),
+    ...(body !== undefined ? { body } : {}),
+    ...(validateIp ? { validateIp } : {}),
   })
 }
 
@@ -136,7 +144,10 @@ async function fetchWithPeerGuard(
   const reqHeaders = { ...headers }
   for (let hop = 0, cur = rawUrl; ; hop += 1) {
     const { url, addrs } = await assertSafePeerUrl(cur, opts)
-    const res = await sendPinnedRequest(url, method, reqHeaders, signal, addrs, opts.body)
+    const validateIp = buildPeerIpValidator(url, opts)
+    const res = opts.fetchImpl
+      ? await opts.fetchImpl(url.toString(), { method, headers: reqHeaders, ...(opts.body !== undefined ? { body: opts.body } : {}), redirect: 'manual', signal })
+      : await sendPinnedRequest(url, method, reqHeaders, signal, addrs, opts.body, validateIp)
     const loc = res.headers.get('location')
     if (res.status >= 300 && res.status < 400 && loc) {
       await res.body?.cancel().catch(() => undefined)
@@ -208,6 +219,7 @@ export interface PeerCallInput {
   readonly maxHops?: number
   readonly timeoutMs?: number
   readonly lookupFn?: LookupFn
+  readonly fetchImpl?: typeof fetch
   readonly vault: ConnectorVault
 }
 
@@ -256,6 +268,7 @@ export async function peerCall(input: PeerCallInput): Promise<PeerCallResult> {
       allowPrivateHost: input.peer.allowPrivateHost,
       selfPort: input.selfPort,
       lookupFn: input.lookupFn,
+      fetchImpl: input.fetchImpl,
       timeoutMs: input.timeoutMs ?? 20_000,
       body: payload,
     })

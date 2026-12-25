@@ -9,6 +9,7 @@ import type {
 import type { StateStore } from '../storage/state-store.ts'
 import { ConnectorVault, scrubSecretsFromText } from './connectors/vault.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
+import { outboundHttpRequest, type LookupEntry } from './outbound-http.ts'
 import { isBlockedIp, type LookupFn } from './web-ssrf.ts'
 
 export type {
@@ -67,16 +68,21 @@ function validateWebhookUrlSyntax(raw: string): string {
   return u.toString()
 }
 
-async function assertSafeWebhookUrl(rawUrl: string, allowPrivateHost: boolean, lookupFn: LookupFn): Promise<URL> {
+async function assertSafeWebhookUrl(
+  rawUrl: string,
+  allowPrivateHost: boolean,
+  lookupFn: LookupFn,
+): Promise<{ readonly url: URL; readonly addrs?: readonly LookupEntry[] }> {
   const u = new URL(validateWebhookUrlSyntax(rawUrl))
-  if (allowPrivateHost) return u
+  if (allowPrivateHost) return { url: u }
   const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
   if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
     throw httpErr(403, `已拦截私网/本机主机 ${host}`)
   }
-  if (isIP(host) !== 0) {
+  const ipKind = isIP(host)
+  if (ipKind !== 0) {
     if (isBlockedIp(host)) throw httpErr(403, `已拦截私网 IP ${host}`)
-    return u
+    return { url: u, addrs: [{ address: host, family: ipKind }] }
   }
   if (!host.includes('.')) throw httpErr(403, `已拦截非公网域名 ${host}`)
   const addrs = await lookupFn(host)
@@ -84,7 +90,7 @@ async function assertSafeWebhookUrl(rawUrl: string, allowPrivateHost: boolean, l
   for (const a of addrs) {
     if (isBlockedIp(a.address)) throw httpErr(403, `域名 ${host} 解析到受限私网 IP ${a.address}`)
   }
-  return u
+  return { url: u, addrs }
 }
 
 function buildPayload(
@@ -114,14 +120,14 @@ function buildPayload(
 }
 
 export class NotificationDispatcher {
-  private readonly fetchImpl: typeof fetch
+  private readonly customFetch?: typeof fetch
   private readonly lookupFn: LookupFn
   private readonly now: () => Date
   private readonly logs: NotificationDeliveryLog[] = []
   private readonly dedupKeys = new Set<string>()
 
   constructor(private readonly deps: NotificationDispatcherDeps) {
-    this.fetchImpl = deps.fetchImpl ?? fetch
+    this.customFetch = deps.fetchImpl
     this.lookupFn = deps.lookupFn ?? (h => dnsLookup(h, { all: true }))
     this.now = deps.now ?? (() => new Date())
   }
@@ -199,12 +205,18 @@ export class NotificationDispatcher {
     }
     let status: number | undefined
     try {
-      const url = await assertSafeWebhookUrl(rawUrl, ch.allowPrivateHost, this.lookupFn)
+      const { url, addrs } = await assertSafeWebhookUrl(rawUrl, ch.allowPrivateHost, this.lookupFn)
       const body = buildPayload(ch, this.deps.vault.get(vaultSecretKey(ch.id)), msg, this.now())
-      const res = await this.fetchImpl(url.toString(), {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-        redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS),
-      })
+      const headers = { 'content-type': 'application/json' }
+      const rawBody = JSON.stringify(body)
+      const signal = AbortSignal.timeout(TIMEOUT_MS)
+      const res = this.customFetch
+        ? await this.customFetch(url.toString(), { method: 'POST', headers, body: rawBody, redirect: 'manual', signal })
+        : await outboundHttpRequest(url, {
+          method: 'POST', headers, body: rawBody, signal,
+          ...(addrs ? { addrs } : {}),
+          ...(ch.allowPrivateHost ? {} : { validateIp: ip => { if (isBlockedIp(ip)) throw httpErr(403, `已拦截私网 IP ${ip}`) } }),
+        })
       status = res.status
       await res.body?.cancel().catch(() => undefined)
       if (res.status >= 300 && res.status < 400) throw new Error(`禁止重定向 (${res.status})`)

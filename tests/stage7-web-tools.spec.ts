@@ -3,6 +3,7 @@ import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { outboundHttpRequest } from '../src/runtime/outbound-http.ts'
 import {
   assertSafePublicUrl,
   createPinnedLookup,
@@ -216,15 +217,25 @@ describe('Stage 7 Wave 1A · SSRF defense & readable extraction', () => {
     expect(cleaned).toBe('Visible')
   })
 
-  it('B1: pinnedFetch rejects status outside 200-599 (e.g. HTTP 600) cleanly without crashing', async () => {
+  it('B1: outboundHttpRequest rejects status outside 200-599 (e.g. HTTP 600) cleanly while pinnedFetch blocks 127.0.0.1', async () => {
+    let bytesSeen = 0
     const srv = createNetServer(sock => {
-      sock.once('data', () => sock.end('HTTP/1.1 600 Odd\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok'))
+      sock.once('data', () => {
+        bytesSeen += 1
+        sock.end('HTTP/1.1 600 Odd\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok')
+      })
     })
     await new Promise<void>(r => srv.listen(0, '127.0.0.1', () => r()))
     try {
       const port = (srv.address() as { port: number }).port
       await expect(pinnedFetch(new URL(`http://public.example:${port}/`), [{ address: '127.0.0.1', family: 4 }], {}, new AbortController().signal))
-        .rejects.toThrow(/非法上游 HTTP 状态码: 600/)
+        .rejects.toThrow(/Blocked resolved IP 127\.0\.0\.1/)
+      expect(bytesSeen).toBe(0)
+      await expect(outboundHttpRequest(new URL(`http://public.example:${port}/`), {
+        addrs: [{ address: '127.0.0.1', family: 4 }],
+        signal: new AbortController().signal,
+      })).rejects.toThrow(/非法上游 HTTP 状态码: 600/)
+      expect(bytesSeen).toBe(1)
     } finally {
       await new Promise<void>(r => srv.close(() => r()))
     }

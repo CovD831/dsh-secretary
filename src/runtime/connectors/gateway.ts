@@ -1,11 +1,13 @@
 /** 零明文出站连接器网关：域名锁定、mTLS/secretRef 单跳复用、引用防误删、SSRF 防护、三档授权与回包脱敏。 */
 import { randomBytes } from 'node:crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
+import type { RequestOptions } from 'node:http'
 import { isIP } from 'node:net'
 import type { SpineAppender } from '../../spine/types.ts'
 import type { StateStore } from '../../storage/state-store.ts'
 import type { ApprovalGrantScope } from '../approval-grants.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
+import { createPinnedLookup, outboundHttpRequest, type LookupEntry } from '../outbound-http.ts'
 import type { RulingManager } from '../rulings.ts'
 import { isBlockedIp, readStreamWithCap, type LookupFn } from '../web-ssrf.ts'
 import { collectVaultReferences, mtlsHttpsFetch, type ExternalVaultRef, type MtlsCredentials } from './mtls-fetch.ts'
@@ -53,32 +55,32 @@ function resolveLockedUrl(baseUrl: string, rawPath: string, query?: Readonly<Rec
   return { url: target, normalizedPath: `/${rel.split('?')[0] ?? ''}` }
 }
 
-async function assertHostAllowed(url: URL, allowPrivateHost: boolean, lookupFn: LookupFn): Promise<void> {
-  if (allowPrivateHost) return
+async function assertHostAllowed(url: URL, allowPrivateHost: boolean, lookupFn: LookupFn): Promise<readonly LookupEntry[] | undefined> {
+  if (allowPrivateHost) return undefined
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
   if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
     throw httpErr(403, `已拦截私网/本机主机 ${host}（如为自建内网服务器请在连接器设置显式开启“允许内网”）`)
   }
-  if (isIP(host) !== 0) {
+  const ipKind = isIP(host)
+  if (ipKind !== 0) {
     if (isBlockedIp(host)) throw httpErr(403, `已拦截私网 IP ${host}${isFakeIp(host) ? FAKE_IP_HINT : ''}`)
-    return
+    return [{ address: host, family: ipKind }]
   }
   const addrs = await lookupFn(host)
   if (addrs.length === 0) throw httpErr(403, `域名 ${host} DNS 解析为空，已拦截`)
   for (const a of addrs) if (isBlockedIp(a.address)) throw httpErr(403, `域名 ${host} 解析到受限私网 IP ${a.address}${isFakeIp(a.address) ? FAKE_IP_HINT : ''}`)
+  return addrs
 }
 
 export class ConnectorGateway {
   readonly vault: ConnectorVault
   private readonly now: () => Date
-  private readonly fetchImpl: typeof fetch
   private readonly lookupFn: LookupFn
   private externalRefsFn?: () => readonly ExternalVaultRef[]
 
   constructor(private readonly deps: ConnectorGatewayDeps) {
     this.vault = deps.vault ?? new ConnectorVault(deps.stateDir, deps.envVaultKey)
     this.now = deps.now ?? (() => new Date())
-    this.fetchImpl = deps.fetchImpl ?? fetch
     this.lookupFn = deps.lookupFn ?? (h => dnsLookup(h, { all: true }))
     this.externalRefsFn = deps.getExternalRefs
   }
@@ -220,7 +222,7 @@ export class ConnectorGateway {
     if (ctx.readOnlyOnly && !isRead) throw httpErr(403, '主会话连接器工具严格限定只读（GET/HEAD）')
     if (cfg.readOnly && !isRead) throw httpErr(403, `连接器「${cfg.name}」已开启全局只读锁，拒绝 ${method} 写操作`)
     const { url, normalizedPath } = resolveLockedUrl(cfg.baseUrl, input.path, input.query)
-    await assertHostAllowed(url, cfg.allowPrivateHost, this.lookupFn)
+    const addrs = await assertHostAllowed(url, cfg.allowPrivateHost, this.lookupFn)
     const mtls = (cfg.kind ?? 'http') === 'http' && cfg.tlsRefId ? this.resolveTlsRef(cfg, list) : undefined
     if (mtls && url.protocol !== 'https:') throw httpErr(400, `连接器「${cfg.name}」已绑定 tlsRefId，拒绝明文 HTTP 降级`)
     const needsDual = cfg.authKind === 'basic' || cfg.authKind === 'key_secret_headers'
@@ -262,10 +264,24 @@ export class ConnectorGateway {
     const allSecrets = this.vault.allValues()
     if (cfg.authKind === 'basic' && key && secret) allSecrets.push(`${key}:${secret}`, Buffer.from(`${key}:${secret}`).toString('base64'))
     const signal = ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(DEFAULT_TIMEOUT_MS)]) : AbortSignal.timeout(DEFAULT_TIMEOUT_MS)
+    const pinnedLookup = addrs?.length ? (createPinnedLookup(addrs) as unknown as RequestOptions['lookup']) : undefined
+    const validateRemoteIp = cfg.allowPrivateHost ? undefined : (ip: string) => {
+      if (isBlockedIp(ip)) throw httpErr(403, `已拦截私网 IP ${ip}${isFakeIp(ip) ? FAKE_IP_HINT : ''}`)
+    }
     try {
-      const resp = mtls && !this.deps.fetchImpl
-        ? await mtlsHttpsFetch(url, { method, headers, ...(bodyStr !== undefined ? { body: bodyStr } : {}), signal, mtls })
-        : await this.fetchImpl(url.toString(), { method, headers, ...(bodyStr !== undefined ? { body: bodyStr } : {}), redirect: 'manual', signal, ...(mtls ? { mtls } : {}) } as RequestInit)
+      const resp = this.deps.fetchImpl
+        ? await this.deps.fetchImpl(url.toString(), { method, headers, ...(bodyStr !== undefined ? { body: bodyStr } : {}), redirect: 'manual', signal, ...(mtls ? { mtls } : {}) } as RequestInit)
+        : mtls
+          ? await mtlsHttpsFetch(url, {
+            method, headers, ...(bodyStr !== undefined ? { body: bodyStr } : {}), signal, mtls,
+            allowPrivateHost: cfg.allowPrivateHost, ...(addrs ? { addrs } : {}),
+            ...(pinnedLookup ? { lookup: pinnedLookup } : {}), ...(validateRemoteIp ? { validateRemoteIp } : {}),
+          })
+          : await outboundHttpRequest(url, {
+            method, headers, ...(bodyStr !== undefined ? { body: bodyStr } : {}), signal,
+            ...(addrs ? { addrs } : {}), ...(pinnedLookup ? { lookup: pinnedLookup } : {}),
+            ...(validateRemoteIp ? { validateIp: validateRemoteIp } : {}),
+          })
       if (resp.status >= 300 && resp.status < 400) {
         const err = `已拒绝 ${resp.status} 重定向以防止 Token 泄露至第三方域名`
         this.audit(cfg.id, method, normalizedPath, resp.status, false, err)

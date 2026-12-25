@@ -1,12 +1,10 @@
 /** SSRF 防护、DNS 固定传输、安全重定向抓取与文本提取工具。 */
 import { lookup as dnsLookup } from 'node:dns/promises'
-import { request as httpRequest, type RequestOptions } from 'node:http'
-import { request as httpsRequest } from 'node:https'
+import type { RequestOptions } from 'node:http'
 import { isIP } from 'node:net'
-import { Readable } from 'node:stream'
+import { createPinnedLookup, outboundHttpRequest, type LookupEntry, type LookupFn } from './outbound-http.ts'
 
-export interface LookupEntry { readonly address: string; readonly family?: number }
-export type LookupFn = (hostname: string) => Promise<readonly LookupEntry[]>
+export { createPinnedLookup, type LookupEntry, type LookupFn } from './outbound-http.ts'
 export interface SafeFetchOptions {
   readonly timeoutMs?: number; readonly maxBytes?: number; readonly maxRedirects?: number
   readonly signal?: AbortSignal; readonly headers?: Record<string, string>
@@ -71,7 +69,7 @@ export function isBlockedIp(rawIp: string): boolean {
 
 const defaultLookup: LookupFn = async hostname => dnsLookup(hostname, { all: true })
 
-async function resolveSafePublicUrl(rawUrl: string, lookupFn: LookupFn = defaultLookup): Promise<{ url: URL; addrs: readonly LookupEntry[] }> {
+export async function resolveSafePublicUrl(rawUrl: string, lookupFn: LookupFn = defaultLookup): Promise<{ url: URL; addrs: readonly LookupEntry[] }> {
   let url: URL; try { url = new URL(rawUrl) } catch { throw new Error(`Invalid URL: ${rawUrl}`) }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error(`Blocked protocol: ${url.protocol}`)
   if (url.username || url.password) throw new Error('Blocked URL credentials')
@@ -89,42 +87,29 @@ async function resolveSafePublicUrl(rawUrl: string, lookupFn: LookupFn = default
   return { url, addrs }
 }
 export async function assertSafePublicUrl(rawUrl: string, lookupFn: LookupFn = defaultLookup): Promise<URL> { return (await resolveSafePublicUrl(rawUrl, lookupFn)).url }
-export function createPinnedLookup(addrs: readonly LookupEntry[]) {
-  const list = addrs.map(a => ({ address: a.address, family: (a.family === 6 || isIP(a.address) === 6 ? 6 : 4) as 4 | 6 }))
-  return (_host: string, opts: { all?: boolean }, cb: (err: NodeJS.ErrnoException | null, addr: never, family?: number) => void): void => {
-    if (opts?.all) { cb(null, list as never); return }
-    cb(null, list[0]!.address as never, list[0]!.family)
+export function pinnedFetch(
+  url: URL,
+  addrs: readonly LookupEntry[],
+  headers: Record<string, string>,
+  signal: AbortSignal,
+  opts?: { readonly lookup?: RequestOptions['lookup'] },
+): Promise<Response> {
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+    return Promise.reject(new Error(`Blocked hostname: ${host || url.hostname}`))
   }
-}
-
-export function pinnedFetch(url: URL, addrs: readonly LookupEntry[], headers: Record<string, string>, signal: AbortSignal): Promise<Response> {
-  return new Promise((resolve, reject) => {
-    const isHttps = url.protocol === 'https:', host = url.hostname.replace(/^\[|\]$/g, '')
-    const req = (isHttps ? httpsRequest : httpRequest)({
-      protocol: url.protocol, hostname: host, port: url.port ? Number(url.port) : (isHttps ? 443 : 80),
-      path: `${url.pathname}${url.search}`, method: 'GET', headers, signal,
-      lookup: createPinnedLookup(addrs) as unknown as RequestOptions['lookup'],
-      ...(isHttps && isIP(host) === 0 ? { servername: host } : {}),
-    }, res => {
-      try {
-        const status = res.statusCode ?? 0
-        if (status < 200 || status > 599) {
-          res.destroy()
-          reject(new Error(`非法上游 HTTP 状态码: ${status}`))
-          return
-        }
-        const resHeaders = new Headers()
-        for (const [k, v] of Object.entries(res.headers)) (Array.isArray(v) ? v : v !== undefined ? [v] : []).forEach(x => resHeaders.append(k, x))
-        if (status === 204 || status === 205 || status === 304 || (status >= 300 && status < 400 && resHeaders.has('location'))) {
-          res.destroy(); resolve(new Response(null, { status, headers: resHeaders })); return
-        }
-        resolve(new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>, { status, headers: resHeaders }))
-      } catch (err) {
-        res.destroy()
-        reject(err)
+  const allowTunFakeIp = isIP(host) === 0 && host.includes('.')
+  return outboundHttpRequest(url, {
+    method: 'GET',
+    headers,
+    signal,
+    addrs,
+    ...(opts?.lookup ? { lookup: opts.lookup } : {}),
+    validateIp: ip => {
+      if (isBlockedIp(ip) && !(allowTunFakeIp && isTunFakeIp(ip))) {
+        throw new Error(`Blocked resolved IP ${ip} for ${host}`)
       }
-    })
-    req.on('error', reject); req.end()
+    },
   })
 }
 
