@@ -21,7 +21,7 @@ const RELAY_SELFHOST_CMD = 'npx tsx src/cli.ts relay --port=8780'
 
 function formatEndpointLabel(ep: MobileReachableEndpoint): string {
   const map: Record<MobileReachableEndpoint['kind'], string> = {
-    tunnel: '公网隧道 (WAN)', relay: '中继入口 (Relay)', tailscale: 'Tailscale (跨网加密)', lan: '局域网 Wi-Fi',
+    tunnel: '公网隧道', relay: '中继入口', tailscale: 'Tailscale 跨网', lan: '局域网 Wi-Fi',
   }
   return `${map[ep.kind]} · ${ep.origin} (${ep.iface})`
 }
@@ -80,7 +80,7 @@ export function MobileWanControls(props: MobileWanControlsProps) {
           <Globe size={13} /> 公网穿透 (4G/5G 免服务器)
         </button>
         <button type="button" role="tab" aria-selected={tab === 'relay'} className={`btn btn-sm wan-tab-btn${tab === 'relay' ? ' is-active' : ' btn-ghost'}`} onClick={() => setTab('relay')}>
-          <Server size={13} /> 多设备中继 (Relay Hub · 一入口控多机)
+          <Server size={13} /> 多设备中继
         </button>
         <button type="button" role="tab" aria-selected={tab === 'lan'} className={`btn btn-sm wan-tab-btn${tab === 'lan' ? ' is-active' : ' btn-ghost'}`} onClick={() => setTab('lan')}>
           <Wifi size={13} /> 局域网 / Tailscale
@@ -108,7 +108,7 @@ export function MobileWanControls(props: MobileWanControlsProps) {
             )}
           </div>
           <details className="gov-details">
-            <summary>固定域名 (Named Tunnel Token)</summary>
+            <summary>固定域名隧道</summary>
             <div className="gov-details-body">
               <label className="field">
                 <span className="field-label">固定公网 HTTPS 地址</span>
@@ -142,7 +142,7 @@ export function MobileWanControls(props: MobileWanControlsProps) {
           )}
           <div className="field-row">
             <label className="field">
-              <span className="field-label">Relay Hub 地址 (wss://... 或 https://...)</span>
+              <span className="field-label">中继服务地址</span>
               <input type="text" className="input input-sm mono" placeholder="https://relay.example.com" value={relayUrl} onChange={e => setRelayUrl(e.target.value)} disabled={busy} />
             </label>
             <label className="field">
@@ -186,7 +186,7 @@ export function MobileWanControls(props: MobileWanControlsProps) {
             </button>
           </div>
           <label className="field">
-            <span className="field-label">可达网络入口（Origin）</span>
+            <span className="field-label">可达网络入口</span>
             <select className="select" value={props.selectedOrigin} onChange={e => props.onSelectOrigin(e.target.value)} disabled={busy || status.endpoints.length === 0}>
               {status.endpoints.length === 0
                 ? <option value="">未检测到局域网或 Tailscale IP</option>

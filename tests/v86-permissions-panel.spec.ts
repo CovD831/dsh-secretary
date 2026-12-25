@@ -210,17 +210,34 @@ describe('v86 unified permissions center panel', () => {
     expect((host.querySelector('[data-testid="permissions-approval-seg-full-trust"]') as HTMLButtonElement).getAttribute('aria-checked')).toBe('true')
     expect(onRefresh).toHaveBeenCalledTimes(1)
 
+    expect(host.querySelector('[data-testid="permissions-save-tokens"]')).toBeNull()
     const tokenInput = host.querySelector('[data-testid="permissions-max-tokens"]') as HTMLInputElement
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
     await React.act(async () => {
+      tokenInput.focus()
       setter.call(tokenInput, '150000')
       tokenInput.dispatchEvent(new Event('input', { bubbles: true }))
     })
     await React.act(async () => {
-      ;(host.querySelector('[data-testid="permissions-save-tokens"]') as HTMLButtonElement).click()
+      tokenInput.blur()
     })
     expect(calls.some(c => c.method === 'PATCH' && c.url.endsWith('/api/settings') && c.body?.maxTaskTokens === 150000)).toBe(true)
     expect(onRefresh).toHaveBeenCalledTimes(2)
+
+    await React.act(async () => {
+      tokenInput.focus()
+      setter.call(tokenInput, '200000')
+      tokenInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await React.act(async () => {
+      tokenInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    await React.act(async () => {
+      tokenInput.blur()
+    })
+    const tokPatches = calls.filter(c => c.method === 'PATCH' && c.url.endsWith('/api/settings') && c.body?.maxTaskTokens === 200000)
+    expect(tokPatches).toHaveLength(1)
+    expect(onRefresh).toHaveBeenCalledTimes(3)
   })
 
   it('requires in-place two-step confirmation before calling DELETE /api/grants?resetApprovalMode=1', async () => {

@@ -78,15 +78,15 @@ export function HarnessOverrideEditor(props: {
             </label>
             <label className="check-label">
               <input type="checkbox" checked={props.draftStrict} onChange={e => props.onStrict(e.target.checked)} />
-              严格沙箱隔离（strictIsolation）
+              严格沙箱隔离
             </label>
           </div>
           <label className="field">
-            <span className="field-label">自定义命令路径（command）</span>
+            <span className="field-label">自定义命令路径</span>
             <input className="input mono" value={props.draftCommand} onChange={e => props.onCommand(e.target.value)} placeholder="留空自动从 PATH 探测" />
           </label>
           <label className="field">
-            <span className="field-label">额外启动参数（extraArgs，空格或每行一个参数）</span>
+            <span className="field-label">额外启动参数（空格或每行一个）</span>
             <textarea className="gov-textarea mono" rows={2} value={props.draftExtraArgs} onChange={e => props.onExtraArgs(e.target.value)} placeholder="如：--sandbox&#10;--max-turns 20" />
           </label>
         </div>

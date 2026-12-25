@@ -165,7 +165,7 @@ export function ModulesTab(props: { readonly initialSubTab?: 'modules' | 'skills
     <div className="gov-section">
       <div className="topbar-group">
         <button type="button" className={`btn btn-xs${subTab === 'modules' ? ' btn-primary' : ' btn-ghost'}`} onClick={() => setSubTab('modules')}>护栏与沉淀</button>
-        <button type="button" className={`btn btn-xs${subTab === 'skills' ? ' btn-primary' : ' btn-ghost'}`} onClick={() => setSubTab('skills')}>技能 (Skills)</button>
+        <button type="button" className={`btn btn-xs${subTab === 'skills' ? ' btn-primary' : ' btn-ghost'}`} onClick={() => setSubTab('skills')}>技能</button>
       </div>
       {subTab === 'skills' ? <SkillsPanel onMessage={props.onMessage} /> : (
       <>

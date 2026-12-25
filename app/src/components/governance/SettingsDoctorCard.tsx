@@ -42,7 +42,7 @@ export function SettingsDoctorCard(props: { readonly onMessage: (msg: string) =>
     <section className="gov-section" data-testid="settings-doctor-card">
       <div className="gov-section-head">
         <div className="topbar-group">
-          <h3 className="gov-section-title">系统健康体检（Doctor）</h3>
+          <h3 className="gov-section-title">系统健康体检</h3>
           {report && (
             <>
               <span className="pill pill-sage tabular">正常 {report.summary.ok}</span>

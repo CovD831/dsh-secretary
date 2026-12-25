@@ -1,5 +1,5 @@
-import { RotateCcw, Save } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { RotateCcw } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import { apiExt, type PublicMcpServerView } from '../../lib/api-ext'
 import type { AppSettings, ApprovalGrant, PublicConnectorView, WatchItem, WorkflowRecipe } from '../../types'
@@ -33,10 +33,12 @@ export function SettingsPermissionsPanel(props: {
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [resetOpen, setResetOpen] = useState(false)
   const [resetModeChecked, setResetModeChecked] = useState(true)
+  const lastSavedTokensRef = useRef<number | null>(settings.maxTaskTokens ?? null)
 
   useEffect(() => {
     setApprovalMode(settings.approvalMode ?? 'smart-auto')
     setMaxTaskTokens(settings.maxTaskTokens ? String(settings.maxTaskTokens) : '')
+    lastSavedTokensRef.current = settings.maxTaskTokens ?? null
   }, [settings.approvalMode, settings.maxTaskTokens])
 
   useEffect(() => { setWorkflows(props.workflows ?? []) }, [props.workflows])
@@ -82,15 +84,33 @@ export function SettingsPermissionsPanel(props: {
     })
   }
 
-  const handleSaveTokens = () => {
+  const commitMaxTokens = () => {
     const raw = maxTaskTokens.trim()
-    const parsed = Number(raw)
-    const cleanMax = raw && Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null
+    const prevVal = lastSavedTokensRef.current
+    const prevText = prevVal ? String(prevVal) : ''
+    let cleanMax: number | null = null
+    if (raw) {
+      const parsed = Number(raw)
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        setMaxTaskTokens(prevText)
+        onMessage('单任务 Token 熔断上限须为正整数，或留空不限')
+        return
+      }
+      cleanMax = Math.floor(parsed)
+    }
+    if (cleanMax === prevVal) return
+    lastSavedTokensRef.current = cleanMax
+    setMaxTaskTokens(cleanMax ? String(cleanMax) : '')
     void runAction('tokens', async () => {
-      await api.patchSettings({ maxTaskTokens: cleanMax })
-      setMaxTaskTokens(cleanMax ? String(cleanMax) : '')
-      onMessage(cleanMax ? `单任务 Token 熔断上限已保存为 ${cleanMax}` : '已取消单任务 Token 熔断上限')
-      onRefresh()
+      try {
+        await api.patchSettings({ maxTaskTokens: cleanMax })
+        onMessage(cleanMax ? `单任务 Token 熔断上限已保存为 ${cleanMax}` : '已取消单任务 Token 熔断上限')
+        onRefresh()
+      } catch (e) {
+        lastSavedTokensRef.current = prevVal
+        setMaxTaskTokens(prevText)
+        throw e
+      }
     })
   }
 
@@ -106,8 +126,7 @@ export function SettingsPermissionsPanel(props: {
     void runAction(`${field === 'readOnly' ? 'conn-ro' : 'conn-en'}:${conn.id}`, async () => {
       const res = await api.saveConnector(conn.id, { [field]: !conn[field] })
       setConnectors(res.items)
-      const label = field === 'readOnly' ? (!conn.readOnly ? '已开启只读锁' : '已允许写入') : (!conn.enabled ? '已启用' : '已停用')
-      onMessage(`${conn.name}：${label}`)
+      onMessage(`${conn.name}：${field === 'readOnly' ? (!conn.readOnly ? '已开启只读锁' : '已允许写入') : (!conn.enabled ? '已启用' : '已停用')}`)
       onRefresh()
     })
 
@@ -160,54 +179,30 @@ export function SettingsPermissionsPanel(props: {
               <span className="gov-pref-desc">{approvalHint}</span>
             </div>
             <div className="gov-pref-ctrl">
-              <SegmentedControl
-                testId="permissions-approval-seg"
-                ariaLabel="全局审批档位"
-                options={APPROVAL_OPTIONS}
-                value={approvalMode}
-                disabled={busyKey === 'approval' || busyKey === 'reset'}
-                onChange={handleApprovalChange}
-              />
+              <SegmentedControl testId="permissions-approval-seg" ariaLabel="全局审批档位" options={APPROVAL_OPTIONS}
+                value={approvalMode} disabled={busyKey === 'approval' || busyKey === 'reset'} onChange={handleApprovalChange} />
             </div>
           </div>
           <div className="gov-pref-row">
             <div className="gov-pref-copy">
               <span className="gov-pref-title">单任务 Token 熔断上限</span>
-              <span className="gov-pref-desc">超出上限自动中止该任务，留空表示不限制</span>
+              <span className="gov-pref-desc">超出上限自动中止该任务，留空表示不限制，失焦或回车即存</span>
             </div>
             <div className="gov-pref-ctrl">
-              <input
-                className="input input-sm mono gov-num-input"
-                type="number"
-                min={1}
-                placeholder="不限"
-                data-testid="permissions-max-tokens"
-                value={maxTaskTokens}
-                onChange={e => setMaxTaskTokens(e.target.value)}
-              />
-              <button type="button" className="btn btn-primary btn-sm" data-testid="permissions-save-tokens" disabled={busyKey === 'tokens'} onClick={handleSaveTokens}>
-                <Save size={12} /> 保存
-              </button>
+              <input className="input input-sm mono gov-num-input" type="number" min={1} placeholder="不限"
+                disabled={busyKey === 'tokens'} data-testid="permissions-max-tokens" value={maxTaskTokens}
+                onChange={e => setMaxTaskTokens(e.target.value)} onBlur={commitMaxTokens}
+                onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); commitMaxTokens() } }} />
             </div>
           </div>
         </div>
       </section>
 
-      <PermissionsSurfaceList
-        grants={grants}
-        connectors={connectors}
-        mcpServers={mcpServers}
-        watches={watches}
-        workflows={workflows}
-        loading={loading}
-        busyKey={busyKey}
-        onRevokeGrant={handleRevokeGrant}
-        onToggleConnectorReadOnly={c => handleToggleConnector(c, 'readOnly')}
-        onToggleConnectorEnabled={c => handleToggleConnector(c, 'enabled')}
-        onToggleMcpEnabled={handleToggleMcp}
-        onDisableWorkflow={handleDisableWorkflow}
-        onCancelWatch={handleCancelWatch}
-      />
+      <PermissionsSurfaceList grants={grants} connectors={connectors} mcpServers={mcpServers}
+        watches={watches} workflows={workflows} loading={loading} busyKey={busyKey}
+        onRevokeGrant={handleRevokeGrant} onToggleConnectorReadOnly={c => handleToggleConnector(c, 'readOnly')}
+        onToggleConnectorEnabled={c => handleToggleConnector(c, 'enabled')} onToggleMcpEnabled={handleToggleMcp}
+        onDisableWorkflow={handleDisableWorkflow} onCancelWatch={handleCancelWatch} />
 
       <section className="gov-section" data-setting-id="permissions-reset">
         {!resetOpen ? (

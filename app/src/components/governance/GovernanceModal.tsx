@@ -1,12 +1,15 @@
-/** 治理与配置四组工作台弹窗：左侧分组导航与搜索直达，右侧单一设置面板。 */
+/** 治理与设置工作台弹窗：扁平 8 主项 + 折叠高级区，右上角仅保留关闭按钮。 */
 import {
-  Activity, BookOpen, Cpu, FolderGit2, Hand, Layers, Lock, MessageSquareText,
-  Palette, Plug, Search, Shield, SlidersHorizontal, Sparkles, UserCog, Workflow, X,
+  Activity, BookOpen, ChevronDown, ChevronRight, Cpu, FolderGit2, Hand, Layers, Lock,
+  MessageSquareText, Palette, Plug, Search, Settings, Shield, SlidersHorizontal, Sparkles, UserCog, Workflow, X,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { canShowRecipesTab, listPendingAgentDraftWorkflows } from '../../lib/calm-surface'
-import { consumeGovSection, consumeGovSubTab, type GovSectionId } from '../../lib/gov-deep-link'
-import { findSettingsSection, resolveInitialSection, searchSettingsCatalog, SETTINGS_GROUPS, type SettingsSearchHit } from '../../lib/settings-catalog'
+import { consumeGovSection, consumeGovSubTab, normalizeGovSection, type GovSectionId } from '../../lib/gov-deep-link'
+import {
+  findSettingsSection, isAdvancedSection, resolveInitialSection, searchSettingsCatalog,
+  SETTINGS_ADVANCED_SECTIONS, SETTINGS_PRIMARY_SECTIONS, type SettingsSearchHit,
+} from '../../lib/settings-catalog'
 import type { AppSettings, HarnessProbe, ProviderSummary, WorkflowRecipe } from '../../types'
 import { ConnectorsTab } from './ConnectorsTab'
 import { MemoryTab } from './MemoryTab'
@@ -31,10 +34,11 @@ const LEGACY_TAB_LABELS: Record<GovTabId, string> = {
 }
 
 const SECTION_ICONS: Record<GovSectionId, React.ReactNode> = {
-  appearance: <Palette size={14} />, interaction: <MessageSquareText size={14} />, personalization: <UserCog size={14} />,
-  routing: <SlidersHorizontal size={14} />, harnesses: <Cpu size={14} />, compaction: <Layers size={14} />,
-  workspaces: <FolderGit2 size={14} />, connectors: <Plug size={14} />, vault: <Lock size={14} />, skills: <Sparkles size={14} />,
-  recipes: <Workflow size={14} />, permissions: <Hand size={14} />, memory: <BookOpen size={14} />, modules: <Shield size={14} />, ops: <Activity size={14} />,
+  general: <Settings size={14} />, appearance: <Palette size={14} />, interaction: <MessageSquareText size={14} />,
+  personalization: <UserCog size={14} />, routing: <SlidersHorizontal size={14} />, harnesses: <Cpu size={14} />,
+  compaction: <Layers size={14} />, workspaces: <FolderGit2 size={14} />, connectors: <Plug size={14} />,
+  vault: <Lock size={14} />, skills: <Sparkles size={14} />, recipes: <Workflow size={14} />,
+  permissions: <Hand size={14} />, memory: <BookOpen size={14} />, modules: <Shield size={14} />, ops: <Activity size={14} />,
 }
 
 const escapeAttr = (v: string) =>
@@ -67,7 +71,9 @@ export function GovernanceModal(props: {
     }
   })
 
+  const pendingDraftCount = listPendingAgentDraftWorkflows(props.workflows).length
   const [section, setSection] = useState<GovSectionId>(initState.section)
+  const [advancedOpen, setAdvancedOpen] = useState(() => Boolean(props.advancedMode) || pendingDraftCount > 0 || isAdvancedSection(initState.section))
   const [msg, setMsg] = useState('')
   const [query, setQuery] = useState('')
   const [activeHitIdx, setActiveHitIdx] = useState(0)
@@ -87,10 +93,13 @@ export function GovernanceModal(props: {
   const highlightTimerRef = useRef<number | null>(null)
   const highlightedElRef = useRef<HTMLElement | null>(null)
 
-  const pendingDraftCount = listPendingAgentDraftWorkflows(props.workflows).length
   const showRecipes = canShowRecipesTab(props.advancedMode, section === 'recipes' ? 'recipes' : 'settings', props.workflows)
   const activeMeta = findSettingsSection(section)
   const searchHits = useMemo(() => searchSettingsCatalog(query, { includeRecipes: showRecipes }), [query, showRecipes])
+
+  useEffect(() => {
+    if (props.advancedMode || pendingDraftCount > 0 || isAdvancedSection(section)) setAdvancedOpen(true)
+  }, [props.advancedMode, pendingDraftCount, section])
 
   const clearHighlight = useCallback(() => {
     highlightGenRef.current += 1
@@ -158,11 +167,17 @@ export function GovernanceModal(props: {
     return () => window.cancelAnimationFrame(rafId)
   }, [highlightReq, section, clearHighlight])
 
-  const selectSection = (next: GovSectionId) => { clearHighlight(); setHighlightReq(null); setSection(next) }
+  const selectSection = useCallback((next: GovSectionId, highlightSettingId?: string) => {
+    const norm = normalizeGovSection(next)
+    clearHighlight()
+    setSection(norm)
+    if (isAdvancedSection(norm)) setAdvancedOpen(true)
+    if (highlightSettingId) { highlightSeqRef.current += 1; setHighlightReq({ id: highlightSettingId, seq: highlightSeqRef.current }) }
+    else setHighlightReq(null)
+  }, [clearHighlight])
+
   const pickSearchHit = (hit: SettingsSearchHit) => {
-    setQuery(''); setActiveHitIdx(0); setSection(hit.sectionId)
-    highlightSeqRef.current += 1
-    setHighlightReq({ id: hit.id, seq: highlightSeqRef.current })
+    setQuery(''); setActiveHitIdx(0); selectSection(hit.sectionId, hit.id)
   }
 
   const onSearchKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -177,16 +192,29 @@ export function GovernanceModal(props: {
   }
 
   const hasQuery = query.trim().length > 0
+  const visibleAdvanced = SETTINGS_ADVANCED_SECTIONS.filter(s => !s.conditional || showRecipes)
+  const renderNavBtn = (item: (typeof SETTINGS_PRIMARY_SECTIONS)[number]) => (
+    <button key={item.id} type="button" data-testid={`gov-nav-${item.id}`}
+      aria-current={section === item.id ? 'page' : undefined}
+      className={`gov-nav-item${section === item.id ? ' is-active' : ''}`}
+      onClick={() => selectSection(item.id)}>
+      {SECTION_ICONS[item.id]}
+      <span className="gov-nav-item-label">{item.label}</span>
+      {item.id === 'recipes' && pendingDraftCount > 0 && (
+        <span className="pill pill-brass tabular">{pendingDraftCount}</span>
+      )}
+    </button>
+  )
 
   return (
     <div className="modal-backdrop" onClick={props.onClose}>
       <div className="modal-card is-wide gov-modal-shell" data-legacy-tab={LEGACY_TAB_LABELS[props.initialTab]}
         onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="治理与配置">
         <div className="gov-workbench">
-          <aside className="gov-sidebar" aria-label="设置分组导航">
+          <aside className="gov-sidebar" aria-label="设置导航">
             <div className="gov-search-wrap">
               <Search size={13} className="gov-search-icon" aria-hidden="true" />
-              <input ref={searchInputRef} type="search" className="gov-search-input" placeholder="搜索设置（按 / 聚焦，支持拼音）"
+              <input ref={searchInputRef} type="search" className="gov-search-input" placeholder="搜索设置"
                 aria-label="搜索设置" data-testid="gov-settings-search"
                 value={query} onChange={e => setQuery(e.target.value)} onKeyDown={onSearchKeyDown} />
               {hasQuery && (
@@ -211,28 +239,25 @@ export function GovernanceModal(props: {
               </div>
             ) : (
               <nav className="gov-nav-scroll">
-                {SETTINGS_GROUPS.map(group => {
-                  const visibleSections = group.sections.filter(s => !s.conditional || showRecipes)
-                  if (!visibleSections.length) return null
-                  return (
-                    <div key={group.id} className="gov-nav-group">
-                      <div className="gov-nav-group-label">{group.label}</div>
-                      {visibleSections.map(item => (
-                        <button key={item.id} type="button" data-testid={`gov-nav-${item.id}`}
-                          aria-current={section === item.id ? 'page' : undefined}
-                          className={`gov-nav-item${section === item.id ? ' is-active' : ''}`}
-                          onClick={() => selectSection(item.id)}>
-                          {SECTION_ICONS[item.id]}
-                          <span className="gov-nav-item-label">{item.label}</span>
-                          {item.id === 'recipes' && pendingDraftCount > 0 && (
-                            <span className="pill pill-brass tabular">{pendingDraftCount}</span>
-                          )}
-                        </button>
-                      ))}
-                    </div>
-                  )
-                })}
+                <div className="gov-nav-group">{SETTINGS_PRIMARY_SECTIONS.map(renderNavBtn)}</div>
+                <div className="gov-nav-group">
+                  <button type="button" className="gov-nav-item" data-testid="gov-nav-advanced-toggle"
+                    aria-expanded={advancedOpen} onClick={() => setAdvancedOpen(v => !v)}>
+                    {advancedOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                    <span className="gov-nav-item-label">高级</span>
+                    {!advancedOpen && pendingDraftCount > 0 && <span className="pill pill-brass tabular">{pendingDraftCount}</span>}
+                  </button>
+                  {advancedOpen && visibleAdvanced.map(renderNavBtn)}
+                </div>
               </nav>
+            )}
+
+            {props.onToggleAdvanced && (
+              <button type="button" className={`btn btn-xs${props.advancedMode ? ' btn-primary' : ' btn-ghost'}`}
+                aria-pressed={Boolean(props.advancedMode)} onClick={props.onToggleAdvanced}
+                title="开启后显示蜂群、赛马、远程屏幕与工作流配方">
+                <SlidersHorizontal size={12} /> {props.advancedMode ? '高级工具已开' : '简洁模式'}
+              </button>
             )}
           </aside>
 
@@ -240,26 +265,17 @@ export function GovernanceModal(props: {
             <header className="gov-main-head">
               <div className="gov-main-head-copy">
                 <h2 className="gov-main-title">{activeMeta.label}</h2>
-                <p className="gov-main-desc">{activeMeta.desc}</p>
               </div>
               <div className="gov-main-actions">
-                {props.onToggleAdvanced && (
-                  <button type="button" className={`btn btn-xs${props.advancedMode ? ' btn-primary' : ' btn-ghost'}`}
-                    aria-pressed={Boolean(props.advancedMode)} onClick={props.onToggleAdvanced}
-                    title="开启后显示蜂群、赛马、远程屏幕与工作流配方">
-                    <SlidersHorizontal size={12} /> {props.advancedMode ? '高级工具已开' : '简洁模式'}
-                  </button>
-                )}
                 <button type="button" className="btn btn-ghost btn-xs" onClick={props.onClose} aria-label="关闭"><X size={15} /></button>
               </div>
             </header>
 
             <div className="gov-main-body" ref={mainBodyRef}>
               {msg && <div className="banner-info">{msg}</div>}
-              {section === 'appearance' && <SettingsAppearancePanel mode="appearance" settings={props.settings} onMessage={setMsg} onRefresh={props.onRefresh} />}
-              {section === 'interaction' && <SettingsAppearancePanel mode="interaction" settings={props.settings} onMessage={setMsg} onRefresh={props.onRefresh} />}
+              {section === 'general' && <SettingsAppearancePanel mode="all" settings={props.settings} onMessage={setMsg} onRefresh={props.onRefresh} />}
               {section === 'personalization' && <SettingsPersonalizationPanel settings={props.settings} onMessage={setMsg} onRefresh={props.onRefresh} />}
-              {section === 'routing' && <SettingsRoutingPanel settings={props.settings} providers={props.providers} harnesses={props.harnesses} onMessage={setMsg} onRefresh={props.onRefresh} />}
+              {section === 'routing' && <SettingsRoutingPanel settings={props.settings} providers={props.providers} harnesses={props.harnesses} onNavigate={selectSection} onMessage={setMsg} onRefresh={props.onRefresh} />}
               {section === 'harnesses' && <SettingsTab initialSubTab="harnesses" hideSubTabs settings={props.settings} providers={props.providers} harnesses={props.harnesses} onMessage={setMsg} onRefresh={props.onRefresh} />}
               {section === 'compaction' && <SettingsCompactionPanel settings={props.settings} providers={props.providers} harnesses={props.harnesses} onMessage={setMsg} onRefresh={props.onRefresh} />}
               {section === 'workspaces' && <SettingsWorkspacesPanel workspaces={props.settings.workspaces} onMessage={setMsg} onRefresh={props.onRefresh} />}

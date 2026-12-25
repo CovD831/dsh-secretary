@@ -160,10 +160,10 @@ export function SettingsPersonalizationPanel(props: {
       )}
 
       <section className="gov-section" data-setting-id="personalization-about">
-        <h4 className="gov-section-title">关于你（用户画像）</h4>
+        <h4 className="gov-section-title">关于你</h4>
         <div className="field-row">
           <label className="field">
-            <span className="field-label">称呼（Nickname）</span>
+            <span className="field-label">称呼</span>
             <input
               className="input"
               maxLength={MAX_NICKNAME}
@@ -173,7 +173,7 @@ export function SettingsPersonalizationPanel(props: {
             />
           </label>
           <label className="field">
-            <span className="field-label">角色 / 职业（Occupation）</span>
+            <span className="field-label">角色 / 职业</span>
             <input
               className="input"
               maxLength={MAX_OCCUPATION}

@@ -1,4 +1,4 @@
-/** 运维高阶配置子面板：联网检索（Web Search）、零 Token 巡检调度器（Patrol）与审批信任温度校准（Calibration）。 */
+/** 运维高阶配置子面板：联网检索、定时巡检调度与审批信任温度校准。 */
 import { Play, Plus, Save, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../../lib/api'
@@ -7,12 +7,12 @@ import type { AppSettings, CalibrationStatus, PatrolStatusView, WebSearchConfigV
 import { SettingsDoctorCard } from './SettingsDoctorCard'
 
 const WEB_PROVIDERS = [
-  ['auto', 'auto（自动）'],
-  ['bing-rss', 'bing-rss（免密钥 Bing RSS）'],
-  ['tavily', 'tavily'],
-  ['brave', 'brave'],
-  ['bocha', 'bocha'],
-  ['searxng', 'searxng（自建 SearXNG）'],
+  ['auto', '自动选择'],
+  ['bing-rss', 'Bing RSS 免密钥'],
+  ['tavily', 'Tavily'],
+  ['brave', 'Brave'],
+  ['bocha', 'Bocha'],
+  ['searxng', 'SearXNG 自建'],
 ] as const
 
 export function SettingsOpsPanel(props: {
@@ -56,18 +56,24 @@ export function SettingsOpsPanel(props: {
 
   useEffect(() => { void loadAll() }, [loadAll])
 
-  const saveWebSearch = async () => {
+  const saveWebSearch = async (overrides?: Partial<{ enabled: boolean; provider: string }>) => {
+    const nextEnabled = overrides?.enabled ?? wsEnabled, nextProvider = overrides?.provider ?? wsProvider
     try {
       const saved = await govApi.saveWebSearch({
-        enabled: wsEnabled,
-        provider: wsProvider,
-        baseUrl: wsBaseUrl.trim(),
-        ...(wsApiKey.trim() ? { apiKey: wsApiKey.trim() } : {}),
-        ...(clearKey ? { clearApiKey: true } : {}),
+        enabled: nextEnabled, provider: nextProvider, baseUrl: wsBaseUrl.trim(),
+        ...(wsApiKey.trim() ? { apiKey: wsApiKey.trim() } : {}), ...(clearKey ? { clearApiKey: true } : {}),
       })
       setWsCfg(saved); setWsApiKey(''); setClearKey(false)
-      props.onMessage(`已保存联网检索配置（${saved.provider || wsProvider}）`)
-    } catch (e) { props.onMessage(`保存失败：${e instanceof Error ? e.message : String(e)}`) }
+      props.onMessage(`已保存联网检索配置（${saved.provider || nextProvider}）`)
+      return true
+    } catch (e) { props.onMessage(`保存失败：${e instanceof Error ? e.message : String(e)}`); return false }
+  }
+
+  const toggleWebSearchEnabled = async (next: boolean) => {
+    const prev = wsEnabled
+    setWsEnabled(next)
+    const ok = await saveWebSearch({ enabled: next })
+    if (!ok) setWsEnabled(prev)
   }
 
   const testWebSearch = async () => {
@@ -140,49 +146,44 @@ export function SettingsOpsPanel(props: {
       <SettingsDoctorCard onMessage={props.onMessage} />
       <section className="gov-section">
         <div className="gov-section-head">
-          <h3 className="gov-section-title">联网检索（Web Search）</h3>
+          <h3 className="gov-section-title">联网检索</h3>
           <label className="check-label">
-            <input type="checkbox" checked={wsEnabled} disabled={!wsCfg} onChange={e => setWsEnabled(e.target.checked)} />
+            <input type="checkbox" checked={wsEnabled} disabled={!wsCfg} onChange={e => void toggleWebSearchEnabled(e.target.checked)} />
             {wsCfg ? '启用联网检索' : '读取中…'}
           </label>
         </div>
         <div className="field-row">
           <label className="field">
-            <span className="field-label">搜索引擎 Provider</span>
-            <select className="select mono" value={wsProvider} onChange={e => setWsProvider(e.target.value)}>
+            <span className="field-label">搜索引擎</span>
+            <select className="select mono" value={wsProvider} onChange={e => {
+              const next = e.target.value, prev = wsProvider
+              setWsProvider(next); void saveWebSearch({ provider: next }).then(ok => { if (!ok) setWsProvider(prev) })
+            }}>
               {WEB_PROVIDERS.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
             </select>
           </label>
           <label className="field">
-            <span className="field-label">API Key（脱敏存储）</span>
-            <input
-              className="input mono"
-              type="password"
-              value={wsApiKey}
-              onChange={e => setWsApiKey(e.target.value)}
-              placeholder={wsCfg?.keyConfigured ? `已配置（${wsCfg.keyMasked ?? '****'}），留空保留` : 'auto / bing-rss 可留空'}
-            />
+            <span className="field-label">接口密钥</span>
+            <input className="input mono" type="password" value={wsApiKey} onChange={e => setWsApiKey(e.target.value)}
+              placeholder={wsCfg?.keyConfigured ? `已配置（${wsCfg.keyMasked ?? '****'}），留空保留` : '自动选择或免密钥可留空'} />
           </label>
         </div>
         <label className="field">
-          <span className="field-label">Base URL（仅 SearXNG 必填）</span>
-          <input className="input mono" value={wsBaseUrl} onChange={e => setWsBaseUrl(e.target.value)} placeholder="https://searxng.example.com" />
+          <span className="field-label">服务地址</span>
+          <input className="input mono" value={wsBaseUrl} onChange={e => setWsBaseUrl(e.target.value)} placeholder="https://searxng.example.com（仅自建必填）" />
         </label>
         <div className="topbar-group">
           <button type="button" className="btn btn-primary btn-xs" onClick={() => void saveWebSearch()}><Save size={12} /> 保存联网配置</button>
           <button type="button" className="btn btn-xs" onClick={() => void testWebSearch()}>测试联网</button>
           {wsCfg?.keyConfigured && (
-            <label className="check-label">
-              <input type="checkbox" checked={clearKey} onChange={e => setClearKey(e.target.checked)} />
-              清除已存密钥
-            </label>
+            <label className="check-label"><input type="checkbox" checked={clearKey} onChange={e => setClearKey(e.target.checked)} />清除已存密钥</label>
           )}
         </div>
       </section>
 
       <section className="gov-section">
         <div className="gov-section-head">
-          <h3 className="gov-section-title">零 Token 巡检调度器（Patrol）</h3>
+          <h3 className="gov-section-title">定时巡检</h3>
           <div className="topbar-group">
             <span className={`pill ${gatePaused ? 'pill-brass' : 'pill-sage'}`}>总闸：{gatePaused ? '暂停中' : '运行中'}</span>
             <button type="button" className="btn btn-xs" disabled={patrolBusy || !patrol} onClick={() => void togglePause()}>
@@ -241,7 +242,7 @@ export function SettingsOpsPanel(props: {
           </div>
         )}
         <details className="gov-details">
-          <summary>新增自定义 --precheck 巡检（断网 Seatbelt 只读预检）</summary>
+          <summary>新增自定义只读预检任务</summary>
           <div className="gov-details-body">
             <div className="field-row">
               <input className="input" value={pName} onChange={e => setPName(e.target.value)} placeholder="任务名称（如 未推送提交检查）" />
@@ -252,8 +253,8 @@ export function SettingsOpsPanel(props: {
             <div className="field-row">
               <input className="input mono" value={pCmd} onChange={e => setPCmd(e.target.value)} placeholder="预检命令（非零退出触发）" />
               <select className="select mono" value={pAction} onChange={e => setPAction(e.target.value as 'notify' | 'readonly_task')}>
-                <option value="notify">notify（仅提醒）</option>
-                <option value="readonly_task">readonly_task（派只读排查）</option>
+                <option value="notify">仅提醒</option>
+                <option value="readonly_task">派发只读排查</option>
               </select>
             </div>
             <div className="topbar-group">
@@ -265,7 +266,7 @@ export function SettingsOpsPanel(props: {
 
       <section className="gov-section">
         <div className="gov-section-head">
-          <h3 className="gov-section-title">审批信任温度自校准（Calibration）</h3>
+          <h3 className="gov-section-title">审批信任温度校准</h3>
           <button type="button" className="btn btn-xs" disabled={calBusy} onClick={() => void runFitCalibration()}>
             {calBusy ? '校准中…' : '运行温度校准'}
           </button>
@@ -275,7 +276,7 @@ export function SettingsOpsPanel(props: {
             <span className={`pill ${scaler?.fitted ? 'pill-sage' : 'pill-brass'}`}>
               {!cal ? '读取中…' : scaler?.fitted ? `已拟合 T=${Number(scaler.temperature).toFixed(2)}` : '未拟合 / 样本不足'}
             </span>
-            {cal && <span>样本 {cal.labeledCount ?? 0}（clean {cal.cleanCount ?? 0} / defect {cal.defectCount ?? 0} / 阈值 {cal.minSamples ?? 20}）</span>}
+            {cal && <span>样本 {cal.labeledCount ?? 0}（正常 {cal.cleanCount ?? 0} / 缺陷 {cal.defectCount ?? 0} / 阈值 {cal.minSamples ?? 20}）</span>}
             {cal && (
               <span>
                 {eceRep?.state === 'measured' && typeof eceRep.ece === 'number'

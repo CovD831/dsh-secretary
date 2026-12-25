@@ -64,32 +64,32 @@ function WorkspaceAdvancedEditor(props: {
       <div className="gov-details-body">
         <div className="field-row">
           <label className="field">
-            <span className="field-label">分支前缀（branchPrefix）</span>
+            <span className="field-label">分支前缀</span>
             <input className="input mono" value={branchPrefix} onChange={e => setBranchPrefix(e.target.value)} placeholder="sec/" />
           </label>
           <div className="field">
-            <span className="field-label">隔离等级（isolation）</span>
+            <span className="field-label">隔离等级</span>
             <SegmentedControl size="xs" testId={`ws-isolation-${props.ws.id}`} ariaLabel={`${props.ws.id} 隔离等级`}
               options={ISOLATION_OPTIONS} value={isolation} onChange={setIsolation} />
           </div>
         </div>
         <div className="field-row">
           <div className="field">
-            <span className="field-label">单仓审批档位（approvalMode）</span>
+            <span className="field-label">单仓审批档位</span>
             <SegmentedControl size="xs" testId={`ws-approval-${props.ws.id}`} ariaLabel={`${props.ws.id} 单仓审批档位`}
               options={APPROVAL_OPTIONS} value={approvalMode} onChange={setApprovalMode} />
           </div>
           <label className="field">
-            <span className="field-label">准备命令（prepare）</span>
+            <span className="field-label">准备命令</span>
             <input className="input mono" value={prepare} onChange={e => setPrepare(e.target.value)} placeholder="如：pnpm install --frozen-lockfile" />
           </label>
         </div>
         <label className="field">
-          <span className="field-label">验证命令（verifyCommands，每行一条）</span>
+          <span className="field-label">验证命令（每行一条）</span>
           <textarea className="gov-textarea mono" rows={3} value={verifyText} onChange={e => setVerifyText(e.target.value)} placeholder="pnpm typecheck&#10;pnpm test" />
         </label>
         <label className="field">
-          <span className="field-label">CoW 共享路径（cowPaths，逗号或换行分隔）</span>
+          <span className="field-label">共享路径（逗号或换行分隔）</span>
           <textarea className="gov-textarea mono" rows={2} value={cowText} onChange={e => setCowText(e.target.value)} placeholder="node_modules, .cache" />
         </label>
         <div className="topbar-group">

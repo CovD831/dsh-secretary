@@ -142,19 +142,37 @@ describe('v84 settings panels', () => {
     const numInputs = host.querySelectorAll('input[type="number"]')
     const reserveInput = numInputs[0] as HTMLInputElement
     const keepInput = numInputs[1] as HTMLInputElement
-    await React.act(async () => { setTextVal(reserveInput, '512') })
-    expect(findBtn(host, '保存上下文与复核配置').disabled).toBe(true)
+    expect([...host.querySelectorAll('button')].some(b => b.textContent?.includes('保存上下文与复核配置'))).toBe(false)
+    await React.act(async () => {
+      reserveInput.focus()
+      setTextVal(reserveInput, '512')
+      reserveInput.blur()
+    })
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('1024')
+    expect(calls.filter(c => c.method === 'PATCH')).toHaveLength(0)
 
     await React.act(async () => {
+      reserveInput.focus()
       setTextVal(reserveInput, '12000')
+      reserveInput.blur()
+    })
+    await React.act(async () => {
+      keepInput.focus()
       setTextVal(keepInput, '24000')
+      keepInput.blur()
+    })
+    await React.act(async () => {
       ;(host.querySelector('[data-testid="compaction-cache-seg-idle"]') as HTMLButtonElement).click()
+    })
+    await React.act(async () => {
       ;(host.querySelector('[data-testid="review-delivery-seg-always"]') as HTMLButtonElement).click()
+    })
+    await React.act(async () => {
       ;(host.querySelector('[data-testid="review-advisor-seg-pre-delivery"]') as HTMLButtonElement).click()
     })
-    await React.act(async () => { findBtn(host, '保存上下文与复核配置').click() })
-    const patch = calls.find(c => c.method === 'PATCH' && c.url.endsWith('/api/settings'))
-    expect(patch?.body).toEqual({
+    const patches = calls.filter(c => c.method === 'PATCH' && c.url.endsWith('/api/settings'))
+    expect(patches.length).toBeGreaterThanOrEqual(4)
+    expect(patches[patches.length - 1]?.body).toEqual({
       compaction: { enabled: true, reserveTokens: 12000, keepRecentTokens: 24000, cacheWarming: 'idle' },
       review: { deliveryMode: 'always', advisorMode: 'pre-delivery', customRules: 'Keep me' },
     })
@@ -218,17 +236,17 @@ describe('v84 settings panels', () => {
       models: { codingWorker: { provider: 'p1', model: 'gpt-5', thinkingLevel: 'medium' } },
     }
     const { host } = await mountEl(React.createElement(SettingsRoutingPanel, { settings, providers: sampleProviders, harnesses: sampleHarnesses, onMessage: vi.fn(), onRefresh: vi.fn() }))
-    expect(host.querySelector('[data-setting-id="routing-approval"]')).toBeTruthy()
+    expect(host.querySelector('[data-setting-id="routing-approval"]')).toBeNull()
     expect(host.querySelector('[data-setting-id="routing-thinking"]')).toBeTruthy()
+    expect([...host.querySelectorAll('button')].some(b => b.textContent?.trim() === '保存路由')).toBe(false)
 
     expect((host.querySelector('[data-testid="role-thinking-codingWorker-medium"]') as HTMLButtonElement).getAttribute('aria-checked')).toBe('true')
     await React.act(async () => { (host.querySelector('[data-testid="role-thinking-codingWorker-xhigh"]') as HTMLButtonElement).click() })
-    await React.act(async () => { findBtn(host, '保存路由').click() })
     const p1 = calls.filter(c => c.method === 'PATCH' && c.url.endsWith('/api/settings'))[0]
     expect((p1?.body?.models as Record<string, Record<string, unknown>>).codingWorker?.thinkingLevel).toBe('xhigh')
+    expect('approvalMode' in (p1?.body ?? {})).toBe(false)
 
     await React.act(async () => { (host.querySelector('[data-testid="role-thinking-codingWorker-default"]') as HTMLButtonElement).click() })
-    await React.act(async () => { findBtn(host, '保存路由').click() })
     const p2 = calls.filter(c => c.method === 'PATCH' && c.url.endsWith('/api/settings'))[1]
     expect('thinkingLevel' in (p2?.body?.models as Record<string, Record<string, unknown>>).codingWorker!).toBe(false)
   })

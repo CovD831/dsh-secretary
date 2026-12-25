@@ -10,10 +10,14 @@ export type GovSubTabTarget = {
 }[keyof GovSubTabMap]
 
 export type GovSectionId =
-  | 'appearance' | 'interaction' | 'personalization'
+  | 'general' | 'appearance' | 'interaction' | 'personalization'
   | 'routing' | 'harnesses' | 'compaction'
   | 'workspaces' | 'connectors' | 'vault' | 'skills' | 'recipes'
   | 'permissions' | 'memory' | 'modules' | 'ops'
+
+export function normalizeGovSection(id: GovSectionId): GovSectionId {
+  return id === 'appearance' || id === 'interaction' ? 'general' : id
+}
 
 export interface GovSectionTarget {
   readonly section: GovSectionId
@@ -42,5 +46,6 @@ export function consumeGovSection(): GovSectionTarget | undefined {
   if (!pendingSection) return undefined
   const target = pendingSection
   pendingSection = null
-  return target
+  const section = normalizeGovSection(target.section)
+  return target.highlightSettingId ? { section, highlightSettingId: target.highlightSettingId } : { section }
 }

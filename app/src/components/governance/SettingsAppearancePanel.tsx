@@ -39,7 +39,7 @@ const SEND_KEY_OPTIONS: readonly SegmentedOption<SendKeyMode>[] = [
   { value: 'mod-enter', label: '总是 ⌘Enter', title: '总是用 ⌘Enter 发送' },
 ]
 const FOLLOW_UP_OPTIONS: readonly SegmentedOption<BusyFollowUpMode>[] = [
-  { value: 'steer', label: '立即插队 Steer' }, { value: 'queue', label: '排入下一轮队列' },
+  { value: 'steer', label: '立即插队' }, { value: 'queue', label: '排入下一轮队列' },
 ]
 const BRIEFING_OPTIONS: readonly SegmentedOption<'auto' | 'receipt'>[] = [
   { value: 'auto', label: '主动汇报', title: '总秘主动大白话汇报' },
@@ -62,11 +62,12 @@ function PrefRow(props: { readonly id: string; readonly title: string; readonly 
 }
 
 export function SettingsAppearancePanel(props: {
-  readonly mode: 'appearance' | 'interaction'
+  readonly mode?: 'all' | 'appearance' | 'interaction'
   readonly settings: AppSettings
   readonly onMessage: (msg: string) => void
   readonly onRefresh: () => void
 }) {
+  const mode = props.mode ?? 'all'
   const { prefs } = useUiPrefs()
   const prefersDark = usePrefersDark()
   const [briefingMode, setBriefingMode] = useState<'auto' | 'receipt'>(props.settings.briefingMode ?? 'auto')
@@ -104,61 +105,62 @@ export function SettingsAppearancePanel(props: {
     }
   }
 
-  if (props.mode === 'appearance') {
-    return (
-      <div className="gov-pref-list">
-        <PrefRow id="appearance-theme" title="明暗模式" desc="即时切换暗色、亮色或跟随操作系统外观。">
-          <SegmentedControl testId="pref-theme" ariaLabel="明暗模式"
-            options={THEME_OPTIONS} value={prefs.themeMode} onChange={v => update({ themeMode: v })} />
-        </PrefRow>
+  const showAppearance = mode === 'all' || mode === 'appearance'
+  const showInteraction = mode === 'all' || mode === 'interaction'
 
-        <PrefRow id="appearance-palette" title="精选主题包" desc="默认静谧书房暖炭与宣纸，所有色板均通过 WCAG AA 对比度校验。">
-          <SegmentedControl testId="pref-palette" ariaLabel="精选主题包"
-            options={PALETTE_OPTIONS} value={prefs.palette} onChange={v => update({ palette: v })} />
-        </PrefRow>
+  const appearanceBlock = (
+    <div className="gov-pref-list">
+      <PrefRow id="appearance-theme" title="明暗模式" desc="即时切换暗色、亮色或跟随操作系统外观。">
+        <SegmentedControl testId="pref-theme" ariaLabel="明暗模式"
+          options={THEME_OPTIONS} value={prefs.themeMode} onChange={v => update({ themeMode: v })} />
+      </PrefRow>
 
-        <PrefRow id="appearance-accent" title="强调色" desc="仅作用于主操作按钮与高亮选中态，保持画面克制安静。">
-          <SegmentedControl testId="pref-accent" ariaLabel="强调色"
-            options={ACCENT_OPTIONS} value={prefs.accent} onChange={v => update({ accent: v })} />
-        </PrefRow>
+      <PrefRow id="appearance-palette" title="精选主题包" desc="默认静谧书房暖炭与宣纸，所有色板均通过 WCAG AA 对比度校验。">
+        <SegmentedControl testId="pref-palette" ariaLabel="精选主题包"
+          options={PALETTE_OPTIONS} value={prefs.palette} onChange={v => update({ palette: v })} />
+      </PrefRow>
 
-        <PrefRow id="appearance-font" title="字号比例" desc="分别调节界面对话正文与代码/工具输出字号。">
-          <div className="gov-seg-stack">
-            <div className="gov-seg-labeled">
-              <span className="gov-seg-label">界面</span>
-              <SegmentedControl size="xs" testId="pref-ui-size" ariaLabel="界面字号"
-                options={FONT_OPTIONS} value={prefs.uiFontScale} onChange={v => update({ uiFontScale: v })} />
-            </div>
-            <div className="gov-seg-labeled">
-              <span className="gov-seg-label">代码</span>
-              <SegmentedControl size="xs" testId="pref-code-size" ariaLabel="代码与终端字号"
-                options={FONT_OPTIONS} value={prefs.codeFontScale} onChange={v => update({ codeFontScale: v })} />
-            </div>
+      <PrefRow id="appearance-accent" title="强调色" desc="仅作用于主操作按钮与高亮选中态，保持画面克制安静。">
+        <SegmentedControl testId="pref-accent" ariaLabel="强调色"
+          options={ACCENT_OPTIONS} value={prefs.accent} onChange={v => update({ accent: v })} />
+      </PrefRow>
+
+      <PrefRow id="appearance-font" title="字号比例" desc="分别调节界面对话正文与代码输出字号。">
+        <div className="gov-seg-stack">
+          <div className="gov-seg-labeled">
+            <span className="gov-seg-label">界面</span>
+            <SegmentedControl size="xs" testId="pref-ui-size" ariaLabel="界面字号"
+              options={FONT_OPTIONS} value={prefs.uiFontScale} onChange={v => update({ uiFontScale: v })} />
           </div>
-        </PrefRow>
-
-        <PrefRow id="appearance-layout" title="密度与对话列宽" desc="调整控件行高与主阅读列的最大宽度，支持一键恢复默认。">
-          <div className="gov-seg-stack">
-            <div className="gov-seg-labeled">
-              <span className="gov-seg-label">密度</span>
-              <SegmentedControl size="xs" testId="pref-density" ariaLabel="界面密度"
-                options={DENSITY_OPTIONS} value={prefs.density} onChange={v => update({ density: v })} />
-            </div>
-            <div className="gov-seg-labeled">
-              <span className="gov-seg-label">列宽</span>
-              <SegmentedControl size="xs" testId="pref-chat-width" ariaLabel="对话列宽"
-                options={WIDTH_OPTIONS} value={prefs.chatWidth} onChange={v => update({ chatWidth: v })} />
-            </div>
-            <button type="button" className="btn btn-ghost btn-xs" onClick={resetAppearance}>
-              <RotateCcw size={12} /> 恢复默认外观
-            </button>
+          <div className="gov-seg-labeled">
+            <span className="gov-seg-label">代码</span>
+            <SegmentedControl size="xs" testId="pref-code-size" ariaLabel="代码与终端字号"
+              options={FONT_OPTIONS} value={prefs.codeFontScale} onChange={v => update({ codeFontScale: v })} />
           </div>
-        </PrefRow>
-      </div>
-    )
-  }
+        </div>
+      </PrefRow>
 
-  return (
+      <PrefRow id="appearance-layout" title="密度与对话列宽" desc="调整控件行高与主阅读列的最大宽度，支持一键恢复默认。">
+        <div className="gov-seg-stack">
+          <div className="gov-seg-labeled">
+            <span className="gov-seg-label">密度</span>
+            <SegmentedControl size="xs" testId="pref-density" ariaLabel="界面密度"
+              options={DENSITY_OPTIONS} value={prefs.density} onChange={v => update({ density: v })} />
+          </div>
+          <div className="gov-seg-labeled">
+            <span className="gov-seg-label">列宽</span>
+            <SegmentedControl size="xs" testId="pref-chat-width" ariaLabel="对话列宽"
+              options={WIDTH_OPTIONS} value={prefs.chatWidth} onChange={v => update({ chatWidth: v })} />
+          </div>
+          <button type="button" className="btn btn-ghost btn-xs" onClick={resetAppearance}>
+            <RotateCcw size={12} /> 恢复默认外观
+          </button>
+        </div>
+      </PrefRow>
+    </div>
+  )
+
+  const interactionBlock = (
     <div className="gov-pref-list">
       <PrefRow id="interaction-sendkey" title="发送快捷键" desc="Shift+Enter 始终换行；可按习惯切换单行或多行发送键。">
         <SegmentedControl size="xs" testId="pref-send-key" ariaLabel="发送快捷键"
@@ -175,16 +177,31 @@ export function SettingsAppearancePanel(props: {
           onChange={e => update({ expandToolsByDefault: e.target.checked })} />
       </PrefRow>
 
-      <PrefRow id="interaction-telemetry" title="输入框上下文水位" desc="显示工位 Token 用量与 Prompt Cache 命中水位胶囊。" asLabel>
+      <PrefRow id="interaction-telemetry" title="输入框上下文水位" desc="显示工位 Token 用量与缓存命中水位胶囊。" asLabel>
         <input type="checkbox" data-testid="pref-context-telemetry" checked={prefs.showContextTelemetry}
           onChange={e => update({ showContextTelemetry: e.target.checked })} />
       </PrefRow>
 
-      <PrefRow id="interaction-briefing" title="子任务完工汇报方式" desc="保存到后端设置，影响后台工位完成后的总秘汇报行为。">
+      <PrefRow id="interaction-briefing" title="子任务完工汇报方式" desc="影响后台工位完成后的总秘汇报行为，切换即生效。">
         <SegmentedControl size="xs" testId="pref-briefing-mode" ariaLabel="子任务完工汇报方式"
           disabled={savingBriefing} options={BRIEFING_OPTIONS} value={briefingMode}
           onChange={v => void saveBriefingMode(v)} />
       </PrefRow>
+    </div>
+  )
+
+  if (showAppearance && !showInteraction) return appearanceBlock
+  if (showInteraction && !showAppearance) return interactionBlock
+  return (
+    <div className="gov-section">
+      <section className="gov-section">
+        <div className="gov-section-head"><h3 className="gov-section-title">外观与排版</h3></div>
+        {appearanceBlock}
+      </section>
+      <section className="gov-section">
+        <div className="gov-section-head"><h3 className="gov-section-title">对话与输入</h3></div>
+        {interactionBlock}
+      </section>
     </div>
   )
 }

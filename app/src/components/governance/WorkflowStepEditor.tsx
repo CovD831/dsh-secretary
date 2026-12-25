@@ -53,7 +53,7 @@ function BranchFieldsEditor(props: {
       </div>
 
       <div className="field">
-        <span className="field-label">工位预设（Profile）</span>
+        <span className="field-label">工位预设</span>
         <div className="wf-preset-row">
           {PROFILE_PRESETS.map(p => (
             <button key={p} type="button" className={`btn btn-xs${branch.profile === p ? ' btn-primary' : ' btn-ghost'}`} aria-pressed={branch.profile === p} onClick={() => props.onUpdate({ profile: p })}>{p}</button>
@@ -81,7 +81,7 @@ function BranchFieldsEditor(props: {
       </div>
 
       <div className="field">
-        <span className="field-label">能力包（Capabilities）</span>
+        <span className="field-label">能力包</span>
         <div className="wf-cap-row">
           {CAPABILITY_OPTIONS.map(cap => (
             <label key={cap} className="check-label mono"><input type="checkbox" checked={caps.includes(cap)} onChange={() => toggleCap(cap)} /> {cap}</label>
@@ -90,14 +90,14 @@ function BranchFieldsEditor(props: {
       </div>
 
       <div className={props.allowSkipSameTarget ? 'field-row' : 'field'}>
-        <label className="field"><span className="field-label">复用工作目录（cwdFromStep）</span>
+        <label className="field"><span className="field-label">复用工作目录</span>
           <select className="select select-sm mono" aria-label="复用工作目录" value={branch.cwdFromStep ?? ''} onChange={e => props.onUpdate({ cwdFromStep: e.target.value || undefined })}>
             <option value="">默认工作区根目录</option>
             {precedingAgents.map(a => <option key={a.id} value={a.id}>{a.id} ({a.label || a.id})</option>)}
           </select>
         </label>
         {props.allowSkipSameTarget && (
-          <label className="field"><span className="field-label">同源自动折叠（skipIfSameTargetAs）</span>
+          <label className="field"><span className="field-label">同源自动折叠</span>
             <select className="select select-sm mono" aria-label="同源自动折叠" value={branch.skipIfSameTargetAs ?? ''} onChange={e => props.onUpdate({ skipIfSameTargetAs: e.target.value || undefined })}>
               <option value="">不折叠</option>
               {precedingAgents.map(a => <option key={a.id} value={a.id}>{a.id} ({a.label || a.id})</option>)}
@@ -222,7 +222,7 @@ export function WorkflowStepEditor(props: {
               <input className="input input-sm" aria-label="门禁名称" value={step.label ?? ''} onChange={e => props.onChangeSteps(updateWorkflowStep(props.steps, stepIndex, { label: e.target.value }))} placeholder="可选" />
             </label>
           </div>
-          <label className="field"><span className="field-label">审阅前置输出（showStepOutput）</span>
+          <label className="field"><span className="field-label">审阅前置输出</span>
             <select className="select select-sm mono" aria-label="审阅前置输出" value={step.showStepOutput ?? ''} onChange={e => props.onChangeSteps(updateWorkflowStep(props.steps, stepIndex, { showStepOutput: e.target.value || undefined }))}>
               <option value="">不附带前置输出</option>
               {precedingOutputs.map(p => <option key={p.id} value={p.id}>{p.id} ({p.label || p.id})</option>)}
@@ -230,9 +230,9 @@ export function WorkflowStepEditor(props: {
           </label>
           <label className="check-label">
             <input type="checkbox" checked={step.authorizesSpend === true} onChange={e => props.onChangeSteps(updateWorkflowStep(props.steps, stepIndex, { authorizesSpend: e.target.checked ? true : undefined }))} />
-            扣费 / 高危授权门（authorizesSpend）
+            扣费 / 高危授权门
           </label>
-          <label className="field"><span className="field-label">门禁提问（question）</span>
+          <label className="field"><span className="field-label">门禁提问</span>
             <textarea className="wf-json-editor" rows={3} aria-label="门禁提问" value={step.question} onChange={e => props.onChangeSteps(updateWorkflowStep(props.steps, stepIndex, { question: e.target.value }))} />
           </label>
         </>

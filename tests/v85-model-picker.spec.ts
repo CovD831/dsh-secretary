@@ -214,12 +214,17 @@ describe('v85 model picker curation, search, folding & routing role cards', () =
     expect(isModelDisabled(readUiPrefs().disabledModels, 'p-big', 'm-2')).toBe(true)
   })
 
-  it('mounts SettingsRoutingPanel with role cards, thinking pills, lazy fallback, dirty state, discard & save omitting briefingMode', async () => {
+  it('mounts SettingsRoutingPanel with auto-save role cards, failure rollback, lazy fallback, and deep links', async () => {
     const calls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = []
+    let failNextPatch = false
     vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
       const url = String(input), method = init?.method ?? 'GET'
       const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined
       calls.push({ url, method, body })
+      if (method === 'PATCH' && failNextPatch) {
+        failNextPatch = false
+        return new Response(JSON.stringify({ error: 'boom' }), { status: 500 })
+      }
       if (url.includes('/api/routing')) return new Response(JSON.stringify({ proxyActive: false, pools, states: {}, traces: [] }), { status: 200 })
       if (url.includes('/presets')) return new Response(JSON.stringify([]), { status: 200 })
       return new Response(JSON.stringify({}), { status: 200 })
@@ -239,31 +244,33 @@ describe('v85 model picker curation, search, folding & routing role cards', () =
     }))
 
     expect(host.querySelector('[data-testid="routing-dirty-pill"]')).toBeNull()
+    expect(host.querySelector('[data-testid="routing-discard"]')).toBeNull()
+    expect(host.querySelector('[data-setting-id="routing-approval"]')).toBeNull()
     expect(host.querySelector('[data-testid="role-fallback-codingWorker"]')).toBeNull()
     expect(host.textContent).toContain('仅在右侧工坊与交付条展示回执')
 
     await React.act(async () => { (host.querySelector('[data-testid="role-add-fallback-codingWorker"]') as HTMLButtonElement).click() })
     expect(host.querySelector('[data-testid="role-fallback-codingWorker"]')).toBeTruthy()
 
+    failNextPatch = true
     await React.act(async () => { (host.querySelector('[data-testid="role-thinking-codingWorker-xhigh"]') as HTMLButtonElement).click() })
-    expect(host.querySelector('[data-testid="routing-dirty-pill"]')).toBeTruthy()
-
-    await React.act(async () => { (host.querySelector('[data-testid="routing-discard"]') as HTMLButtonElement).click() })
-    expect(host.querySelector('[data-testid="routing-dirty-pill"]')).toBeNull()
     expect(host.querySelector('[data-testid="role-thinking-codingWorker-medium"]')?.getAttribute('aria-checked')).toBe('true')
     expect((host.querySelector('[data-testid="role-thinking-codingWorker-medium"]') as HTMLButtonElement).tabIndex).toBe(0)
     expect((host.querySelector('[data-testid="role-thinking-codingWorker-xhigh"]') as HTMLButtonElement).tabIndex).toBe(-1)
 
     await React.act(async () => { (host.querySelector('[data-testid="role-thinking-codingWorker-default"]') as HTMLButtonElement).click() })
-    await React.act(async () => { (host.querySelector('[data-testid="routing-approval-always-ask"]') as HTMLButtonElement).click() })
-    await React.act(async () => { findBtn(host, '保存路由').click() })
-
-    const patch = calls.find(c => c.method === 'PATCH' && c.url.endsWith('/api/settings'))
-    expect(patch?.body?.approvalMode).toBe('always-ask')
+    const patch = calls.filter(c => c.method === 'PATCH' && c.url.endsWith('/api/settings')).at(-1)
+    expect('approvalMode' in (patch?.body ?? {})).toBe(false)
     expect('briefingMode' in (patch?.body ?? {})).toBe(false)
     expect('thinkingLevel' in (patch?.body?.models as Record<string, Record<string, unknown>>).codingWorker!).toBe(false)
 
-    await React.act(async () => { findBtn(host, '前往「对话与输入」设置').click() })
-    expect(consumeGovSection()).toEqual({ section: 'interaction', highlightSettingId: 'interaction-briefing' })
+    await React.act(async () => { findBtn(host, '前往「通用」设置').click() })
+    expect(consumeGovSection()).toEqual({ section: 'general', highlightSettingId: 'interaction-briefing' })
+
+    await React.act(async () => { (host.querySelector('[data-testid="routing-drill-harnesses"]') as HTMLButtonElement).click() })
+    expect(consumeGovSection()).toEqual({ section: 'harnesses' })
+
+    await React.act(async () => { (host.querySelector('[data-testid="routing-drill-compaction"]') as HTMLButtonElement).click() })
+    expect(consumeGovSection()).toEqual({ section: 'compaction' })
   })
 })

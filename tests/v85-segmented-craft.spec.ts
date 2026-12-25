@@ -115,11 +115,16 @@ describe('v85 segmented control, compaction dirty state & governance modal focus
     expect(onChange).toHaveBeenLastCalledWith('c')
   })
 
-  it('SettingsCompactionPanel tracks dirty pill, discards edits, and saves segmented changes via Cmd+S / PATCH', async () => {
+  it('SettingsCompactionPanel auto-saves segmented changes via PATCH and rolls back on 500 error', async () => {
     const calls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = []
+    let failNext = false
     vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
       const body = typeof init?.body === 'string' && init.body ? JSON.parse(init.body) as Record<string, unknown> : undefined
       calls.push({ url: String(input), method: init?.method ?? 'GET', body })
+      if (failNext) {
+        failNext = false
+        return new Response(JSON.stringify({ error: 'server error' }), { status: 500 })
+      }
       return new Response(JSON.stringify({ ok: true }), { status: 200 })
     }))
     const { SettingsCompactionPanel } = await loadMod<{ SettingsCompactionPanel: (p: Record<string, unknown>) => unknown }>(
@@ -140,35 +145,28 @@ describe('v85 segmented control, compaction dirty state & governance modal focus
     expect(host.querySelector('[data-testid="compaction-dirty-pill"]')).toBeNull()
     expect(host.querySelectorAll('select')).toHaveLength(0)
 
+    failNext = true
     await React.act(async () => {
       ;(host.querySelector('[data-testid="compaction-cache-seg-streaming"]') as HTMLButtonElement).click()
     })
-    expect(host.querySelector('[data-testid="compaction-dirty-pill"]')?.textContent).toContain('有未保存更改')
-    expect((host.querySelector('[data-testid="compaction-cache-seg-streaming"]') as HTMLButtonElement).getAttribute('aria-checked')).toBe('true')
-
-    await React.act(async () => { findBtn(host, '放弃修改').click() })
-    expect(host.querySelector('[data-testid="compaction-dirty-pill"]')).toBeNull()
     expect((host.querySelector('[data-testid="compaction-cache-seg-off"]') as HTMLButtonElement).getAttribute('aria-checked')).toBe('true')
-    expect(calls.filter(c => c.method === 'PATCH')).toHaveLength(0)
+    expect(onMessage).toHaveBeenCalled()
 
     await React.act(async () => {
       ;(host.querySelector('[data-testid="compaction-cache-seg-idle"]') as HTMLButtonElement).click()
+    })
+    await React.act(async () => {
       ;(host.querySelector('[data-testid="review-delivery-seg-always"]') as HTMLButtonElement).click()
+    })
+    await React.act(async () => {
       ;(host.querySelector('[data-testid="review-advisor-seg-pre-delivery"]') as HTMLButtonElement).click()
     })
-    expect(host.querySelector('[data-testid="compaction-dirty-pill"]')).toBeTruthy()
-
-    const rootSection = host.querySelector('.gov-section') as HTMLElement
-    await React.act(async () => {
-      rootSection.dispatchEvent(new KeyboardEvent('keydown', { key: 's', metaKey: true, bubbles: true }))
-    })
-    const patch = calls.find(c => c.method === 'PATCH' && c.url.endsWith('/api/settings'))
+    const patch = calls.filter(c => c.method === 'PATCH' && c.url.endsWith('/api/settings')).at(-1)
     expect(patch?.body).toEqual({
       compaction: { enabled: true, reserveTokens: 16384, cacheWarming: 'idle' },
       review: { deliveryMode: 'always', advisorMode: 'pre-delivery', customRules: 'Keep' },
     })
-    expect(host.querySelector('[data-testid="compaction-dirty-pill"]')).toBeNull()
-    expect(onRefresh).toHaveBeenCalledTimes(1)
+    expect(onRefresh).toHaveBeenCalledTimes(3)
   })
 
   it('GovernanceModal focuses search on / outside form controls, ignores / inside inputs, and restores opener focus on close', async () => {
@@ -189,7 +187,7 @@ describe('v85 segmented control, compaction dirty state & governance modal focus
     }))
 
     const search = host.querySelector('[data-testid="gov-settings-search"]') as HTMLInputElement
-    const navBtn = host.querySelector('[data-testid="gov-nav-interaction"]') as HTMLButtonElement
+    const navBtn = host.querySelector('[data-testid="gov-nav-general"]') as HTMLButtonElement
     navBtn.focus()
     await React.act(async () => {
       navBtn.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true }))
