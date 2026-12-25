@@ -23,6 +23,38 @@ export interface HostSkillCandidate {
   readonly alreadyImported: boolean
 }
 
+export type PrivateVaultKind = 'login' | 'note'
+export type VaultUriMatchRule = 'base_domain' | 'host' | 'exact' | 'never'
+
+export interface PublicPrivateVaultItemView {
+  readonly id: string
+  readonly kind: PrivateVaultKind
+  readonly name: string
+  readonly url?: string
+  readonly domain?: string
+  readonly matchRule?: VaultUriMatchRule
+  readonly username?: string
+  readonly secretConfigured: boolean
+  readonly secretMasked?: string
+  readonly totpConfigured?: boolean
+  readonly notesConfigured?: boolean
+  readonly agentPolicy: 'human_only'
+  readonly createdAt: string
+  readonly updatedAt: string
+}
+
+export interface UpsertPrivateVaultItemPayload {
+  readonly kind: PrivateVaultKind
+  readonly name: string
+  readonly url?: string
+  readonly matchRule?: VaultUriMatchRule
+  readonly username?: string
+  readonly secret?: string
+  readonly totpSecret?: string
+  readonly clearTotp?: boolean
+  readonly notes?: string
+}
+
 export interface ManagedVaultEntryView {
   readonly domain: 'vault' | 'connector' | 'provider' | 'mcp' | 'system'
   readonly ownerId: string
@@ -106,4 +138,15 @@ export const apiExt = {
   importHostMcp: (name: string, origin: HostMcpOrigin) =>
     req<{ server: PublicMcpServerView; servers: PublicMcpServerView[]; errors: string[] }>('/api/mcp/import', { method: 'POST', body: JSON.stringify({ name, origin }) }),
   getVaultOverview: () => req<{ entries: ManagedVaultEntryView[] }>('/api/vault/overview'),
+  listVaultItems: () => req<{ items: PublicPrivateVaultItemView[] }>('/api/vault/items'),
+  saveVaultItem: (id: string, body: UpsertPrivateVaultItemPayload) =>
+    req<{ item: PublicPrivateVaultItemView; items: PublicPrivateVaultItemView[] }>(`/api/vault/items/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteVaultItem: (id: string) =>
+    req<{ ok: boolean; items: PublicPrivateVaultItemView[] }>(`/api/vault/items/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  revealVaultItem: (id: string, field: 'secret' | 'totp' | 'notes' = 'secret') =>
+    req<{ ok: boolean; value?: string; totpCode?: string; periodSec?: number; remainingSec?: number }>(`/api/vault/items/${encodeURIComponent(id)}/reveal`, {
+      method: 'POST',
+      headers: { 'x-dsh-human-reveal': '1' },
+      body: JSON.stringify({ field }),
+    }),
 }

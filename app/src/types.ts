@@ -174,6 +174,7 @@ export interface AppSettings {
   readonly briefingMode?: 'auto' | 'receipt'
   readonly maxTaskTokens?: number
   readonly paused?: boolean
+  readonly autoMemorize?: boolean
   readonly personalization?: PersonalizationConfig
   readonly review?: ReviewSettings
   readonly compaction?: CompactionConfig

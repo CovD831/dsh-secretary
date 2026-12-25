@@ -158,6 +158,9 @@ export interface MemoryFactView {
 export interface MemoryAttentionItem {
   readonly id: string
   readonly status: string
+  readonly kind?: string
+  readonly question?: string
+  readonly proposedStatement?: string
   readonly summary?: string
   readonly statement?: string
 }
@@ -171,6 +174,7 @@ export interface MemoryListResponse {
   readonly entries: readonly MemoryFactView[]
   readonly attention: readonly MemoryAttentionItem[]
   readonly dreamer?: MemoryDreamerStatus
+  readonly memoryDir?: string
 }
 
 export interface MemoryBelievabilityMetrics {

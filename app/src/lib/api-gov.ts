@@ -59,8 +59,14 @@ export const govApi = {
     req<{ ok: boolean; revertCommit?: string }>('/api/memory/revert', { method: 'POST', body: JSON.stringify({ commitHash, reason }) }),
   tombstoneMemory: (entryId: string, reason = '老板在记忆治理面板撤销') =>
     req<{ ok: boolean }>('/api/memory/tombstone', { method: 'POST', body: JSON.stringify({ entryId, reason }) }),
+  createMemoryEntry: (body: { statement: string; layer?: 'm1' | 'm2' | 'm3' | 'm4'; workspaceKey?: string; resident?: boolean }) =>
+    req<{ ok: boolean; entry?: { id: string; statement: string; layer: string; resident?: boolean } }>('/api/memory/entries', { method: 'POST', body: JSON.stringify(body) }),
+  updateMemoryEntry: (id: string, body: { statement: string; layer?: 'm1' | 'm2' | 'm3' | 'm4'; resident?: boolean }) =>
+    req<{ ok: boolean; entry?: { id: string; statement: string; layer: string; resident?: boolean } }>(`/api/memory/entries/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
   pinMemory: (entryId: string, reason = '老板加锁为常驻记忆') =>
     req<{ ok: boolean }>('/api/memory/pin', { method: 'POST', body: JSON.stringify({ entryId, reason }) }),
+  unpinMemory: (entryId: string, reason = '老板取消常驻记忆') =>
+    req<{ ok: boolean }>('/api/memory/unpin', { method: 'POST', body: JSON.stringify({ entryId, reason }) }),
   memoryDream: (force = true) =>
     req<{ ok: boolean; skipped?: boolean; reason?: string; report?: { status: string; extracted: number; accepted: number } }>('/api/memory/dream', { method: 'POST', body: JSON.stringify({ force }) }),
   memoryAttention: (id: string, action: 'approve' | 'dismiss') =>

@@ -15,7 +15,7 @@ function commentRatio(src: string): number {
   return lines.length === 0 ? 0 : comments / lines.length
 }
 
-describe('Phase 2 W6: Governance modal & memory/guardrails de-jargonization', () => {
+describe('Phase 2 W6 / v87: Governance modal & memory/guardrails de-jargonization', () => {
   it('GovernanceModal preserves GovTabId union and reorders tabs with human labels', () => {
     const src = readGov('GovernanceModal.tsx')
     expect(src).toContain("export type GovTabId = 'recipes' | 'modules' | 'connectors' | 'memory' | 'settings'")
@@ -28,21 +28,27 @@ describe('Phase 2 W6: Governance modal & memory/guardrails de-jargonization', ()
     }
   })
 
-  it('MemoryTab fixes attention status filter (pending/asked, not open), uses human layer labels and kind badges', () => {
-    const src = readGov('MemoryTab.tsx')
-    expect(src).toContain("a.status === 'pending' || a.status === 'asked'")
-    expect(src).not.toContain("a.status === 'open'")
+  it('MemoryTab & MemoryAdvancedDrawer use human labels, drop raw git revert jargon, and keep pending/asked filter', () => {
+    const mainSrc = readGov('MemoryTab.tsx')
+    const drawerSrc = readGov('MemoryAdvancedDrawer.tsx')
+    const combined = `${mainSrc}\n${drawerSrc}`
+
+    expect(mainSrc).toContain("a.status === 'pending' || a.status === 'asked'")
+    expect(mainSrc).not.toContain("a.status === 'open'")
+    expect(mainSrc).not.toMatch(/>\s*保存/)
     for (const label of ['事实与背景', '习惯偏好', '项目档案', '经验规律']) {
-      expect(src).toContain(label)
+      expect(combined).toContain(label)
     }
     for (const badge of ['记忆冲突', '待确认判断', '待核实', '新习惯建议']) {
-      expect(src).toContain(badge)
+      expect(mainSrc).toContain(badge)
     }
-    for (const heading of ['待你确认（', '已记住的内容（', '自动整理与巩固', '验证记忆召回', '修改历史与一键恢复（']) {
-      expect(src).toContain(heading)
+    expect(mainSrc).toContain('待你确认（')
+    for (const heading of ['维护与高级诊断', '自动整理与巩固', '测试记忆召回', '恢复历史版本（', '恢复到此版本前', '确认恢复']) {
+      expect(drawerSrc).toContain(heading)
     }
-    expect(src).not.toContain('7 层')
-    expect(src).not.toContain('M1–M6')
+    expect(combined).not.toContain('7 层')
+    expect(combined).not.toContain('M1–M6')
+    expect(combined).not.toContain('git revert')
   })
 
   it('ModulesTab de-jargonizes hook headings and collapses create/eval/host_scope_only inside <details>', () => {
@@ -63,13 +69,18 @@ describe('Phase 2 W6: Governance modal & memory/guardrails de-jargonization', ()
   it('All modified governance files respect <= 300 non-empty lines, <= 15% comments, zero inline styles and hex colors', () => {
     const limits: Record<string, number> = {
       'GovernanceModal.tsx': 300,
-      'MemoryTab.tsx': 295,
+      'MemoryTab.tsx': 225,
+      'MemoryAdvancedDrawer.tsx': 195,
+      'ConnectorsTab.tsx': 185,
+      'SettingsVaultPanel.tsx': 235,
+      'VaultItemModal.tsx': 225,
+      'ConnectorConnectModal.tsx': 235,
+      'ConnectorShapeFields.tsx': 245,
       'ModulesTab.tsx': 280,
     }
     for (const [file, maxLines] of Object.entries(limits)) {
       const src = readGov(file)
-      const count = nonEmptyLines(src).length
-      expect(count).toBeLessThanOrEqual(maxLines)
+      expect(nonEmptyLines(src).length).toBeLessThanOrEqual(maxLines)
       expect(commentRatio(src)).toBeLessThanOrEqual(0.15)
       expect(src).not.toMatch(/style\s*=|style=\{\{|cssText/)
       expect(src).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)

@@ -1,4 +1,3 @@
-/** 多形态安全卡（API 接口 / SSH 密钥 / 网站 Token·JSON / TLS 证书对）表单字段与本地文件读取器。 */
 import { FolderOpen } from 'lucide-react'
 import type { ChangeEvent } from 'react'
 import type { ConnectorFormState } from '../../lib/connector-form'
@@ -47,31 +46,31 @@ function TextField(props: {
 
 function SecretSourcePicker(props: {
   readonly form: ConnectorFormState
-  readonly vaultTokens: readonly PublicConnectorView[]
+  readonly vaultRefs: readonly PublicConnectorView[]
   readonly onPatch: (patch: Partial<ConnectorFormState>) => void
 }) {
-  const { form, vaultTokens, onPatch } = props
-  const hasOrphanRef = Boolean(form.secretRefId && !vaultTokens.some(t => t.id === form.secretRefId))
+  const { form, vaultRefs, onPatch } = props
+  const hasOrphanRef = Boolean(form.secretRefId && !vaultRefs.some(t => t.id === form.secretRefId))
   return (
     <>
       <div className="conn-mode-pills">
         <button type="button" className={`btn btn-xs${form.secretMode === 'direct' ? ' btn-primary' : ' btn-ghost'}`} onClick={() => onPatch({ secretMode: 'direct' })}>直接填入新凭据</button>
-        <button type="button" className={`btn btn-xs${form.secretMode === 'ref' ? ' btn-primary' : ' btn-ghost'}`} onClick={() => onPatch({ secretMode: 'ref', secretRefId: form.secretRefId || vaultTokens[0]?.id || '' })}>复用安全存储凭据</button>
+        <button type="button" className={`btn btn-xs${form.secretMode === 'ref' ? ' btn-primary' : ' btn-ghost'}`} onClick={() => onPatch({ secretMode: 'ref', secretRefId: form.secretRefId || vaultRefs[0]?.id || '' })}>复用安全存储凭据</button>
       </div>
       {form.secretMode === 'ref' && (
         <div className="field">
-          <span className="field-label">引用已存 Token 凭据</span>
+          <span className="field-label">引用已存凭据</span>
           <select className="select" aria-label="复用安全存储凭据" value={form.secretRefId} onChange={e => onPatch({ secretRefId: e.target.value })}>
             <option value="">请选择安全存储凭据…</option>
             {hasOrphanRef && <option value={form.secretRefId}>{form.secretRefId}（当前绑定）</option>}
-            {vaultTokens.map(t => (
+            {vaultRefs.map(t => (
               <option key={t.id} value={t.id}>
-                {t.name} ({t.id}){t.secretMasked ? ` · ${t.secretMasked}` : ''}{t.envVarName ? ` · ${t.envVarName}` : ''}
+                [{t.kind === 'ssh' ? 'SSH' : '密钥'}] {t.name} ({t.id}){t.secretMasked ? ` · ${t.secretMasked}` : ''}
               </option>
             ))}
           </select>
-          {vaultTokens.length === 0 && (
-            <span className="muted">安全存储中暂无可用 Token 凭据，请先在「安全存储」存入或切回直接填入。</span>
+          {vaultRefs.length === 0 && (
+            <span className="muted">安全存储中暂无可用密钥或 SSH 凭据，请先在「安全存储」存入或切回直接填入。</span>
           )}
         </div>
       )}
@@ -92,7 +91,7 @@ export function ConnectorShapeFields(props: {
   readonly onFileError: (msg: string) => void
 }) {
   const { form, mode, existing, hintToken, isUrlMode, onPatch, onIdentityChange, onFileError } = props
-  const vaultTokens = props.vaultTokens ?? []
+  const vaultRefs = props.vaultTokens ?? []
   const isDual = form.authKind === 'key_secret_headers' || form.authKind === 'basic'
   const stripExt = (n: string) => n.replace(/\.(pem|key|crt|cer|json|txt|env|ppk)$/i, '')
 
@@ -105,7 +104,7 @@ export function ConnectorShapeFields(props: {
           <TextField label="端口" ariaLabel="SSH 端口" value={form.sshPort} onChange={v => onPatch({ sshPort: v })} placeholder="22" mono />
           <TextField label="用户名" ariaLabel="SSH 用户名" value={form.sshUser} onChange={v => onPatch({ sshUser: v })} placeholder="root" mono />
         </div>
-        <SecretSourcePicker form={form} vaultTokens={vaultTokens} onPatch={onPatch} />
+        <SecretSourcePicker form={form} vaultRefs={vaultRefs} onPatch={onPatch} />
         {form.secretMode === 'direct' && (
           <>
             <div className="conn-mode-pills">
@@ -128,14 +127,14 @@ export function ConnectorShapeFields(props: {
                     placeholder={existing?.secretConfigured ? `留空保持已加密私钥（${existing.secretMasked}）` : '-----BEGIN OPENSSH PRIVATE KEY-----'}
                   />
                 </div>
-                <TextField label="私钥口令 Passphrase（可选）" ariaLabel="私钥口令" type="password" value={form.secondarySecret} onChange={v => onPatch({ secondarySecret: v })} placeholder={existing?.secondaryConfigured ? '留空保持已加密口令' : '无口令可留空'} mono />
+                <TextField label="私钥口令（可选）" ariaLabel="私钥口令" type="password" value={form.secondarySecret} onChange={v => onPatch({ secondarySecret: v })} placeholder={existing?.secondaryConfigured ? '留空保持已加密口令' : '无口令可留空'} mono />
               </>
             ) : (
               <TextField label="SSH 登录密码" ariaLabel="SSH 密码" type="password" value={form.secret} onChange={v => onPatch({ secret: v })} placeholder={existing?.secretConfigured ? `留空保持已加密密码（${existing.secretMasked}）` : '粘贴 SSH 登录密码'} mono />
             )}
           </>
         )}
-        <TextField label="跳板机 ProxyJump（可选）" ariaLabel="跳板机 ProxyJump" value={form.sshProxyJump} onChange={v => onPatch({ sshProxyJump: v })} placeholder="jump@bastion:22（可选）" mono />
+        <TextField label="跳板机地址（可选）" ariaLabel="跳板机 ProxyJump" value={form.sshProxyJump} onChange={v => onPatch({ sshProxyJump: v })} placeholder="jump@bastion:22（可选）" mono />
       </>
     )
   }
@@ -144,19 +143,11 @@ export function ConnectorShapeFields(props: {
     return (
       <>
         <TextField label="凭据名称" ariaLabel="凭据名称" value={form.name} onChange={v => onIdentityChange({ name: v })} placeholder="例如：OpenRouter API Key / Kaggle 凭据" autoFocus={!existing} />
-        <div className="field-row">
-          <TextField label="归属网站或用途备注（可选）" ariaLabel="归属网站或用途备注" value={form.serviceHint} onChange={v => onPatch({ serviceHint: v })} placeholder="openrouter.ai / kaggle.com" />
-          <TextField label="注入环境变量名（可选）" ariaLabel="注入环境变量名" value={form.envVarName} onChange={v => onPatch({ envVarName: v })} placeholder="OPENROUTER_API_KEY" mono />
-        </div>
-        <div className="conn-mode-pills">
-          <button type="button" className={`btn btn-xs${form.tokenFormat === 'token' ? ' btn-primary' : ' btn-ghost'}`} onClick={() => onPatch({ tokenFormat: 'token' })}>单行 API Token</button>
-          <button type="button" className={`btn btn-xs${form.tokenFormat === 'json' ? ' btn-primary' : ' btn-ghost'}`} onClick={() => onPatch({ tokenFormat: 'json' })}>JSON 凭据文件</button>
-        </div>
         <div className="field">
           <div className="conn-field-head">
             <span className="field-label">{form.tokenFormat === 'json' ? 'JSON 凭据内容' : 'API Token 内容'}</span>
             <LocalFileButton
-              label="📂 从本地文件导入 (.key / .json / .txt)" accept=".key,.json,.txt,.env,.pem,application/json,text/plain" onError={onFileError}
+              label="从本地导入" accept=".key,.json,.txt,.env,.pem,application/json,text/plain" onError={onFileError}
               onText={(text, fn) => {
                 const trimmed = text.trim()
                 const looksJson = fn.toLowerCase().endsWith('.json') || (trimmed.startsWith('{') && trimmed.endsWith('}'))
@@ -172,7 +163,7 @@ export function ConnectorShapeFields(props: {
           ) : (
             <input
               className="input mono" type="password" aria-label="Token 凭据内容" value={form.secret} onChange={e => onPatch({ secret: e.target.value })}
-              placeholder={existing?.secretConfigured ? `留空保持已加密凭据（${existing.secretMasked}）` : (hintToken ?? '粘贴 Token（仅本地 AES-256-GCM 加密）')}
+              placeholder={existing?.secretConfigured ? `留空保持已加密凭据（${existing.secretMasked}）` : (hintToken ?? '粘贴 Token（仅本地加密保管）')}
             />
           )}
         </div>
@@ -189,21 +180,21 @@ export function ConnectorShapeFields(props: {
         </div>
         <div className="field">
           <div className="conn-field-head">
-            <span className="field-label">证书公钥 PEM (cert.pem)</span>
-            <LocalFileButton label="📂 读取 cert.pem" accept=".pem,.crt,.cer,.txt" onError={onFileError} onText={(text, fn) => onIdentityChange({ secondarySecret: text.trim(), ...(!form.name.trim() ? { name: stripExt(fn) } : {}) })} />
+            <span className="field-label">证书公钥 PEM</span>
+            <LocalFileButton label="读取 cert.pem" accept=".pem,.crt,.cer,.txt" onError={onFileError} onText={(text, fn) => onIdentityChange({ secondarySecret: text.trim(), ...(!form.name.trim() ? { name: stripExt(fn) } : {}) })} />
           </div>
           <textarea className="input mono gov-textarea" rows={4} aria-label="证书公钥 PEM" value={form.secondarySecret} onChange={e => onPatch({ secondarySecret: e.target.value })} placeholder={existing?.secondaryConfigured ? `留空保持已加密公钥证书（${existing.secondaryMasked}）` : '-----BEGIN CERTIFICATE-----'} />
         </div>
         <div className="field">
           <div className="conn-field-head">
-            <span className="field-label">证书私钥 PEM (key.pem)</span>
+            <span className="field-label">证书私钥 PEM</span>
             <LocalFileButton label="读取 key.pem" accept=".pem,.key,.txt" onError={onFileError} onText={(text, fn) => onIdentityChange({ secret: text.trim(), ...(!form.name.trim() ? { name: stripExt(fn) } : {}) })} />
           </div>
           <textarea className="input mono gov-textarea" rows={4} aria-label="证书私钥 PEM" value={form.secret} onChange={e => onPatch({ secret: e.target.value })} placeholder={existing?.secretConfigured ? `留空保持已加密私钥（${existing.secretMasked}）` : '-----BEGIN PRIVATE KEY-----'} />
         </div>
         <div className="field">
           <div className="conn-field-head">
-            <span className="field-label">CA 根证书 PEM (ca.pem，可选)</span>
+            <span className="field-label">CA 根证书 PEM（可选）</span>
             <LocalFileButton label="读取 ca.pem" accept=".pem,.crt,.cer,.txt" onError={onFileError} onText={text => onPatch({ caSecret: text.trim(), clearCaSecret: false })} />
           </div>
           <textarea className="input mono gov-textarea" rows={3} aria-label="CA 根证书 PEM" value={form.caSecret} onChange={e => onPatch({ caSecret: e.target.value, clearCaSecret: false })} placeholder={existing?.caConfigured ? `留空保持已加密 CA 根证书（${existing.caMasked ?? '已配置'}）` : '-----BEGIN CERTIFICATE-----（自签名服务端时填写）'} />
@@ -221,7 +212,7 @@ export function ConnectorShapeFields(props: {
   return (
     <>
       {isUrlMode && <TextField label="API Base URL" ariaLabel="API Base URL" value={form.baseUrl} onChange={props.onUrlChange} placeholder="https://api.example.com 或 https://127.0.0.1:8080" mono autoFocus />}
-      {form.authKind !== 'none' && <SecretSourcePicker form={form} vaultTokens={vaultTokens} onPatch={onPatch} />}
+      {form.authKind !== 'none' && <SecretSourcePicker form={form} vaultRefs={vaultRefs} onPatch={onPatch} />}
       {form.authKind !== 'none' && form.secretMode === 'direct' && (
         <>
           {(isUrlMode || mode === 'edit') && (
@@ -236,7 +227,7 @@ export function ConnectorShapeFields(props: {
               <TextField label={form.authKind === 'basic' ? 'Secret / 密码' : 'Secret / Private Key'} ariaLabel="Secret 凭据" type="password" value={form.secret} onChange={v => onPatch({ secret: v })} placeholder={existing?.secretConfigured ? `留空保持已加密 Secret（${existing.secretMasked}）` : '粘贴 Secret 凭据'} mono />
             </>
           ) : (
-            <TextField label="API Token / PAT" ariaLabel="API Token" type="password" value={form.secret} onChange={v => onPatch({ secret: v })} placeholder={existing?.secretConfigured ? `留空保持已加密凭据（${existing.secretMasked}）` : (hintToken ?? '粘贴凭据（仅本地 AES-256-GCM 加密落盘）')} mono autoFocus={!isUrlMode} />
+            <TextField label="API Token / PAT" ariaLabel="API Token" type="password" value={form.secret} onChange={v => onPatch({ secret: v })} placeholder={existing?.secretConfigured ? `留空保持已加密凭据（${existing.secretMasked}）` : (hintToken ?? '粘贴凭据（仅本地加密落盘）')} mono autoFocus={!isUrlMode} />
           )}
         </>
       )}
