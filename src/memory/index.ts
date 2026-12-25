@@ -67,3 +67,8 @@ export {
   evaluateMemoryGoldSet,
   type GoldCaseBucket, type GoldEvalCase, type GoldEvalReport, type GoldSeedEntry,
 } from './gold-eval.ts'
+export {
+  approveConflictAttention, createUserMemoryEntry, editUserMemoryEntry,
+  extractConflictProposedStatement, findFactEntryTarget,
+  type FactTarget, type UserCrudDeps,
+} from './user-crud.ts'

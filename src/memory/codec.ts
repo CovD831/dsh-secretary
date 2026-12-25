@@ -22,7 +22,7 @@ const ENTRY_FIELDS: readonly (keyof MemoryEntry)[] = [
 const ATTENTION_FIELDS: readonly (keyof AttentionItem)[] = [
   'id', 'kind', 'status', 'question', 'sourceRefs', 'conflictingEntryIds', 'clearance',
   'stickyTurns', 'cooldownMs', 'delaySeen', 'seenCount', 'remainingStickyTurns',
-  'cooldownUntil', 'updatedAt',
+  'cooldownUntil', 'updatedAt', 'proposedStatement',
 ]
 
 export function assertSafeSegment(value: string, label: string): string {

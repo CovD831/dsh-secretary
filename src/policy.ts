@@ -97,6 +97,7 @@ export type CompactionConfig = z.infer<typeof CompactionConfigSchema>
 
 export const SettingsSchema = z.object({
   paused: z.boolean().default(false),
+  autoMemorize: z.boolean().default(true).optional(),
   approvalMode: ApprovalModeSchema.default('smart-auto'),
   briefingMode: BriefingModeSchema.default('auto'),
   maxTaskTokens: z.preprocess(

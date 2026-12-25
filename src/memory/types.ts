@@ -60,6 +60,7 @@ export interface AttentionItem {
   question: string
   sourceRefs: readonly SourceRef[]
   conflictingEntryIds?: readonly string[]
+  proposedStatement?: string
   clearance?: Clearance
   stickyTurns: number
   cooldownMs: number
@@ -185,6 +186,7 @@ export interface AttentionProposal {
   question: string
   sourceRefs: readonly SourceRef[]
   conflictingEntryIds?: readonly string[]
+  proposedStatement?: string
   clearance?: Clearance
   stickyTurns?: number
   cooldownMs?: number

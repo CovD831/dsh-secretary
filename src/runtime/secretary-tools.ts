@@ -64,6 +64,7 @@ export interface SecretaryToolsHost {
   readonly appender: SpineAppender
   readonly now: () => Date
   readonly inlineReadonlyTimeoutMs?: number
+  readonly isAutoMemorizeEnabled?: () => boolean
   getSessionFile(): string | undefined
   getLastBossText(): string; getPinnedWorkspaceId?: () => string | undefined
   isBriefingInFlight?: () => boolean
@@ -240,6 +241,9 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
         workspaceKey: Type.Optional(Type.String()), resident: Type.Optional(Type.Boolean()),
       }),
       execute: async (_id, params) => {
+        if (host.isAutoMemorizeEnabled && !host.isAutoMemorizeEnabled()) {
+          return { content: [{ type: 'text', text: JSON.stringify({ ok: false, reason: 'auto-memorize-disabled', hint: '老板已在设置中关闭自动记忆，请勿写入隐式记忆。' }) }], details: {} }
+        }
         const bossText = host.getLastBossText()
         const quote = params.verbatimQuote.trim().replace(/^[「“"'`]+|[」”"'`]+$/g, '').trim()
         if (!quote || !bossText.includes(quote)) {

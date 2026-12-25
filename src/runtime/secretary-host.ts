@@ -99,7 +99,7 @@ export class SecretaryHost {
     this.dreamer = new MemoryDreamer({
       memoryDir: this.memoryDir, persistence: this.traceStore, ftsIndex: this.ftsIndex, transcriptFts: this.transcriptFts, memory: this.memory, appender: this.appender, policy: masterPolicy,
       extractFn: createTextDreamExtractor(this.providers.createTextCompletionFn(() => this.getSettings(), 'dreamer')),
-      getKnownWorkspaces: () => this.getSettings().workspaces.map(w => ({ id: w.id, aliases: [basename(w.repository)] })),
+      getKnownWorkspaces: () => this.getSettings().workspaces.map(w => ({ id: w.id, aliases: [basename(w.repository)] })), isAutoEnabled: () => this.getSettings().autoMemorize !== false,
       getCursors: () => this.store.get(KV.governance.dreamCursors) ?? {}, saveCursors: c => this.store.set(KV.governance.dreamCursors, c), now: this.now, onUpdated: ids => { this.epochInjector.markResidentDirty(ids) },
     })
     this.rulings = new RulingManager(this.store, this.appender, this.bus, this.now)
@@ -127,13 +127,9 @@ export class SecretaryHost {
   }
 
   static async create(options: SecretaryHostOptions): Promise<SecretaryHost> {
-    const stateDir = resolve(options.stateDir)
-    mkdirSync(stateDir, { recursive: true, mode: 0o700 })
-    const release = lockSync(stateDir, { stale: 30_000 })
+    const stateDir = resolve(options.stateDir); mkdirSync(stateDir, { recursive: true, mode: 0o700 }); const release = lockSync(stateDir, { stale: 30_000 })
     try {
-      const vault = new ConnectorVault(stateDir)
-      const providers = await ProviderManager.create(stateDir, { vault, startProxy: true })
-      const host = new SecretaryHost(stateDir, release, vault, providers, options)
+      const vault = new ConnectorVault(stateDir), providers = await ProviderManager.create(stateDir, { vault, startProxy: true }), host = new SecretaryHost(stateDir, release, vault, providers, options)
       const bootStaleIds = host.tasks.list().filter(t => t.status === 'running' || t.status === 'queued' || t.status === 'waiting_approval' || t.status === 'waiting_quota').map(t => t.id)
       host.tasks.reconcileStaleOnBoot()
       for (const id of bootStaleIds) { const rec = host.tasks.get(id); if (rec?.status === 'cancelled') host.bus.emit('task.cancelled', rec, rec.endedAt) }
@@ -214,12 +210,10 @@ export class SecretaryHost {
       checkActiveTurnStatusPoll: taskId => { this.activeTurnStatusPolls += 1; return { dispatchedInTurn: taskId ? this.activeTurnDispatchedIds.has(taskId) : this.activeTurnDispatchedIds.size > 0, pollCount: this.activeTurnStatusPolls } },
       onTaskDispatched: taskId => { this.activeTurnDispatchedIds.add(taskId); if (this.activeTurnId) this.briefing.registerBatchTask(this.activeTurnId, taskId) },
       onInlineReadonlyDone: taskId => { if (this.inlineDeliveredTaskIds.size > 200) this.inlineDeliveredTaskIds.clear(); this.inlineDeliveredTaskIds.add(taskId); removePendingTaskContext(this.store, taskId) },
-      appendFeed: e => this.appendFeed(e),
+      appendFeed: e => this.appendFeed(e), isAutoMemorizeEnabled: () => this.getSettings().autoMemorize !== false,
     }), ...this.buildConfiguredWebTools(), ...(this.opts.getExtraSecretaryTools?.() ?? [])]
 
-    const savedSession = this.store.getRaw<{ sessionFile?: string }>(KV_SECRETARY_SESSION)?.sessionFile
-    const sm = savedSession && existsSync(savedSession) ? SessionManager.open(savedSession, this.sessionsDir) : SessionManager.create(this.stateDir, this.sessionsDir)
-    const activeFile = sm.getSessionFile()
+    const savedSession = this.store.getRaw<{ sessionFile?: string }>(KV_SECRETARY_SESSION)?.sessionFile, sm = savedSession && existsSync(savedSession) ? SessionManager.open(savedSession, this.sessionsDir) : SessionManager.create(this.stateDir, this.sessionsDir), activeFile = sm.getSessionFile()
     if (activeFile) this.store.setRaw(KV_SECRETARY_SESSION, { sessionFile: activeFile })
     const { session } = await createAgentSession({
       cwd: this.stateDir, agentDir, modelRuntime: this.providers.runtime, model: resolved.model,

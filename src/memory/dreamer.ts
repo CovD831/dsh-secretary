@@ -47,6 +47,7 @@ export interface MemoryDreamerOptions {
   readonly now: () => Date
   readonly onUpdated?: (modifiedIds: readonly string[]) => void
   readonly getKnownWorkspaces?: () => readonly DreamKnownWorkspace[]
+  readonly isAutoEnabled?: () => boolean
 }
 
 const IDLE_MIN_LINES = 8
@@ -110,6 +111,8 @@ export class MemoryDreamer {
     readonly maxBatches?: number
   }): Promise<DreamRunReport> {
     if (this.closed) return Promise.resolve(this.skippedReport(input.sessionId, input.trigger ?? 'manual', -1, 'dreamer-closed'))
+    const trig = input.trigger ?? 'manual'
+    if (trig !== 'manual' && this.opts.isAutoEnabled && !this.opts.isAutoEnabled()) return Promise.resolve(this.skippedReport(input.sessionId, trig, -1, 'auto-memorize-disabled'))
     const run = async (): Promise<DreamRunReport> => {
       const report = await this.executeOnce(input)
       this.lastReport = report

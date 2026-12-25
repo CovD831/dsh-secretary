@@ -105,7 +105,7 @@ export class MemoryWriter {
     const item: AttentionItem = {
       id: `att-${randomUUID().slice(0, 12)}`, kind: input.kind, status: 'pending', question: input.question.trim(),
       sourceRefs: [...input.sourceRefs], ...(input.conflictingEntryIds?.length ? { conflictingEntryIds: [...input.conflictingEntryIds] } : {}),
-      ...(input.clearance ? { clearance: input.clearance } : {}), stickyTurns: input.stickyTurns ?? 2,
+      ...(input.clearance ? { clearance: input.clearance } : {}), ...(input.proposedStatement?.trim() ? { proposedStatement: input.proposedStatement.trim() } : {}), stickyTurns: input.stickyTurns ?? 2,
       cooldownMs: input.cooldownMs ?? 3_600_000, delaySeen: input.delaySeen ?? 1, seenCount: input.seenCount ?? 1, updatedAt: nowIso,
     }
     ledger.items.push(item); ledger.revision += 1; ledger.updatedAt = nowIso
@@ -174,7 +174,7 @@ export class MemoryWriter {
         if (isInf && toInvalidate.every(c => (c.entry.sourceType === 'user_direct' || c.entry.sourceType === 'user_ruling') && Date.parse(c.entry.observedAt) >= proposalMs - 2000)) {
           return reject('topic-superseded-by-user-direct' as WriteRejectReason, '老板已直接更新该主题记忆，跳过巩固转述冲突')
         }
-        const att = await this.appendAttention({ kind: 'conflict', conflictingEntryIds: toInvalidate.map(c => c.entry.id),
+        const att = await this.appendAttention({ kind: 'conflict', conflictingEntryIds: toInvalidate.map(c => c.entry.id), proposedStatement: proposal.statement.trim(),
           question: `主题 ${normTopic} 同级冲突：现行「${toInvalidate[0]!.entry.statement}」vs 新提议「${proposal.statement.trim()}」`,
           sourceRefs: [...toInvalidate.map(c => c.entry.sourceRef), proposal.sourceRef] }, nowIso, proposal.author)
         this.emitAudit('memory.rejected', stream, proposal.author, { layer: proposal.layer, reason: 'topic-conflict', attentionId: att.item.id }, proposal.sourceRef, taint)
