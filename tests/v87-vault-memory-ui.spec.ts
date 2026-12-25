@@ -192,4 +192,15 @@ describe('v87 Private Vault & Human Memory UI', () => {
     await React.act(async () => { adoptBtn.click(); await Promise.resolve() })
     expect(attSpy).toHaveBeenCalledWith('att-1', 'approve')
   })
+
+  it('3. unpinMemory sends { id } (matching W1-A POST /api/memory/unpin)', async () => {
+    const { govApi } = await loadMod<{ govApi: { unpinMemory: (id: string) => Promise<unknown> } }>('app/src/lib/api-gov.ts')
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, text: async () => '{"ok":true}' })
+    vi.stubGlobal('fetch', fetchMock)
+    await govApi.unpinMemory('m-2')
+    expect(fetchMock).toHaveBeenCalledWith('/api/memory/unpin', expect.objectContaining({ method: 'POST' }))
+    const sentBody = JSON.parse(String((fetchMock.mock.calls[0]![1] as RequestInit).body))
+    expect(sentBody.id).toBe('m-2')
+    expect(sentBody.entryId).toBeUndefined()
+  })
 })
