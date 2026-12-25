@@ -34,6 +34,8 @@ export function VaultItemModal(props: {
   const [clearTotp, setClearTotp] = useState(false)
   const [matchRule, setMatchRule] = useState<VaultUriMatchRule>(existing?.matchRule ?? 'base_domain')
   const [notes, setNotes] = useState('')
+  const [clearNotes, setClearNotes] = useState(false)
+  const [notesTouched, setNotesTouched] = useState(false)
   const [revealedSecret, setRevealedSecret] = useState<string | null>(null)
   const [revealedNotes, setRevealedNotes] = useState<string | null>(null)
   const [showPass, setShowPass] = useState(false)
@@ -55,7 +57,7 @@ export function VaultItemModal(props: {
     try {
       const res = await apiExt.revealVaultItem(existing.id, field)
       if (field === 'secret') { setRevealedSecret(res.value ?? ''); setShowPass(true) }
-      else setRevealedNotes(res.value ?? '')
+      else { const val = res.value ?? ''; setRevealedNotes(val); setNotes(val); setClearNotes(false) }
     } catch (e) { setErrMsg(e instanceof Error ? e.message : String(e)) }
   }
 
@@ -73,7 +75,7 @@ export function VaultItemModal(props: {
           ...(username.trim() ? { username: username.trim() } : {}),
           ...(totpSecret.trim() ? { totpSecret: totpSecret.trim() } : {}),
           ...(clearTotp ? { clearTotp: true } : {}),
-          ...(notes.trim() ? { notes: notes.trim() } : {}),
+          ...(clearNotes ? { clearNotes: true } : (notes.trim() ? { notes: notes.trim() } : {})),
         } : {}),
         ...(secret.trim() ? { secret: secret.trim() } : {}),
       }
@@ -157,7 +159,32 @@ export function VaultItemModal(props: {
                       <span className="field-label">加密备注</span>
                       {existing?.notesConfigured && <button type="button" className="btn btn-ghost btn-xs" onClick={() => void handleReveal('notes')}>显示内容</button>}
                     </div>
-                    <textarea className="input gov-textarea" rows={3} aria-label="加密备注" value={notes || (revealedNotes ?? '')} onChange={e => { setNotes(e.target.value); setRevealedNotes(null) }} placeholder={existing?.notesConfigured ? '留空保持当前备注' : '可选恢复码或安全备注'} />
+                    <textarea
+                      className="input gov-textarea"
+                      rows={3}
+                      aria-label="加密备注"
+                      value={notesTouched || revealedNotes !== null ? notes : ''}
+                      onChange={e => {
+                        const v = e.target.value
+                        setNotes(v)
+                        setNotesTouched(true)
+                        setClearNotes(Boolean(existing?.notesConfigured) && !v.trim())
+                      }}
+                      placeholder={existing?.notesConfigured ? '留空保持当前备注' : '可选恢复码或安全备注'}
+                    />
+                    {existing?.notesConfigured && (
+                      <label className="check-label">
+                        <input
+                          type="checkbox"
+                          checked={clearNotes}
+                          onChange={e => {
+                            setClearNotes(e.target.checked)
+                            if (e.target.checked) { setNotes(''); setNotesTouched(true) }
+                          }}
+                        />
+                        清除加密备注
+                      </label>
+                    )}
                   </div>
                 </div>
               </details>

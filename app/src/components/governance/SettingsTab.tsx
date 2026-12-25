@@ -153,7 +153,7 @@ export function SettingsTab(props: {
                   />
                 </div>
               </div>
-              <div className="topbar-group">
+              <div className="topbar-group gov-preset-bar">
                 <input className="input mono" value={profFallback} onChange={e => setProfFallback(e.target.value)} placeholder="语义降级目标（如 ideator）" />
                 <label className="check-label">
                   <input type="checkbox" checked={profStrict} onChange={e => setProfStrict(e.target.checked)} />
