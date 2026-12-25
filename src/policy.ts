@@ -57,7 +57,7 @@ export const RoleModelSchema = z.object({
 export type RoleModel = z.infer<typeof RoleModelSchema>
 
 export const WorkspaceDefSchema = z.object({
-  id: z.string().regex(/^[a-z][a-z0-9-]*$/),
+  id: z.string().regex(/^[a-z][a-z0-9-]*$/).refine(id => id !== 'general', 'Workspace id "general" is reserved'),
   repository: z.string().min(1).refine(p => isAbsolute(p), 'Workspace repository must be an absolute path'),
   source: z.string().optional(),
   baseBranch: z.string().min(1).default('main'),

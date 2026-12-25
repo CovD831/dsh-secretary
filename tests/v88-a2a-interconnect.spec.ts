@@ -14,6 +14,7 @@ import {
   peerCall, peerDiscover, PeerEnvoyRunner, PeerEnvoyStore,
   type EnvoyCompleteFn,
 } from '../src/runtime/interconnect/index.ts'
+import { createEnvoyPiSession } from '../src/runtime/interconnect/envoy-runner.ts'
 import { RulingManager } from '../src/runtime/rulings.ts'
 import { SkillRegistry } from '../src/runtime/skill-registry.ts'
 import { WorkflowStore } from '../src/runtime/workflows/store.ts'
@@ -458,5 +459,23 @@ describe('v8.8 A2A Interconnect & AgentPack', () => {
     expect(importedMem?.clearance).toBe('workspace')
 
     src.runner.dispose(); dst.runner.dispose(); src.store.close(); dst.store.close()
+  })
+
+  it('real createAgentSession in PeerEnvoyRunner keeps only recall_public_memory and ask_owner_permission active', async () => {
+    const agentDir = makeTempDir('dsh-envoy-sdk-')
+    const { session } = await createEnvoyPiSession({
+      agentDir,
+      recallPublicMemory: async () => '',
+      askOwnerPermission: () => ({ rulingId: 'r-test' }),
+    })
+    try {
+      const active = session.getActiveToolNames()
+      expect(active).toEqual(['recall_public_memory', 'ask_owner_permission'])
+      for (const forbidden of ['read', 'bash', 'edit', 'write']) {
+        expect(active).not.toContain(forbidden)
+      }
+    } finally {
+      session.dispose()
+    }
   })
 })

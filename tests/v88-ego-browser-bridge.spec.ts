@@ -322,5 +322,20 @@ describe('v8.8 ego-browser bridge', () => {
     const ssrfActRes = await ssrfActTools.find(t => t.name === 'ego_act')!.execute('a5', { action: 'click', target: 'button.ok' }, undefined, undefined, undefined as never)
     expect(ssrfActRes.details).toMatchObject({ ok: false })
     expect(ssrfOps).toEqual(['inspect', 'reset_blank'])
+
+    const alwaysHarness = createRulingHarness('approve')
+    nextMeta = { known: true, tagName: 'button', innerText: '展开详情', inForm: false, hasPasswordInput: false }
+    const alwaysTools = buildEgoBrowserWorkerTools({
+      taskId: 't-always', taskTitle: 'always', workDir, mode: 'coding', approvalMode: 'always-ask',
+      runner, rulings: alwaysHarness.rulings, lookupFn: publicLookup,
+    })
+    const alwaysAct = await alwaysTools.find(t => t.name === 'ego_act')!.execute('aa1', { action: 'click', target: 'button.more' }, undefined, undefined, undefined as never)
+    expect(alwaysAct.details).toMatchObject({ ok: true, approved: true })
+    expect(alwaysHarness.queued).toHaveLength(1)
+    expect(alwaysHarness.queued[0]?.maxGrantScope).toBe('once')
+    const alwaysUpload = await alwaysTools.find(t => t.name === 'ego_upload')!.execute('au1', { target: 'input[type=file]', files: ['artifacts/doc.txt'] }, undefined, undefined, undefined as never)
+    expect(alwaysUpload.details).toMatchObject({ ok: true, uploadedCount: 1 })
+    expect(alwaysHarness.queued).toHaveLength(2)
+    expect(alwaysHarness.queued[1]?.maxGrantScope).toBe('once')
   })
 })

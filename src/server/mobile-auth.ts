@@ -67,6 +67,7 @@ export class MobileAuthService {
 
   setWanContext(provider: WanContextProvider): void { this.wanProvider = provider }
   setA2aEnabledChecker(checker: () => boolean): void { this.a2aEnabledChecker = checker }
+  isA2aEnabled(): boolean { return Boolean(this.a2aEnabledChecker?.()) }
 
   private readConfig(): StoredMobileConfig { return this.store.getRaw<StoredMobileConfig>(KV_MOBILE_CONFIG) ?? {} }
 

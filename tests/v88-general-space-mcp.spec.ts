@@ -275,7 +275,7 @@ describe('v8.8 支柱 1: 声明式 MCP toolRisk 与 readonly 防御纵深', () =
     const h = await makeHarness()
     const workDir = makeTemp('dsh-v88-guard-')
     const toolRiskMap = { my__svc: { create_draft: 'safe' as const, get_item: 'ask' as const } }
-    const callTool = async (mode: 'readonly' | 'coding', approvalMode: 'smart-auto' | 'always-ask', toolName: string) => {
+    const callTool = async (mode: 'readonly' | 'coding', approvalMode: 'smart-auto' | 'always-ask', toolName: string, input: unknown = {}) => {
       let handler: ((ev: { toolName: string; toolCallId: string; input: unknown }) => Promise<unknown>) | undefined
       const spy = vi.spyOn(h.rulings, 'requestApproval').mockResolvedValue({ decision: 'approve' } as never)
       const ext = createWorkerGuardExtension({
@@ -284,7 +284,7 @@ describe('v8.8 支柱 1: 声明式 MCP toolRisk 与 readonly 防御纵深', () =
         setStatus: vi.fn(), patches: [], verifyResults: [], mcpToolRiskMap: toolRiskMap,
       })
       ;(ext as { factory: (pi: unknown) => void }).factory({ on: (ev: string, fn: typeof handler) => { if (ev === 'tool_call') handler = fn } })
-      const res = await handler!({ toolName, toolCallId: 'c1', input: {} })
+      const res = await handler!({ toolName, toolCallId: 'c1', input })
       const asked = spy.mock.calls.length
       spy.mockRestore()
       return { res, asked }
@@ -307,6 +307,22 @@ describe('v8.8 支柱 1: 声明式 MCP toolRisk 与 readonly 防御纵深', () =
 
     const alwaysSafe = await callTool('coding', 'always-ask', 'mcp__my__svc__create_draft')
     expect(alwaysSafe.asked).toBe(1)
+
+    expect((await callTool('readonly', 'smart-auto', 'peer_call', {})).res).toMatchObject({ block: true })
+    expect((await callTool('readonly', 'smart-auto', 'peer_call', { method: 'message/send', text: 'leak' })).res).toMatchObject({ block: true })
+    expect((await callTool('readonly', 'smart-auto', 'peer_call', { method: 'tasks/cancel', taskId: 't1' })).res).toMatchObject({ block: true })
+    expect((await callTool('readonly', 'smart-auto', 'peer_call', { method: 'tasks/get', taskId: 't1' })).res).toBeUndefined()
+
+    expect((await callTool('coding', 'smart-auto', 'peer_call', {})).asked).toBe(1)
+    expect((await callTool('coding', 'smart-auto', 'peer_call', { method: 'message/send', text: 'hi' })).asked).toBe(1)
+    expect((await callTool('coding', 'smart-auto', 'peer_call', { method: 'tasks/cancel', taskId: 't1' })).asked).toBe(1)
+    expect((await callTool('coding', 'smart-auto', 'peer_call', { method: 'tasks/get', taskId: 't1' })).asked).toBe(0)
+
+    expect((await callTool('coding', 'always-ask', 'ego_act', { action: 'click', target: 'b' })).asked).toBe(0)
+    expect((await callTool('coding', 'always-ask', 'ego_upload', { target: 'f', files: ['a'] })).asked).toBe(0)
+    expect((await callTool('coding', 'always-ask', 'ego_handoff', { reason: 'captcha' })).asked).toBe(0)
+
+    expect(() => SettingsSchema.parse({ workspaces: [{ id: 'general', repository: '/tmp/repo' }] })).toThrow(/reserved/)
 
     await h.providers.close()
     h.store.close()

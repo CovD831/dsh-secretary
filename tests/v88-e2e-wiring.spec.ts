@@ -240,4 +240,45 @@ describe('v8.8 Stage 2 end-to-end wiring', () => {
     expect(app.server.bindHost()).toBe('127.0.0.1')
     expect((await sendHttp({ port, method: 'GET', path: '/.well-known/agent-card.json', headers: nonLoopback })).status).toBe(403)
   })
+
+  it('rejects non-pi harness with ego capability (400) across tasks and direct threads, keeps 0.0.0.0 when toggling mobile off with A2A active, and cleans up ego on thread.deleted', async () => {
+    const egoOps: Array<{ op: string; prefix?: string }> = []
+    const fakeEgoRun: EgoRunScriptFn = async script => {
+      const m = /JSON\.parse\(Buffer\.from\("([A-Za-z0-9+/=]+)"/.exec(script)
+      const parsed = m ? JSON.parse(Buffer.from(m[1]!, 'base64').toString('utf8')) as { op: string; prefix?: string } : { op: 'unknown' }
+      egoOps.push(parsed)
+      return { stdout: `${EGO_RESULT_MARKER}${JSON.stringify({ ok: true, data: { cleaned: [] } })}\n`, stderr: '', exitCode: 0 }
+    }
+    const app = await createBackendApp({
+      stateDir: makeTemp('dsh-v88-wire-p13-'),
+      includeBuiltinDeposits: false,
+      initialSettings: { workspaces: [] },
+      egoRunScript: fakeEgoRun,
+    })
+    apps.push(app)
+    const port = await app.start(0)
+
+    for (const harness of ['claude', 'codex', 'mcode'] as const) {
+      await expect(app.host.tasks.start({
+        mode: 'coding', title: 'bad-ego', prompt: 'x', harness, capabilities: ['ego'],
+      })).rejects.toMatchObject({ statusCode: 400 })
+      await expect(app.threads.create({
+        title: 'bad-ego-th', harness, capabilities: ['ego'],
+      })).rejects.toMatchObject({ statusCode: 400 })
+    }
+
+    const piTh = await app.threads.create({ title: 'pi-ego-th', harness: 'pi', capabilities: ['ego'] })
+    expect(() => app.threads.update(piTh.id, { harness: 'claude' })).toThrow(/ego/)
+    const claudeTh = await app.threads.create({ title: 'claude-th', harness: 'claude' })
+    expect(() => app.threads.update(claudeTh.id, { capabilities: ['ego'] })).toThrow(/ego/)
+
+    app.envoyStore.setConfig({ enabled: true })
+    await app.server.rebind('0.0.0.0')
+    const togRes = await sendHttp({ port, method: 'POST', path: '/api/mobile/toggle', body: { enabled: false } })
+    expect(togRes.status).toBe(200)
+    expect(app.server.bindHost()).toBe('0.0.0.0')
+
+    app.host.bus.emit('thread.deleted', { id: piTh.id, capabilities: ['ego'] })
+    await waitFor(() => egoOps.some(o => o.op === 'cleanup' && String(o.prefix ?? '').startsWith(`dsh:${piTh.id.toLowerCase()}:`)))
+  })
 })

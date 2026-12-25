@@ -140,7 +140,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   })
 
   const unsubEgoCleanup = host.bus.subscribe(ev => {
-    if (ev.type !== 'task.completed' && ev.type !== 'task.failed' && ev.type !== 'task.cancelled') return
+    if (ev.type !== 'task.completed' && ev.type !== 'task.failed' && ev.type !== 'task.cancelled' && ev.type !== 'thread.deleted') return
     const rec = ev.data as { id?: string; workDir?: string; capabilities?: readonly string[] } | undefined
     if (!rec?.id || !(egoTaskIds.delete(rec.id) || Boolean(rec.capabilities?.includes('ego')))) return
     const cleanupRunner = new EgoBrowserRunner({ workDir: rec.workDir ?? stateDir, ...(options.egoRunScript ? { runScriptImpl: options.egoRunScript } : {}) })

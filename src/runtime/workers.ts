@@ -8,6 +8,7 @@ import { GENERAL_SPACE_ID, isGeneralSpaceRequested, provisionGeneralSpace } from
 import { checkMandateIsolation, deriveBranchName, provisionWorktree, resolveWorkspaceForText, type WorkspaceDef } from '../workspaces/index.ts'
 import type { WorkerHarnessId } from './cli-adapters/types.ts'
 import { ensureAcceptanceFrozen, filterNonAcceptanceCommands } from './acceptance-settle.ts'
+import { assertEgoCapabilitySupportedOnHarness } from './capabilities.ts'
 import { abortWorktreeRebase, buildBatchDiffCommentReworkPrompt, buildRebaseConflictPrompt, createReworkCheckpoint, finalizeWorktreeRebase, normalizeBatchComments, prepareWorktreeRebase } from './git-delivery-ops.ts'
 import { reapOrphanProcessGroups, runWorkspacePrepare } from './long-run-control.ts'
 import { DEFAULT_TASK_TOKEN_BUDGET, type DiffLineComment, type ReworkCheckpoint, type TaskPhase, type TaskRecord, type TaskTokenUsage } from './worker-guard.ts'
@@ -120,6 +121,7 @@ export class TaskRunner {
     const branch = resolvedEditMode === 'worktree' ? deriveBranchName(ws!.branchPrefix, id) : undefined
     const phase: TaskPhase = resolvedEditMode === 'worktree' ? 'provisioning' : (input.mode === 'coding' && ws?.prepare?.trim() ? 'preparing' : 'running')
     const harness: WorkerHarnessId = input.harness ?? settings.harnesses?.defaults?.[input.mode] ?? 'pi'
+    const egoChk = assertEgoCapabilitySupportedOnHarness(harness, input.capabilities); if (!egoChk.ok) throw httpErr(400, egoChk.reason)
     const initial: TaskRecord = {
       id, mode: input.mode, title: input.title, prompt: input.prompt, harness, workDir, editMode: resolvedEditMode, status: 'running', phase, createdAt,
       ...(wantGeneral ? { spaceKind: 'general' as const } : {}),

@@ -107,12 +107,15 @@ export function buildEgoToolsForTarget(input: {
     getVaultSecrets: input.getVaultSecrets,
     ...(input.egoRunScript ? { runScriptImpl: input.egoRunScript } : {}),
   })
+  const settings = input.host.getSettings()
+  const approvalMode = (target.workspaceId ? settings.workspaces.find(w => w.id === target.workspaceId)?.approvalMode : undefined) ?? settings.approvalMode
   return buildEgoBrowserWorkerTools({
     taskId: target.id,
     taskTitle: target.title,
     ...(target.workspaceId ? { workspaceId: target.workspaceId } : {}),
     workDir: target.workDir,
     mode: target.mode,
+    approvalMode,
     runner,
     rulings: input.host.rulings,
     bus: input.host.bus,

@@ -1,6 +1,7 @@
 import { rmSync } from 'node:fs'
 import { defineTool, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
+import type { ApprovalMode } from '../../policy.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
 import type { RulingManager } from '../rulings.ts'
 import {
@@ -18,6 +19,7 @@ export interface EgoBrowserWorkerToolsDeps {
   readonly workspaceId?: string
   readonly workDir: string
   readonly mode: 'readonly' | 'coding'
+  readonly approvalMode?: ApprovalMode
   readonly runner: EgoBrowserRunner
   readonly rulings: RulingManager
   readonly bus?: RuntimeEventBus
@@ -177,11 +179,13 @@ export function buildEgoBrowserWorkerTools(deps: EgoBrowserWorkerToolsDeps): Too
           const inspected = await deps.runner.execute('inspect', { spaceName, target: params.target, ...(params.tab ? { tab: params.tab } : {}) }, sig)
           await deps.runner.enforceUrlSafety(spaceName, inspected.url, inspected.tab, sig)
           const assessment = assessEgoActionRisk(params.action, inspected.data?.meta as EgoElementMeta | undefined)
-          if (assessment.highRisk) {
+          const needApproval = assessment.highRisk || deps.approvalMode === 'always-ask'
+          if (needApproval) {
+            const reason = assessment.highRisk ? assessment.reason : '当前处于 always-ask 审批模式'
             const approval = await runWithSingleApproval(deps, {
               toolName: 'ego_act',
-              question: `任务「${deps.taskTitle}」请求在浏览器执行 ${params.action}(${params.target})：${assessment.reason}`,
-              reason: assessment.reason, inputSummary: `${params.action} ${params.target} @ ${inspected.url ?? ''}`, signal: sig,
+              question: `任务「${deps.taskTitle}」请求在浏览器执行 ${params.action}(${params.target})：${reason}`,
+              reason, inputSummary: `${params.action} ${params.target} @ ${inspected.url ?? ''}`, signal: sig,
             })
             if (!approval.approved) return failJson(`老板拒绝了高危浏览器操作 ego_act(${params.action})${approval.note ? `：${scrub(approval.note)}` : ''}`)
           }
@@ -190,7 +194,7 @@ export function buildEgoBrowserWorkerTools(deps: EgoBrowserWorkerToolsDeps): Too
             ...(params.tab ? { tab: params.tab } : {}), ...(params.scope ? { scope: params.scope } : {}),
           }, sig)
           const checkedUrl = await deps.runner.enforceUrlSafety(spaceName, res.url, res.tab, sig)
-          return okJson({ ok: true, spaceName, url: checkedUrl.toString(), title: scrub(res.title ?? ''), tab: res.tab, approved: assessment.highRisk }, deps.runner.formatSnapshot(String(res.data?.snapshot ?? '')))
+          return okJson({ ok: true, spaceName, url: checkedUrl.toString(), title: scrub(res.title ?? ''), tab: res.tab, approved: needApproval }, deps.runner.formatSnapshot(String(res.data?.snapshot ?? '')))
         } catch (err) { return safeErr(err) }
       },
     }),

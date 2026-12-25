@@ -80,7 +80,7 @@ export function createV4MobileRoutes(
       if (method === 'POST' && path === '/api/mobile/toggle') {
         const b = await readJson<{ enabled?: unknown }>()
         if (typeof b.enabled !== 'boolean') throw httpErr(400, 'enabled 必须为布尔值')
-        const nextHost = b.enabled ? '0.0.0.0' : '127.0.0.1'
+        const nextHost = (b.enabled || mobileAuth.isA2aEnabled()) ? '0.0.0.0' : '127.0.0.1'
         await srv.rebind(nextHost)
         mobileAuth.setEnabled(b.enabled)
         appendEvent('mob-tog', 'mobile.toggled', 'boss', { enabled: b.enabled, bindHost: nextHost })

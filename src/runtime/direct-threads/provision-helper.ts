@@ -7,6 +7,7 @@ import { GENERAL_SPACE_ID, isGeneralSpaceRequested, provisionGeneralSpace } from
 import { checkMandateIsolation, provisionWorktree, resolveWorkspaceForText, type WorkspaceDef } from '../../workspaces/index.ts'
 import type { SpineAppender } from '../../spine/types.ts'
 import type { WorkerHarnessId } from '../cli-adapters/types.ts'
+import { assertEgoCapabilitySupportedOnHarness } from '../capabilities.ts'
 import { runWorkspacePrepare } from '../long-run-control.ts'
 import { resolveAgentProfile } from '../profiles.ts'
 import type { ProviderManager } from '../providers.ts'
@@ -40,6 +41,8 @@ export async function resolveAndProvisionThread(opts: {
   const harness: WorkerHarnessId = input.harness ?? profile?.harness ?? settings.harnesses?.defaults?.coding ?? 'pi'
   const provider = input.provider ?? profile?.provider, model = input.model ?? profile?.model, effort = input.effort ?? profile?.effort
   const capabilities = input.capabilities ?? (profile?.capabilities.length ? profile.capabilities : undefined)
+  const egoChk = assertEgoCapabilitySupportedOnHarness(harness, capabilities)
+  if (!egoChk.ok) throw httpErr(400, egoChk.reason)
   const strictIsolation = input.strictIsolation ?? profile?.strictIsolation
   let workDir = wantGeneral ? provisionGeneralSpace(stateDir, id).workDir : baseDir!
   let branch: string | undefined
@@ -84,6 +87,8 @@ export function applyThreadUpdatePatch(cur: ThreadRecord, patch: ThreadUpdatePat
     ...(patch.strictIsolation !== undefined ? { strictIsolation: patch.strictIsolation } : {}),
     ...(patch.harness !== undefined ? { harness: patch.harness, canSteer: patch.harness === 'pi' || patch.harness === 'codex' } : {}),
   }
+  const egoChk = assertEgoCapabilitySupportedOnHarness(next.harness, next.capabilities)
+  if (!egoChk.ok) throw httpErr(400, egoChk.reason)
   const shouldReleaseDriver = Boolean((patch.harness && patch.harness !== cur.harness) || (patch.provider !== undefined && patch.provider !== cur.provider) || (patch.model !== undefined && patch.model !== cur.model) || (patch.strictIsolation !== undefined && patch.strictIsolation !== cur.strictIsolation))
   return { next, shouldReleaseDriver }
 }
