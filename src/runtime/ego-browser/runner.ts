@@ -90,13 +90,15 @@ function ensureInsideRealDir(realBase: string, realTarget: string, label: string
 function assertNoSymlinkEscapeInParents(targetAbs: string, realWork: string, rawPath: string): void {
   let cur = targetAbs
   for (;;) {
-    try {
-      if (lstatSync(cur).isSymbolicLink()) {
-        const rel = relative(realWork, realpathSync(cur)).replace(/\\/g, '/')
-        if (rel.startsWith('..') || isAbsolute(rel)) throw new Error(`ego-browser 拒绝软链越界路径: ${rawPath}`)
-      }
-    } catch (err) {
+    let isLink = false
+    try { isLink = lstatSync(cur).isSymbolicLink() } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+    }
+    if (isLink) {
+      let resolvedTarget: string
+      try { resolvedTarget = realpathSync(cur) } catch { throw new Error(`ego-browser 拒绝悬空软链路径: ${rawPath}`) }
+      const rel = relative(realWork, resolvedTarget).replace(/\\/g, '/')
+      if (rel.startsWith('..') || isAbsolute(rel)) throw new Error(`ego-browser 拒绝软链越界路径: ${rawPath}`)
     }
     const parent = dirname(cur)
     if (parent === cur) break
@@ -188,6 +190,11 @@ const resolveSpace = async (name, createIfMissing) => {
   if (entry.ownership === "agentDelegatedToUser") throw new Error("EGO_SPACE_IN_USER_CONTROL: 请先完成人工接力确认");
   return useTaskSpace(name);
 };
+const finishAgentOnly = async (t) => {
+  const keep = (await t.tabs()).filter((x) => x.openedBy === "unknown").map((x) => x.label).filter(Boolean);
+  await t.finish({ keep });
+  return keep;
+};
 const inspectMeta = async (page, target) => {
   try {
     if (/^css=/i.test(target) || (/^[#.[a-zA-Z]/.test(target) && !/^(?:@|ref=|loc=|text=|xpath=)/i.test(target))) {
@@ -218,10 +225,10 @@ export function compileEgoScript(op: string, payload: Record<string, unknown>): 
     `  else if (ARGS.op === "act") { const t = await resolveSpace(ARGS.spaceName, false); const p = await ensureAgentTab(t, ARGS.tab); if (ARGS.action === "click") await p.click(ARGS.target); else if (ARGS.action === "dblclick") await p.dblclick(ARGS.target); else if (ARGS.action === "fill") await p.fill(ARGS.target, ARGS.value ?? ""); else if (ARGS.action === "selectOption") await p.selectOption(ARGS.target, ARGS.value ?? ""); else if (ARGS.action === "hover") await p.hover(ARGS.target); else if (ARGS.action === "focus") await p.focus(ARGS.target); else if (ARGS.action === "press") await p.press(ARGS.target, ARGS.value ?? "Enter"); else throw new Error("UNSUPPORTED_ACTION: " + ARGS.action); emit({ ok: true, spaceName: ARGS.spaceName, url: await p.url(), title: await p.title(), tab: p.label, data: { snapshot: await p.snapshot({ scope: ARGS.scope || "viewport" }) } }); }`,
     `  else if (ARGS.op === "upload") { const t = await resolveSpace(ARGS.spaceName, false); const p = await ensureAgentTab(t, ARGS.tab); await p.setInputFiles(ARGS.target, ARGS.files); emit({ ok: true, spaceName: ARGS.spaceName, url: await p.url(), title: await p.title(), tab: p.label, data: { snapshot: await p.snapshot({ scope: ARGS.scope || "viewport" }) } }); }`,
     `  else if (ARGS.op === "handoff") { const t = await resolveSpace(ARGS.spaceName, false); await t.handOff(); emit({ ok: true, spaceName: ARGS.spaceName, data: { handedOff: true } }); }`,
-    `  else if (ARGS.op === "takeover") { const t = await takeOverTaskSpace(ARGS.spaceName); const p = await ensureAgentTab(t, ARGS.tab); emit({ ok: true, spaceName: ARGS.spaceName, url: await p.url(), title: await p.title(), tab: p.label, data: { snapshot: await p.snapshot({ scope: ARGS.scope || "viewport" }) } }); }`,
-    `  else if (ARGS.op === "finish") { const t = await resolveSpace(ARGS.spaceName, false); await t.finish({ keep: [] }); emit({ ok: true, spaceName: ARGS.spaceName, data: { finished: true } }); }`,
+    `  else if (ARGS.op === "takeover") { const e = (await listTaskSpaces()).find((s) => s.name === ARGS.spaceName); if (!e || e.ownership === "user") throw new Error("EGO_USER_SPACE_FORBIDDEN: 拒绝接管用户空间 " + ARGS.spaceName); const t = await takeOverTaskSpace(ARGS.spaceName); const p = await ensureAgentTab(t, ARGS.tab); emit({ ok: true, spaceName: ARGS.spaceName, url: await p.url(), title: await p.title(), tab: p.label, data: { snapshot: await p.snapshot({ scope: ARGS.scope || "viewport" }) } }); }`,
+    `  else if (ARGS.op === "finish") { const t = await resolveSpace(ARGS.spaceName, false); const keep = await finishAgentOnly(t); emit({ ok: true, spaceName: ARGS.spaceName, data: { finished: true, keptUserTabs: keep } }); }`,
     `  else if (ARGS.op === "reset_blank") { const t = await resolveSpace(ARGS.spaceName, false); const p = await ensureAgentTab(t, ARGS.tab); await p.goto("about:blank"); emit({ ok: true, spaceName: ARGS.spaceName, url: "about:blank" }); }`,
-    `  else if (ARGS.op === "cleanup") { const list = (await listTaskSpaces()).filter((s) => s.name && s.name.startsWith(ARGS.prefix) && s.ownership !== "user"); const cleaned = []; for (const s of list) { try { const t = await useTaskSpace(s.name); await t.finish({ keep: [] }); cleaned.push(s.name); } catch {} } emit({ ok: true, data: { cleaned } }); }`,
+    `  else if (ARGS.op === "cleanup") { const list = (await listTaskSpaces()).filter((s) => s.name && s.name.startsWith(ARGS.prefix) && s.ownership !== "user"); const cleaned = []; for (const s of list) { try { const t = await useTaskSpace(s.name); await finishAgentOnly(t); cleaned.push(s.name); } catch {} } emit({ ok: true, data: { cleaned } }); }`,
     `  else throw new Error("UNKNOWN_OP: " + ARGS.op);`,
     `} catch (err) { emit({ ok: false, error: String(err?.message || err) }); }`,
   ].join('\n')

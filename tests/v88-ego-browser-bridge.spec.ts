@@ -168,13 +168,14 @@ describe('v8.8 ego-browser bridge', () => {
     writeFileSync(join(workDir, 'artifacts', 'report.pdf'), 'ok')
     symlinkSync(join(workDir, 'artifacts', 'report.pdf'), join(workDir, 'artifacts', 'link.pdf'))
     symlinkSync(parent, join(workDir, 'escape-dir'))
+    symlinkSync(join(parent, 'nonexistent-outside'), join(workDir, 'dangling-dir'))
 
     expect(assertSafeUploadPath('artifacts/report.pdf', workDir)).toContain('report.pdf')
     for (const bad of ['../.env', '.env', '.env.local', '.env.example', 'keys/priv.key', 'keys/cert.pem', '.git/config', 'artifacts/link.pdf', 'artifacts']) {
       expect(() => assertSafeUploadPath(bad, workDir)).toThrow()
     }
     expect(assertSafeOutputPath('newdir/sub/shot.png', workDir)).toContain(join('newdir', 'sub', 'shot.png'))
-    for (const bad of ['../escape.png', 'escape-dir/out.png', 'artifacts/link.pdf', '.git/hook.png', '.env']) {
+    for (const bad of ['../escape.png', 'escape-dir/out.png', 'dangling-dir/out.png', 'artifacts/link.pdf', '.git/hook.png', '.env']) {
       expect(() => assertSafeOutputPath(bad, workDir)).toThrow()
     }
   })
@@ -210,6 +211,27 @@ describe('v8.8 ego-browser bridge', () => {
     await expect(runner.execute('snapshot', { spaceName: 'dsh:t1:default' })).rejects.toThrow(/EGO_USER_TAB_FORBIDDEN/)
     await expect(runner.execute('open', { spaceName: 'dsh:t1:default' })).rejects.not.toThrow(secret)
     expect(await cleanupEgoTaskSpaces(runner, 't1')).toEqual(['dsh:t1:default'])
+
+    const runCompiled = async (script: string, mocks: Record<string, unknown>) => {
+      const logs: string[] = []
+      const fn = new Function('console', ...Object.keys(mocks), `return (async () => {\n${script}\n})()`)
+      await fn({ log: (m: string) => logs.push(m) }, ...Object.values(mocks))
+      const line = logs.find(l => l.startsWith(EGO_RESULT_MARKER))!
+      return JSON.parse(line.slice(EGO_RESULT_MARKER.length)) as EgoParsedResult
+    }
+    const finishCalls: unknown[] = []
+    const spaceObj = { tabs: async () => [{ label: 'p1', openedBy: 'agent' }, { label: 'p2', openedBy: 'unknown' }], finish: async (o: unknown) => { finishCalls.push(o) } }
+    const finScript = compileEgoScript('finish', { spaceName: 'dsh:t1:default' })
+    expect(finScript).not.toContain('keep: []')
+    const finRes = await runCompiled(finScript, { listTaskSpaces: async () => [{ name: 'dsh:t1:default', ownership: 'agent' }], useTaskSpace: async () => spaceObj, createTaskSpace: async () => spaceObj, takeOverTaskSpace: async () => spaceObj })
+    expect(finRes).toMatchObject({ ok: true, data: { finished: true, keptUserTabs: ['p2'] } })
+    expect(finishCalls).toEqual([{ keep: ['p2'] }])
+    const cleanRes = await runCompiled(compileEgoScript('cleanup', { prefix: 'dsh:t1:' }), { listTaskSpaces: async () => [{ name: 'dsh:t1:a', ownership: 'agent' }, { name: 'dsh:t1:u', ownership: 'user' }], useTaskSpace: async () => spaceObj, createTaskSpace: async () => spaceObj, takeOverTaskSpace: async () => spaceObj })
+    expect(cleanRes.data?.cleaned).toEqual(['dsh:t1:a'])
+    expect(finishCalls).toEqual([{ keep: ['p2'] }, { keep: ['p2'] }])
+    const takeRes = await runCompiled(compileEgoScript('takeover', { spaceName: 'dsh:t1:u' }), { listTaskSpaces: async () => [{ name: 'dsh:t1:u', ownership: 'user' }], useTaskSpace: async () => spaceObj, createTaskSpace: async () => spaceObj, takeOverTaskSpace: async () => { throw new Error('must not call') } })
+    expect(takeRes.ok).toBe(false)
+    expect(takeRes.error).toContain('EGO_USER_SPACE_FORBIDDEN')
   })
 
   it('omits write tools in readonly mode and enforces Ruling 3 once-approval plus watchdog pause', async () => {
