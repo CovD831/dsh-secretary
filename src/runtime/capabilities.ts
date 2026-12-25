@@ -154,7 +154,28 @@ export function buildCapabilityPrompt(capabilities: readonly CapabilityId[] | un
       '- 部署、改写 KV/D1/R2 或修改 Secret（`wrangler deploy` / `wrangler secret put` / `wrangler pages deploy`）必须经老板审批门确认。',
     ].join('\n'))
   }
+  if (capabilities.includes('ego')) {
+    parts.push([
+      '已挂载宿主受控浏览器桥接能力（`ego`）：',
+      '- 只能调用结构化 `ego_*` 工具（`ego_open` / `ego_snapshot` / `ego_screenshot` / `ego_finish`，以及非只读模式下的 `ego_act` / `ego_upload` / `ego_handoff`）；',
+      '- 严禁在 `bash` / Shell 中直接调用 `ego-browser` 或访问 `~/.local/share/ego`、`com.citrolabs.ego.*`（沙箱硬拦截）；',
+      '- 仅操作 Agent 自创的 `dsh:<taskId>:<slug>` 空间，严禁读取、操作或关闭 `(user)` 用户标签页；高危点击、上传与人工接力须等待老板单次审批。',
+    ].join('\n'))
+  }
   return parts.join('\n\n')
+}
+
+export function assertEgoCapabilitySupportedOnHarness(
+  harness: string,
+  capabilities: readonly CapabilityId[] | undefined,
+): { readonly ok: true } | { readonly ok: false; readonly status: 'unmeasured'; readonly reason: string } {
+  if (!capabilities?.includes('ego')) return { ok: true }
+  if (harness === 'pi') return { ok: true }
+  return {
+    ok: false,
+    status: 'unmeasured',
+    reason: `外部 CLI harness (${harness}) 不支持注入受控 ego_* 自定义工具；已拒绝静默放行，请改用 pi harness 或移除 ego 能力（严禁在 bash 中绕过调用 ego-browser）。`,
+  }
 }
 
 /** 供非交互外部 CLI（Claude PreToolUse 钩子）拦截未走工作流审批门的直接扣费/外发变更命令。 */
