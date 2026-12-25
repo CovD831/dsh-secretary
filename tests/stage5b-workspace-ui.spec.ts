@@ -133,6 +133,7 @@ describe('Stage 5B P1-2: Workspace settings validation & round-trip', () => {
     }
     expect(css).not.toMatch(/transition\s*:\s*all\b/i)
     expect(apiGov).toContain('/api/workspaces/gc')
-    expect(panel).toContain('maxConcurrentCoding')
+    expect(panel).not.toContain('ws-add-conc')
+    expect(panel).not.toContain('ws-conc-')
   })
 })

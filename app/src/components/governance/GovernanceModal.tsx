@@ -278,7 +278,7 @@ export function GovernanceModal(props: {
               {section === 'routing' && <SettingsRoutingPanel settings={props.settings} providers={props.providers} harnesses={props.harnesses} onNavigate={selectSection} onMessage={setMsg} onRefresh={props.onRefresh} />}
               {section === 'harnesses' && <SettingsTab initialSubTab="harnesses" hideSubTabs settings={props.settings} providers={props.providers} harnesses={props.harnesses} onMessage={setMsg} onRefresh={props.onRefresh} />}
               {section === 'compaction' && <SettingsCompactionPanel settings={props.settings} providers={props.providers} harnesses={props.harnesses} onMessage={setMsg} onRefresh={props.onRefresh} />}
-              {section === 'workspaces' && <SettingsWorkspacesPanel workspaces={props.settings.workspaces} onMessage={setMsg} onRefresh={props.onRefresh} />}
+              {section === 'workspaces' && <SettingsWorkspacesPanel workspaces={props.settings.workspaces} onNavigate={selectSection} onMessage={setMsg} onRefresh={props.onRefresh} />}
               {section === 'connectors' && <div className="gov-section" data-setting-id="connectors-panel"><ConnectorsTab initialSubTab={initState.subConnectors} onMessage={setMsg} /></div>}
               {section === 'vault' && <SettingsVaultPanel onMessage={setMsg} />}
               {section === 'skills' && <div className="gov-section" data-setting-id="skills-panel"><SkillsPanel onMessage={setMsg} /></div>}

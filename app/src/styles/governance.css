@@ -62,6 +62,10 @@
 .recipe-flow-arrow { text-align: center; font-size: var(--text-xs); color: var(--ink-muted); line-height: 1; }
 .recipe-err-list { margin: 4px 0 0; padding-left: 16px; display: flex; flex-direction: column; gap: 2px; font-size: var(--text-xs); }
 .gov-details { border: 1px solid var(--line-soft); border-radius: var(--r-sm); background: var(--bg-sheet); padding: 7px 10px; }
+.gov-card > .gov-details {
+  border: 0; border-top: 1px solid var(--line-soft); border-radius: 0;
+  background: transparent; padding: 10px 0 0; margin-top: 4px;
+}
 .gov-details summary { cursor: pointer; font-size: var(--text-xs); font-weight: 500; color: var(--ink-secondary); user-select: none; }
 .gov-details-body { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
 .gov-banner-ok { padding: 8px 11px; border-radius: var(--r-sm); background: var(--sage-wash); color: var(--sage); font-size: var(--text-sm); }
@@ -146,12 +150,12 @@
   border-top: 1px solid var(--line-soft); padding-top: 8px;
   display: flex; flex-direction: column; gap: 8px;
 }
-.harness-test-ok, .harness-test-warn, .harness-test-err {
+.harness-test-ok, .harness-test-warn, .harness-test-err, .gov-inline-error {
   padding: 5px 8px; border-radius: var(--r-sm); font-size: var(--text-xs); overflow-wrap: anywhere;
 }
 .harness-test-ok { background: var(--sage-wash); color: var(--sage); }
 .harness-test-warn { background: var(--brass-wash); color: var(--brass); }
-.harness-test-err { background: var(--rust-wash); color: var(--rust); }
+.harness-test-err, .gov-inline-error { background: var(--rust-wash); color: var(--rust); }
 .harness-uninstalled-row {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   padding: 5px 2px; border-top: 1px solid var(--line-soft); flex-wrap: wrap;

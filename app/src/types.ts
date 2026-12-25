@@ -173,6 +173,8 @@ export interface AppSettings {
   readonly approvalMode?: 'always-ask' | 'smart-auto' | 'full-trust'
   readonly briefingMode?: 'auto' | 'receipt'
   readonly maxTaskTokens?: number
+  readonly maxConcurrentSubagents?: number
+  readonly maxSubagentDepth?: number
   readonly paused?: boolean
   readonly autoMemorize?: boolean
   readonly personalization?: PersonalizationConfig
