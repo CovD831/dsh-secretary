@@ -129,10 +129,8 @@ export async function exportAgentPack(input: ExportAgentPackInput): Promise<Agen
       throw new Error('AgentPack 出口硬拒：检测到 M2 私有偏好原文泄露')
     }
   }
-  for (const s of skills) if (FORBIDDEN_PATH_REF_RE.test(s.content)) throw new Error(`AgentPack 出口硬拒：Skill "${s.slug}" 引用了受禁 m0/m2 路径`)
-  for (const d of deposits) if (FORBIDDEN_PATH_REF_RE.test(d.depositMd)) throw new Error(`AgentPack 出口硬拒：Deposit "${d.slug}" 引用了受禁 m0/m2 路径`)
-  if (input.personaDraft && FORBIDDEN_PATH_REF_RE.test(input.personaDraft.content)) {
-    throw new Error('AgentPack 出口硬拒：人设草稿引用了受禁 m0/m2 路径')
+  if (FORBIDDEN_PATH_REF_RE.test(serialized)) {
+    throw new Error('AgentPack 出口硬拒：导出内容引用了受禁 m0/m2 路径')
   }
 
   const integrityDigest = computeAgentPackDigest(body)

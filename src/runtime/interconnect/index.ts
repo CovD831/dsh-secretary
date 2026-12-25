@@ -59,14 +59,25 @@ function buildPeerSharedTools(deps: InterconnectToolDeps): ToolDefinition[] {
   const discoverTool = defineTool({
     name: 'peer_discover',
     label: '探测远端 AgentCard',
-    description: '通过 SSRF 受护通道抓取并校验远端 A2A agent-card.json。',
+    description: '通过 SSRF 受护通道抓取并校验远端 A2A agent-card.json；自由 URL 恒禁内网/私网地址，仅已配对 peerId 继承宿主配置。',
     parameters: Type.Object({
-      cardUrl: Type.String(),
-      allowPrivateHost: Type.Optional(Type.Boolean()),
+      cardUrl: Type.Optional(Type.String()),
+      peerId: Type.Optional(Type.String()),
     }),
     execute: async (_id, params) => {
+      if (params.peerId) {
+        const peer = deps.store.getPeer(params.peerId)
+        if (!peer) throw new Error(`未找到出站节点: ${params.peerId}`)
+        const card = await peerDiscover(peer.cardUrl, {
+          allowPrivateHost: Boolean(peer.allowPrivateHost),
+          selfPort: deps.getSelfPort?.(),
+          vault: deps.vault,
+        })
+        return { content: [{ type: 'text', text: JSON.stringify(card, null, 2) }], details: card }
+      }
+      if (!params.cardUrl?.trim()) throw new Error('必须提供 cardUrl 或已配对 peerId')
       const card = await peerDiscover(params.cardUrl, {
-        allowPrivateHost: Boolean(params.allowPrivateHost),
+        allowPrivateHost: false,
         selfPort: deps.getSelfPort?.(),
         vault: deps.vault,
       })

@@ -208,15 +208,22 @@ export class PeerEnvoyRunner {
         const tokens = Math.max(0, Math.floor(res.tokensUsed ?? 0))
         if (tokens > 0) this.opts.store.addTokensUsed(grant.id, tokens)
         if (controller.signal.aborted && !pausedRulingId && !res.pausedForRulingId) return
+        const latest = this.opts.store.getTask(task.id)
+        const isTerminal = !latest || latest.status === 'completed' || latest.status === 'failed' || latest.status === 'cancelled'
         const rulingId = pausedRulingId ?? res.pausedForRulingId
         if (rulingId) {
-          this.opts.store.updateTask(task.id, { status: 'input-required', rulingId, tokensUsed: task.tokensUsed + tokens })
+          if (latest && (latest.status === 'working' || (latest.status === 'input-required' && latest.rulingId === rulingId))) {
+            this.opts.store.updateTask(task.id, { status: 'input-required', rulingId, tokensUsed: latest.tokensUsed + tokens })
+          }
           return
         }
-        this.opts.store.updateTask(task.id, { status: 'completed', result: this.scrub(res.text ?? ''), tokensUsed: task.tokensUsed + tokens })
+        if (isTerminal || latest.status !== 'working' || (!resumedRuling && latest.rulingId)) return
+        this.opts.store.updateTask(task.id, { status: 'completed', result: this.scrub(res.text ?? ''), tokensUsed: latest.tokensUsed + tokens })
         this.logEvent('completed', task, { tokensUsed: tokens })
       } catch (err) {
         if (pausedRulingId || controller.signal.aborted) return
+        const latest = this.opts.store.getTask(task.id)
+        if (!latest || latest.status !== 'working') return
         const msg = this.scrub(err instanceof Error ? err.message : String(err))
         this.opts.store.updateTask(task.id, { status: 'failed', error: msg })
         this.logEvent('failed', task, { error: msg })

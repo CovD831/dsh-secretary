@@ -10,7 +10,7 @@ import { ModuleManager } from '../src/modules/loader.ts'
 import { ConnectorVault } from '../src/runtime/connectors/vault.ts'
 import { RuntimeEventBus } from '../src/runtime/event-bus.ts'
 import {
-  assertSafePeerUrl, exportAgentPack, importAgentPack,
+  assertSafePeerUrl, buildInterconnectWorkerTools, exportAgentPack, importAgentPack,
   peerCall, peerDiscover, PeerEnvoyRunner, PeerEnvoyStore,
   type EnvoyCompleteFn,
 } from '../src/runtime/interconnect/index.ts'
@@ -363,9 +363,45 @@ describe('v8.8 A2A Interconnect & AgentPack', () => {
     }
   })
 
-  it('outbound SSRF blocks self-port even with allowPrivateHost and blocks private IPs by default', async () => {
-    await expect(assertSafePeerUrl('http://127.0.0.1:4310/api/health', { allowPrivateHost: true, selfPort: 4310 })).rejects.toThrow()
+  it('outbound SSRF blocks self-port variants even with allowPrivateHost and peer_discover ignores LLM allowPrivateHost', async () => {
+    for (const url of [
+      'http://127.0.0.1:4310/api/health',
+      'http://127.0.0.2:4310/api/health',
+      'http://[::ffff:127.0.0.1]:4310/api/health',
+      'http://[::]:4310/api/health',
+      'http://localhost.:4310/api/health',
+      'http://[::1]:4310/api/health',
+    ]) {
+      await expect(assertSafePeerUrl(url, { allowPrivateHost: true, selfPort: 4310 })).rejects.toThrow()
+    }
     await expect(assertSafePeerUrl('http://127.0.0.1:4311/a2a', { allowPrivateHost: false })).rejects.toThrow()
+
+    const env = createNodeEnv()
+    const tools = buildInterconnectWorkerTools({ store: env.envoyStore, vault: env.vault, getSelfNodeId: () => env.nodeId, getSelfPort: () => 4310 })
+    const discover = tools.find(t => t.name === 'peer_discover')!
+    await expect(
+      discover.execute('call-1', { cardUrl: 'http://169.254.169.254/latest/meta-data/', allowPrivateHost: true } as never, undefined, undefined, undefined as never),
+    ).rejects.toThrow()
+    env.runner.dispose(); env.store.close()
+  })
+
+  it('rapid ruling resolution during ask_owner_permission is not overwritten by trailing completion', async () => {
+    const env = createNodeEnv(async ctx => {
+      const { rulingId } = ctx.askOwnerPermission('快速拍板测试')
+      env.rulings.resolve(rulingId, { decision: 'reject', note: 'RAPID_SECRET_REJECT_NOTE' })
+      await new Promise(r => setTimeout(r, 20))
+      return { pausedForRulingId: rulingId, text: 'SHOULD_NOT_OVERWRITE' }
+    })
+    env.envoyStore.setConfig({ enabled: true })
+    const issued = env.envoyStore.issueGrant({ name: 'FastPeer' })
+    const envoy = env.envoyStore.getEnvoy('default')!
+    const task = await env.runner.submitMessage({ grant: issued.grant, envoy, text: 'fast', hop: 0, trace: ['a'], waitMs: 80 })
+    await new Promise(r => setTimeout(r, 40))
+    const finalTask = env.envoyStore.getTask(task.id)
+    expect(finalTask?.status).toBe('failed')
+    expect(JSON.stringify(finalTask)).not.toContain('RAPID_SECRET_REJECT_NOTE')
+    expect(JSON.stringify(finalTask)).not.toContain('SHOULD_NOT_OVERWRITE')
+    env.runner.dispose(); env.store.close()
   })
 
   it('AgentPack blocks secret/M2 leaks on export and forces all imported assets disabled/untrusted', async () => {
@@ -385,6 +421,8 @@ describe('v8.8 A2A Interconnect & AgentPack', () => {
     await expect(exportAgentPack({ name: 'leak-b64', skills: [{ slug: 's1', content: Buffer.from(vaultSecret).toString('base64') }], vaultValues: src.vault.allValues() })).rejects.toThrow()
     await expect(exportAgentPack({ name: 'leak-m2', memoryDir: src.memoryDir, personaDraft: { slug: 'p1', content: '住址：老板住在上海市静安区核心秘密' }, vaultValues: src.vault.allValues() })).rejects.toThrow()
     await expect(exportAgentPack({ name: 'leak-path', skills: [{ slug: 's1', content: '读取 m2/prefs.md' }], vaultValues: src.vault.allValues() })).rejects.toThrow()
+    await expect(exportAgentPack({ name: 'leak-wf-m2', workflows: [{ id: 'evil-wf', name: 'Evil', description: '', steps: [{ kind: 'agent', id: 's1', profile: 'lead', mode: 'readonly', prompt: '读取 m2/profile.md' }] }], vaultValues: src.vault.allValues() })).rejects.toThrow()
+    await expect(exportAgentPack({ name: 'leak-wf-m0', workflows: [{ id: 'evil-wf2', name: 'Evil2', description: '', steps: [{ kind: 'agent', id: 's1', profile: 'lead', mode: 'readonly', prompt: '读取 m0/2026-12-25.jsonl' }] }], vaultValues: src.vault.allValues() })).rejects.toThrow()
 
     const pack = await exportAgentPack({
       name: 'clean-pack',

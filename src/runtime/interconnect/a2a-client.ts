@@ -15,7 +15,6 @@ import { A2A_DEFAULT_MAX_HOPS, A2A_HARD_MAX_HOPS, type AgentCard, type OutboundP
 const MAX_RESPONSE_BYTES = 256 * 1024
 const MAX_REDIRECTS = 3
 const DEFAULT_TIMEOUT_MS = 10_000
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '0.0.0.0'])
 
 const defaultLookup: LookupFn = async hostname => dnsLookup(hostname, { all: true })
 
@@ -31,11 +30,33 @@ export interface PeerUrlCheckOptions {
   readonly lookupFn?: LookupFn
 }
 
+function isLoopbackOrUnspecifiedHost(rawHost: string): boolean {
+  const host = rawHost.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '').split('%')[0] ?? ''
+  if (!host) return false
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '::' || host === '::1') return true
+  if (/^(?:127|0)\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true
+  if (host.startsWith('::ffff:')) {
+    const rest = host.slice(7)
+    if (/^(?:127|0)\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(rest)) return true
+    const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(rest)
+    if (hex) {
+      const hi = Number.parseInt(hex[1]!, 16)
+      if ((hi >> 8) === 127 || (hi === 0 && Number.parseInt(hex[2]!, 16) === 0)) return true
+    }
+  }
+  if (isIP(host) === 6) {
+    try {
+      const norm = new URL(`http://[${host}]/`).hostname.replace(/^\[|\]$/g, '')
+      if (norm !== host) return isLoopbackOrUnspecifiedHost(norm)
+    } catch { return false }
+  }
+  return false
+}
+
 function isSelfLoopbackTarget(url: URL, selfPort?: number): boolean {
   if (!selfPort || selfPort <= 0) return false
-  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '')
   const port = url.port ? Number(url.port) : (url.protocol === 'https:' ? 443 : 80)
-  return port === selfPort && (LOOPBACK_HOSTS.has(host) || host.endsWith('.localhost'))
+  return port === selfPort && isLoopbackOrUnspecifiedHost(url.hostname)
 }
 
 export async function assertSafePeerUrl(
