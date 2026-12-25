@@ -203,4 +203,51 @@ describe('v87 Private Vault & Human Memory UI', () => {
     expect(sentBody.id).toBe('m-2')
     expect(sentBody.entryId).toBeUndefined()
   })
+
+  it('4. long login domain slug <=32 chars, m3 forget+undo preserves workspaceKey, m3 add falls back safely, and conflict error is caught', async () => {
+    const { apiExt } = await loadMod<{ apiExt: Record<string, (...a: unknown[]) => Promise<unknown>> }>('app/src/lib/api-ext.ts')
+    const { govApi } = await loadMod<{ govApi: Record<string, (...a: unknown[]) => Promise<unknown>> }>('app/src/lib/api-gov.ts')
+    const { VaultItemModal } = await loadMod<{ VaultItemModal: unknown }>('app/src/components/governance/VaultItemModal.tsx')
+    const { MemoryTab } = await loadMod<{ MemoryTab: unknown }>('app/src/components/governance/MemoryTab.tsx')
+
+    const saveVaultSpy = vi.spyOn(apiExt, 'saveVaultItem').mockResolvedValue({ item: LOGIN_ITEM, items: [LOGIN_ITEM] })
+    const vHost = await mount(React.createElement(VaultItemModal, { kind: 'login', onClose: () => {}, onSaved: () => {} }))
+    await React.act(async () => {
+      setValue(vHost.querySelector('input[aria-label="网址"]') as HTMLInputElement, 'https://console.cloud.tencent.com/login')
+      setValue(vHost.querySelector('input[aria-label="密码"]') as HTMLInputElement, 'pw-long')
+    })
+    await React.act(async () => {
+      ([...vHost.querySelectorAll('button')].find(b => b.textContent?.includes('加密保存'))!).click()
+      await Promise.resolve()
+    })
+    const savedId = String(saveVaultSpy.mock.calls[0]?.[0] ?? '')
+    expect(savedId).toMatch(/^[a-z][a-z0-9_-]{1,31}$/)
+
+    vi.spyOn(govApi, 'listMemory').mockResolvedValue({
+      entries: [{ id: 'm-3', layer: 'm3', scope: 'workspace:alpha', statement: 'alpha 用 pnpm', resident: true }],
+      attention: [{ id: 'att-err', kind: 'conflict', status: 'pending', question: '旧「a」vs 新提议「b」', proposedStatement: 'b' }],
+      dreamer: { running: false },
+    })
+    vi.spyOn(govApi, 'memoryMetrics').mockResolvedValue({})
+    vi.spyOn(govApi, 'memoryHistory').mockResolvedValue({ items: [] })
+    const createSpy = vi.spyOn(govApi, 'createMemoryEntry').mockResolvedValue({ ok: true })
+    vi.spyOn(govApi, 'tombstoneMemory').mockResolvedValue({ ok: true })
+    vi.spyOn(govApi, 'memoryAttention').mockRejectedValue(new Error('secret rejected'))
+
+    const msgs: string[] = []
+    const mHost = await mount(React.createElement(MemoryTab, { onMessage: (m: string) => msgs.push(m), settings: { workspaces: [] } }))
+    await React.act(async () => { (mHost.querySelector('button[aria-label="忘掉记忆"]') as HTMLButtonElement).click(); await Promise.resolve() })
+    await React.act(async () => { ([...mHost.querySelectorAll('button')].find(b => b.textContent?.includes('撤回'))!).click(); await Promise.resolve() })
+    expect(createSpy).toHaveBeenCalledWith({ statement: 'alpha 用 pnpm', layer: 'm3', workspaceKey: 'alpha', resident: true })
+
+    await React.act(async () => { ([...mHost.querySelectorAll('[role="radio"]')].find(b => b.textContent?.includes('项目档案')) as HTMLButtonElement).click() })
+    await React.act(async () => { ([...mHost.querySelectorAll('button')].find(b => b.textContent?.includes('添加'))!).click() })
+    const addInput = mHost.querySelector('input[aria-label="新记忆内容"]') as HTMLInputElement
+    await React.act(async () => { setValue(addInput, '无工作区回退偏好') })
+    await React.act(async () => { addInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); await Promise.resolve() })
+    expect(createSpy).toHaveBeenLastCalledWith({ statement: '无工作区回退偏好', layer: 'm2' })
+
+    await React.act(async () => { ([...mHost.querySelectorAll('button')].find(b => b.textContent?.trim() === '采纳新提议')!).click(); await Promise.resolve() })
+    expect(msgs.at(-1)).toContain('secret rejected')
+  })
 })

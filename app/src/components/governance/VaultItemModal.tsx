@@ -11,9 +11,10 @@ function extractDomain(raw: string): string {
 }
 
 function makeSlug(kind: PrivateVaultKind, name: string, domain: string): string {
-  const base = (domain || name).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/-+/g, '-').replace(/^[-_]+|[-_]+$/g, '').slice(0, 24)
-  const suffix = Math.random().toString(36).slice(2, 6)
-  return base ? `${kind}-${base}-${suffix}` : `${kind}-${Date.now().toString(36)}-${suffix}`
+  const base = (domain || name).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/-+/g, '-').replace(/^[-_]+|[-_]+$/g, '').slice(0, 20).replace(/[-_]+$/g, '')
+  const suffix = Math.random().toString(36).slice(2, 6).padEnd(4, 'x')
+  const raw = base ? `${kind}-${base}-${suffix}` : `${kind}-${Date.now().toString(36).slice(-8)}-${suffix}`
+  return raw.slice(0, 32).replace(/[-_]+$/g, '')
 }
 
 export function VaultItemModal(props: {

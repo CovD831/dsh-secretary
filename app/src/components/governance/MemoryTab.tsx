@@ -17,6 +17,7 @@ function renderStatement(text: string) {
   return parts.length === 1 ? parts[0]!.replace(/`/g, '') : parts.map((p, i) => (i % 2 === 1 ? <code key={i} className="mono">{p}</code> : p.replace(/`/g, '')))
 }
 const formatScope = (scope?: string) => !scope || scope === 'global' ? '全局' : (scope.startsWith('workspace:') ? scope.slice(10) : scope)
+const scopeToWs = (scope?: string) => scope?.startsWith('workspace:') ? scope.slice(10) : undefined
 const toLayer = (l: string): ConcreteLayer => (['m1', 'm2', 'm3', 'm4'].includes(l) ? l : 'm2') as ConcreteLayer
 const extractProposal = (item: { proposedStatement?: string; question?: string }) =>
   item.proposedStatement?.trim() || (/vs\s*新提议「([\s\S]+)」$/u.exec(item.question ?? '')?.[1]?.trim() ?? '')
@@ -34,7 +35,7 @@ export function MemoryTab(props: { readonly onMessage: (msg: string) => void; re
   const [editText, setEditText] = useState('')
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const [autoMem, setAutoMem] = useState(props.settings?.autoMemorize !== false)
-  const [undoItem, setUndoItem] = useState<{ statement: string; layer: ConcreteLayer; resident?: boolean } | null>(null)
+  const [undoItem, setUndoItem] = useState<{ statement: string; layer: ConcreteLayer; workspaceKey?: string; resident?: boolean } | null>(null)
 
   useEffect(() => { setAutoMem(props.settings?.autoMemorize !== false) }, [props.settings?.autoMemorize])
 
@@ -62,8 +63,10 @@ export function MemoryTab(props: { readonly onMessage: (msg: string) => void; re
   const handleAdd = async () => {
     const statement = newText.trim()
     if (!statement) return
+    const wsKey = layerFilter === 'm3' ? props.settings?.workspaces?.[0]?.id : undefined
+    const layer: ConcreteLayer = layerFilter === 'all' || (layerFilter === 'm3' && !wsKey) ? 'm2' : layerFilter
     try {
-      await govApi.createMemoryEntry({ statement, layer: layerFilter === 'all' ? 'm2' : layerFilter })
+      await govApi.createMemoryEntry({ statement, layer, ...(wsKey ? { workspaceKey: wsKey } : {}) })
       setNewText(''); setAdding(false); props.onMessage('已记住新内容')
       await refreshAll(includeInvalidated)
     } catch (e) { props.onMessage(`添加失败：${e instanceof Error ? e.message : String(e)}`) }
@@ -89,10 +92,16 @@ export function MemoryTab(props: { readonly onMessage: (msg: string) => void; re
   }
 
   const handleForget = async (entry: MemoryFactView) => {
+    const workspaceKey = scopeToWs(entry.scope)
     setData(prev => prev ? { ...prev, entries: prev.entries.filter(x => x.id !== entry.id) } : prev)
-    setUndoItem({ statement: entry.statement, layer: toLayer(entry.layer), resident: entry.resident })
+    setUndoItem({ statement: entry.statement, layer: toLayer(entry.layer), ...(workspaceKey ? { workspaceKey } : {}), resident: entry.resident })
     try { await govApi.tombstoneMemory(entry.id); await refreshAll(includeInvalidated) }
     catch (e) { setUndoItem(null); props.onMessage(`忘掉失败：${e instanceof Error ? e.message : String(e)}`); await refreshAll(includeInvalidated) }
+  }
+
+  const handleAttention = async (id: string, action: 'approve' | 'dismiss') => {
+    try { await govApi.memoryAttention(id, action); await refreshAll(includeInvalidated) }
+    catch (e) { props.onMessage(`处理失败：${e instanceof Error ? e.message : String(e)}`) }
   }
 
   const handleUndo = async () => {
@@ -158,8 +167,8 @@ export function MemoryTab(props: { readonly onMessage: (msg: string) => void; re
                     {proposed && <span className="gov-row-sub">新提议：{proposed}</span>}
                   </div>
                   <div className="topbar-group">
-                    <button type="button" className="btn btn-primary btn-xs" onClick={async () => { await govApi.memoryAttention(item.id, 'approve'); await refreshAll(includeInvalidated) }}>{item.kind === 'conflict' ? '采纳新提议' : '确认'}</button>
-                    <button type="button" className="btn btn-ghost btn-xs" onClick={async () => { await govApi.memoryAttention(item.id, 'dismiss'); await refreshAll(includeInvalidated) }}>{item.kind === 'conflict' ? '保留现行' : '忽略'}</button>
+                    <button type="button" className="btn btn-primary btn-xs" onClick={() => void handleAttention(item.id, 'approve')}>{item.kind === 'conflict' ? '采纳新提议' : '确认'}</button>
+                    <button type="button" className="btn btn-ghost btn-xs" onClick={() => void handleAttention(item.id, 'dismiss')}>{item.kind === 'conflict' ? '保留现行' : '忽略'}</button>
                   </div>
                 </div>
               )
