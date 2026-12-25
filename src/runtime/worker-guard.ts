@@ -7,7 +7,7 @@ import { classifyCapabilityCommand } from './capabilities.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import type { RulingManager } from './rulings.ts'
 import { isSandboxPermissionError } from './acceptance-freeze.ts'
-import { classifyMcpToolRisk } from './mcp-registry.ts'
+import { classifyMcpToolRisk, type McpToolRiskMap } from './mcp-registry.ts'
 import { isProtectedPath } from './work-item-acceptance.ts'
 import { checkReadonlyToolGuard, classifyToolRisk, isHardRedline, SAFE_READ_TOOLS, SHELL_TOOLS } from './sandbox.ts'
 import { isReadonlySshCommand } from './connectors/ssh-exec.ts'
@@ -42,7 +42,9 @@ export interface WorkerGuardInput {
   readonly acceptanceMode?: boolean
   readonly protectedPaths?: readonly string[]
   readonly extraReadDirs?: readonly string[]
+  readonly mcpToolRiskMap?: McpToolRiskMap
 }
+const READONLY_EGO_TOOLS = new Set(['ego_open', 'ego_snapshot', 'ego_screenshot', 'ego_finish'])
 
 function extractInputSummary(raw: unknown): string | undefined {
   const rec = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : undefined
@@ -79,7 +81,8 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
         if (input.task.mode === 'readonly') {
           const blocked = checkReadonlyToolGuard(ev.toolName, ev.input, input.task.workDir, false, input.extraReadDirs)
           if (blocked) return wrapReadGuardBlock(blocked)
-          const mcpRisk = classifyMcpToolRisk(ev.toolName)
+          if (ev.toolName.startsWith('ego_') && !READONLY_EGO_TOOLS.has(ev.toolName)) return { block: true, reason: `只读模式禁止执行 ${ev.toolName}` }
+          const mcpRisk = classifyMcpToolRisk(ev.toolName, input.mcpToolRiskMap)
           if (mcpRisk) return mcpRisk.allowedInReadonly ? undefined : { block: true, reason: mcpRisk.reason ?? `只读模式禁止执行 ${ev.toolName}` }
           if (ev.toolName === 'connector_call') {
             const method = String((ev.input as { method?: unknown })?.method ?? 'GET').toUpperCase()
@@ -116,7 +119,7 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
         }
         // connector_* / thread_rest / post_message / read_board 内置校验，此处不重复弹审批
         if (ev.toolName === 'connector_call' || ev.toolName === 'connector_ssh' || ev.toolName === 'connector_exec_env' || ev.toolName === 'thread_rest' || ev.toolName === 'post_message' || ev.toolName === 'read_board') return undefined
-        const mcpRisk = classifyMcpToolRisk(ev.toolName)
+        const mcpRisk = classifyMcpToolRisk(ev.toolName, input.mcpToolRiskMap)
         const risk = mcpRisk ? { risk: mcpRisk.risk, rawScore: mcpRisk.rawScore, ...(mcpRisk.reason ? { reason: mcpRisk.reason } : {}) } : classifyToolRisk(ev.toolName, ev.input, input.task.workDir)
         const hard = isHardRedline(ev.toolName, ev.input, input.task.workDir)
         const capSpend = ev.toolName === 'bash' || ev.toolName === 'powershell'

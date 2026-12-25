@@ -1,12 +1,43 @@
 /** Pi 与外部 CLI 执行器共用工具：流式节流推送、限流退避续跑、胶囊注入、用量记账与 Diff 复核跟踪器。 */
+import { redactValue } from '../spine/redact.ts'
 import type { EvidenceRef, SpineAppender } from '../spine/types.ts'
 import { toDiffReviewDelivery, type DiffReviewPipelineResult } from './diff-review-pipeline.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import { computeQuotaBackoffMs, scheduleCancellableDelay } from './long-run-control.ts'
 import { buildCodingContextCapsule } from './worker-context.ts'
 import {
-  buildUsageRecordedPayload, type DiffReviewDelivery, type TaskPhase, type TaskRecord, type TaskTokenUsage,
+  buildUsageRecordedPayload, computeBillableTaskTokens, type DiffReviewDelivery, type TaskPhase, type TaskRecord, type TaskTokenUsage,
 } from './worker-types.ts'
+
+export type StatsTokens = { readonly input: number; readonly output: number; readonly cacheRead: number; readonly cacheWrite: number; readonly total: number }
+export const ZERO_STATS: StatsTokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+
+export function summarizePiToolArgs(toolName: string, args: unknown, workDir?: string): string | undefined {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return undefined
+  const rec = args as Record<string, unknown>, name = toolName.toLowerCase(), wd = workDir?.replace(/\/+$/, '')
+  const scrub = (s: string) => {
+    const base = wd && s.includes(wd) ? s.split(`${wd}/`).join('').split(wd).join('.') : s
+    return String(redactValue(base).value).replace(/\/(?:private\/)?var\/folders\/[^/]+\/[^/]+\/T\/[^/]+\//g, '').replace(/\/tmp\/[^/]+\//g, '').replace(/\s+/g, ' ').trim()
+  }
+  if (name === 'git_readonly') {
+    const sub = typeof rec.subcommand === 'string' && rec.subcommand.trim() ? rec.subcommand.trim() : 'status'
+    const tail = (Array.isArray(rec.args) ? rec.args : []).slice(0, 3).map(String).join(' ')
+    const clean = scrub(`git ${sub} ${tail}`)
+    return clean ? clean.slice(0, 90) : undefined
+  }
+  const keys = name === 'bash' ? ['command', 'cmd'] : (name === 'grep' || name === 'find') ? ['pattern', 'path', 'query'] : ['path', 'file_path', 'command', 'pattern', 'query', 'url']
+  let raw = ''
+  for (const k of keys) { if (typeof rec[k] === 'string' && rec[k].trim()) { raw = rec[k].trim(); break } }
+  if (!raw) return undefined
+  const clean = scrub(raw)
+  return !clean ? undefined : (clean.length <= 90 ? clean : `${clean.slice(0, 89)}…`)
+}
+
+export function computeDeltaTokens(cur: StatsTokens, base: StatsTokens, prior: TaskTokenUsage): TaskTokenUsage {
+  const input = prior.input + Math.max(0, cur.input - base.input), output = prior.output + Math.max(0, cur.output - base.output)
+  const cacheRead = (prior.cacheRead ?? 0) + Math.max(0, cur.cacheRead - base.cacheRead), cacheWrite = (prior.cacheWrite ?? 0) + Math.max(0, cur.cacheWrite - base.cacheWrite), total = prior.total + Math.max(0, cur.total - base.total)
+  return { input, output, cacheRead, cacheWrite, total, billable: computeBillableTaskTokens({ input, output, cacheWrite, total }) }
+}
 
 const RETRY_AFTER_RE = /retry[-_\s]?after[-_\s]?(?:ms\s*[:=]\s*(\d+)|(?:in)?\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds?)?)/i
 

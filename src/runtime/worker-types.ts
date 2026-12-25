@@ -92,6 +92,7 @@ export interface TaskRecord {
   readonly title: string
   readonly prompt: string
   readonly workspaceId?: string
+  readonly spaceKind?: 'workspace' | 'general'
   readonly workDir: string
   readonly editMode: 'readonly' | 'worktree' | 'in-place'
   readonly branch?: string

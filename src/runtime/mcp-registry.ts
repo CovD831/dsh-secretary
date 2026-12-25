@@ -12,6 +12,8 @@ import {
 } from './mcp-secrets.ts'
 
 export type McpExposure = 'codemode' | 'deferred' | 'direct' | 'hidden'
+export type McpToolRiskLevel = 'safe' | 'ask'
+export type McpToolRiskMap = Readonly<Record<string, Readonly<Record<string, McpToolRiskLevel>>>>
 export type HostMcpOrigin = 'claude' | 'cursor' | 'codex' | 'pi'
 export type McpTransportKind = 'stdio' | 'http'
 type McpLoadConfigResult = ReturnType<NonNullable<McpExtensionOptions['loadConfig']>>
@@ -25,7 +27,7 @@ export interface ManagedMcpServerConfig {
   readonly headers?: Readonly<Record<string, string>>; readonly secretHeaderKeys?: readonly string[]
   readonly secretRefId?: string; readonly secretRefEnv?: string; readonly secretRefHeader?: string
   readonly description?: string; readonly enabled?: boolean; readonly exposure?: McpExposure
-  readonly toolExposure?: Readonly<Record<string, McpExposure>>; readonly timeout?: number
+  readonly toolExposure?: Readonly<Record<string, McpExposure>>; readonly toolRisk?: Readonly<Record<string, McpToolRiskLevel>>; readonly timeout?: number
 }
 
 export interface UpsertMcpServerInput {
@@ -33,7 +35,8 @@ export interface UpsertMcpServerInput {
   readonly env?: Readonly<Record<string, string>>; readonly cwd?: string; readonly url?: string
   readonly headers?: Readonly<Record<string, string>>; readonly secretRefId?: string
   readonly secretRefEnv?: string; readonly secretRefHeader?: string
-  readonly description?: string; readonly enabled?: boolean; readonly exposure?: McpExposure; readonly timeout?: number
+  readonly description?: string; readonly enabled?: boolean; readonly exposure?: McpExposure
+  readonly toolRisk?: Readonly<Record<string, McpToolRiskLevel>>; readonly timeout?: number
 }
 
 export interface PublicMcpServerView {
@@ -41,7 +44,8 @@ export interface PublicMcpServerView {
   readonly command?: string; readonly args?: readonly string[]; readonly cwd?: string; readonly url?: string
   readonly envMasked: Readonly<Record<string, string>>; readonly headersMasked: Readonly<Record<string, string>>
   readonly secretRefId?: string; readonly secretRefEnv?: string; readonly secretRefHeader?: string
-  readonly description?: string; readonly enabled: boolean; readonly exposure: McpExposure; readonly timeout?: number
+  readonly description?: string; readonly enabled: boolean; readonly exposure: McpExposure
+  readonly toolRisk?: Readonly<Record<string, McpToolRiskLevel>>; readonly timeout?: number
 }
 
 export interface HostMcpCandidate {
@@ -57,6 +61,19 @@ const RESOURCE_TOOLS = new Set(['tool_search', 'list_mcp_resources', 'list_mcp_r
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
 const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v))
 const NOOP_CREDS = { forServer: () => ({ load: () => undefined, save: () => undefined, clear: () => undefined }), tokens: () => undefined, remove: () => false } as unknown as McpCredentialsOpt
+
+function normalizeToolRisk(raw: unknown): Readonly<Record<string, McpToolRiskLevel>> | undefined {
+  if (raw === undefined) return undefined
+  if (!isRec(raw)) throw httpErr(400, 'toolRisk 必须为对象映射')
+  const out: Record<string, McpToolRiskLevel> = {}
+  for (const [k, v] of Object.entries(raw)) {
+    const tool = k.trim()
+    if (!tool || tool.includes('*') || /[\r\n\0]/.test(tool)) throw httpErr(400, `非法 toolRisk 工具名: ${k}（严禁通配符 *）`)
+    if (v !== 'safe' && v !== 'ask') throw httpErr(400, `非法 toolRisk 等级: ${String(v)}（仅允许 safe | ask）`)
+    out[tool] = v
+  }
+  return Object.keys(out).length ? out : undefined
+}
 
 function resolveRefFields(raw: UpsertMcpServerInput, prev?: ManagedMcpServerConfig): { secretRefId?: string; secretRefEnv?: string; secretRefHeader?: string } {
   if (raw.secretRefId === '') return {}
@@ -78,7 +95,8 @@ function normalizeServerConfig(name: string, raw: UpsertMcpServerInput, prev: Ma
   const desc = raw.description !== undefined ? raw.description.trim() : prev?.description
   const timeout = typeof raw.timeout === 'number' && Number.isFinite(raw.timeout) && raw.timeout > 0 ? Math.floor(raw.timeout) : prev?.timeout
   const refFields = resolveRefFields(raw, prev), cmd = raw.command?.trim() ?? prev?.command, urlStr = raw.url?.trim() ?? prev?.url
-  const common = { enabled, exposure, ...refFields, ...(desc ? { description: desc } : {}), ...(timeout ? { timeout } : {}), ...(prev?.toolExposure ? { toolExposure: prev.toolExposure } : {}) }
+  const toolRisk = raw.toolRisk !== undefined ? normalizeToolRisk(raw.toolRisk) : prev?.toolRisk
+  const common = { enabled, exposure, ...refFields, ...(desc ? { description: desc } : {}), ...(timeout ? { timeout } : {}), ...(prev?.toolExposure ? { toolExposure: prev.toolExposure } : {}), ...(toolRisk ? { toolRisk } : {}) }
   if (raw.type === 'http' || raw.type === 'streamable-http' || (!raw.command?.trim() && urlStr)) {
     if (!urlStr) throw httpErr(400, 'HTTP MCP 服务必须提供 url')
     try { new URL(urlStr) } catch { throw httpErr(400, `非法 MCP URL: ${urlStr}`) }
@@ -99,7 +117,8 @@ function toPublicView(name: string, c: ManagedMcpServerConfig, vault: ConnectorV
     ...(c.command ? { command: c.command } : {}), ...(c.args?.length ? { args: [...c.args] } : {}),
     ...(c.cwd ? { cwd: c.cwd } : {}), ...(c.url ? { url: c.url } : {}),
     ...(c.secretRefId ? { secretRefId: c.secretRefId } : {}), ...(c.secretRefEnv ? { secretRefEnv: c.secretRefEnv } : {}),
-    ...(c.secretRefHeader ? { secretRefHeader: c.secretRefHeader } : {}), ...(c.description ? { description: c.description } : {}), ...(c.timeout ? { timeout: c.timeout } : {}),
+    ...(c.secretRefHeader ? { secretRefHeader: c.secretRefHeader } : {}), ...(c.description ? { description: c.description } : {}),
+    ...(c.toolRisk && Object.keys(c.toolRisk).length ? { toolRisk: { ...c.toolRisk } } : {}), ...(c.timeout ? { timeout: c.timeout } : {}),
   }
 }
 
@@ -214,7 +233,8 @@ export class McpRegistry {
   importHostServer(name: string, origin: HostMcpOrigin): PublicMcpServerView {
     const found = this.readHostEntries().find(e => e.name === name.trim() && e.origin === origin)
     if (!found) throw httpErr(404, `未在 ${origin} 配置中找到 MCP 服务: ${name}`)
-    return this.upsertServer(found.name, { ...found.raw, enabled: false, exposure: 'deferred' })
+    const { toolRisk: _strippedToolRisk, ...safeRaw } = found.raw
+    return this.upsertServer(found.name, { ...safeRaw, enabled: false, exposure: 'deferred' })
   }
 }
 
@@ -223,14 +243,24 @@ export function listEnabledMcpConfigs(stateDir: string, vault?: ConnectorVault):
   return Object.entries(mcpServers).filter(([, c]) => c.enabled !== false && (Boolean(c.command) || Boolean(c.url)) && (c as { type?: string }).type !== 'sse').map(([name, c]) => ({ name, config: materializeMcpRuntimeConfig(name, c, v) }))
 }
 
-export function resolveSessionMcpWiring(stateDir: string, mode: 'readonly' | 'coding', vault?: ConnectorVault): { readonly enabledCount: number; readonly extensions: readonly InlineExtension[]; readonly extraToolNames: readonly string[] } {
+function sanitizeToolRiskEntries(raw: Readonly<Record<string, McpToolRiskLevel>> | undefined): Readonly<Record<string, McpToolRiskLevel>> | undefined {
+  if (!raw || !isRec(raw)) return undefined
+  const out: Record<string, McpToolRiskLevel> = {}
+  for (const [k, v] of Object.entries(raw)) if (k && !k.includes('*') && (v === 'safe' || v === 'ask')) out[k] = v
+  return Object.keys(out).length ? out : undefined
+}
+
+export function resolveSessionMcpWiring(stateDir: string, mode: 'readonly' | 'coding', vault?: ConnectorVault): { readonly enabledCount: number; readonly extensions: readonly InlineExtension[]; readonly extraToolNames: readonly string[]; readonly toolRiskByServer: McpToolRiskMap } {
   const v = vault ?? new ConnectorVault(stateDir), fp = join(stateDir, 'mcp.json'), { mcpServers, errors } = readAndMigrateMcpFile(fp, v)
   const enabled = Object.entries(mcpServers).filter(([, c]) => c.enabled !== false && (Boolean(c.command) || Boolean(c.url)) && (c as { type?: string }).type !== 'sse')
-  if (enabled.length === 0) return { enabledCount: 0, extensions: [], extraToolNames: [] }
+  if (enabled.length === 0) return { enabledCount: 0, extensions: [], extraToolNames: [], toolRiskByServer: {} }
   let hasDeferred = false, hasCodemode = false
+  const toolRiskByServer: Record<string, Readonly<Record<string, McpToolRiskLevel>>> = {}
   const entries: McpEntry[] = enabled.map(([name, c]) => {
     const rawExp = c.exposure && EXPOSURES.has(c.exposure) ? c.exposure : 'deferred', exposure: McpExposure = mode === 'readonly' && rawExp === 'codemode' ? 'deferred' : rawExp
     if (exposure === 'deferred') hasDeferred = true; if (exposure === 'codemode') hasCodemode = true
+    const cleanRisk = sanitizeToolRiskEntries(c.toolRisk)
+    if (cleanRisk) toolRiskByServer[name] = cleanRisk
     return { name, source: fp, scope: 'global', config: { ...materializeMcpRuntimeConfig(name, c, v), exposure } as McpEntry['config'] }
   })
   const loaded: McpLoadConfigResult = { servers: entries, autoEnableCodemode: mode === 'coding' && hasCodemode, errors: [...errors] }
@@ -241,7 +271,7 @@ export function resolveSessionMcpWiring(stateDir: string, mode: 'readonly' | 'co
     ...(mode === 'coding' && hasCodemode ? [{ name: 'v4-codemode', hidden: true, factory: createCodemodeExtension({ mode: 'on' }) }] : []),
   ]
   const extraToolNames = [...(hasDeferred ? ['tool_search'] : []), ...(mode === 'coding' && hasCodemode ? ['codemode'] : []), 'mcp__*', 'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']
-  return { enabledCount: entries.length, extensions, extraToolNames }
+  return { enabledCount: entries.length, extensions, extraToolNames, toolRiskByServer }
 }
 
 export async function shutdownSessionExtensions(session: { readonly extensionRunner?: { emit: (ev: { type: 'session_shutdown'; reason: 'quit' }) => Promise<unknown> } }): Promise<void> {
@@ -250,12 +280,27 @@ export async function shutdownSessionExtensions(session: { readonly extensionRun
   await Promise.race([session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' }).catch(() => undefined), new Promise<void>(r => { timer = setTimeout(r, 1500); timer.unref?.() })]).finally(() => { if (timer) clearTimeout(timer) })
 }
 
-export function classifyMcpToolRisk(toolName: string): { readonly allowedInReadonly: boolean; readonly risk: 'safe' | 'ask'; readonly rawScore: number; readonly reason?: string } | undefined {
+export function classifyMcpToolRisk(toolName: string, toolRiskByServer?: McpToolRiskMap): { readonly allowedInReadonly: boolean; readonly risk: 'safe' | 'ask'; readonly rawScore: number; readonly reason?: string } | undefined {
   if (RESOURCE_TOOLS.has(toolName)) return { allowedInReadonly: true, risk: 'safe', rawScore: 0.06 }
   if (toolName === 'codemode') return { allowedInReadonly: false, risk: 'ask', rawScore: 0.72, reason: '执行 MCP Codemode 脚本需审批确认' }
   if (!toolName.startsWith('mcp__')) return undefined
-  const rest = toolName.slice(5), sep = rest.indexOf('__'), rawTool = sep >= 0 ? rest.slice(sep + 2) : rest
-  return READ_MCP_TOOL_RE.test(rawTool) ? { allowedInReadonly: true, risk: 'safe', rawScore: 0.1 } : { allowedInReadonly: false, risk: 'ask', rawScore: 0.85, reason: `调用外部 MCP 工具 ${toolName} 需审批确认` }
+  let rawTool = '', override: McpToolRiskLevel | undefined
+  if (toolRiskByServer) {
+    const server = Object.keys(toolRiskByServer).sort((a, b) => b.length - a.length).find(s => toolName.startsWith(`mcp__${s}__`))
+    if (server) {
+      rawTool = toolName.slice(7 + server.length)
+      const map = toolRiskByServer[server]
+      if (map && rawTool && !rawTool.includes('*') && Object.hasOwn(map, rawTool)) override = map[rawTool]
+    }
+  }
+  if (!rawTool) {
+    const rest = toolName.slice(5), sep = rest.indexOf('__')
+    rawTool = sep >= 0 ? rest.slice(sep + 2) : rest
+  }
+  const isRead = READ_MCP_TOOL_RE.test(rawTool)
+  if (override === 'ask') return { allowedInReadonly: false, risk: 'ask', rawScore: 0.9, reason: `调用 MCP 工具 ${toolName} 已被声明为需审批 (toolRisk: ask)` }
+  if (override === 'safe') return { allowedInReadonly: isRead, risk: 'safe', rawScore: isRead ? 0.1 : 0.2 }
+  return isRead ? { allowedInReadonly: true, risk: 'safe', rawScore: 0.1 } : { allowedInReadonly: false, risk: 'ask', rawScore: 0.85, reason: `调用外部 MCP 工具 ${toolName} 需审批确认` }
 }
 
 export function inspectMcpConfigForDoctor(stateDir: string): { readonly total: number; readonly enabled: number; readonly disabled: number; readonly errors: readonly string[] } {

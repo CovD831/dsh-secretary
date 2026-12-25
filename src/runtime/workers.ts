@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { ApprovalMode } from '../policy.ts'
 import { redactValue } from '../spine/redact.ts'
 import { TaskStore } from '../storage/task-store.ts'
+import { GENERAL_SPACE_ID, isGeneralSpaceRequested, provisionGeneralSpace } from '../workspaces/general-space.ts'
 import { checkMandateIsolation, deriveBranchName, provisionWorktree, resolveWorkspaceForText, type WorkspaceDef } from '../workspaces/index.ts'
 import type { WorkerHarnessId } from './cli-adapters/types.ts'
 import { ensureAcceptanceFrozen, filterNonAcceptanceCommands } from './acceptance-settle.ts'
@@ -89,14 +90,17 @@ export class TaskRunner {
   async start(input: StartTaskInput): Promise<TaskRecord> {
     const settings = this.deps.getSettings()
     assertSubagentDelegationAllowed(settings, input)
-    if (input.workspaceId && !this.resolveWorkspace(input.workspaceId)) {
+    const explicitGeneral = input.workspaceId?.trim() === GENERAL_SPACE_ID
+    const wantGeneral = isGeneralSpaceRequested({ workspaceId: input.workspaceId, cwd: input.cwd, workspacesCount: settings.workspaces.length })
+    if (input.workspaceId && !explicitGeneral && !this.resolveWorkspace(input.workspaceId)) {
       const avail = settings.workspaces.map(w => w.id).join(', ')
       throw httpErr(400, `找不到工作区 "${input.workspaceId}"${avail ? `（当前可用：${avail}）` : '（尚未配置任何工作区）'}`)
     }
-    const ws = resolveWorkspaceForText(settings.workspaces, { explicitId: input.workspaceId, cwd: input.cwd, title: input.title, prompt: input.prompt }), baseWorkDir = input.cwd ?? ws?.repository
-    if (!baseWorkDir) throw httpErr(400, '未指定工作目录且尚未在「设置」中配置工作区')
-    const resolvedEditMode: TaskRecord['editMode'] = input.mode === 'readonly' ? 'readonly' : (input.editMode ?? ws?.editMode ?? 'worktree')
-    const reuse = resolveReusableWorktreeCandidate({ input, ws, workspaces: settings.workspaces, resolvedEditMode, getTask: id => this.get(id), isTaskBusy: id => this.isTaskBusy(id), workItems: this.deps.workItems })
+    const ws = wantGeneral ? undefined : resolveWorkspaceForText(settings.workspaces, { explicitId: input.workspaceId, cwd: input.cwd, title: input.title, prompt: input.prompt })
+    const baseWorkDir = wantGeneral ? undefined : (input.cwd ?? ws?.repository)
+    if (!wantGeneral && !baseWorkDir) throw httpErr(400, '未指定工作目录且尚未在「设置」中配置工作区')
+    const resolvedEditMode: TaskRecord['editMode'] = input.mode === 'readonly' ? 'readonly' : (wantGeneral ? 'in-place' : (input.editMode ?? ws?.editMode ?? 'worktree'))
+    const reuse = wantGeneral ? {} : resolveReusableWorktreeCandidate({ input, ws, workspaces: settings.workspaces, resolvedEditMode, getTask: id => this.get(id), isTaskBusy: id => this.isTaskBusy(id), workItems: this.deps.workItems })
     const effectiveWs = reuse.task ? (this.resolveWorkspace(reuse.task.workspaceId) ?? ws) : ws
     if (input.mode === 'coding' && effectiveWs) { const iso = checkMandateIsolation('local-write', effectiveWs); if (iso.kind === 'deny') throw httpErr(403, iso.blockers.join('; ')) }
     if (reuse.task) {
@@ -112,12 +116,13 @@ export class TaskRunner {
     const id = `tk-${randomUUID().slice(0, 10)}`, createdAt = this.now().toISOString()
     const rawWi = input.workItemId?.trim()
     const workItemId = reuse.normalizedWorkItemId ?? (rawWi && !rawWi.startsWith('tk-') && !this.get(rawWi) ? rawWi : undefined)
-    const workDir = resolvedEditMode === 'worktree' ? join(this.deps.stateDir, 'worktrees', id) : baseWorkDir
+    const workDir = wantGeneral ? provisionGeneralSpace(this.deps.stateDir, id).workDir : (resolvedEditMode === 'worktree' ? join(this.deps.stateDir, 'worktrees', id) : baseWorkDir!)
     const branch = resolvedEditMode === 'worktree' ? deriveBranchName(ws!.branchPrefix, id) : undefined
     const phase: TaskPhase = resolvedEditMode === 'worktree' ? 'provisioning' : (input.mode === 'coding' && ws?.prepare?.trim() ? 'preparing' : 'running')
     const harness: WorkerHarnessId = input.harness ?? settings.harnesses?.defaults?.[input.mode] ?? 'pi'
     const initial: TaskRecord = {
       id, mode: input.mode, title: input.title, prompt: input.prompt, harness, workDir, editMode: resolvedEditMode, status: 'running', phase, createdAt,
+      ...(wantGeneral ? { spaceKind: 'general' as const } : {}),
       ...(input.provider ? { provider: input.provider } : {}), ...(input.model ? { model: input.model } : {}),
       ...(input.effort ? { effort: input.effort } : {}), ...(input.profileId ? { profileId: input.profileId } : {}),
       ...(input.capabilities?.length ? { capabilities: [...input.capabilities] } : {}),
@@ -171,7 +176,14 @@ export class TaskRunner {
     const cur = this.get(taskId)
     if (!cur) throw httpErr(404, `未找到任务: ${taskId}`)
     if (this.isTaskBusy(taskId) || ACTIVE_TASK_STATUSES.has(cur.status)) throw httpErr(409, '任务仍在运行中，无法重试')
-    return this.start({ mode: cur.mode, title: cur.title, prompt: cur.prompt, retryOf: cur.id, ...(cur.workspaceId ? { workspaceId: cur.workspaceId } : { cwd: cur.workDir }), ...(cur.workItemId ? { workItemId: cur.workItemId } : {}), ...(cur.declaredPaths?.length ? { declaredPaths: cur.declaredPaths } : {}), ...(cur.mode === 'coding' ? { editMode: cur.editMode === 'in-place' ? 'in-place' : 'worktree' } : {}), harness: opts.harness ?? cur.harness })
+    return this.start({
+      mode: cur.mode, title: cur.title, prompt: cur.prompt, retryOf: cur.id,
+      ...(cur.spaceKind === 'general' ? { workspaceId: GENERAL_SPACE_ID, spaceKind: 'general' as const } : (cur.workspaceId ? { workspaceId: cur.workspaceId } : { cwd: cur.workDir })),
+      ...(cur.capabilities?.length ? { capabilities: [...cur.capabilities] } : {}),
+      ...(cur.workItemId ? { workItemId: cur.workItemId } : {}), ...(cur.declaredPaths?.length ? { declaredPaths: cur.declaredPaths } : {}),
+      ...(cur.mode === 'coding' ? { editMode: cur.spaceKind === 'general' || cur.editMode === 'in-place' ? 'in-place' : 'worktree' } : {}),
+      harness: opts.harness ?? cur.harness,
+    })
   }
 
   async rebaseResolveConflicts(taskId: string): Promise<TaskRecord> {

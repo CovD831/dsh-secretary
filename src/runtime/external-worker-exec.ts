@@ -7,6 +7,7 @@ import type { ModuleStage } from '../modules/types.ts'
 import type { Settings } from '../policy.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import { createExternalTraceRecorder } from '../trace/external-recorder.ts'
+import { buildSensitiveStateDenyReadDirs } from '../workspaces/general-space.ts'
 import { buildCapabilityPrompt, EXTERNAL_CAPABILITY_SPEND_PATTERNS, resolveCapabilitySandboxOpts } from './capabilities.ts'
 import { cleanupClaudePreToolHook, prepareClaudePreToolHook, type PreparedClaudePreToolHook } from './cli-adapters/claude-pretool-hook.ts'
 import { runExternalWorker } from './cli-adapters/registry.ts'
@@ -73,7 +74,7 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
   const capSandbox = resolveCapabilitySandboxOpts(ctx.task.capabilities)
   const capPrompt = buildCapabilityPrompt(ctx.task.capabilities, ctx.task.workDir)
   const taskTempDir = join(ctx.stateDir, 'task-tmp', ctx.task.id)
-  const denyReadDirs = [join(ctx.stateDir, 'connectors'), join(ctx.stateDir, 'models')]
+  const denyReadDirs = buildSensitiveStateDenyReadDirs(ctx.stateDir)
   const sandbox = ctx.task.mode === 'coding' ? createSandboxedBashOperations(ctx.task.workDir, { tempDir: taskTempDir, extraDenyReadDirs: denyReadDirs }) : undefined
   const defaultTimeoutMs = ctx.task.mode === 'readonly' ? 180_000 : 600_000
   const traceFile = ctx.task.externalTracePath ?? join(ctx.sessionsDir ?? join(ctx.stateDir, 'sessions'), `${ctx.task.id}.jsonl`)
@@ -192,7 +193,9 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
     let verifyResults: VerifyCommandOutcome[] = [], changedFiles: string[] = [], patches: Array<{ path: string; patch: string }> = [], unaddressedBlockers: string[] = []
     const reviewStage = ctx.diffReviewStage ?? 'observe'
     const diffTracker = createDiffReviewTracker({ appender: ctx.appender, bus: ctx.bus, stage: reviewStage, getTask: curTask, upsert: ctx.upsert, isClosed: ctx.isClosed, now: ctx.now })
-    if (ctx.task.mode === 'coding') {
+    if (ctx.task.mode === 'coding' && ctx.task.spaceKind === 'general') {
+      verifyResults = await runVerifyCommandsInWorkdir(ctx.task.workDir, ctx.verifyCommands, sandbox?.operations, ctx.signal)
+    } else if (ctx.task.mode === 'coding') {
       const collectState = async () => {
         verifyResults = await runVerifyCommandsInWorkdir(ctx.task.workDir, ctx.verifyCommands, sandbox?.operations, ctx.signal)
         changedFiles = await gitChangedFiles(ctx.task.workDir)

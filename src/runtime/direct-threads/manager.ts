@@ -1,28 +1,25 @@
 /** 直连工位线程总控：统一多 Harness 长会话、Worktree 隔离、Queue/Steer/Interrupt 状态机、历史接管与空闲回收。 */
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
 import type { InlineExtension, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { PreToolGuardPolicy } from '../../modules/flywheel.ts'
-import type { CapabilityId, Settings } from '../../policy.ts'
+import type { Settings } from '../../policy.ts'
 import type { SpineAppender } from '../../spine/types.ts'
 import type { StateStore } from '../../storage/state-store.ts'
 import { ThreadStore } from '../../storage/thread-store.ts'
-import { resolveWorkspaceForText, type WorkspaceDef } from '../../workspaces/index.ts'
+import type { WorkspaceDef } from '../../workspaces/index.ts'
 import type { WorkerHarnessId } from '../cli-adapters/types.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
-import { resolveAgentProfile } from '../profiles.ts'
 import type { ProviderManager } from '../providers.ts'
 import type { RulingManager } from '../rulings.ts'
 import { listImportableSessions, readImportableSessionTimeline, type ImportableSessionEntry } from '../session-discovery.ts'
 import type { ToolRiskOracle } from '../worker-guard.ts'
 import type { AttachmentStore } from '../workspace-files.ts'
 import { buildStructuredHandoffPack } from './handoff-pack.ts'
-import { provisionThreadWorktree, ThreadPrepareCoordinator } from './provision-helper.ts'
+import { applyThreadUpdatePatch, buildImportedThreadRecord, resolveAndProvisionThread, ThreadPrepareCoordinator, type ThreadUpdatePatch } from './provision-helper.ts'
 import { createDirectSessionDriver, executeDirectTurn } from './turn-executor.ts'
 import type {
   CreateThreadInput, DirectSessionDriver, DirectTurnOutcome, QueuedThreadMessage, SendMessageInput, SendMessageOutcome,
-  ThreadDeliveryMode, ThreadEditMode, ThreadRecord, ThreadSupervisorReport, ThreadTimelineItem, ThreadTurnOrigin,
+  ThreadDeliveryMode, ThreadRecord, ThreadSupervisorReport, ThreadTimelineItem, ThreadTurnOrigin,
 } from './types.ts'
 export type { CreateThreadInput, SendMessageInput, SendMessageOutcome } from './types.ts'
 
@@ -87,63 +84,17 @@ export class DirectThreadManager {
   }
 
   async create(input: CreateThreadInput): Promise<ThreadRecord> {
-    const settings = this.deps.getSettings()
-    if (input.workspaceId && !this.resolveWorkspace(input.workspaceId)) throw httpErr(400, `找不到工作区: ${input.workspaceId}`)
-    const ws = resolveWorkspaceForText(settings.workspaces, { explicitId: input.workspaceId, cwd: input.cwd, title: input.title, prompt: input.promptHint })
-    const baseDir = input.cwd ?? ws?.repository
-    if (!baseDir) throw httpErr(400, '未指定工作目录且尚未配置工作区')
-
-    const id = `th-${randomUUID().slice(0, 10)}`, editMode: ThreadEditMode = input.editMode ?? ws?.editMode ?? 'in-place'
-    const profile = input.profileId ? resolveAgentProfile(input.profileId, settings, { mode: 'coding', providers: this.deps.providers }) : undefined
-    const harness: WorkerHarnessId = input.harness ?? profile?.harness ?? settings.harnesses?.defaults?.coding ?? 'pi'
-    const provider = input.provider ?? profile?.provider, model = input.model ?? profile?.model, effort = input.effort ?? profile?.effort
-    const capabilities = input.capabilities ?? (profile?.capabilities.length ? profile.capabilities : undefined)
-    const strictIsolation = input.strictIsolation ?? profile?.strictIsolation
-    let workDir = baseDir, branch: string | undefined
-
-    if (editMode === 'worktree') {
-      const deferPrepare = Boolean(input.deferPrepare && ws?.prepare?.trim())
-      const prov = await provisionThreadWorktree({ id, stateDir: this.deps.stateDir, ws, appender: this.deps.appender, ...(deferPrepare ? { skipPrepare: true } : {}) })
-      workDir = prov.workDir; branch = prov.branch
-      if (deferPrepare && ws?.prepare?.trim()) this.prepares.start(id, { workDir, prepare: ws.prepare, stateDir: this.deps.stateDir })
-    }
-
-    const nowIso = this.now().toISOString()
-    return this.emitUpdated({
-      id, title: input.title?.trim() || (ws ? `${ws.id} · 新对话` : `新对话 · ${profile?.label ?? harness}`),
-      ...(ws ? { workspaceId: ws.id, baseBranch: ws.baseBranch } : {}), harness,
-      ...(input.profileId ? { profileId: input.profileId } : {}), ...(provider ? { provider } : {}),
-      ...(model ? { model } : {}), ...(effort ? { effort } : {}),
-      ...(capabilities?.length ? { capabilities: [...capabilities] } : {}),
-      ...(strictIsolation !== undefined ? { strictIsolation } : {}),
-      editMode, workDir, ...(branch ? { branch } : {}), status: 'idle', canSteer: harness === 'pi' || harness === 'codex',
-      ...(input.race ? { race: input.race } : {}), ...(input.swarm ? { swarm: input.swarm } : {}), createdAt: nowIso, updatedAt: nowIso,
+    const rec = await resolveAndProvisionThread({
+      input, settings: this.deps.getSettings(), stateDir: this.deps.stateDir, providers: this.deps.providers,
+      appender: this.deps.appender, nowIso: this.now().toISOString(),
+      onDeferPrepare: (id, args) => this.prepares.start(id, args),
     })
+    return this.emitUpdated(rec)
   }
 
-  update(id: string, patch: {
-    readonly title?: string; readonly archived?: boolean; readonly profileId?: string; readonly provider?: string
-    readonly model?: string; readonly effort?: string; readonly harness?: WorkerHarnessId
-    readonly capabilities?: readonly CapabilityId[]; readonly strictIsolation?: boolean
-  }): ThreadRecord {
-    const cur = this.mustGet(id)
-    const cross = patch.harness !== undefined && patch.harness !== cur.harness
-    const next: ThreadRecord = {
-      ...cur,
-      ...(cross ? { provider: undefined, model: undefined, profileId: undefined } : {}),
-      ...(patch.title !== undefined && patch.title.trim() ? { title: patch.title.trim().slice(0, 120) } : {}),
-      ...(patch.archived !== undefined ? { archivedAt: patch.archived ? this.now().toISOString() : undefined } : {}),
-      ...(patch.profileId !== undefined ? { profileId: patch.profileId || undefined } : {}),
-      ...(patch.provider !== undefined ? { provider: patch.provider || undefined } : {}),
-      ...(patch.model !== undefined ? { model: patch.model || undefined } : {}),
-      ...(patch.effort !== undefined ? { effort: patch.effort || undefined } : {}),
-      ...(patch.capabilities !== undefined ? { capabilities: patch.capabilities.length ? [...patch.capabilities] : undefined } : {}),
-      ...(patch.strictIsolation !== undefined ? { strictIsolation: patch.strictIsolation } : {}),
-      ...(patch.harness !== undefined ? { harness: patch.harness, canSteer: patch.harness === 'pi' || patch.harness === 'codex' } : {}),
-    }
-    if ((patch.harness && patch.harness !== cur.harness) || (patch.provider !== undefined && patch.provider !== cur.provider) || (patch.model !== undefined && patch.model !== cur.model) || (patch.strictIsolation !== undefined && patch.strictIsolation !== cur.strictIsolation)) {
-      void this.releaseDriver(id)
-    }
+  update(id: string, patch: ThreadUpdatePatch): ThreadRecord {
+    const { next, shouldReleaseDriver } = applyThreadUpdatePatch(this.mustGet(id), patch, this.now().toISOString())
+    if (shouldReleaseDriver) void this.releaseDriver(id)
     return this.emitUpdated(next)
   }
 
@@ -166,19 +117,9 @@ export class DirectThreadManager {
     if (!entry) throw httpErr(404, `未在本机找到 ${input.provider} 会话: ${input.sessionId}`)
 
     const ws = this.resolveWorkspace(input.workspaceId ?? entry.workspaceId)
-    const workDir = (entry.cwd && existsSync(entry.cwd)) ? entry.cwd : ws?.repository
-    if (!workDir) throw httpErr(400, '该历史会话原目录不存在且未匹配到已配置工作区')
-
-    const nowIso = this.now().toISOString(), id = `th-${randomUUID().slice(0, 10)}`
-    const saved = this.emitUpdated({
-      id, title: entry.title, ...(ws ? { workspaceId: ws.id, baseBranch: ws.baseBranch } : {}),
-      harness: input.provider, ...(entry.model ? { model: entry.model } : {}),
-      editMode: 'in-place', workDir, status: 'idle', canSteer: input.provider === 'codex', externalSessionId: entry.sessionId,
-      importedFrom: { provider: input.provider, sessionId: entry.sessionId, importedAt: nowIso },
-      createdAt: nowIso, updatedAt: nowIso,
-    })
+    const saved = this.emitUpdated(buildImportedThreadRecord({ provider: input.provider, entry, ws, nowIso: this.now().toISOString() }))
     const items = readImportableSessionTimeline(entry, 120)
-    for (const item of items) this.threadStore.appendItem(id, item)
+    for (const item of items) this.threadStore.appendItem(saved.id, item)
     return { thread: saved, importedItems: items.length, reused: false }
   }
 

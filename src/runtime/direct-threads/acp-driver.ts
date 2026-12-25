@@ -2,6 +2,7 @@
 import { join } from 'node:path'
 import type { PreToolGuardPolicy } from '../../modules/flywheel.ts'
 import type { Settings } from '../../policy.ts'
+import { buildSensitiveStateDenyReadDirs } from '../../workspaces/general-space.ts'
 import { resolveCapabilitySandboxOpts } from '../capabilities.ts'
 import { defaultAcpArgs, parseAcpUsage } from '../cli-adapters/acp-adapter.ts'
 import { spawnSandboxedCli, type SandboxedCliHandle, type SandboxedCliWaitResult } from '../cli-adapters/sandbox-cli.ts'
@@ -115,7 +116,7 @@ export class AcpDirectDriver implements DirectSessionDriver {
       harness: this.harness, command: override?.command ?? this.harness,
       args: defaultAcpArgs(this.harness, model, override?.extraArgs),
       workDir: this.deps.thread.workDir, tempDir: join(this.deps.stateDir, 'task-tmp', this.deps.thread.id),
-      extraDenyReadDirs: [join(this.deps.stateDir, 'connectors'), join(this.deps.stateDir, 'models')],
+      extraDenyReadDirs: buildSensitiveStateDenyReadDirs(this.deps.stateDir),
       ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
       ...(capSandbox.preserveXdgConfig ? { preserveXdgConfig: true } : {}),
       isolatedHome: override?.isolatedHome, env: overrideEnv, stdin: 'pipe',

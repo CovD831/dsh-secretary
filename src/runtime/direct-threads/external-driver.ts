@@ -1,6 +1,7 @@
 /** 通用外部 CLI 直连驱动（Codex / OpenCode / Gemini / agy / DSH）：统一适配既有协议适配器与会话 resume 续聊。 */
 import { join } from 'node:path'
 import type { Settings } from '../../policy.ts'
+import { buildSensitiveStateDenyReadDirs } from '../../workspaces/general-space.ts'
 import { runExternalWorker } from '../cli-adapters/registry.ts'
 import type { ExternalHarnessId, HarnessEffort } from '../cli-adapters/types.ts'
 import { toTaskTokenUsage } from '../external-worker-exec.ts'
@@ -80,7 +81,7 @@ export class ExternalDirectDriver implements DirectSessionDriver {
         prompt: buildPrompt(input),
         ...(this.externalSessionId ? { resumeSessionId: this.externalSessionId } : {}),
         tempDir: join(this.deps.stateDir, 'task-tmp', this.deps.thread.id),
-        extraDenyReadDirs: [join(this.deps.stateDir, 'connectors'), join(this.deps.stateDir, 'models')],
+        extraDenyReadDirs: buildSensitiveStateDenyReadDirs(this.deps.stateDir),
         ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
         ...(capSandbox.preserveXdgConfig ? { preserveXdgConfig: true } : {}),
         timeoutMs: 600_000,

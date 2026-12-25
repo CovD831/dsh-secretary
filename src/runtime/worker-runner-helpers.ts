@@ -47,6 +47,7 @@ export function reconcileStaleTasks(
 
 export interface StartTaskInput {
   readonly mode: TaskMode; readonly title: string; readonly prompt: string; readonly workspaceId?: string
+  readonly spaceKind?: 'workspace' | 'general'
   readonly workItemId?: string; readonly harness?: WorkerHarnessId; readonly provider?: string
   readonly model?: string; readonly effort?: HarnessEffort; readonly profileId?: string
   readonly capabilities?: readonly CapabilityId[]; readonly strictIsolation?: boolean
@@ -65,7 +66,7 @@ export interface TaskRunnerDeps {
   readonly providers: ProviderManager; readonly rulings: RulingManager; readonly getSettings: () => Settings
   readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer; readonly hasAcceptanceRubric?: boolean }) => readonly InlineExtension[]
   readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: (ctx?: { readonly workDir: string; readonly mode: TaskMode }) => readonly string[]
-  readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string; readonly prompt: string; readonly getSessionId: () => string | undefined }) => readonly ToolDefinition[]
+  readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string; readonly prompt: string; readonly getSessionId: () => string | undefined; readonly onApprovalWait?: (waiting: boolean) => void }) => readonly ToolDefinition[]
   readonly getRiskOracle?: () => ToolRiskOracle | undefined; readonly idleTimeoutMs?: number; readonly now?: () => Date
   readonly getDiffReviewStage?: () => ModuleStage; readonly getPostHocDeposits?: () => readonly PostHocDepositEntry[]
   readonly quotaBackoffBaseMs?: number; readonly quotaBackoffMaxMs?: number

@@ -2,6 +2,7 @@
 import { join } from 'node:path'
 import type { PreToolGuardPolicy } from '../../modules/flywheel.ts'
 import type { ApprovalMode, Settings } from '../../policy.ts'
+import { buildSensitiveStateDenyReadDirs } from '../../workspaces/general-space.ts'
 import { buildCapabilityPrompt, resolveCapabilitySandboxOpts } from '../capabilities.ts'
 import { buildCodexByokArgs } from '../cli-adapters/codex-adapter.ts'
 import { spawnSandboxedCli, type SandboxedCliHandle, type SandboxedCliWaitResult } from '../cli-adapters/sandbox-cli.ts'
@@ -90,7 +91,7 @@ export class CodexAppServerDriver implements DirectSessionDriver {
     const proc = spawnSandboxedCli({
       harness: 'codex', command: override?.command ?? 'codex', args: ['app-server', '--stdio', ...buildCodexByokArgs(overrideEnv, override?.extraArgs), ...(override?.extraArgs ?? [])],
       workDir: this.deps.thread.workDir, tempDir: join(this.deps.stateDir, 'task-tmp', this.deps.thread.id),
-      extraDenyReadDirs: [join(this.deps.stateDir, 'connectors'), join(this.deps.stateDir, 'models')],
+      extraDenyReadDirs: buildSensitiveStateDenyReadDirs(this.deps.stateDir),
       ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
       ...(capSandbox.preserveXdgConfig ? { preserveXdgConfig: true } : {}),
       isolatedHome: override?.isolatedHome, env: overrideEnv, stdin: 'pipe',

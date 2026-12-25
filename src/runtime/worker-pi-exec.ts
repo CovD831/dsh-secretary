@@ -1,17 +1,15 @@
 /** Pi Worker 执行内核：立即建会话文件、Budgeted Read、35K/70K 观测遮罩、胶囊注入、限流退避续跑、4 段 Diff 复核与实时节流 SSE。 */
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createAgentSession, createBashToolDefinition, DefaultResourceLoader, SessionManager, SettingsManager, type InlineExtension, type ToolDefinition } from '@earendil-works/pi-coding-agent'
-import { evaluateDiffReview } from '../judgement/gates/diff-review.ts'
 import type { ModuleStage } from '../modules/types.ts'
 import type { ApprovalMode, Settings } from '../policy.ts'
 import type { SpineAppender } from '../spine/types.ts'
-import { redactValue } from '../spine/redact.ts'
 import { createTraceRecorderExtension } from '../trace/recorder.ts'
+import { buildSensitiveStateDenyReadDirs } from '../workspaces/general-space.ts'
 import { buildCapabilityPrompt, resolveCapabilitySandboxOpts } from './capabilities.ts'
-import { classifyDiffRiskTier, runSettleDiffPipeline, toDiffReviewDelivery, type DiffReviewPipelineResult, type PostHocDepositEntry } from './diff-review-pipeline.ts'
+import type { PostHocDepositEntry } from './diff-review-pipeline.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
-import { collectForkPointChangedFiles, collectForkPointDiffSummary } from './git-diff.ts'
 import { createGitReadonlyToolDefinition } from './git-readonly-tool.ts'
 import type { AcceptanceGate } from './acceptance-settle.ts'
 import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
@@ -22,19 +20,18 @@ import { isRoleFallbackError } from './provider-role-resolver.ts'
 import type { ProviderManager } from './providers.ts'
 import type { RulingManager } from './rulings.ts'
 import { createBudgetedReadToolDefinition, createSandboxedBashOperations } from './sandbox.ts'
-import { buildPiSessionSettings, formatPersonalizationPrompt, shouldRunSettleDiffPipeline } from './settings-runtime.ts'
+import { buildPiSessionSettings, formatPersonalizationPrompt } from './settings-runtime.ts'
 import { buildWorkerSubagentTool, DEFAULT_MAX_SUBAGENT_DEPTH } from './subagent-delegation.ts'
 import type { StartTaskInput } from './worker-runner-helpers.ts'
 import { createBudgetedSearchToolDefinitions, createContextMaskExtension, filterSkillPathsForMode, resolveAdaptiveThinkingLevel } from './worker-context.ts'
-import { appendTicketEvent, appendUsageRecordedEvent, awaitQuotaBackoff, createDiffReviewTracker, createTaskStreamEmitter, injectCodingCapsule, parseRetryAfterMs } from './worker-exec-shared.ts'
-import { buildCodingEnvPrompt, computeBillableTaskTokens, createWorkerGuardExtension, TRANSIENT_STREAM_ERR_RE, type DeliveryCard, type TaskMode, type TaskRecord, type TaskTokenUsage, type ToolRiskOracle, type VerifyCommandOutcome } from './worker-guard.ts'
+import { appendUsageRecordedEvent, awaitQuotaBackoff, computeDeltaTokens, createDiffReviewTracker, createTaskStreamEmitter, injectCodingCapsule, parseRetryAfterMs, summarizePiToolArgs, ZERO_STATS } from './worker-exec-shared.ts'
+import { buildCodingEnvPrompt, computeBillableTaskTokens, createWorkerGuardExtension, TRANSIENT_STREAM_ERR_RE, type TaskMode, type TaskRecord, type TaskTokenUsage, type ToolRiskOracle, type VerifyCommandOutcome } from './worker-guard.ts'
+import { createTrackedDiffReviewer, finalizePiTaskDelivery, maybeRunPiSettleDiffReview } from './worker-pi-settle.ts'
 import { READONLY_SPEED_PROMPT } from './worker-runner-helpers.ts'
-import { collectGitDeliveryPatches } from './worktree-delivery.ts'
 
-export { appendUsageRecordedEvent, awaitQuotaBackoff, createDiffReviewTracker, createTaskStreamEmitter, injectCodingCapsule, parseRetryAfterMs, type TaskStreamEmitter } from './worker-exec-shared.ts'
+export { appendUsageRecordedEvent, awaitQuotaBackoff, createDiffReviewTracker, createTaskStreamEmitter, injectCodingCapsule, parseRetryAfterMs, summarizePiToolArgs, type TaskStreamEmitter } from './worker-exec-shared.ts'
 
 const MAX_CONSECUTIVE_TOOL_ERRORS = 5, MAX_QUOTA_RETRIES = 3
-const TRANSIENT_JUNK_RE = /(?:^|\/)__pycache__(?:\/|$)|\.py[co]$|(?:^|\/)\.DS_Store$/
 
 export interface ActivePiSessionHandle { readonly steer: (m: string) => Promise<void>; readonly followUp: (m: string) => Promise<void>; readonly isStreaming: () => boolean }
 
@@ -50,38 +47,10 @@ export interface ExecutePiTaskContext {
   readonly acceptanceGate?: AcceptanceGate; readonly hasAcceptanceRubric?: boolean; readonly protectedPaths?: readonly string[]
   readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer; readonly hasAcceptanceRubric?: boolean }) => readonly InlineExtension[]
   readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: (ctx?: { readonly workDir: string; readonly mode: TaskMode }) => readonly string[]; readonly getRiskOracle?: () => ToolRiskOracle | undefined
-  readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string; readonly prompt: string; readonly getSessionId: () => string | undefined }) => readonly ToolDefinition[]
+  readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string; readonly prompt: string; readonly getSessionId: () => string | undefined; readonly onApprovalWait?: (waiting: boolean) => void }) => readonly ToolDefinition[]
   readonly registerPiSession: (taskId: string, session: ActivePiSessionHandle) => void; readonly unregisterPiSession: (taskId: string) => void
   readonly suspendParentSlot?: (opts?: { readonly retainExclusive?: boolean }) => (signal?: AbortSignal) => Promise<void>
   readonly startSubagent?: (input: StartTaskInput) => Promise<TaskRecord>; readonly waitForSubagent?: (id: string) => Promise<TaskRecord | undefined>; readonly cancelSubagent?: (id: string) => boolean
-}
-type StatsTokens = { readonly input: number; readonly output: number; readonly cacheRead: number; readonly cacheWrite: number; readonly total: number }
-const ZERO_STATS: StatsTokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
-
-export function summarizePiToolArgs(toolName: string, args: unknown, workDir?: string): string | undefined {
-  if (!args || typeof args !== 'object' || Array.isArray(args)) return undefined
-  const rec = args as Record<string, unknown>, name = toolName.toLowerCase(), wd = workDir?.replace(/\/+$/, '')
-  const scrub = (s: string) => {
-    const base = wd && s.includes(wd) ? s.split(`${wd}/`).join('').split(wd).join('.') : s
-    return String(redactValue(base).value).replace(/\/(?:private\/)?var\/folders\/[^/]+\/[^/]+\/T\/[^/]+\//g, '').replace(/\/tmp\/[^/]+\//g, '').replace(/\s+/g, ' ').trim()
-  }
-  if (name === 'git_readonly') {
-    const sub = typeof rec.subcommand === 'string' && rec.subcommand.trim() ? rec.subcommand.trim() : 'status'
-    const tail = (Array.isArray(rec.args) ? rec.args : []).slice(0, 3).map(String).join(' ')
-    const clean = scrub(`git ${sub} ${tail}`)
-    return clean ? clean.slice(0, 90) : undefined
-  }
-  const keys = name === 'bash' ? ['command', 'cmd'] : (name === 'grep' || name === 'find') ? ['pattern', 'path', 'query'] : ['path', 'file_path', 'command', 'pattern', 'query', 'url']
-  let raw = ''
-  for (const k of keys) { if (typeof rec[k] === 'string' && rec[k].trim()) { raw = rec[k].trim(); break } }
-  if (!raw) return undefined
-  const clean = scrub(raw)
-  return !clean ? undefined : (clean.length <= 90 ? clean : `${clean.slice(0, 89)}…`)
-}
-function computeDeltaTokens(cur: StatsTokens, base: StatsTokens, prior: TaskTokenUsage): TaskTokenUsage {
-  const input = prior.input + Math.max(0, cur.input - base.input), output = prior.output + Math.max(0, cur.output - base.output)
-  const cacheRead = (prior.cacheRead ?? 0) + Math.max(0, cur.cacheRead - base.cacheRead), cacheWrite = (prior.cacheWrite ?? 0) + Math.max(0, cur.cacheWrite - base.cacheWrite), total = prior.total + Math.max(0, cur.total - base.total)
-  return { input, output, cacheRead, cacheWrite, total, billable: computeBillableTaskTokens({ input, output, cacheWrite, total }) }
 }
 
 export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskRecord> {
@@ -110,6 +79,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
     if (ctx.isClosed()) return rec
     const saved = ctx.upsert(rec); ctx.bus.emit('task.cancelled', saved); return saved
   }
+  const isGeneral = initial.spaceKind === 'general'
   const maskExt = createContextMaskExtension(), subagentBudget = { fanoutCount: 0, billable: 0 }
   let activeCleanup: (() => void) | undefined, activeShutdown: Promise<void> | undefined
 
@@ -119,51 +89,39 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
         ? createSandboxedBashOperations(initial.workDir, {
             ...(taskTempDir ? { tempDir: taskTempDir } : {}),
             ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
-            extraDenyReadDirs: [join(ctx.stateDir, 'connectors'), join(ctx.stateDir, 'models')],
+            extraDenyReadDirs: buildSensitiveStateDenyReadDirs(ctx.stateDir),
             ...(capSandbox.preserveXdgConfig ? { preserveXdgConfig: true } : {}),
           })
         : undefined
       let activeWatchdog: InactivityWatchdog | undefined
+      const extraExtPaths = [...(ctx.getExtraExtensionPaths?.() ?? [])], mcp = resolveSessionMcpWiring(ctx.stateDir, initial.mode)
       const extraSkillPaths = filterSkillPathsForMode(ctx.getExtraSkillPaths?.({ workDir: initial.workDir, mode: initial.mode }) ?? [], initial.mode)
       const guardReadDirs = [...(taskTempDir ? [taskTempDir] : []), ...extraSkillPaths.map(p => (p.endsWith('.md') ? dirname(p) : p))]
+      const setGuardStatus = (status: TaskRecord['status']) => { ctx.upsert({ ...curTask(), status }); if (status === 'waiting_approval') activeWatchdog?.pause(); else if (status === 'running') activeWatchdog?.touch() }
       const guardExt = createWorkerGuardExtension({
         task: initial, approvalMode: ctx.approvalMode, verifyCommands: ctx.verifyCommands, ...(sandbox ? { sandboxOps: sandbox.operations } : {}),
         signal: ctx.signal, bus: ctx.bus, rulings: ctx.rulings, patches, verifyResults, ...(ctx.acceptanceGate ? { acceptanceMode: true } : {}), ...(ctx.protectedPaths?.length ? { protectedPaths: ctx.protectedPaths } : {}),
-        ...(guardReadDirs.length ? { extraReadDirs: guardReadDirs } : {}),
-        setStatus: status => { ctx.upsert({ ...curTask(), status }); if (status === 'waiting_approval') activeWatchdog?.pause(); else if (status === 'running') activeWatchdog?.touch() },
-        ...(ctx.getRiskOracle ? { getRiskOracle: ctx.getRiskOracle } : {}),
+        ...(guardReadDirs.length ? { extraReadDirs: guardReadDirs } : {}), ...(mcp.enabledCount > 0 ? { mcpToolRiskMap: mcp.toolRiskByServer } : {}),
+        setStatus: setGuardStatus, ...(ctx.getRiskOracle ? { getRiskOracle: ctx.getRiskOracle } : {}),
       })
       const reviewBlockers: string[] = []
       let hasDepositReview = false, settled = false, failedOrCancelled = false, depositReviewInFlight = 0
       const reviewHarness = settings.harnesses?.defaults?.diffReview ?? 'pi'
-      const trackedRunDiffReview: IsolatedDiffReviewer = async req => {
-        if (ctx.hasAcceptanceRubric) return { status: 'ok', verdict: 'approve', summary: 'delegated to acceptanceGate', findings: [] }
-        const p = ctx.runDiffReview(req)
-        if (!hasDepositReview) return p
-        depositReviewInFlight += 1
-        const wrapped = p.then(o => o, err => ({ status: 'unavailable' as const, detail: err instanceof Error ? err.message : String(err) }))
-          .then(outcome => {
-            depositReviewInFlight -= 1
-            if (failedOrCancelled || ctx.isClosed() || ctx.signal.aborted) return outcome
-            const tier = classifyDiffRiskTier({ codeChangedPaths: req.codeChangedPaths, changedCodeLines: req.changedCodeLines, forceElevated: true })
-            const verdict = evaluateDiffReview({ workflowRiskTier: 'elevated', codeChangedPaths: req.codeChangedPaths, changedPaths: req.changedPaths, review: outcome })
-            const rev = toDiffReviewDelivery({ tier, harness: reviewHarness, verdict, review: outcome } as DiffReviewPipelineResult, ctx.diffReviewStage, ctx.now().toISOString())
-            if (settled) diffTracker.onObserveDelivery(rev)
-            else diffTracker.setPendingSync(rev)
-            return outcome
-          })
-        ctx.onBackgroundReview?.(wrapped.then(() => undefined))
-        return wrapped
-      }
-      const extraExts = ctx.getExtraExtensions?.({
+      const trackedRunDiffReview = createTrackedDiffReviewer({
+        runDiffReview: ctx.runDiffReview, hasAcceptanceRubric: ctx.hasAcceptanceRubric, hasDepositReview: () => hasDepositReview,
+        isSettled: () => settled, isAborted: () => failedOrCancelled || ctx.isClosed() || ctx.signal.aborted,
+        onInFlightChange: d => { depositReviewInFlight += d }, reviewHarness, diffReviewStage: ctx.diffReviewStage,
+        now: ctx.now, diffTracker, onBackgroundReview: ctx.onBackgroundReview,
+      })
+      const rawExtraExts = ctx.getExtraExtensions?.({
         mode: initial.mode, taskId: initial.id, workDir: initial.workDir, ...(ctx.declaredPaths ? { declaredPaths: ctx.declaredPaths } : {}),
-        ...(initial.mode === 'coding' ? { taskPrompt: initial.prompt, runDiffReview: trackedRunDiffReview, hasAcceptanceRubric: Boolean(ctx.hasAcceptanceRubric) } : {}),
+        ...(initial.mode === 'coding' && !isGeneral ? { taskPrompt: initial.prompt, runDiffReview: trackedRunDiffReview, hasAcceptanceRubric: Boolean(ctx.hasAcceptanceRubric) } : {}),
       }) ?? []
-      hasDepositReview = extraExts.some(e => e.name === 'deposit:verify.diff-review')
+      const extraExts = isGeneral ? rawExtraExts.filter(e => e.name !== 'deposit:verify.diff-review' && e.name !== 'deposit:verify.changed-paths') : rawExtraExts
+      hasDepositReview = !isGeneral && extraExts.some(e => e.name === 'deposit:verify.diff-review')
       const hasSettle = extraExts.length > 0 || (initial.mode === 'coding' && ctx.verifyCommands.length > 0)
       const mkSettleHook = (name: string, fn: () => void): InlineExtension => ({ name, hidden: true, factory: pi => { pi.on('agent_before_settle', () => { fn(); return undefined }) } })
       const piSettings = SettingsManager.inMemory(buildPiSessionSettings(settings, 'worker')), persPrompt = formatPersonalizationPrompt(settings, 'worker')
-      const extraExtPaths = [...(ctx.getExtraExtensionPaths?.() ?? [])], mcp = resolveSessionMcpWiring(ctx.stateDir, initial.mode)
       const loader = new DefaultResourceLoader({
         cwd: initial.workDir, agentDir, settingsManager: piSettings, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
         ...(extraExtPaths.length ? { additionalExtensionPaths: extraExtPaths } : {}), ...(extraSkillPaths.length ? { additionalSkillPaths: extraSkillPaths } : {}),
@@ -181,13 +139,14 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       const subagentTools = ctx.startSubagent && ctx.waitForSubagent && ctx.cancelSubagent && ctx.suspendParentSlot && (initial.depth ?? 1) < (ctx.getSettings().maxSubagentDepth ?? DEFAULT_MAX_SUBAGENT_DEPTH)
         ? [buildWorkerSubagentTool({ parent: initial, maxTokens: ctx.maxTokens, budgetState: subagentBudget, parentSignal: ctx.signal, getSettings: ctx.getSettings, syncParentUsage: () => syncUsage(), getParentBillable: () => totUsage.billable ?? computeBillableTaskTokens(totUsage), getWatchdog: () => activeWatchdog, suspendParentSlot: ctx.suspendParentSlot, startChild: ctx.startSubagent, waitForChild: ctx.waitForSubagent, cancelChild: ctx.cancelSubagent })]
         : []
-      const extraTools = ctx.getExtraWorkerTools?.({ taskId: initial.id, ...(initial.workspaceId ? { workspaceId: initial.workspaceId } : {}), prompt: ctx.prompt, getSessionId: () => sessionId }) ?? []
-      const readonlyGitTool = initial.mode === 'readonly' ? [createGitReadonlyToolDefinition(initial.workDir) as unknown as ToolDefinition] : []
+      const onApprovalWait = (waiting: boolean) => { if (ctx.isClosed()) return; const next = waiting ? 'waiting_approval' : 'running'; if (waiting || !ctx.signal.aborted) { ctx.upsert({ ...curTask(), status: next }); ctx.bus.emit('task.updated', { id: initial.id, status: next }) } if (waiting) activeWatchdog?.pause(); else if (!ctx.signal.aborted) activeWatchdog?.touch() }
+      const extraTools = ctx.getExtraWorkerTools?.({ taskId: initial.id, ...(initial.workspaceId ? { workspaceId: initial.workspaceId } : {}), prompt: ctx.prompt, getSessionId: () => sessionId, onApprovalWait }) ?? []
+      const readonlyGitTool = initial.mode === 'readonly' && !isGeneral ? [createGitReadonlyToolDefinition(initial.workDir) as unknown as ToolDefinition] : []
       const customTools = [createBudgetedReadToolDefinition(initial.workDir, initial.mode) as unknown as ToolDefinition, ...createBudgetedSearchToolDefinitions(initial.workDir, initial.mode), ...readonlyGitTool, ...(sandbox ? [createBashToolDefinition(initial.workDir, { operations: sandbox.operations }) as unknown as ToolDefinition] : []), ...subagentTools, ...extraTools]
       const thinkingLevel = resolveAdaptiveThinkingLevel({ mode: initial.mode, prompt: initial.prompt, ...(initial.effort ? { effort: initial.effort } : {}), ...('roleConfig' in resolved && resolved.roleConfig?.thinkingLevel ? { roleThinkingLevel: resolved.roleConfig.thinkingLevel } : {}), ...(ctx.declaredPaths ? { declaredPaths: ctx.declaredPaths } : {}) })
       const { session } = await createAgentSession({
         cwd: initial.workDir, agentDir, modelRuntime: ctx.providers.runtime, model: activeModel, thinkingLevel,
-        tools: [...(initial.mode === 'readonly' ? ['read', 'grep', 'find', 'ls', 'git_readonly', ...(sandbox ? ['bash'] : [])] : ['read', 'edit', 'write', 'grep', 'find', 'ls', 'bash']), ...subagentTools.map(t => t.name), ...extraTools.map(t => t.name), ...mcp.extraToolNames],
+        tools: [...(initial.mode === 'readonly' ? ['read', 'grep', 'find', 'ls', ...(!isGeneral ? ['git_readonly'] : []), ...(sandbox ? ['bash'] : [])] : ['read', 'edit', 'write', 'grep', 'find', 'ls', 'bash']), ...subagentTools.map(t => t.name), ...extraTools.map(t => t.name), ...mcp.extraToolNames],
         customTools, resourceLoader: loader, sessionManager: sm, settingsManager: piSettings,
       })
       if (mcp.enabledCount > 0) await session.bindExtensions({})
@@ -244,24 +203,18 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
         priorUsage = totUsage; priorCost = totCost
         continue
       }
-      if (!ctx.isClosed() && !breakerReason && !errText && !ctx.signal.aborted && initial.mode === 'coding' && shouldRunSettleDiffPipeline({ hasDepositReview, diffReviewStage: ctx.diffReviewStage, hasTrackedReview: Boolean(diffTracker.latest()), depositReviewInFlight, settings: ctx.getSettings() })) {
-        watchdog.pause()
-        const diffRes = await runSettleDiffPipeline({
-          taskId: initial.id, taskPrompt: initial.prompt, workDir: initial.workDir, stateDir: ctx.stateDir, stage: ctx.diffReviewStage,
-          deposits: ctx.deposits, getSettings: ctx.getSettings, providers: ctx.providers, verifyResults, signal: ctx.signal,
-          shutdownSignal: ctx.shutdownSignal, onPhase: p => { patchTask({ phase: p }); stream.emitPhase(p) },
-          onBackgroundReview: ctx.onBackgroundReview, onObserveComplete: diffTracker.onObserveComplete,
-          canRework: !ctx.acceptanceGate, recollectVerify: async () => verifyResults,
-          rework: async p => {
-            lastModelError = undefined; watchdog.touch(); promptActive = true
-            try { await session.prompt(p) } catch (err) { return { ok: false, error: err instanceof Error ? err.message : String(err) } } finally { promptActive = false; watchdog.pause() }
-            return ctx.signal.aborted ? { ok: false, aborted: true } : (breakerReason || lastModelError ? { ok: false, error: breakerReason ?? lastModelError } : { ok: true })
-          },
+      const settleCtx = {
+        initial, stateDir: ctx.stateDir, diffReviewStage: ctx.diffReviewStage, deposits: ctx.deposits, getSettings: ctx.getSettings, providers: ctx.providers,
+        verifyResults, signal: ctx.signal, shutdownSignal: ctx.shutdownSignal, isClosed: ctx.isClosed, now: ctx.now, onBackgroundReview: ctx.onBackgroundReview,
+        acceptanceGate: ctx.acceptanceGate, appender: ctx.appender, bus: ctx.bus, stream, diffTracker, curTask, upsert: ctx.upsert, patchTask, finishFailed: ctx.finishFailed,
+      }
+      if (!ctx.isClosed() && !breakerReason && !errText && !ctx.signal.aborted) {
+        const sr = await maybeRunPiSettleDiffReview({
+          ctx: settleCtx, session, watchdog, hasDepositReview, depositReviewInFlight, reviewBlockers, syncUsage,
+          setPromptActive: v => { promptActive = v }, clearLastModelError: () => { lastModelError = undefined }, getAbortReason: () => breakerReason ?? lastModelError,
         })
-        syncUsage()
-        if (!diffRes.aborted && diffRes.lastResult) diffTracker.recordSync(diffRes.lastResult)
-        if (diffRes.aborted) { cleanupSession(); if (mcpShutdownPromise) await mcpShutdownPromise; stream.flushText(); return cancelOut(sessionId, sessionFile) }
-        if (!diffRes.ok) { if (ctx.acceptanceGate) reviewBlockers.push(diffRes.error ?? 'Diff 复核未通过'); else breakerReason = diffRes.error ?? 'Diff 复核未通过' }
+        if (sr.aborted) { cleanupSession(); if (mcpShutdownPromise) await mcpShutdownPromise; stream.flushText(); return cancelOut(sessionId, sessionFile) }
+        if (sr.breakerReason) breakerReason = sr.breakerReason
       }
       cleanupSession(); if (mcpShutdownPromise) await mcpShutdownPromise; stream.flushText(); stream.emitUsage(totUsage, totCost)
       const endedAt = ctx.now().toISOString()
@@ -271,30 +224,10 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       if (errText && !ctx.signal.aborted) { failedOrCancelled = true; recordUsage('failed'); return ctx.finishFailed(curTask(), `上游模型请求中断：${errText}`, sessionId, sessionFile, totUsage) }
       if (ctx.signal.aborted) { failedOrCancelled = true; recordUsage('cancelled'); return cancelOut(sessionId, sessionFile) }
       settled = true
-      const normRel = (p: string) => { const s = p.trim().replace(/\\/g, '/'); return (isAbsolute(s) ? relative(initial.workDir, s).replace(/\\/g, '/') : s).replace(/^\.\//, '') }
-      const finalPatches = initial.mode === 'coding' && patches.length === 0 ? await collectGitDeliveryPatches(initial.workDir) : patches
-      const gitChanged = initial.mode === 'coding' ? await collectForkPointChangedFiles(initial.workDir).catch(() => [] as string[]) : []
-      const changedFiles = initial.mode === 'coding' ? [...new Set([...gitChanged, ...finalPatches.map(p => p.path)].map(normRel).filter(p => Boolean(p) && !p.startsWith('..') && !TRANSIENT_JUNK_RE.test(p)))] : []
-      if (initial.mode === 'coding' && hasDepositReview) {
-        if (diffTracker.latest()) diffTracker.flushPendingSync()
-        else if (depositReviewInFlight > 0) diffTracker.setFallback({ kind: 'unmeasured', cause: 'observe-async', detail: 'observe 模式后台异步执行 Stage 3 复核中', tier: 'elevated', harness: reviewHarness, mode: ctx.diffReviewStage, at: endedAt })
-        else {
-          const sum = await collectForkPointDiffSummary(initial.workDir).catch(() => undefined)
-          const fbTier = classifyDiffRiskTier({ codeChangedPaths: sum?.codePaths ?? changedFiles, changedCodeLines: sum?.changedCodeLines ?? 0 })
-          if (fbTier === 'fast') diffTracker.setFallback({ kind: 'allow', tier: 'fast', harness: reviewHarness, mode: ctx.diffReviewStage, at: endedAt })
-          else diffTracker.setFallback({ kind: 'unmeasured', cause: 'no-evidence', detail: ctx.diffReviewStage === 'observe' ? 'observe 模式仅记录 Stage 0/1 确定性指标，跳过 Stage 3 LLM 复核' : `${ctx.diffReviewStage} 模式未生成 Stage 3 Diff 复核证据`, tier: fbTier, harness: reviewHarness, mode: ctx.diffReviewStage, at: endedAt })
-        }
-      }
-      const latestDiffReview = diffTracker.latest()
-      let delivery: DeliveryCard = { summary: assistantText.trim() || '任务已完成', changedFiles, patches: finalPatches, verifyResults, durationMs: Date.now() - t0, tokens: { input: totUsage.input, output: totUsage.output, total: totUsage.total }, costTotal: totCost, ...(sandbox ? { sandboxMode: sandbox.mode } : {}), ...(latestDiffReview ? { diffReview: latestDiffReview } : {}), sessionId }
-      const gate = initial.mode === 'coding' && ctx.acceptanceGate ? await ctx.acceptanceGate({ changedFiles, blockers: reviewBlockers }) : undefined
-      if (gate) delivery = { ...delivery, acceptanceReport: gate.report }
-      if (gate?.kind === 'halt') { failedOrCancelled = true; recordUsage('failed'); ctx.upsert({ ...curTask(), delivery }); return ctx.finishFailed(curTask(), gate.error ?? '验收未通过', sessionId, sessionFile, totUsage) }
-      if (gate?.kind === 'rework') { recordUsage('completed'); return ctx.upsert({ ...curTask(), sessionId, ...(sessionFile ? { sessionFile } : {}), tokens: totUsage, delivery }) }
-      const done = ctx.upsert({ ...curTask(), status: 'completed', phase: undefined, nextRetryAt: undefined, sessionId, ...(sessionFile ? { sessionFile } : {}), tokens: totUsage, endedAt, delivery })
-      recordUsage('completed')
-      ctx.appender.append({ id: `task:ended:${initial.id}${initial.reworkCount ? `:r${initial.reworkCount}` : ''}`, at: endedAt, stream: `ticket:${initial.id}`, type: 'ticket.ended', source: { kind: 'system', ref: 'task-runner' }, evidence: [{ kind: 'event', ref: `session:${sessionId}` }], taint: 'trusted', payload: { ticketId: initial.id, outcome: 'completed', mode: initial.mode, changedFiles, sessionId } })
-      ctx.bus.emit('task.completed', done, endedAt); return done
+      return await finalizePiTaskDelivery({
+        ctx: settleCtx, t0, endedAt, sessionId, ...(sessionFile ? { sessionFile } : {}), modelId: modelId(),
+        assistantText, patches, ...(sandbox ? { sandboxMode: sandbox.mode } : {}), totUsage, totCost, hasDepositReview, depositReviewInFlight, reviewHarness, reviewBlockers,
+      })
     }
   } catch (err) {
     activeCleanup?.(); stream.flushText(); const cur = curTask()

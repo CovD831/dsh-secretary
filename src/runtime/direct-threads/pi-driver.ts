@@ -1,5 +1,5 @@
 /** Pi 内置长会话直连驱动：常驻 AgentSession，完整复用 Seatbelt、Deposit 扩展、审批门禁与实时 steer。 */
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import {
   createAgentSession, createBashToolDefinition, DefaultResourceLoader, SessionManager, SettingsManager,
@@ -8,6 +8,7 @@ import {
 import type { ApprovalMode, Settings } from '../../policy.ts'
 import type { SpineAppender } from '../../spine/types.ts'
 import { createTraceRecorderExtension } from '../../trace/recorder.ts'
+import { buildSensitiveStateDenyReadDirs } from '../../workspaces/general-space.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
 import type { ProviderManager } from '../providers.ts'
 import { resolveSessionMcpWiring, shutdownSessionExtensions } from '../mcp-registry.ts'
@@ -17,12 +18,12 @@ import { buildPiSessionSettings, formatPersonalizationPrompt } from '../settings
 import { buildCapabilityPrompt, resolveCapabilitySandboxOpts } from '../capabilities.ts'
 import { buildWorkspacePitfallAppend, createBudgetedSearchToolDefinitions, createContextMaskExtension } from '../worker-context.ts'
 import {
-  buildCodingEnvPrompt, computeBillableTaskTokens, createWorkerGuardExtension,
-  type TaskRecord, type TaskTokenUsage, type ToolRiskOracle,
+  buildCodingEnvPrompt, createWorkerGuardExtension,
+  type TaskRecord, type ToolRiskOracle,
 } from '../worker-guard.ts'
-import { formatPromptWithFiles, isRec, previewText, summarizeToolArgs } from './pi-driver-helpers.ts'
+import { attachPiTurnSubscription, computePiTurnUsage, formatPromptWithFiles, loadPromptImages } from './pi-driver-helpers.ts'
 import {
-  classifyToolCategory, type DirectSessionDriver, type DirectTurnCallbacks,
+  type DirectSessionDriver, type DirectTurnCallbacks,
   type DirectTurnInput, type DirectTurnResult, type ThreadRecord,
 } from './types.ts'
 
@@ -106,7 +107,7 @@ export class PiDirectDriver implements DirectSessionDriver {
     const sandbox = createSandboxedBashOperations(this.deps.thread.workDir, {
       tempDir: taskTempDir,
       ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
-      extraDenyReadDirs: [join(this.deps.stateDir, 'connectors'), join(this.deps.stateDir, 'models')],
+      extraDenyReadDirs: buildSensitiveStateDenyReadDirs(this.deps.stateDir),
       ...(capSandbox.preserveXdgConfig ? { preserveXdgConfig: true } : {}),
     })
     const ws = settings.workspaces.find(w => w.id === this.deps.thread.workspaceId)
@@ -118,6 +119,7 @@ export class PiDirectDriver implements DirectSessionDriver {
     }
     const skillPaths = this.deps.getExtraSkillPaths?.({ workDir: this.deps.thread.workDir, mode: 'coding' }) ?? []
     const guardReadDirs = [taskTempDir, ...skillPaths.map(p => (p.endsWith('.md') ? dirname(p) : p))]
+    const mcp = resolveSessionMcpWiring(this.deps.stateDir, 'coding')
     const guardExt = createWorkerGuardExtension({
       task: pseudoTask,
       approvalMode,
@@ -129,10 +131,10 @@ export class PiDirectDriver implements DirectSessionDriver {
       patches: [],
       verifyResults: [],
       extraReadDirs: guardReadDirs,
+      ...(mcp.enabledCount > 0 ? { mcpToolRiskMap: mcp.toolRiskByServer } : {}),
       setStatus: status => { this.currentCallbacks?.onWaitingApproval?.(status === 'waiting_approval') },
       ...(this.deps.getRiskOracle ? { getRiskOracle: this.deps.getRiskOracle } : {}),
     })
-    const mcp = resolveSessionMcpWiring(this.deps.stateDir, 'coding')
     const extraExts = this.deps.getExtraExtensions?.({ mode: 'coding', taskId: this.deps.thread.id, workDir: this.deps.thread.workDir }) ?? []
     const piSettings = SettingsManager.inMemory(buildPiSessionSettings(settings, 'thread')), persPrompt = formatPersonalizationPrompt(settings, 'worker')
     const loader = new DefaultResourceLoader({
@@ -200,84 +202,23 @@ export class PiDirectDriver implements DirectSessionDriver {
     this.activeAbort = ctrl
     this.currentSignal = ctrl.signal
     this.currentCallbacks = callbacks
-    let assistantText = ''
-    let needMessageGap = false
-    const toolStartedAt = new Map<string, number>()
-    let unsub: (() => void) | undefined
+    let sub: ReturnType<typeof attachPiTurnSubscription> | undefined
 
     try {
       const session = await this.ensureSession()
       const baseStats = session.getSessionStats()
-      unsub = session.subscribe(ev => {
-        if (ev.type === 'message_update') {
-          const ae = ev.assistantMessageEvent
-          if (ae.type === 'text_delta' && ae.delta) {
-            if (needMessageGap) {
-              if (assistantText.trim().length > 0) assistantText += '\n\n'
-              needMessageGap = false
-            }
-            assistantText += ae.delta
-            callbacks.onAssistantDelta(ae.delta)
-          } else if (ae.type === 'thinking_delta' && ae.delta) {
-            callbacks.onReasoningDelta(ae.delta)
-          }
-        } else if (ev.type === 'message_end' && (ev as { message?: { role?: unknown } }).message?.role === 'assistant') {
-          callbacks.onAssistantMessageEnd?.()
-          needMessageGap = true
-        } else if (ev.type === 'tool_execution_start') {
-          const cid = ev.toolCallId || `tc-${Date.now()}`
-          toolStartedAt.set(cid, Date.now())
-          callbacks.onToolStart({
-            callId: cid,
-            name: ev.toolName,
-            category: classifyToolCategory(ev.toolName),
-            summary: summarizeToolArgs(ev.args),
-            inputPreview: previewText(ev.args, 500),
-          })
-        } else if (ev.type === 'tool_execution_end') {
-          const cid = ev.toolCallId || ''
-          const started = toolStartedAt.get(cid)
-          const diffPreview = isRec(ev.result) && isRec(ev.result.details) && typeof ev.result.details.patch === 'string'
-            ? ev.result.details.patch.slice(0, 2000)
-            : undefined
-          callbacks.onToolEnd({
-            callId: cid,
-            name: ev.toolName,
-            status: ev.isError ? 'failed' : 'completed',
-            outputPreview: previewText(ev.result, 800),
-            ...(diffPreview ? { diffPreview } : {}),
-            ...(started ? { durationMs: Date.now() - started } : {}),
-          })
-        }
-      })
-
-      const images = (input.attachments ?? []).filter(att => att.mimeType.startsWith('image/')).flatMap(att => {
-        try {
-          const data = readFileSync(att.path).toString('base64')
-          return [{ type: 'image' as const, data, mimeType: att.mimeType }]
-        } catch { return [] }
-      })
-      const promptText = formatPromptWithFiles(input)
-      await session.prompt(promptText, images.length > 0 ? { images } : undefined)
-
-      const endStats = session.getSessionStats()
-      const inputTok = Math.max(0, endStats.tokens.input - baseStats.tokens.input)
-      const outputTok = Math.max(0, endStats.tokens.output - baseStats.tokens.output)
-      const cacheRead = Math.max(0, endStats.tokens.cacheRead - baseStats.tokens.cacheRead)
-      const cacheWrite = Math.max(0, endStats.tokens.cacheWrite - baseStats.tokens.cacheWrite)
-      const total = Math.max(0, endStats.tokens.total - baseStats.tokens.total)
-      const tokens: TaskTokenUsage = {
-        input: inputTok, output: outputTok, cacheRead, cacheWrite, total,
-        billable: computeBillableTaskTokens({ input: inputTok, output: outputTok, cacheWrite, total }),
-      }
-      const costDelta = Math.max(0, endStats.cost - baseStats.cost)
-      if (total > 0) callbacks.onUsage(tokens, costDelta)
-      return { assistantText, aborted: ctrl.signal.aborted, tokens, costTotal: costDelta }
+      sub = attachPiTurnSubscription(session, callbacks)
+      const images = loadPromptImages(input.attachments)
+      await session.prompt(formatPromptWithFiles(input), images.length > 0 ? { images } : undefined)
+      const { tokens, costDelta } = computePiTurnUsage(baseStats, session.getSessionStats())
+      if (tokens.total > 0) callbacks.onUsage(tokens, costDelta)
+      return { assistantText: sub.getText(), aborted: ctrl.signal.aborted, tokens, costTotal: costDelta }
     } catch (err) {
-      if (ctrl.signal.aborted) return { assistantText, aborted: true }
-      return { assistantText, error: err instanceof Error ? err.message : String(err) }
+      const text = sub?.getText() ?? ''
+      if (ctrl.signal.aborted) return { assistantText: text, aborted: true }
+      return { assistantText: text, error: err instanceof Error ? err.message : String(err) }
     } finally {
-      unsub?.()
+      sub?.unsub()
       this.busy = false
       if (this.activeAbort === ctrl) this.activeAbort = undefined
       if (this.currentSignal === ctrl.signal) this.currentSignal = undefined
