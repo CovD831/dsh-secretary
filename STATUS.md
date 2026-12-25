@@ -1,28 +1,24 @@
-# STATUS — dsh-secretary (`v3-pi-core` · v8.8 Global Subagent Concurrency/Depth, Crash-Loop Guard & Minimalist Workspaces Baseline)
+# STATUS — dsh-secretary (`v3-pi-core` · v8.8 + Wave 11 Convergence Baseline)
 
-> 更新日期：2026-12-25 ｜ 功能基线提交：`3bc950d` ｜ 未提交状态：无（工作树干净）｜ 产物：`app/dist/` 与 `lib/` 已最新构建
+> 更新日期：2026-12-25 ｜ 功能基线提交：`037dacf`（Wave 11 收敛，基于 `25c0b2d`）｜ 未提交状态：无（工作树干净）｜ 产物：`app/dist/` 与 `lib/` 已最新构建
 
 ## 当前基线
-- **v8.8 全局子代理并发/真递归深度树与极简工作区（`[MECH-021]`）**：
-  - `WorkspaceSlotCoordinator` 原子多键无死锁信号量（`workspace-semaphore.ts`）：All-or-Nothing 多键获取 + 非阻塞扫描防跨仓饿死 + 三档优先级挂起让槽、`in-place` 强制独占互斥 `=1` 及 `readonly` 独立快道。
-  - 受限真递归与崩溃熔断（`subagent-delegation.ts`, `workitem-wiring.ts`, `secretary-host.ts`）：`spawn_subagent` `executionMode: 'sequential'` 权限单调不放大（禁 `readonly`/`in-place`/跨仓派 `coding`）、子任务静默且裁决溯源根 `WorkItem`、父子共享预算防 M0 双重记账、启动连续 `>=2` 次 `<30s` 短命崩溃清毒 `owed` 护栏。
-  - 极简工作区与调度设置（`SubagentRoutingSection.tsx`, `SettingsWorkspacesPanel.tsx`）：「模型」页收归即改即存数字框（护零假值陷阱与越界 `role="alert"` 阻断），「工作区」页去并发/模式胶囊与内层框套框。
-- **v8.7 极简设置语法、5 类私人凭据库与人话外脑记忆（`[MECH-020]`）**：6 项静态门禁、扁平导航、RFC 6238 TOTP 与 `human_only` 私人凭据库（`/reveal` 回环双硬门）及人话「记忆」页（原地 CRUD / M6 冲突替换 / `autoMemorize` 双点硬门）。
-- **v8.6 三层安全治理正交解耦（`[MECH-019]`）**：托管凭据动态引用与 `409` 防误删、零依赖 `node:https`（`agent: false`）mTLS、`mcp.json` 去明文与四执行面统一「权限」归零。
-- **v85 双层诚实遥测与分层模型选择（`[MECH-018]`）**：派生只读遥测、`dsh.ui.prefs.v1` 模型策展及 `SegmentedControl` + `inert` 焦点归还闭环。
-- **v84 统一设置工作台（`[MECH-017]`）**：双层配置解耦、模糊/拼音检索与独立复核门控。
-- **v79–v83 Vault 路由池与 Mira 舞台（`[MECH-015]`, `[MECH-016]`）**：`EmptyStageCards`、并行派发卡、卡顿诊断、`ConnectorVault` 零明文回环代理与 `holdWriter` SSE 无感容灾。
+- **Wave 11 压测收敛（`[MECH-022]`，`5d41239` / `93452df` / `037dacf`）**：
+  - 实时流与输入台：`connectSse` 区分首次建连与 `hasOpened` 重连，按 `latestSeq` 回退重置游标并回调 `onReconnect` 重跑 `bootstrap()` 与 `api.getThread` 对账（`!chatInFlight` 清残态）；行首 `selectionStart===0 && selectionEnd===0` 按 `↑` 暂存草稿回溯并按 `↓` 恢复。
+  - 治理与移动端：`settings-catalog` 补全「密码」与无子序列污染全拼词表；`VaultItemModal` 补齐 `clearNotes` 清空加密备注；`<768px` 修复 `.mp-popover` 右溢与执行器预设栏 `.gov-preset-bar` 换行裁切。
+  - 后端守门与路由契约：`hasMutatingGitRefCommand` 免除 `git branch --show-current` / `git tag -l` 只读查询 `shell-blind` 误判；`createUserMemoryEntry`/`editUserMemoryEntry` 拦截活跃重复记忆（保留墓碑撤回重添）；`v4-routes.ts`、`memory-routes.ts` 与 `POST /api/tasks` 补齐 Zod/类型校验统一回 `400`。
+- **v8.8 全局子代理并发/真递归深度树与极简工作区（`[MECH-021]`）**：`WorkspaceSlotCoordinator` 原子多键无死锁调度、受限 `spawn_subagent` 深度树、短命崩环熔断与极简「模型/工作区」页。
+- **v8.0–v8.7 核心底座（`[MECH-015]`–`[MECH-020]`）**：Mira 舞台、同构路由池 + `holdWriter`、`ConnectorVault` 零明文代理、双层配置与 `dsh.ui.prefs.v1`、`human_only` 私人凭据库、外脑记忆闭环与四执行面权限归零。
 
 ## 已证伪 / 明确不做
-- `in-place` 编码子任务严禁并发（强制 `exclusive: true, limit: 1`）；`readonly` 或 `in-place` 父代理严禁越权派 `coding` 子任务；外部 CLI 工位不注入内置 `spawn_subagent` 递归工具。
-- `login`/`note` 私人凭据严禁暴露给 Agent 或落盘明文至 M0–M6；拒绝在 `mcp.json` 保留明文、拒绝第三方 HTTP/mTLS 依赖与前端偏好反向回写后端真源。
-- 拒绝维护 4×4 跨协议隐式互译与消费级 OAuth 爬虫；显式指定的工位/任务模型保持 `0%` 静默代换。
+- 非行首光标按 `↑` 仍保持未发草稿不被覆盖；纯只读 `git branch`/`tag` 白名单以外的写入/模糊参数仍严格判 `unmeasured(shell-blind)`。
+- `in-place` 编码严禁并发（强制 `=1`）；私人凭据（`human_only`）严禁暴露给 Agent 或落盘明文；拒绝前端状态回写后端真源与 4×4 跨协议隐式互译。
 
 ## 验证真值（隔离 `DSH_HOME`，未触 `~/.dsh` / `.env` / `:4330`）
-- **仓规与全构建**：`pnpm check:guards && pnpm typecheck && pnpm build:app && pnpm build` 退出码 `0`（`prodFiles=457 / 75260 lines | test+scripts=158 / 43425 lines, 57.7%`）。
-- **终审与撤回证伪**：Neon `#77` 零缺陷放行 `3bc950d`，后端 `in-place` 互斥与前端 `0` 假值 2 处变异真撤回变红拦截；集成回归 **15/15 套件、70/70 用例 PASS**（主工作树合入后复跑 6 套件 **29/29 用例 PASS**）。
-- **真机浏览器 E2E**：隔离 `:4397` 浅色主题真机无头 Chromium 验收，桌面 `1280x840` 与移动 `390x844` 双视口零横向溢出、零报错（`consoleErrors: []`、`cspViolations: []`、`HTTP >= 400: 0`）。
+- **Wave 11 4 槽位隔离压测基线**：`736` M0 事件｜全局缓存命中 `72.7%`｜总费用 `$0.2614`；`/api/events/stream` Amdahl 归因 LLM `99.61%` vs Node+Tool `0.39%`（`/api/health` 压测下 `p95=3.08ms` 零阻塞）；`11/11` 组缺陷均完成先红后绿证伪。
+- **仓规与全构建**：`pnpm check:guards && pnpm typecheck && pnpm build:app && pnpm build` 退出码 `0`（`prodFiles=457 / 75400 lines | test+scripts=161 / 44102 lines, 58.5%`）。
+- **门禁回归**：合并后 14 套件 **66/66 用例 PASS**（含新增 `w11-sse-composer-fixes`、`w11-gov-mobile-ui`、`w11-backend-fixes` 在未改基线 `25c0b2d` 上 `3/3` 套件 `11/11` 用例先红）。
 
 ## 下一步（≤ 2 条）
-1. 重启本地运行中的 `:4330` 服务进程以加载 v8.7–v8.8 全部新机制（私人凭据库、记忆 CRUD、原子多键并发调度、递归深度树与崩环护栏）。
-2. 在日常多工蜂并行协作与 `maxSubagentDepth=2` 场景下真实狗粮验证调度手感与父子预算熔断，按 `iteration-discipline` 慢环迭代。
+1. 重启本机 `:4330` 守护进程以加载 Wave 11 全部前后端构建产物与 `[MECH-022]` 机制。
+2. 跑一轮聚焦验证 Wave 11 修复后的复测（验证 `sse-reconnect`、`git branch --show-current` 护栏与移动端 390px 收敛状态）。

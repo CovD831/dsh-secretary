@@ -212,3 +212,13 @@
 - **损害与代价**: 外部 CLI 工位（非内置 Pi 会话）不注入 `spawn_subagent` 递归工具；连续短命崩溃熔断会丢弃当时排队的待补报通知（仅留系统提示与 M0 审计事件）；新增 `subagent-delegation.ts` 与 `SubagentRoutingSection.tsx` 两个薄模块。
 - **证伪单测**: `tests/v88-subagent-concurrency-depth.spec.ts`, `tests/v88-subagent-settings-ui.spec.ts`
 - **淘汰条件**: 若未来上游 Pi 引擎原生提供跨会话无死锁多键调度、受限递归树与托管崩溃熔断机制，可删除自研 `WorkspaceSlotCoordinator` 挂起胶水与 `checkBootCrashLoopGuard`（`Simplify`）。
+
+## [MECH-022] 实时流断线重启对账重同步、Git 只读命令免盲区与用户直写记忆去重准入
+- **状态**: active
+- **动作**: Tighten
+- **来源**: Wave 11 全功能压测、负向边界审计与老板拍板收敛 · `app/src/lib/sse.ts` + `app/src/hooks/useWorkbenchData.ts` + `app/src/lib/composer-history.ts` + `app/src/components/composer/RichComposer.tsx` + `src/modules/deposit-runtime.ts` + `src/memory/user-crud.ts` + `src/server/memory-routes.ts` + `src/server/v4-routes.ts` + `src/server/http-server.ts` + `app/src/lib/settings-catalog.ts` + `app/src/components/governance/VaultItemModal.tsx` + `app/src/styles/governance.css` + `app/src/components/governance/SettingsTab.tsx`
+- **根因契约**: ① 服务端流中重启后新 `EventBus` 序号归零而客户端仍带旧 `lastSeq` 重连且未重拉会话真源，导致工位长卡「输出中…」；现由 `connectSse` 区分首次建连与 `hasOpened` 断线重连（按 `connected.latestSeq < lastSeq` 或事件 `seq` 回退重置游标，WS 首连失败回退 SSE 不误触发）并回调 `onReconnect` 重跑 `bootstrap()` 与 `api.getThread(activeId)` 对账，`!chatInFlight` 时同步清理残留流态。② `SHELL_GIT_STATE_MUTATE_RE` 原把 `git branch`/`git tag` 整词一律判盲，现抽离 `hasMutatingGitRefCommand` 仅对显式只读白名单参数（如 `--show-current`、`-a`/`-l`/`--list`）免盲，任何创建/删除/强更/重命名分支或标签及组合命令仍严格触发 `unmeasured(shell-blind)`。③ `createUserMemoryEntry`/`editUserMemoryEntry` 按 `layer + scope` 规范化语句拦截活跃重复写入（`duplicate-active-statement` 400），保留已墓碑条目撤回重添（Undo 201）与原地改自同文能力；`v4-routes.ts` 委托 `formatHttpError` 归并 `ZodError` 为 400，`http-server.ts`/`memory-routes.ts`/`user-crud.ts` 补齐字符串类型校验防非字符串 `.trim()` 触发 500。④ 落定输入台光标在行首（`selectionStart === 0 && selectionEnd === 0`）按 `↑` 暂存草稿回溯并按 `↓` 原样恢复、`VaultItemModal` 补全 `clearNotes` 清空加密备注、设置检索补全「密码」与全拼关键词（不进子序列避免误匹配）、及 `<768px` 模型选单与执行器预设栏自适应换行防溢出。
+- **提升了什么**: 消除服务重启断流卡死与 `git branch --show-current` 误杀 `verify.changed-paths` 导致 `prune_candidate` 误判，堵住 3 组接口 `500` 崩溃点与重复记忆写入，同时解决手机端 390px 横向裁切、凭据备注无法清空、拼音检索缺漏与行首草稿回溯体验断层。
+- **损害与代价**: 重连 `onReconnect` 会触发一次全量只读 `bootstrap()` 与当前工位时间线重拉；`settings-catalog` 需同步维护 `pinyinFull` 词表；`hasMutatingGitRefCommand` 白名单以外未列举的新增只读 `git branch/tag` 旗标将保守归入 `shell-blind`（宁严勿漏）。
+- **证伪单测**: `tests/w11-sse-composer-fixes.spec.ts`, `tests/w11-gov-mobile-ui.spec.ts`, `tests/w11-backend-fixes.spec.ts`
+- **淘汰条件**: 若未来上游引入服务端持久增量流 Epoch 游标与全局 Zod 请求体校验中间件，或只读/写工具在内核层完全物理隔离不再经通用 shell 执行只读 `git` 查询，可简化客户端 `checkSeqRegression`、逐路由类型判断与 `hasMutatingGitRefCommand` 白名单（`Simplify`）。
