@@ -50,10 +50,31 @@ export function matchesTriggerKeys(scanText: string, triggerKeys: TriggerKeys): 
 const clearanceRankOf = (c?: Clearance): number | undefined =>
   c && Object.hasOwn(CLEARANCE_RANK, c) ? CLEARANCE_RANK[c] : undefined
 
-export function canCallerReadEntry(caller: RecallCaller, layer: MemoryLayer, entry: MemoryEntry, relPath?: string): boolean {
+function matchesAllowedPublicTopic(topicKey: string | undefined, allowed?: readonly string[]): boolean {
+  if (!topicKey || !topicKey.startsWith('public:') || !allowed?.length) return false
+  return allowed.some(raw => {
+    const rule = raw.trim()
+    if (!rule.startsWith('public:')) return false
+    return rule.endsWith('*') ? topicKey.startsWith(rule.slice(0, -1)) : topicKey === rule
+  })
+}
+
+export function canCallerReadEntry(
+  caller: RecallCaller,
+  layer: MemoryLayer,
+  entry: MemoryEntry,
+  relPath?: string,
+  allowedPublicTopics?: readonly string[],
+): boolean {
   const entryRank = clearanceRankOf(entry.clearance)
   const callerRank = clearanceRankOf(caller.maxClearance)
   if (entryRank === undefined || callerRank === undefined || entryRank > callerRank) return false
+  if (caller.role === 'peer_envoy') {
+    if ((layer !== 'm1' && layer !== 'm4') || entry.clearance !== 'public' || entry.taint !== 'clean') return false
+    if (caller.allowedPublicTopics !== undefined && !matchesAllowedPublicTopic(entry.topicKey, caller.allowedPublicTopics)) return false
+    const topics = allowedPublicTopics !== undefined ? allowedPublicTopics : caller.allowedPublicTopics
+    return matchesAllowedPublicTopic(entry.topicKey, topics)
+  }
   if (caller.role === 'worker') {
     if (entry.clearance === 'private' || layer === 'm2' || layer === 'm6') return false
     if (entry.scope.startsWith('workspace:')) {
@@ -183,7 +204,7 @@ export async function assembleMemoryPrompt(options: AssemblePromptOptions): Prom
       continue
     }
     for (const entry of page.entries) {
-      if (isEntryActiveAt(entry, nowMs) && canCallerReadEntry(options.caller, page.layer, entry, relPath)) {
+      if (isEntryActiveAt(entry, nowMs) && canCallerReadEntry(options.caller, page.layer, entry, relPath, options.allowedPublicTopics)) {
         eligibleFacts.push(entry)
       }
     }
@@ -233,7 +254,7 @@ export async function assembleMemoryPrompt(options: AssemblePromptOptions): Prom
   const queryTokens = new Set(tokenizeForSearch(queryLower))
   const ftsRank = new Map<string, number>()
   const ftsScore = new Map<string, number>()
-  if (options.ftsIndex && queryLower) {
+  if (options.ftsIndex && queryLower && options.caller.role !== 'peer_envoy') {
     try {
       const ftsRes = await options.ftsIndex.search(options.query, options.caller, { now: new Date(nowMs), limit: 50, fallbackToM0: false })
       ftsRes.hits.forEach((h, i) => { ftsRank.set(h.entry.id, i + 1); ftsScore.set(h.entry.id, h.score) })

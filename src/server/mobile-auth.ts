@@ -6,7 +6,7 @@ import type { StateStore } from '../storage/state-store.ts'
 import type { MobileTunnelStatusView } from './cloudflared-tunnel.ts'
 import {
   authorizeLoopbackFallback, COOKIE_NAME, detectLocalEndpoints, extractClientIp,
-  hasForbiddenCsrfCt, hasSameOrigin, isLoopbackOnlyPath, isPhysicalLoopback,
+  hasForbiddenCsrfCt, hasSameOrigin, isA2aPublicPath, isLoopbackOnlyPath, isPhysicalLoopback,
   MUTATING_METHODS, parseBearerToken, parseCookie,
   type GateResult, type MobileDeviceView, type MobileNodeIdentityView, type MobileReachableEndpoint,
 } from './mobile-net.ts'
@@ -58,6 +58,7 @@ export class MobileAuthService {
   private readonly now: () => Date
   private activeChallenge: PendingChallenge | null = null
   private wanProvider?: WanContextProvider
+  private a2aEnabledChecker?: () => boolean
 
   constructor(opts: { readonly store: StateStore; readonly now?: () => Date }) {
     this.store = opts.store
@@ -65,6 +66,7 @@ export class MobileAuthService {
   }
 
   setWanContext(provider: WanContextProvider): void { this.wanProvider = provider }
+  setA2aEnabledChecker(checker: () => boolean): void { this.a2aEnabledChecker = checker }
 
   private readConfig(): StoredMobileConfig { return this.store.getRaw<StoredMobileConfig>(KV_MOBILE_CONFIG) ?? {} }
 
@@ -256,6 +258,12 @@ export class MobileAuthService {
   }
 
   authorizeRequest(req: IncomingMessage, method: string, pathname: string): GateResult {
+    if (isA2aPublicPath(pathname)) {
+      if (hasForbiddenCsrfCt(req, method)) return { ok: false, status: 415, body: { error: 'Unsupported Media Type' } }
+      if (isPhysicalLoopback(req)) return { ok: true, isLoopback: true }
+      if (!this.a2aEnabledChecker?.()) return { ok: false, status: 403, body: { error: 'A2A interconnect is disabled' } }
+      return { ok: true, isLoopback: false }
+    }
     if (isPhysicalLoopback(req)) {
       if (hasForbiddenCsrfCt(req, method)) return { ok: false, status: 415, body: { error: 'Unsupported Media Type' } }
       return { ok: true, isLoopback: true }

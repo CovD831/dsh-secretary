@@ -171,7 +171,7 @@ export function createRelayHubServer(opts: RelayHubOptions = {}): RelayHubServer
     if (dm) {
       const nodeId = safeDecode(dm[1]!), sub = dm[2] || '/'
       if (!NODE_ID_RE.test(nodeId)) { writeJson(res, 400, { error: 'Invalid nodeId' }); return }
-      if (sub === '/api' || sub.startsWith('/api/')) {
+      if (sub === '/.well-known/agent-card.json' || sub === '/a2a' || sub.startsWith('/a2a/') || sub === '/api' || sub.startsWith('/api/')) {
         const rec = nodes.get(nodeId)
         if (!rec || !rec.online || !rec.ws?.isOpen()) { writeJson(res, 502, { error: '目标设备当前离线', nodeOffline: true, nodeId }); return }
         const bodyBuf = method === 'GET' || method === 'HEAD' ? Buffer.alloc(0) : await readRawBody(req), reqId = randomUUID()

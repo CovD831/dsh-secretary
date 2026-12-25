@@ -36,6 +36,9 @@ export const isLoopbackOnlyPath = (p: string): boolean =>
   LOOPBACK_ONLY_EXACT.has(p) || p === '/api/mobile/devices' || p.startsWith('/api/mobile/devices/')
   || (p.startsWith('/api/vault/items/') && p.endsWith('/reveal'))
 
+export const isA2aPublicPath = (p: string): boolean =>
+  p === '/.well-known/agent-card.json' || p === '/a2a' || p.startsWith('/a2a/')
+
 const firstHeaderVal = (v: string | string[] | undefined): string => {
   const s = Array.isArray(v) ? (v[0] ?? '') : (v ?? '')
   return s.split(',')[0]?.trim() ?? ''

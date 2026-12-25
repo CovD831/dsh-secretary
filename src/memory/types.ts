@@ -199,10 +199,12 @@ export interface AttentionTransition {
   action: 'ask' | 'tick' | 'approve' | 'dismiss' | 'expire' | 'seen'
 }
 
+export type MemoryCallerRole = 'secretary' | 'worker' | 'peer_envoy'
 export interface RecallCaller {
-  role: 'secretary' | 'worker'
+  role: MemoryCallerRole
   workspaceId?: string
   maxClearance: Clearance
+  allowedPublicTopics?: readonly string[]
 }
 
 export interface MemoryBudgets {
@@ -248,6 +250,7 @@ export interface AssemblePromptOptions {
   includeResident?: boolean
   excludeEntryIds?: ReadonlySet<string>
   residentOverflowPolicy?: 'throw' | 'degrade'
+  allowedPublicTopics?: readonly string[]
 }
 
 export interface DemoteResidentInput {
