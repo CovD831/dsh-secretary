@@ -23,10 +23,13 @@ export const EVENT_TYPES = [
 export function connectSse(opts: {
   readonly onEvent: (ev: StreamEvent) => void
   readonly onState: (state: ConnState) => void
+  readonly onReconnect?: () => void
   readonly initialSeq?: number
 }): () => void {
   let lastSeq = opts.initialSeq ?? 0
   let closed = false
+  let hasOpened = false
+  let checkSeqRegression = false
   let ws: WebSocket | undefined
   let es: EventSource | undefined
   let retryTimer: ReturnType<typeof setTimeout> | undefined
@@ -42,10 +45,19 @@ export function connectSse(opts: {
 
   const handleFrame = (raw: string) => {
     try {
-      const parsed = JSON.parse(raw) as Partial<StreamEvent> & { kind?: string }
-      if (parsed.kind === 'connected' && !parsed.type) return
+      const parsed = JSON.parse(raw) as Partial<StreamEvent> & { kind?: string; latestSeq?: number }
+      if (parsed.kind === 'connected' && !parsed.type) {
+        if (typeof parsed.latestSeq === 'number' && parsed.latestSeq < lastSeq) {
+          lastSeq = parsed.latestSeq
+          checkSeqRegression = false
+        }
+        return
+      }
       if (typeof parsed.type !== 'string') return
-      if (typeof parsed.seq === 'number' && parsed.seq > lastSeq) lastSeq = parsed.seq
+      if (typeof parsed.seq === 'number') {
+        if (parsed.seq > lastSeq || (checkSeqRegression && parsed.seq > 0 && parsed.seq < lastSeq)) lastSeq = parsed.seq
+        checkSeqRegression = false
+      }
       opts.onEvent(parsed as StreamEvent)
     } catch { /* ignore malformed frame */ }
   }
@@ -54,7 +66,15 @@ export function connectSse(opts: {
     if (closed) return
     const src = new EventSource(resolveEventsSseUrl(lastSeq))
     es = src
-    src.onopen = () => { backoffMs = 800; opts.onState('open') }
+    src.onopen = () => {
+      if (closed || es !== src) return
+      const isReconnect = hasOpened
+      hasOpened = true
+      if (isReconnect) checkSeqRegression = true
+      backoffMs = 800
+      opts.onState('open')
+      if (isReconnect) opts.onReconnect?.()
+    }
     const handle = (raw: MessageEvent) => { handleFrame(String(raw.data ?? '')) }
     for (const type of EVENT_TYPES) src.addEventListener(type, handle as EventListener)
     src.onmessage = handle
@@ -83,8 +103,12 @@ export function connectSse(opts: {
     socket.onopen = () => {
       if (closed || ws !== socket) return
       opened = true
+      const isReconnect = hasOpened
+      hasOpened = true
+      if (isReconnect) checkSeqRegression = true
       backoffMs = 800
       opts.onState('open')
+      if (isReconnect) opts.onReconnect?.()
     }
 
     socket.onmessage = ev => {

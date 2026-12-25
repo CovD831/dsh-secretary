@@ -232,8 +232,9 @@ export function RichComposer(props: RichComposerProps) {
       if (e.key === 'Escape') { e.preventDefault(); closePopover(); return }
     }
     if (!popKind && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
-      const val = e.currentTarget.value ?? props.draftValue
-      const res = e.key === 'ArrowUp' ? recallPrevPrompt(historyRef.current, sessionKey, val, props.lastUserPrompt) : recallNextPrompt(historyRef.current, sessionKey, val)
+      const el = e.currentTarget, val = el.value ?? props.draftValue
+      const atStart = el.selectionStart === 0 && el.selectionEnd === 0
+      const res = e.key === 'ArrowUp' ? recallPrevPrompt(historyRef.current, sessionKey, val, props.lastUserPrompt, { allowStashDraft: atStart }) : recallNextPrompt(historyRef.current, sessionKey, val)
       if (res.handled) { e.preventDefault(); rulingGuard.markDraftCarried(); props.onDraftChange(res.text); focusAtEnd(res.text.length); return }
     }
     if (e.key === 'Escape' && props.busy) { e.preventDefault(); void props.onAbort(); return }

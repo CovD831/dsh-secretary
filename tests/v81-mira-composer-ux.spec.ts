@@ -71,6 +71,14 @@ describe('v81 Mira Composer UX: + menu, ruling guard, lossless queue recall & �
     expect(recallPrevPrompt(st, 's1', 'msg-21 edited')).toEqual({ handled: false, text: 'msg-21 edited' })
     expect(recallNextPrompt(st, 's1', 'msg-21 edited')).toEqual({ handled: false, text: 'msg-21 edited' })
     expect(recallPrevPrompt(st, 's2', '')).toEqual({ handled: false, text: '' })
+
+    expect(recallPrevPrompt(st, 's2', '无历史草稿', undefined, { allowStashDraft: true })).toEqual({ handled: false, text: '无历史草稿' })
+    expect(recallPrevPrompt(st, 's1', '草稿待存', undefined, { allowStashDraft: true })).toEqual({ handled: true, text: 'msg-22' })
+    expect(recallPrevPrompt(st, 's1', 'msg-22', undefined, { allowStashDraft: true })).toEqual({ handled: true, text: 'msg-21' })
+    expect(recallNextPrompt(st, 's1', 'msg-21')).toEqual({ handled: true, text: 'msg-22' })
+    expect(recallNextPrompt(st, 's1', 'msg-22')).toEqual({ handled: true, text: '草稿待存' })
+    expect(recallPrevPrompt(st, 's-fb', '草稿fb', 'fallback-1', { allowStashDraft: true })).toEqual({ handled: true, text: 'fallback-1' })
+    expect(recallNextPrompt(st, 's-fb', 'fallback-1')).toEqual({ handled: true, text: '草稿fb' })
   })
 
   it('compact + menu keeps DOM invariant, toggles on click/Escape/outside, and integrates QuickCommands', async () => {

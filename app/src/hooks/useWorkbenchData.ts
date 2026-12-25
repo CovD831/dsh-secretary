@@ -97,9 +97,11 @@ export function useWorkbenchData(
     setConnectors(conns); setConnectorPresets(cPresets); setSwarms(swRes.swarms ?? [])
     if (memRes) { setMemoryAttention((memRes.attention ?? []).filter(a => a.status === 'pending' || a.status === 'asked')); setDreamerRunning(Boolean(memRes.dreamer?.running)) }
     if (propRes) setEvalProposals([...(propRes.proposals ?? [])])
-    secBusyRef.current = Boolean(hl.chatInFlight)
-    bossTurnInFlightRef.current = Boolean(hl.chatInFlight)
-    setSecBusy(Boolean(hl.chatInFlight))
+    const inFlight = Boolean(hl.chatInFlight)
+    secBusyRef.current = inFlight
+    bossTurnInFlightRef.current = inFlight
+    setSecBusy(inFlight)
+    if (!inFlight) { activeAttemptIdRef.current = null; setSecStream(''); setSecTools([]) }
     setSseStartSeq(prev => (prev === null ? Math.max(fd.latestSeq, hl.latestSeq) : prev))
     void api.listHarnesses().then(list => { if (bootEpochRef.current === epoch) setHarnesses(list) }).catch(() => undefined)
     void govApi.getDoctor('static').then(rep => {
@@ -148,11 +150,27 @@ export function useWorkbenchData(
     if (propRes) setEvalProposals([...(propRes.proposals ?? [])])
   }, [])
 
+  const handleReconnect = useCallback(() => {
+    void bootstrap()
+    const curId = activeIdRef.current
+    if (!curId || curId === 'secretary') return
+    const epoch = ++loadEpochRef.current
+    loadingMoreRef.current = false
+    void api.getThread(curId).then(res => {
+      if (loadEpochRef.current !== epoch || activeIdRef.current !== curId) return
+      setThreads(prev => prev.some(t => t.id === res.thread.id) ? prev.map(t => (t.id === res.thread.id ? res.thread : t)) : [res.thread, ...prev])
+      setTimeline(res.rows.map(r => r.item))
+      setHasMore(res.hasMore)
+      setNextBeforeSeq(res.nextBeforeSeq)
+    }).catch(() => undefined)
+  }, [bootstrap])
+
   useEffect(() => {
     if (!enabled || sseStartSeq === null) return
     return connectSse({
       initialSeq: sseStartSeq,
       onState: setConn,
+      onReconnect: handleReconnect,
       onEvent: createWorkbenchBusHandler({
         activeIdRef, activeAttemptIdRef, secBusyRef, bossTurnInFlightRef, onPulseBusEventRef,
         onSelectActiveId, setSecBusy, setSecStream, setSecTools, setFeed, setThreads, setTimeline,
@@ -160,7 +178,7 @@ export function useWorkbenchData(
         setSettings, setConnectors, setSwarms, setRecentSwarmPosts, refreshMemoryInbox,
       }),
     })
-  }, [enabled, fleetKey, sseStartSeq, onSelectActiveId, refreshMemoryInbox])
+  }, [enabled, fleetKey, sseStartSeq, onSelectActiveId, refreshMemoryInbox, handleReconnect])
 
   const loadMoreTimeline = useCallback(async (threadId: string) => {
     if (!nextBeforeSeq || loadingMoreRef.current) return

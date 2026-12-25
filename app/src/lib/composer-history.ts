@@ -6,6 +6,7 @@ export interface SessionHistoryState {
   activeKey: string | null
   cursor: number | null
   activeText: string | null
+  stashedDraft: string | null
 }
 
 export interface HistoryRecallResult {
@@ -30,7 +31,7 @@ export function mergeUniqueAttachments<T extends { readonly id: string }>(prev: 
 }
 
 export function createHistoryState(): SessionHistoryState {
-  return { bySession: {}, activeKey: null, cursor: null, activeText: null }
+  return { bySession: {}, activeKey: null, cursor: null, activeText: null, stashedDraft: null }
 }
 
 export function pushSentHistory(state: SessionHistoryState, sessionKey: string, text: string): void {
@@ -44,6 +45,7 @@ export function pushSentHistory(state: SessionHistoryState, sessionKey: string, 
   state.activeKey = null
   state.cursor = null
   state.activeText = null
+  state.stashedDraft = null
 }
 
 function isRecallActive(state: SessionHistoryState, sessionKey: string, currentDraft: string): boolean {
@@ -58,11 +60,21 @@ export function recallPrevPrompt(
   sessionKey: string,
   currentDraft: string,
   fallbackLastPrompt?: string,
+  opts?: { readonly allowStashDraft?: boolean },
 ): HistoryRecallResult {
   const active = isRecallActive(state, sessionKey, currentDraft)
-  if (!active && currentDraft !== '') return { handled: false, text: currentDraft }
-
   const entries = state.bySession[sessionKey] ?? []
+  if (!active) {
+    if (currentDraft === '') {
+      state.stashedDraft = null
+    } else {
+      if (!opts?.allowStashDraft || (entries.length === 0 && !fallbackLastPrompt?.trim())) {
+        return { handled: false, text: currentDraft }
+      }
+      state.stashedDraft = currentDraft
+    }
+  }
+
   if (entries.length === 0) {
     if (active) return { handled: true, text: state.activeText! }
     if (fallbackLastPrompt && fallbackLastPrompt.trim()) {
@@ -91,10 +103,12 @@ export function recallNextPrompt(
 
   const entries = state.bySession[sessionKey] ?? []
   if (state.cursor === -1 || state.cursor! >= entries.length - 1) {
+    const restored = state.stashedDraft ?? ''
     state.activeKey = null
     state.cursor = null
     state.activeText = null
-    return { handled: true, text: '' }
+    state.stashedDraft = null
+    return { handled: true, text: restored }
   }
 
   const nextIdx = state.cursor! + 1
