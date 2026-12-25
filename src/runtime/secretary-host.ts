@@ -44,7 +44,7 @@ export interface SecretaryHostOptions {
   readonly getExtraExtensions?: (ctx: { readonly mode: 'secretary' | TaskMode; readonly taskId?: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer }) => readonly InlineExtension[]
   readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: (ctx?: { readonly workDir: string; readonly mode: TaskMode }) => readonly string[]
   readonly getExtraSecretaryTools?: () => readonly ToolDefinition[]; readonly getRiskOracle?: () => ToolRiskOracle | undefined
-  readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string; readonly prompt: string; readonly getSessionId: () => string | undefined }) => readonly ToolDefinition[]
+  readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string; readonly prompt: string; readonly getSessionId: () => string | undefined; readonly onApprovalWait?: (waiting: boolean) => void }) => readonly ToolDefinition[]
   readonly consumeExtraTurnContext?: (maxWaitMs?: number) => Promise<string>
   readonly onSecretarySessionReset?: () => void
   readonly onThreadBriefed?: (threadId: string, turnId: string) => void

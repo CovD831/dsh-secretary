@@ -222,3 +222,33 @@
 - **损害与代价**: 重连 `onReconnect` 会触发一次全量只读 `bootstrap()` 与当前工位时间线重拉；`settings-catalog` 需同步维护 `pinyinFull` 词表；`hasMutatingGitRefCommand` 白名单以外未列举的新增只读 `git branch/tag` 旗标将保守归入 `shell-blind`（宁严勿漏）。
 - **证伪单测**: `tests/w11-sse-composer-fixes.spec.ts`, `tests/w11-gov-mobile-ui.spec.ts`, `tests/w11-backend-fixes.spec.ts`
 - **淘汰条件**: 若未来上游引入服务端持久增量流 Epoch 游标与全局 Zod 请求体校验中间件，或只读/写工具在内核层完全物理隔离不再经通用 shell 执行只读 `git` 查询，可简化客户端 `checkSeqRegression`、逐路由类型判断与 `hasMutatingGitRefCommand` 白名单（`Simplify`）。
+
+## [MECH-023] 非 Git 受管通用事务空间、全执行器 `stateDir` 隐私封锁与声明式 MCP `toolRisk`
+- **状态**: active
+- **动作**: Add
+- **来源**: v8.8 支柱 1（Ruling 1 零配置工作区可跑通用任务 + 多端 `stateDir` 防穿透封锁） · `src/workspaces/general-space.ts` + `src/runtime/workers.ts` + `src/runtime/worker-pi-exec.ts` + `src/runtime/worker-pi-settle.ts` + `src/runtime/external-worker-exec.ts` + `src/runtime/direct-threads/manager.ts` + `src/runtime/direct-threads/claude-driver.ts` + `src/runtime/mcp-registry.ts` + `src/runtime/worker-guard.ts`
+- **根因契约**: ① 当 `workspaces.length === 0` 或显式指定 `workspaceId: 'general'` 时，由 `provisionGeneralSpace` 在 `<stateDir>/spaces/<id>/artifacts/` 置备非 Git 受管空间（`spaceKind: 'general'`, `editMode: 'in-place'`），全链路（`worker-pi-exec`/`external-worker-exec`）跳过 Git diff-review 与 worktree，同时保护真实 monorepo 子目录与缺 `.git` 代码仓维持三态诚实 `unmeasured:not-git-repo`；② `buildSensitiveStateDenyReadDirs(stateDir)` 在全部 6 个执行器（含 `claude-driver.ts`）统一封锁 `connectors/models/memory/sessions/derived/state.sqlite*/mcp.json/interconnect`，防止 `general` 空间 `bash` 越级穿透宿主隐私；③ `mcp-registry.ts` 支持单服声明式 `toolRisk?: Record<string, 'safe' | 'ask'>`（禁通配符 `*`、导入时剥离、`safe` 不升权 `readonly` 且不绕过 `always-ask`），并由 `worker-guard.ts` 注入已解析风险表。
+- **提升了什么**: 零代码仓新用户开箱即可执行非 Git 文档/脚本/调研任务而不误伤真实代码仓，补齐全部 6 条执行链的 `stateDir` 读取封锁漏洞，消除高频只读 MCP 工具误弹窗同时守住安全下界。
+- **损害与代价**: 新增 `src/workspaces/general-space.ts`、`src/runtime/worker-pi-settle.ts` 与 `src/server/app-routes.ts`；非 Git 通用空间不产生 Git diff 补丁复核（仅依赖命令/产物核验）。
+- **证伪单测**: `tests/v88-general-space-mcp.spec.ts`, `tests/v88-e2e-wiring.spec.ts`
+- **淘汰条件**: 若未来所有通用任务均迁移至独立容器/微虚拟机根目录且 MCP 协议原生携带经过密码学签名的只读能力声明，可简化 `buildSensitiveStateDenyReadDirs` 与本地 `toolRisk` 映射表（`Simplify`）。
+
+## [MECH-024] 宿主 stdin 受控 `ego-browser` 桥接与 Ruling 3 高危动作单次闸
+- **状态**: active
+- **动作**: Add
+- **来源**: v8.8 支柱 2（Ruling 3 浏览器高危不可豁免单次审批与防逃逸） · `src/policy.ts` + `src/runtime/capabilities.ts` + `src/runtime/ego-browser/runner.ts` + `src/runtime/ego-browser/tools.ts` + `src/runtime/ego-browser/index.ts` + `src/server/app.ts`
+- **根因契约**: ① 严禁在 Worker `bash` 中直放任意 JS 执行（防止借 `ego-lite` 守护进程逃逸 Seatbelt 读取 `~/.dsh`/`.env`），改由 `EgoBrowserRunner` 通过 `stdin` + Base64 注入参数化脚本模板、强制 `dsh:<taskId>:<slug>` TaskSpace 命名空间并隔离/保留 `(user)` 标签页；② 强制双阶段 SSRF 校验并传入动态 `blockedLocalPorts`（覆盖主 HTTP `server.port()` 与模型回环代理端口，防 302 重定向击穿本机服务，违例回退 `about:blank` 并删截图），上传/输出路径死锁 `workDir` 禁软链穿越与敏感文件；③ 输出经 Vault 三变体脱敏 + 24KB 截断 + 随机 nonce `<untrusted_web_snapshot>` 包裹；④ `readonly` 仅注册观察工具，`ego_act` 高危/密码/提交/元数据不可读及 `ego_upload`/`ego_handoff` 经 `RulingManager` 强制单次审批（`maxGrantScope: 'once'`，即使 `full-trust` 亦不可豁免）并联动 `onApprovalWait` 暂停 Watchdog，任务结束自动异步调用 `cleanupEgoTaskSpaces` 清理孤儿空间。
+- **提升了什么**: 打通受控真实浏览器交互与人工扫码/滑块接力闭环，同时从进程执行边界、网络 SSRF、本地文件与人工审批四层封死浏览器逃逸与 Prompt Injection 直达真实账号的风险。
+- **损害与代价**: 新增 `src/runtime/ego-browser/` 3 个文件；受控脚本模板仅覆盖固定原子操作而非任意 Playwright 脚本，高危网页操作与上传需每次人工确认一次。
+- **证伪单测**: `tests/v88-ego-browser-bridge.spec.ts`, `tests/v88-e2e-wiring.spec.ts`
+- **淘汰条件**: 若未来浏览器本身运行于独立硬件/VM 沙箱且内置原生能力级权限签发与反注入策略，可简化宿主 stdin 参数化编译层（`Simplify`）。
+
+## [MECH-025] 开放 A2A `PeerEnvoy` 外交分身防火墙、`RelayHub` 穿透、`peer_envoy` 记忆白名单与 `AgentPack` 脱敏分享
+- **状态**: active
+- **动作**: Add
+- **来源**: v8.8 支柱 3（Ruling 2 `interconnect.enabled` 独立公网入站闸 + Mode A/B 互联） · `src/runtime/interconnect/` + `src/server/a2a-routes.ts` + `src/server/mobile-auth.ts` + `src/server/mobile-net.ts` + `src/server/relay-hub.ts` + `src/memory/types.ts` + `src/memory/recall.ts` + `src/server/app-routes.ts`
+- **根因契约**: ① Ruling 2：`interconnect.enabled`（默认 `false`）独立于 `mobileEnabled` 控制 `/.well-known/agent-card.json` 与 `/a2a*` 非回环放行（与 `server.listenHost`/`rebind` 联动），不认 `dsh_mob_sid` 且严锁 `/api/*`；② `PeerEnvoy` 仅持有 `recall_public_memory` 与非阻塞 `ask_owner_permission`（防 `RelayHub` 30s 超时死锁，转 `input-required` 后经 `ruling.decided` 异步续跑且拒批不泄批注），记忆召回对 `peer_envoy` fail-closed 仅放行 `m1/m4 + public + clean + public:*` 并跳过 FTS；③ 入站 Bearer SHA-256 `timingSafeEqual` + 原子日配额 `429` + `X-Dsh-A2A-Hop`/`Trace` 环路与跳数拦截 + `tasks/get|cancel` 跨 grant IDOR 防护；④ 出站 `peer_discover`/`peer_call` 走 SSRF 保护与 `ConnectorVault` 零明文注入（封锁本机回环防打自己）；⑤ `AgentPack` 导出全量扫描 Vault 三变体/`redactValue`/M2/`m0|m2` 路径并附 SHA-256 完整性摘要，导入拒代码文件且全资产默认失活/降权（守住 `[MECH-008]`）。
+- **提升了什么**: 使本机总秘可在严密防火墙隔离下与外部节点异步协商（`Mode B`）及安全分享能力包（`Mode A`），不暴露主人私人记忆、密钥、终端或内部 `/api/*` 控制面。
+- **损害与代价**: 新增 `src/runtime/interconnect/` 与 `src/server/a2a-routes.ts`；远端人工审批依赖 `tasks/get` 轮询而非长挂 HTTP 连接；离线分享包 `sha256` 仅保证完整性摘要而非密码学身份签名。
+- **证伪单测**: `tests/v88-a2a-interconnect.spec.ts`, `tests/v88-e2e-wiring.spec.ts`
+- **淘汰条件**: 若未来行业 A2A 协议原生标准化双向签发能力令牌、异步审批状态机与签名能力包格式，可收敛自研 `PeerEnvoy` 适配与 `AgentPack` 校验胶水（`Simplify`）。

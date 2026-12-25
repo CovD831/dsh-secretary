@@ -6,6 +6,7 @@ import type { Settings } from '../../policy.ts'
 import { cleanupClaudePreToolHook, prepareClaudePreToolHook, type PreparedClaudePreToolHook } from '../cli-adapters/claude-pretool-hook.ts'
 import { spawnSandboxedCli, type SandboxedCliHandle } from '../cli-adapters/sandbox-cli.ts'
 import { EXTERNAL_CAPABILITY_SPEND_PATTERNS, resolveCapabilitySandboxOpts } from '../capabilities.ts'
+import { buildSensitiveStateDenyReadDirs } from '../../workspaces/general-space.ts'
 import type { ProviderManager } from '../providers.ts'
 import { formatTextAttachmentsExcerpt } from '../workspace-files.ts'
 import { applyClaudeStreamLine, type ClaudePendingTurn } from './claude-parser.ts'
@@ -107,7 +108,7 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
     const proc = spawnSandboxedCli({
       harness: 'claude', command, args, workDir: this.deps.thread.workDir,
       tempDir: join(this.deps.stateDir, 'task-tmp', this.deps.thread.id),
-      extraDenyReadDirs: [join(this.deps.stateDir, 'connectors'), join(this.deps.stateDir, 'models')],
+      extraDenyReadDirs: buildSensitiveStateDenyReadDirs(this.deps.stateDir),
       ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
       ...(capSandbox.preserveXdgConfig ? { preserveXdgConfig: true } : {}),
       isolatedHome: override?.isolatedHome, env: overrideEnv, stdin: 'pipe',
