@@ -202,3 +202,13 @@
 - **损害与代价**: 诚实声明 `vault.key` 与 `vault.enc` 同机同用户信任边界（防上下文/工具/日志/公网隧道泄露，不防本机整盘拷贝）、`/reveal` 禁止手机公网隧道远程调取、新增 6 个薄模块文件与静态语法守卫约束。
 - **证伪单测**: `tests/v87-memory-crud.spec.ts`, `tests/v87-private-vault.spec.ts`, `tests/v87-vault-memory-ui.spec.ts`, `tests/v87-settings-guards.spec.ts`
 - **淘汰条件**: 未来接入 OS Keychain/Touch ID 托管主密钥或全面转向 Schema 声明式设置行渲染器时简化对应胶水与正则门禁（`Simplify`）。
+
+## [MECH-021] 原子多键无死锁子代理并发调度、受限真递归深度树与重启短命崩溃熔断护栏
+- **状态**: active
+- **动作**: Tighten
+- **来源**: v8.8 子代理并发与递归深度重构（吸收 DSH 全局 `maxConcurrentSubagents`/`maxSubagentDepth` 与启动崩环保护） · `src/policy.ts` + `src/runtime/workspace-semaphore.ts` + `src/runtime/subagent-delegation.ts` + `src/runtime/workers.ts` + `src/runtime/worker-pi-exec.ts` + `src/runtime/workitem-wiring.ts` + `src/runtime/secretary-host.ts` + `app/src/components/governance/SubagentRoutingSection.tsx` + `app/src/components/governance/SettingsWorkspacesPanel.tsx`
+- **根因契约**: ① 新增全局 `maxConcurrentSubagents`（1–16，默认回落 2）与 `maxSubagentDepth`（0–3，默认 1）覆盖原每仓编码上限 4 的狭窄约束，`WorkspaceSlotCoordinator` 对编码任务原子获取 `__global_coding__` + `repo:<canonical>` 双键（`in-place` 设 `exclusive: true` 独占互斥=1），`readonly` 走独立 `__global_readonly__` 快道，等待队列按三档优先级（`0` 恢复 > `1` 子任务深度优先 > `2` 根任务 FIFO）调度并在 `suspend({ retainExclusive: true })` 挂起让槽防父等子死锁；② 内置 `spawn_subagent`（`executionMode: 'sequential'`）实施深度硬门与单调不放大权限（禁 `readonly` 派生 `coding`、仅 `worktree` 父工蜂可同仓 `in-place` 直写 `coding` 子任务并继承 `capabilities`/`strictIsolation`、单父扇出上限 8、共享剩余非缓存计费 Token 预算 ≥ 2000 且子任务不重跑 `prepare`/`verifyCommands` 防重复开销与 M0 双重记账），`workitem-wiring.ts` 静默子任务 `task.started/completed/failed` 并将子任务审批沿 `resolveRootTaskId` 归并至根 WorkItem；③ `checkBootCrashLoopGuard` 检测连续 `>=2` 次 `<30s` 非正常重启时清空 `v3-owed-briefings` / `v7.8-owed-thread-briefings` 毒队列并向脊追加 `host.crash_loop_guarded`（退出时 `markCleanHostShutdown` 归零）；④ UI 收归「模型」页 `SubagentRoutingSection` 即改即存数字框并去除「工作区」页重复并发胶囊与框套框。
+- **提升了什么**: 消除父子嵌套等待的槽位死锁、跨仓编码并发失控、毒待补报队列引发的启动崩环及子任务污染 WorkItem/M0 预算，并将并发/深度治理收口到单一真源设置入口。
+- **损害与代价**: 外部 CLI 工位（非内置 Pi 会话）不注入 `spawn_subagent` 递归工具；连续短命崩溃熔断会丢弃当时排队的待补报通知（仅留系统提示与 M0 审计事件）；新增 `subagent-delegation.ts` 与 `SubagentRoutingSection.tsx` 两个薄模块。
+- **证伪单测**: `tests/v88-subagent-concurrency-depth.spec.ts`, `tests/v88-subagent-settings-ui.spec.ts`
+- **淘汰条件**: 若未来上游 Pi 引擎原生提供跨会话无死锁多键调度、受限递归树与托管崩溃熔断机制，可删除自研 `WorkspaceSlotCoordinator` 挂起胶水与 `checkBootCrashLoopGuard`（`Simplify`）。
