@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { createLocalBashOperations, createReadToolDefinition, truncateHead, type BashOperations, type ReadOperations, type ReadToolOptions } from '@earendil-works/pi-coding-agent'
 import { redactValue } from '../spine/redact.ts'
 import { filterCommandOutput, isFilterableCommand } from './output-filter.ts'
-import { buildMacOsSandboxProfile, buildSandboxChildEnv, canonicalPath, DEFAULT_BASH_TIMEOUT_SECONDS, IS_POSIX, killProcessGroup } from './process-control.ts'
+import { buildMacOsSandboxProfile, buildSandboxChildEnv, canonicalPath, createProcLeaseId, DEFAULT_BASH_TIMEOUT_SECONDS, IS_POSIX, killProcessGroup, reapProcessTree } from './process-control.ts'
 export { buildMacOsSandboxProfile, buildSandboxChildEnv } from './process-control.ts'
 export {
   checkReadonlyToolGuard, classifyToolRisk, CONNECTOR_TOOLS, FILE_WRITE_TOOLS, isHardRedline, SAFE_READ_TOOLS, SHELL_TOOLS,
@@ -143,12 +143,13 @@ export function createSandboxedBashOperations(workDir: string, options: Sandboxe
     const operations: BashOperations = {
       exec: (command, cwd, opts) => new Promise((resolveExec, rejectExec) => {
         if (opts.signal?.aborted) { resolveExec({ exitCode: 130 }); return }
+        const leaseId = createProcLeaseId()
         const child = spawn(SANDBOX_EXEC_BIN, ['-p', profile, shell, '-c', command], {
-          cwd, env: buildSandboxChildEnv(opts.env ?? process.env, realTmp, { preserveXdgConfig: options.preserveXdgConfig }), detached: IS_POSIX, stdio: ['ignore', 'pipe', 'pipe'],
+          cwd, env: buildSandboxChildEnv(opts.env ?? process.env, realTmp, { preserveXdgConfig: options.preserveXdgConfig, leaseId }), detached: IS_POSIX, stdio: ['ignore', 'pipe', 'pipe'],
         })
         let settled = false, killed = false, timer: ReturnType<typeof setTimeout> | undefined
         const acc = bufferOutput ? createOutputAccumulator(command, maxOut, spillDir, opts.onData) : undefined
-        const terminate = () => { if (!killed) { killed = true; killProcessGroup(child.pid) } }
+        const terminate = () => { if (!killed) { killed = true; killProcessGroup(child.pid, undefined, { leaseId }) } }
         const cleanup = () => { if (timer) clearTimeout(timer); opts.signal?.removeEventListener('abort', onAbort) }
         const finish = (res: { exitCode: number | null }) => { if (!settled) { settled = true; cleanup(); acc?.flush(); resolveExec(res) } }
         const onAbort = () => { terminate(); finish({ exitCode: 130 }) }
@@ -174,9 +175,17 @@ export function createSandboxedBashOperations(workDir: string, options: Sandboxe
   const fallback = createLocalBashOperations(options.shellPath ? { shellPath: options.shellPath } : undefined), fallbackSpillDir = options.tempDir ?? tmpdir()
   return { mode: 'local-fallback', operations: { exec: async (cmd, cwd, opts) => {
     const timeout = opts.timeout && opts.timeout > 0 ? opts.timeout : defaultTimeoutSec
-    if (!bufferOutput) return fallback.exec(cmd, cwd, { ...opts, timeout })
-    const acc = createOutputAccumulator(cmd, maxOut, fallbackSpillDir, opts.onData)
-    const res = await fallback.exec(cmd, cwd, { ...opts, timeout, onData: acc.push })
-    acc.flush(); return res
+    const leaseId = createProcLeaseId()
+    const env = buildSandboxChildEnv(opts.env ?? process.env, undefined, { preserveXdgConfig: options.preserveXdgConfig, leaseId })
+    const onAbort = () => { void reapProcessTree(undefined, { leaseId }) }
+    opts.signal?.addEventListener('abort', onAbort, { once: true })
+    const acc = bufferOutput ? createOutputAccumulator(cmd, maxOut, fallbackSpillDir, opts.onData) : undefined
+    try {
+      const res = await fallback.exec(cmd, cwd, { ...opts, env, timeout, onData: acc ? acc.push : opts.onData })
+      acc?.flush(); return res
+    } finally {
+      opts.signal?.removeEventListener('abort', onAbort)
+      void reapProcessTree(undefined, { leaseId })
+    }
   } } }
 }

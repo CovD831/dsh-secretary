@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  buildSeatbeltDenyEgoRules, canonicalPath, createInactivityWatchdog, DEFAULT_IDLE_TIMEOUT_MS, escapeSbpl, IS_POSIX,
+  buildSeatbeltDenyEgoRules, canonicalPath, createInactivityWatchdog, createProcLeaseId, DEFAULT_IDLE_TIMEOUT_MS, escapeSbpl, IS_POSIX,
   killProcessGroup, resolveWorktreeGitWriteRules, SEATBELT_DENY_ENV_RULES,
 } from '../process-control.ts'
 import { buildSandboxChildEnv, isOsSandboxAvailable } from '../sandbox.ts'
@@ -187,7 +187,8 @@ export function spawnSandboxedCli(opts: SpawnSandboxedCliOptions): SandboxedCliH
   if (realTmp) extraDirs.push(realTmp)
 
   const mergedBaseEnv = opts.env ? { ...process.env, ...opts.env } : process.env
-  const env = buildSandboxChildEnv(mergedBaseEnv, realTmp, { preserveXdgConfig: opts.preserveXdgConfig })
+  const leaseId = createProcLeaseId()
+  const env = buildSandboxChildEnv(mergedBaseEnv, realTmp, { preserveXdgConfig: opts.preserveXdgConfig, leaseId })
   let autoCleanupDir: string | undefined
   if (opts.harness === 'claude') {
     if (realTmp) env.CLAUDE_CODE_TMPDIR = realTmp
@@ -233,7 +234,7 @@ export function spawnSandboxedCli(opts: SpawnSandboxedCliOptions): SandboxedCliH
   const terminate = () => {
     if (terminating) return
     terminating = true
-    killProcessGroup(child.pid)
+    killProcessGroup(child.pid, undefined, { leaseId })
   }
 
   const defaultIdleMs = opts.readonly ? DEFAULT_IDLE_TIMEOUT_MS.readonly : DEFAULT_IDLE_TIMEOUT_MS.coding

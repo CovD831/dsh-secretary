@@ -2,6 +2,12 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
+import { PROC_LEASE_ENV_KEY, reapProcessTree, type ReapProcessTreeOptions } from './process-reaper.ts'
+export {
+  collectEscapedProcessTargets, createProcLeaseId, parsePsSnapshot, PROC_LEASE_ENV_KEY, readProcessTable, reapProcessTree,
+  type CollectEscapedTargetsOptions, type EscapedProcessTargets, type ProcessSnapshotInput, type ProcessSnapshotProvider,
+  type ProcessTableEntry, type ReapProcessTreeOptions, type ReapProcessTreeResult,
+} from './process-reaper.ts'
 
 export const IS_POSIX = process.platform !== 'win32'
 export const DEFAULT_BASH_TIMEOUT_SECONDS = 180
@@ -59,19 +65,17 @@ export function escapeSbpl(p: string): string {
   return p.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
 }
 
-function signalGroupOrPid(pid: number, signal: NodeJS.Signals): boolean {
-  if (IS_POSIX) {
-    try { process.kill(-pid, signal); return true } catch { /* fallback to single pid */ }
-  }
-  try { process.kill(pid, signal); return true } catch { return false }
-}
-
-/** 向独立进程组 (-pid) 先发 SIGTERM，宽限期后若仍存活补发 SIGKILL；定时器 unref 避免阻塞退出。 */
-export function killProcessGroup(pid: number | undefined, graceMs = 1500): void {
-  if (!pid || !Number.isInteger(pid) || pid <= 0) return
-  if (!signalGroupOrPid(pid, 'SIGTERM')) return
-  const timer = setTimeout(() => { signalGroupOrPid(pid, 'SIGKILL') }, Math.max(0, graceMs))
-  timer.unref?.()
+/** 向独立进程组 (-pid) 及同租约逃逸子树先发 SIGTERM，宽限期后若仍存活补发 SIGKILL；定时器 unref 避免阻塞退出。 */
+export function killProcessGroup(
+  pid: number | undefined,
+  graceMsOrOpts: number | ReapProcessTreeOptions = 1500,
+  maybeOpts?: ReapProcessTreeOptions,
+): void {
+  const opts = typeof graceMsOrOpts === 'number'
+    ? { ...maybeOpts, graceMs: graceMsOrOpts }
+    : { ...graceMsOrOpts, ...maybeOpts }
+  if ((!pid || !Number.isInteger(pid) || pid <= 0) && !opts.leaseId) return
+  void reapProcessTree(pid, opts)
 }
 
 export interface InactivityWatchdog {
@@ -178,7 +182,7 @@ export function buildMacOsSandboxProfile(
 export function buildSandboxChildEnv(
   baseEnv: NodeJS.ProcessEnv,
   realTmp?: string,
-  opts?: { readonly preserveXdgConfig?: boolean },
+  opts?: { readonly preserveXdgConfig?: boolean; readonly leaseId?: string },
 ): NodeJS.ProcessEnv {
   const safeBase: NodeJS.ProcessEnv = {
     ...baseEnv,
@@ -188,6 +192,7 @@ export function buildSandboxChildEnv(
     COREPACK_ENABLE_DOWNLOAD_PROMPT: '0',
     pnpm_config_verify_deps_before_run: 'false',
     pnpm_config_manage_package_manager_versions: 'false',
+    ...(opts?.leaseId ? { [PROC_LEASE_ENV_KEY]: opts.leaseId } : {}),
   }
   delete safeBase['SECRETARY_VAULT_KEY']
   if (!realTmp) return safeBase

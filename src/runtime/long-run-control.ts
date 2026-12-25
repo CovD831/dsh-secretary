@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import type { TaskStore } from '../storage/task-store.ts'
-import { canonicalPath, IS_POSIX, killProcessGroup } from './process-control.ts'
+import { canonicalPath, createProcLeaseId, IS_POSIX, killProcessGroup } from './process-control.ts'
 import { buildMacOsSandboxProfile, buildSandboxChildEnv, isOsSandboxAvailable } from './sandbox.ts'
 
 const SANDBOX_EXEC_BIN = '/usr/bin/sandbox-exec'
@@ -202,7 +202,8 @@ export async function runWorkspacePrepare(opts: RunWorkspacePrepareOptions): Pro
   const realTmp = canonicalPath(tempDir)
   const profile = buildMacOsSandboxProfile(opts.workDir, [realTmp], [join(opts.stateDir, 'connectors'), join(opts.stateDir, 'models')])
   const mergedBaseEnv = opts.env ? { ...process.env, ...opts.env } : process.env
-  const childEnv = buildSandboxChildEnv(mergedBaseEnv, realTmp)
+  const leaseId = createProcLeaseId()
+  const childEnv = buildSandboxChildEnv(mergedBaseEnv, realTmp, { leaseId })
   const timeoutMs = opts.timeoutMs ?? 120_000
 
   return new Promise<RunWorkspacePrepareResult>(resolve => {
@@ -227,7 +228,7 @@ export async function runWorkspacePrepare(opts: RunWorkspacePrepareOptions): Pro
     const terminate = () => {
       if (killed) return
       killed = true
-      killProcessGroup(child.pid)
+      killProcessGroup(child.pid, undefined, { leaseId })
     }
     const finish = (ok: boolean, error?: string) => {
       if (settled) return
