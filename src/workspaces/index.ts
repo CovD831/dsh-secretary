@@ -15,6 +15,7 @@ export {
   WORKSPACE_ID_PATTERN,
   checkMandateIsolation,
   createWorkspaceRegistry,
+  formatWorkspaceBrief,
   isActionWithinIsolation,
   readWorkspaceBrief,
   registerDispatchIsolationGate,

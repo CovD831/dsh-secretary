@@ -32,7 +32,7 @@ import type { TaskBriefDistiller } from './task-distiller.ts'
 import { WorkItemManager } from './work-items.ts'
 import { TaskRunner, type TaskMode, type ToolRiskOracle } from './workers.ts'
 import { buildWebTools, WebSearchConfigStore } from './web-tools.ts'
-import { clearPendingTaskContext, removePendingTaskContext } from './workitem-wiring.ts'
+import { clearPendingTaskContext, removePendingTaskContext, type WatchSyncSource } from './workitem-wiring.ts'
 
 export interface FeedEntry {
   readonly id: string; readonly at: string; readonly role: 'boss' | 'secretary' | 'system'; readonly kind: 'message' | 'delivery' | 'ruling' | 'memory'
@@ -48,6 +48,7 @@ export interface SecretaryHostOptions {
   readonly consumeExtraTurnContext?: (maxWaitMs?: number) => Promise<string>
   readonly onSecretarySessionReset?: () => void
   readonly onThreadBriefed?: (threadId: string, turnId: string) => void
+  readonly getWatches?: () => WatchSyncSource | undefined
   readonly inlineReadonlyTimeoutMs?: number; readonly webFetchImpl?: typeof fetch
 }
 
@@ -123,6 +124,7 @@ export class SecretaryHost {
       getLeafId: () => this.secretarySessionManager?.getLeafId() ?? null, rollbackPreempted: prevLeafId => this.rollbackSessionToLeaf(prevLeafId),
       abortSession: async () => { await this.secretarySession?.abort() }, appendFeed: e => this.appendFeed(e),
       ...(opts.onThreadBriefed ? { onThreadBriefed: opts.onThreadBriefed } : {}),
+      ...(opts.getWatches ? { getWatches: opts.getWatches } : {}),
       onTaskDream: rec => { if (!this.closed && !this.getSettings().paused && rec.sessionId && this.providers.resolveRoleModel('dreamer', this.getSettings())) this.emitDreamIfUpdated(this.dreamer.runNow({ sessionId: rec.sessionId, force: false, runDeep: false, trigger: 'ticket_end', ...(rec.workspaceId ? { defaultWorkspace: rec.workspaceId } : {}) })) },
     })
     this.briefingExec = sub.briefingExec; this.briefing = sub.briefing; this.distiller = sub.distiller
@@ -136,7 +138,7 @@ export class SecretaryHost {
       host.tasks.reconcileStaleOnBoot()
       for (const id of bootStaleIds) { const rec = host.tasks.get(id); if (rec?.status === 'cancelled') host.bus.emit('task.cancelled', rec, rec.endedAt) }
       host.rulings.reconcileStaleOnBoot()
-      host.workItems.syncFromState(host.tasks.list(), host.rulings.list())
+      host.workItems.syncFromState(host.tasks.list(), host.rulings.list(), options.getWatches?.()?.list({ includeClosed: true }))
       await host.memory.init(); await host.ftsIndex.open(); await host.transcriptFts.open()
       await host.epochInjector.refreshResidentCache().catch(() => undefined)
       host.briefing.restoreOwed()

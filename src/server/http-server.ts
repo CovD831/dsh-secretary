@@ -258,7 +258,7 @@ export class SecretaryHttpServer {
     if (method === 'POST' && p === '/api/workspaces/pick') { send(200, await pickDirectoryDialog()); return }
     if (method === 'PUT' && p === '/api/workspaces') {
       const body = await read<{ workspaces?: unknown[] }>()
-      const normalized = await normalizeAndValidateWorkspaces(body.workspaces ?? [])
+      const normalized = await normalizeAndValidateWorkspaces(body.workspaces ?? [], host.stateDir)
       const updated = host.updateSettings({ workspaces: normalized as never })
       send(200, { items: updated.workspaces })
       return

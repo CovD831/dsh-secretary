@@ -107,6 +107,7 @@ export function MobileFocusScreen(props: MobileFocusScreenProps) {
             rulings={props.rulings}
             grants={props.grants}
             watches={props.watches}
+            workItems={props.workItems}
             threads={props.threads}
             tasks={props.tasks}
             workflowRuns={props.workflowRuns}

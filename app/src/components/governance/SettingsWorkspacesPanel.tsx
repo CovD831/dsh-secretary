@@ -1,115 +1,17 @@
-/** 工作区管理子面板：增删 Git 工作区、收拢编辑模式到高级配置并清理过期 Worktree。 */
-import { FolderPlus, Save, Trash2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+/** 工作区与命名通用空间管理子面板：支持添加 Git 仓或创建非 Git 事务空间、编辑高级配置与清理过期 Worktree。 */
+import { FolderPlus, Trash2 } from 'lucide-react'
+import { useState } from 'react'
 import { api } from '../../lib/api'
 import { govApi } from '../../lib/api-gov'
 import { requestGovSection, type GovSectionId } from '../../lib/gov-deep-link'
 import type { WorkspaceDef } from '../../types'
 import { SegmentedControl, type SegmentedOption } from './SegmentedControl'
+import { WorkspaceAdvancedEditor } from './WorkspaceAdvancedEditor'
 
-const EDIT_MODE_OPTIONS: readonly SegmentedOption<'worktree' | 'in-place'>[] = [
-  { value: 'worktree', label: 'Worktree 隔离' }, { value: 'in-place', label: '原地修改' },
+const CREATE_KIND_OPTIONS: readonly SegmentedOption<'git' | 'space'>[] = [
+  { value: 'git', label: 'Git 仓库' },
+  { value: 'space', label: '通用空间' },
 ]
-const ISOLATION_OPTIONS: readonly SegmentedOption<'I1' | 'I2' | 'I3' | 'I4' | 'I5'>[] = [
-  { value: 'I1', label: 'I1' }, { value: 'I2', label: 'I2' }, { value: 'I3', label: 'I3' },
-  { value: 'I4', label: 'I4' }, { value: 'I5', label: 'I5' },
-]
-const APPROVAL_OPTIONS: readonly SegmentedOption<'' | 'always-ask' | 'smart-auto' | 'full-trust'>[] = [
-  { value: '', label: '跟随全局', title: '跟随全局审批档位' },
-  { value: 'smart-auto', label: '智能审批', title: 'smart-auto（风险动作触发）' },
-  { value: 'always-ask', label: '逐次确认', title: 'always-ask（写/命令每次审批）' },
-  { value: 'full-trust', label: '全自动', title: 'full-trust（仅硬红线拦截）' },
-]
-
-function parseListInput(raw: string, byLineOnly: boolean): string[] {
-  const re = byLineOnly ? /\r?\n/ : /[\r\n,]+/
-  return raw.split(re).map(s => s.trim()).filter(Boolean)
-}
-
-function WorkspaceAdvancedEditor(props: {
-  readonly ws: WorkspaceDef
-  readonly busy: boolean
-  readonly onSave: (patch: Partial<WorkspaceDef>) => Promise<void>
-}) {
-  const [editMode, setEditMode] = useState<'worktree' | 'in-place'>(props.ws.editMode ?? 'worktree')
-  const [verifyText, setVerifyText] = useState((props.ws.verifyCommands ?? []).join('\n'))
-  const [branchPrefix, setBranchPrefix] = useState(props.ws.branchPrefix ?? 'sec/')
-  const [isolation, setIsolation] = useState<'I1' | 'I2' | 'I3' | 'I4' | 'I5'>(props.ws.isolation ?? 'I2')
-  const [approvalMode, setApprovalMode] = useState<'' | 'always-ask' | 'smart-auto' | 'full-trust'>(props.ws.approvalMode ?? '')
-  const [prepare, setPrepare] = useState(props.ws.prepare ?? '')
-  const [cowText, setCowText] = useState((props.ws.cowPaths ?? []).join(', '))
-
-  useEffect(() => {
-    setEditMode(props.ws.editMode ?? 'worktree')
-    setVerifyText((props.ws.verifyCommands ?? []).join('\n'))
-    setBranchPrefix(props.ws.branchPrefix ?? 'sec/')
-    setIsolation(props.ws.isolation ?? 'I2')
-    setApprovalMode(props.ws.approvalMode ?? '')
-    setPrepare(props.ws.prepare ?? '')
-    setCowText((props.ws.cowPaths ?? []).join(', '))
-  }, [props.ws])
-
-  const submit = () => void props.onSave({
-    editMode,
-    verifyCommands: parseListInput(verifyText, true),
-    branchPrefix: branchPrefix.trim() || 'sec/',
-    isolation,
-    approvalMode: approvalMode || undefined,
-    prepare: prepare.trim() || undefined,
-    cowPaths: parseListInput(cowText, false),
-  })
-
-  return (
-    <details className="gov-details" data-testid={`ws-advanced-${props.ws.id}`}>
-      <summary>高级配置（编辑模式 · 验证命令 · 分支前缀 · 隔离与单仓审批）</summary>
-      <div className="gov-details-body">
-        <div className="field">
-          <span className="field-label">编辑模式</span>
-          <SegmentedControl size="xs" testId={`ws-editmode-${props.ws.id}`} ariaLabel={`${props.ws.id} 编辑模式`}
-            options={EDIT_MODE_OPTIONS} value={editMode} onChange={setEditMode} />
-          {editMode === 'in-place' && (
-            <span className="gov-row-sub">原地修改直接在原目录读写，强制单任务互斥（并发为 1）</span>
-          )}
-        </div>
-        <div className="field-row">
-          <label className="field">
-            <span className="field-label">分支前缀</span>
-            <input className="input mono" value={branchPrefix} onChange={e => setBranchPrefix(e.target.value)} placeholder="sec/" />
-          </label>
-          <div className="field">
-            <span className="field-label">隔离等级</span>
-            <SegmentedControl size="xs" testId={`ws-isolation-${props.ws.id}`} ariaLabel={`${props.ws.id} 隔离等级`}
-              options={ISOLATION_OPTIONS} value={isolation} onChange={setIsolation} />
-          </div>
-        </div>
-        <div className="field-row">
-          <div className="field">
-            <span className="field-label">单仓审批档位</span>
-            <SegmentedControl size="xs" testId={`ws-approval-${props.ws.id}`} ariaLabel={`${props.ws.id} 单仓审批档位`}
-              options={APPROVAL_OPTIONS} value={approvalMode} onChange={setApprovalMode} />
-          </div>
-          <label className="field">
-            <span className="field-label">准备命令</span>
-            <input className="input mono" value={prepare} onChange={e => setPrepare(e.target.value)} placeholder="如：pnpm install --frozen-lockfile" />
-          </label>
-        </div>
-        <label className="field">
-          <span className="field-label">验证命令（每行一条）</span>
-          <textarea className="gov-textarea mono" rows={3} value={verifyText} onChange={e => setVerifyText(e.target.value)} placeholder="pnpm typecheck&#10;pnpm test" />
-        </label>
-        <label className="field">
-          <span className="field-label">共享路径（逗号或换行分隔）</span>
-          <textarea className="gov-textarea mono" rows={2} value={cowText} onChange={e => setCowText(e.target.value)} placeholder="node_modules, .cache" />
-        </label>
-        <div className="topbar-group">
-          <button type="button" className="btn btn-primary btn-xs" disabled={props.busy} onClick={submit}>
-            <Save size={12} /> 保存高级配置
-          </button>
-        </div>
-      </div>
-    </details>
-  )
-}
 
 export function SettingsWorkspacesPanel(props: {
   readonly workspaces: readonly WorkspaceDef[]
@@ -117,10 +19,13 @@ export function SettingsWorkspacesPanel(props: {
   readonly onMessage: (msg: string) => void
   readonly onRefresh: () => void
 }) {
+  const [createKind, setCreateKind] = useState<'git' | 'space'>('git')
   const [wsId, setWsId] = useState('')
   const [wsRepo, setWsRepo] = useState('')
   const [wsBranch, setWsBranch] = useState('main')
   const [wsEditMode, setWsEditMode] = useState<'worktree' | 'in-place'>('worktree')
+  const [spaceId, setSpaceId] = useState('')
+  const [spaceDesc, setSpaceDesc] = useState('')
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -149,6 +54,19 @@ export function SettingsWorkspacesPanel(props: {
     ]
     const ok = await persistList(next, `已保存工作区 ${id}`)
     if (ok) { setWsId(''); setWsRepo(''); setWsEditMode('worktree') }
+  }
+
+  const addNamedSpace = async () => {
+    const id = spaceId.trim()
+    if (!id) { props.onMessage('请填写空间英文短标识（如 douyin-ops）'); return }
+    setBusy(true)
+    try {
+      await govApi.createSpace({ id, ...(spaceDesc.trim() ? { description: spaceDesc.trim() } : {}) })
+      props.onMessage(`已创建通用空间 ${id}`)
+      setSpaceId(''); setSpaceDesc('')
+      props.onRefresh()
+    } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
+    finally { setBusy(false) }
   }
 
   const pickRepoDir = async () => {
@@ -191,31 +109,53 @@ export function SettingsWorkspacesPanel(props: {
       </div>
 
       <div className="field">
-        <div className="field-row">
-          <input className="input mono" value={wsId} onChange={e => setWsId(e.target.value)} placeholder="工作区别名（小写字母/数字/连字符）" />
-          <input className="input mono" value={wsBranch} onChange={e => setWsBranch(e.target.value)} placeholder="基线分支（默认 main）" />
-        </div>
-        <div className="topbar-group">
-          <input className="input mono" value={wsRepo} onChange={e => setWsRepo(e.target.value)} placeholder="仓库绝对路径" />
-          <button type="button" className="btn btn-sm" onClick={() => void pickRepoDir()}>选目录</button>
-          <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void addWorkspace()}>
-            <FolderPlus size={13} /> 添加
-          </button>
-        </div>
+        <SegmentedControl size="xs" testId="ws-create-kind" ariaLabel="新建类型" options={CREATE_KIND_OPTIONS} value={createKind} onChange={setCreateKind} />
+        {createKind === 'git' ? (
+          <>
+            <div className="field-row">
+              <input className="input mono" value={wsId} onChange={e => setWsId(e.target.value)} placeholder="工作区别名（小写字母/数字/连字符）" />
+              <input className="input mono" value={wsBranch} onChange={e => setWsBranch(e.target.value)} placeholder="基线分支（默认 main）" />
+            </div>
+            <div className="topbar-group">
+              <input className="input mono" value={wsRepo} onChange={e => setWsRepo(e.target.value)} placeholder="仓库绝对路径" />
+              <button type="button" className="btn btn-sm" onClick={() => void pickRepoDir()}>选目录</button>
+              <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void addWorkspace()}>
+                <FolderPlus size={13} /> 添加
+              </button>
+            </div>
+          </>
+        ) : (
+          <div className="topbar-group">
+            <input className="input mono" data-testid="space-create-id" value={spaceId} onChange={e => setSpaceId(e.target.value)} placeholder="空间标识（如 douyin-ops）" />
+            <input className="input" data-testid="space-create-desc" value={spaceDesc} onChange={e => setSpaceDesc(e.target.value)} placeholder="用途说明（可选）" maxLength={200} />
+            <button type="button" className="btn btn-primary btn-sm" data-testid="space-create-submit" disabled={busy} onClick={() => void addNamedSpace()}>
+              <FolderPlus size={13} /> 创建空间
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="gov-list" data-setting-id="workspaces-advanced">
         {props.workspaces.length === 0 ? (
-          <div className="muted">尚未注册工作区。</div>
+          <div className="muted">尚未注册工作区或通用空间。</div>
         ) : props.workspaces.map(w => (
           <div key={w.id} className="gov-card">
             <div className="gov-card-head">
               <div className="gov-row-main">
                 <span className="gov-row-title">
-                  {w.id} <span className="pill mono">{w.baseBranch}</span>
-                  {w.editMode === 'in-place' && <span className="pill">原地互斥</span>}
+                  {w.id}
+                  {w.kind === 'space' ? (
+                    <span className="pill pill-sage">通用空间</span>
+                  ) : (
+                    <>
+                      <span className="pill mono">{w.baseBranch}</span>
+                      {w.editMode === 'in-place' && <span className="pill">原地互斥</span>}
+                    </>
+                  )}
                 </span>
-                <span className="gov-row-sub mono">{w.repository}</span>
+                <span className="gov-row-sub mono">
+                  {w.kind === 'space' && w.description ? `${w.description} · ${w.repository}` : w.repository}
+                </span>
               </div>
               <div className="topbar-group">
                 {confirmRemoveId === w.id ? (
@@ -225,7 +165,7 @@ export function SettingsWorkspacesPanel(props: {
                       className="btn btn-danger btn-xs"
                       onClick={() => {
                         setConfirmRemoveId(null)
-                        void persistList(props.workspaces.filter(x => x.id !== w.id), `已移除工作区 ${w.id}`)
+                        void persistList(props.workspaces.filter(x => x.id !== w.id), `已移除 ${w.id}`)
                       }}
                     >
                       确认移除
@@ -233,7 +173,7 @@ export function SettingsWorkspacesPanel(props: {
                     <button type="button" className="btn btn-ghost btn-xs" onClick={() => setConfirmRemoveId(null)}>取消</button>
                   </>
                 ) : (
-                  <button type="button" className="btn btn-ghost btn-xs" title="移除工作区" onClick={() => setConfirmRemoveId(w.id)}>
+                  <button type="button" className="btn btn-ghost btn-xs" title="移除" onClick={() => setConfirmRemoveId(w.id)}>
                     <Trash2 size={12} />
                   </button>
                 )}
@@ -252,6 +192,7 @@ export function SettingsWorkspacesPanel(props: {
                     const merged: WorkspaceDef = { ...x, ...patch }
                     if (patch.approvalMode === undefined) delete (merged as { approvalMode?: unknown }).approvalMode
                     if (patch.prepare === undefined) delete (merged as { prepare?: unknown }).prepare
+                    if (patch.description === undefined) delete (merged as { description?: unknown }).description
                     return merged
                   }),
                   `已保存 ${w.id} 高级配置`,

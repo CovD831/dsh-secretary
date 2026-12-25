@@ -252,7 +252,7 @@ export function DiffDock(props: DiffDockProps) {
 
         {focusActive ? (
           <FocusInboxPanel
-            rulings={props.rulings} grants={props.grants} watches={props.watches} threads={props.threads}
+            rulings={props.rulings} grants={props.grants} watches={props.watches} workItems={props.workItems} threads={props.threads}
             tasks={props.tasks} workflowRuns={props.workflowRuns} workspaces={props.workspaces}
             memoryAttention={props.memoryAttention} evalProposals={props.evalProposals} secBusy={props.secBusy}
             onResolveMemoryAttention={props.onResolveMemoryAttention} onAdoptProposal={props.onAdoptProposal} onOpenModules={props.onOpenModules}

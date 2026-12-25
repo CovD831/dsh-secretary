@@ -5,6 +5,7 @@ import { api } from '../../lib/api'
 import { govApi } from '../../lib/api-gov'
 import type { AppSettings, CalibrationStatus, PatrolStatusView, WebSearchConfigView } from '../../types'
 import { SettingsDoctorCard } from './SettingsDoctorCard'
+import { SettingsStorageCard } from './SettingsStorageCard'
 
 const WEB_PROVIDERS = [
   ['auto', '自动选择'],
@@ -144,6 +145,7 @@ export function SettingsOpsPanel(props: {
   return (
     <div className="gov-section">
       <SettingsDoctorCard onMessage={props.onMessage} />
+      <SettingsStorageCard onMessage={props.onMessage} />
       <section className="gov-section">
         <div className="gov-section-head">
           <h3 className="gov-section-title">联网检索</h3>

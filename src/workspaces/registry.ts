@@ -54,9 +54,26 @@ export function readWorkspaceBrief(repo: string): string {
   return clean
 }
 
+export function formatWorkspaceBrief(ws: Pick<WorkspaceDef, 'kind' | 'repository' | 'description'>): string {
+  const d = ws.description?.trim()
+  if (d) return d.replace(/\s+/g, ' ').slice(0, 64)
+  return ws.kind === 'space' ? '' : readWorkspaceBrief(ws.repository)
+}
+
 export function validateWorkspaceDef(def: WorkspaceDef): WorkspaceDef {
   if (!WORKSPACE_ID_PATTERN.test(def.id)) {
     throw new Error(`工作区 id "${def.id}" 非法，必须匹配 ${WORKSPACE_ID_PATTERN.source}`)
+  }
+  if (def.id === 'general') {
+    throw new Error('工作区 id "general" 为系统保留名称')
+  }
+  if (def.kind === 'space') {
+    if (def.editMode === 'worktree') {
+      throw new Error(`通用空间 "${def.id}" 不能使用 worktree 编辑模式`)
+    }
+    if (/^(?:tk|th)-/.test(def.id)) {
+      throw new Error(`通用空间 id "${def.id}" 不能使用保留前缀 tk- 或 th-`)
+    }
   }
   if (!isAbsolute(def.repository)) {
     throw new Error(`工作区 "${def.id}" 的 repository 必须为绝对路径: "${def.repository}"`)

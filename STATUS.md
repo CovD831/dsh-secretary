@@ -1,26 +1,25 @@
-# STATUS — dsh-secretary (`v3-pi-core` · v8.8 General Spaces, Governed `ego-browser` Bridge & Open A2A Interconnect)
+# STATUS — dsh-secretary (`v3-pi-core` · v8.9 Named Spaces, Worktree GC & Storage Hygiene)
 
-> 更新日期：2026-12-25 ｜ 功能基线提交：`b94222f`（含 `701d61f..b94222f`）｜ 产物：`app/dist/` 与 `lib/` 已最新构建
+> 更新日期：2026-12-26 ｜ 功能基线：基于 `fe78bf7` 的本地未提交改动（v8.9 `[MECH-026]` + `[MECH-027]`）｜ 产物：`app/dist/` 与 `lib/` 已最新构建
 
 ## 当前基线
-- **非 Git 受管通用空间与声明式 MCP `toolRisk`（`[MECH-023]`）**：
-  - `src/workspaces/general-space.ts`, `src/runtime/worker-pi-settle.ts`, `src/runtime/workers.ts`, `src/runtime/direct-threads/provision-helper.ts`：Ruling 1 严格路由（仅无工作区时自动进 `<stateDir>/spaces/<id>/artifacts/`，有仓须显式 `workspaceId="general"` 且保留 `'general'` 禁用仓名）；6 个执行器统一拦截 `buildSensitiveStateDenyReadDirs(stateDir)`；`general` 诚实跳过 Git diff-review，非 `general` 真仓缺 `.git` 报 `unmeasured:not-git-repo`；`McpRegistry` 支持声明式 `toolRisk`（拒 `*`、剥离导入、含 `__` 前缀精确匹配、`safe` 不升权 `readonly` 且不绕过 `always-ask`）。
-- **宿主受控 `ego-browser` 桥接（`[MECH-024]`）**：
-  - `src/runtime/ego-browser/{runner.ts,script-template.ts,tools.ts,index.ts}`, `src/policy.ts`, `src/runtime/capabilities.ts`, `src/runtime/worker-guard.ts`：通过 `spawn(..., { shell: false })` + stdin Base64-JSON 传参禁止 LLM 任意 JS/CDP/fetch 与 bash 逃逸；兼容真机 `ego-browser` v2.3.1（stdout/stderr 合并解析、跳过 SDK 无标签锚点页、`only_within_viewport` 与 `@ref`/`loc=` subtree 检查）；双阶段 SSRF 拦截含 `blockedLocalPorts`（Secretary 与模型代理端口）；`realpathSync`/`lstatSync` 路径死锁；Ruling 3 强制高危点击/不可检元素/上传在含 `full-trust` 内走单次确认（`maxGrantScope: 'once'`）、禁止操作或关闭 `(user)` 标签页；`ego_handoff` 联动暂停/恢复 `InactivityWatchdog`；非 `pi` Harness 挂载 `ego` 显式 400 诚实拒绝；stdout/stderr 立即过 Vault 脱敏、24KB 截断与随机 nonce `<untrusted_web_snapshot>` 包裹。
-- **开放 A2A 外交分身与 `AgentPack` 分享（`[MECH-025]`）**：
-  - `src/runtime/interconnect/*`, `src/server/{a2a-routes.ts,app-routes.ts,app.ts,relay-hub.ts,mobile-auth.ts,mobile-net.ts,v4-mobile-routes.ts}`, `src/memory/{types.ts,recall.ts}`：Ruling 2 独立开关 `interconnect.enabled`（默认 `false`）放行 `/.well-known/agent-card.json` 与 `/a2a*`（`RelayHub` 同步穿透）；`peer_envoy` 记忆 fail-closed 仅允许 `m1/m4 + public + clean + public:*`；`PeerEnvoyRunner` 以 `noTools: 'builtin'` 仅挂受控工具、`ask_owner_permission` 非阻塞入队 `input-required` + `bus` 异步恢复、原子配额与 Hop/Trace 防环；`AgentPack` 导出硬拒明文/URL/Base64 Vault 密文与 `m0/m2` 泄漏，导入全量资产默认禁用/降权。
-- **继承基线**：v8.7 极简设置与 5 类私人凭据库（`[MECH-020]`）、子代理并发调度与递归深度（`[MECH-021]`）、断流重同步与去重准入（`[MECH-022]`）。
+- **命名非 Git 空间与 `WorkItem`/`Watch` 收敛（`[MECH-026]`）**：
+  - `src/workspaces/general-space.ts`, `src/runtime/space-matter-tools.ts`, `src/runtime/{work-item-matter,work-items,watches,workitem-wiring}.ts`, `app/src/components/{dock/FocusMatterSection,dock/FocusWatchSection,governance/SettingsWorkspacesPanel}.tsx`：支持可命名持久化非 Git 空间（`space_propose` 审批后建档）与有界 TTL 长期事务/追踪闭环。
+- **Worktree 生命周期修复与存储/外部 Harness 瘦身（`[MECH-027]`）**：
+  - `src/workspaces/gc.ts`, `src/server/workspace-extras.ts`, `src/runtime/direct-threads/{manager,thread-cleanup}.ts`：修复 `in-place` 仓库跳过 GC 与 `includeArchived: true` 阻塞归档 Worktree 回收，接入 `git worktree prune` 与 `inspectRepoWorktrees`（区分 `managed`/`external`）；`DirectThreadManager.delete()` 清理 `task-tmp`/`claude-direct`/匿名 `spaces/th-*`/干净已合并 Worktree 及自建外部会话，保护 `importedFrom` 与未合并/脏树（支持 `?discardUnmerged=1`）。
+  - `src/runtime/{storage-hygiene-types,storage-hygiene-external,storage-hygiene}.ts`, `src/server/storage-routes.ts`, `src/cli-clean.ts`, `src/cli.ts`, `app/src/components/governance/SettingsStorageCard.tsx`：提供 M0/M1–M6 零删改（仅 `git gc`/`repack`）、SQLite `wal_checkpoint(TRUNCATE)`/`VACUUM`、过期会话/孤立态安全瘦身，以及需 `includeExternal && confirmExternal`（+10 分钟 TOCTOU 与符号链接防护，硬禁 `~/.dsh`/`.env`）的 Claude/Codex/Antigravity 陈旧历史扫描清理与运维页 UI。
+  - `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `scripts/clean-dev-bloat.mjs`：合并根与 `app/` 为单工作区去重（`app/` 降至 `3.9M`、`app/node_modules` `28K`），新增 `pnpm clean:dev`（默认 `--dry-run`）。
 
-## 已证伪 / 明确不做
-- 严禁放行 Worker 在 `bash` 直接调用 `ego-browser nodejs -e`、严禁 `ego_*` 操作/关闭 `(user)` 标签页或在 `full-trust` 豁免高危点击/上传审批。
-- 严禁 `peer_envoy` 按 `clearance === 'public'` 全量放行未标记 `public:*` 的 `m1/m4` 记忆；严禁暴露主人 `M0/M2/M6`、`ConnectorVault` 或执行非阻塞之外的同步 `requestApproval` 撞毁 Relay 30s 超时。
-- 严禁在消费级网站/App 逆向绕过反爬签名或暴露无官方/受控协议的私密账号；严禁触碰 `~/.dsh` 或 `.env`。
+## 未提交状态与明确不做项
+- **未提交状态**：`[MECH-026]` 与 `[MECH-027]` 全部代码、测试、账本及构建产物在当前工作树未提交（`.git` 4 条 `prunable` 死链及本仓 `53` 项开发残留 `69.1 MB` 已实际清理至 `0`，`.local` 降至 `47M`、总仓 `543M`）。
+- **明确不做**：严禁触碰 `~/.dsh` 或 `.env`、严禁删改 M0/M1–M6 真源、严禁后台静默删除外部原生历史或未合并/脏 Worktree。
 
-## 验证真值（隔离 `DSH_HOME`，未触 `~/.dsh` / `.env`）
-- **仓规与全构建**：`pnpm check:guards && pnpm typecheck && pnpm build:app && pnpm build` 退出码 `0`（`prodFiles=470 / 78039 lines | test+scripts=165 / 45395 lines, 58.2%`）。
-- **核心单测（`b94222f` 主干实跑）**：`v88-*.spec.ts` **6/6 套件、35/35 用例 PASS**；此前 `40958cf` 主干已全跑 `v87-*` + `v86-*` + `v79-skills-mcp` **9/9 套件、34/34 用例 PASS**。
-- **真机实测（隔离 `DSH_HOME`）**：真机 `ego-browser` v2.3.1 实连 `https://creator.douyin.com/creator-micro/home`（SSRF 拦截回环端口、`ego_screenshot` 落盘、真实 `ego_handoff` ↔ `RulingManager` 恢复、退出 0 残留且保留全部 3 个 `(user)` 空间）；真实 3 服务进程 `Alice BackendApp` ↔ `RelayHub` ↔ `Bob BackendApp` 完成 `peer_discover`、`peer_call`（`M2`/`M1` 零泄露仅返 `public:douyin-sop`）、`input-required` 拍板恢复及 `AgentPack` 导入失活。本机 `douyin-open-cli` 1.0.12 当前凭据已过期（`AUTH_REQUIRED`），需重新扫码后方可测官方 OpenAPI。
+## 实测验证真值（隔离 `DSH_HOME`，未触 `~/.dsh` / `.env`）
+- **仓内开发残留实测**：`pnpm clean:dev --apply` 释放 `69,058,123` 字节（`53` 项），复扫 `candidatesCount=0`，`.local/{home,default-home,dsh-live,v1-art-archive}` 完好保留。
+- **本机只读体检实测**：`node lib/cli.js clean` 耗时 `1.91s`（14 天默认档查出 `149.1 MB` 含 `sqlite-wal 4.1 MB`、`memoryLooseObjects=104`、`external 144 MB`；`--days=3` 档查出 `1.11 GB` 含 Antigravity `125` 项 / `957.9 MB`、Claude `105` 项 / `143.9 MB`、Codex `31` 项 / `2.48 MB`；同时实测发现 `~/.gemini/antigravity/brain` 总占 `2.6 GB`，其中 `.system_generated/logs` `1.79 GB`、`.system_generated/steps` `339 MB`、`scratch` `271 MB`）。
+- **隔离 Daemon + 无头 Chrome 真 UI + CLI 闭环**：在临时隔离 `stateDir`/`HOME` 下完成 `POST /api/storage/clean`（400 门禁、安全瘦身 `memoryLooseAfter=0`、`sqliteVacuumed=true`、已归档已合并 Worktree 移除、M0 字节零变）与无头 Chrome 点击「存储与瘦身 → 清理陈旧外部历史 → 确认永久删除」（`0` 控制台/CSP/HTTP 报错，仅删陈旧外部历史并保留 `<5m` 新会话与全部 auth/settings）。
+- **仓规、构建与全量回归**：`pnpm check:guards && pnpm typecheck && pnpm build:app && pnpm build` 退出码 `0`（`prodFiles=483 / 80246 lines | test+scripts=171 / 46671 lines, 58.2%`）；修后重跑 `tests/waist-hardening-v3.spec.ts` + 全套 `v89-*`/`workspaces`/`v87-settings-guards` 共 **8/8 文件、38/38 用例 PASS**；全仓 `160` 文件中 `157` 通过，余下 2 项非本轮问题为：默认 `PATH` 下 `~/.local/bin/pnpm` DSH 包装器触发 `stage5b-e2e-fixes` 失败（切 `PATH=/opt/homebrew/bin:$PATH` 实测 `4/4 PASS`），以及 `[MECH-026]` 未提交改动导致 `src/runtime/secretary-host.ts` 296 行超出 `v79-p1-git-readonly-preempt` 295 行上限。
 
 ## 下一步（≤ 2 条）
-1. 如需同步测试 `douyin-open-cli` 作品查询，执行一次 `douyin-open-cli auth login` 完成扫码授权，随后即可串联「CLI 查近况 + `ego-browser` 创作者中心草稿填表」完整流程。
-2. 如需与外部云端节点联调 A2A，在隔离配置中显式开启 `interconnect.enabled`、创建受限 `PeerEnvoyProfile` 与单次展示的 `dsh_a2a_*` 授权令牌并挂接 `RelayHub` 或 HTTPS 入口。
+1. 注意本机大量 Antigravity 日志集中于最近 3–14 天内（14 天默认档会漏掉约 958 MB），如需日常清理可先运行 `node lib/cli.js clean --days=3` 核对明细，或考虑为设置页「存储与瘦身」补一个 `1 / 3 / 7 / 14 / 30 天` 阈值切换控件。
+2. 核对 `git status`（及决定是否给 `[MECH-026]` 的 `src/runtime/secretary-host.ts` 瘦身 1 行）后，按显式路径提交 `[MECH-026]` 与 `[MECH-027]`，并可按需执行 `node lib/cli.js clean --apply` 收缩当前运行态 `4.1 MB` SQLite WAL 与 `104` 个记忆松散对象。

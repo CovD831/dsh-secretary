@@ -729,7 +729,7 @@
     flex: 0 0 auto; padding: 6px 12px; background: var(--bg-panel); border-bottom: 1px solid var(--line-soft);
   }
   .mob-seg {
-    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 3px;
+    display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px; padding: 3px;
     border-radius: var(--r-md); border: 1px solid var(--line-soft); background: var(--bg-subtle, var(--bg-wash));
   }
   .mob-seg-btn {

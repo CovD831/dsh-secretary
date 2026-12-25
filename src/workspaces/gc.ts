@@ -1,12 +1,15 @@
 import { execFile } from 'node:child_process'
-import { isAbsolute } from 'node:path'
+import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import type { GateDef, JudgementRegistry, Stage, Verdict } from '../judgement/types.ts'
 import type { GcPlan, GcSubject } from './types.ts'
-import { UNSAFE_REF_RE, type GitRunOptions } from './worktree.ts'
+import { isBranchMergedIntoBase, observeWorktrees, parseWorktreeListPorcelain, UNSAFE_REF_RE, type GitRunOptions } from './worktree.ts'
 
 const execFileAsync = promisify(execFile)
 const DEFAULT_GC_TIMEOUT_MS = 30_000
+const MAX_AUDIT_SIZE_ENTRIES = 5_000
+const MAX_AUDIT_SIZE_DEPTH = 8
 
 export interface GcExecutionResult {
   removed: boolean
@@ -14,6 +17,21 @@ export interface GcExecutionResult {
   branchPreserved?: string
   error?: string
   plan: GcPlan
+}
+
+export interface RepoWorktreeAuditItem {
+  readonly workspaceId: string
+  readonly path: string
+  readonly branch?: string
+  readonly head: string
+  readonly locked: boolean
+  readonly prunable: boolean
+  readonly dirty?: boolean
+  readonly mergedIntoBase?: boolean
+  readonly active: boolean
+  readonly provenance: 'managed' | 'external'
+  readonly sizeBytes: number
+  readonly reclaimability: 'safe_auto' | 'needs_confirm' | 'active_protected'
 }
 
 function evaluateGcSubject(subject: GcSubject): Verdict {
@@ -85,14 +103,82 @@ export async function planWorkspaceGc(registry: Pick<JudgementRegistry, 'evaluat
     : { kind: 'remove-worktree', path: subject.tree.path }
 }
 
-async function gitGcExec(args: readonly string[], cwd: string, options: GitRunOptions = {}): Promise<void> {
-  await execFileAsync('git', [...args], {
-    cwd,
-    timeout: options.timeoutMs ?? DEFAULT_GC_TIMEOUT_MS,
-    maxBuffer: 1024 * 1024,
-    encoding: 'utf8',
+async function gitGcExec(args: readonly string[], cwd: string, options: GitRunOptions = {}): Promise<string> {
+  const { stdout } = await execFileAsync('git', [...args], {
+    cwd, timeout: options.timeoutMs ?? DEFAULT_GC_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, encoding: 'utf8',
     ...(options.signal ? { signal: options.signal } : {}),
   })
+  return stdout
+}
+
+function safeReal(p: string): string {
+  try { return realpathSync(p) } catch {
+    const parent = dirname(p)
+    return parent === p ? resolve(p) : join(safeReal(parent), basename(p))
+  }
+}
+
+function computeBoundedDirSizeBytes(rootDir: string): number {
+  if (!existsSync(rootDir)) return 0
+  let total = 0, seen = 0
+  const stack: Array<{ dir: string; depth: number }> = [{ dir: rootDir, depth: 0 }]
+  while (stack.length > 0 && seen < MAX_AUDIT_SIZE_ENTRIES) {
+    const cur = stack.pop()!
+    let entries
+    try { entries = readdirSync(cur.dir, { withFileTypes: true }) } catch { continue }
+    for (const ent of entries) {
+      if (seen >= MAX_AUDIT_SIZE_ENTRIES) break
+      if (ent.name === '.git') continue
+      const full = join(cur.dir, ent.name)
+      let st
+      try { st = lstatSync(full) } catch { continue }
+      if (st.isSymbolicLink()) continue
+      seen += 1
+      if (st.isFile()) total += st.size
+      else if (st.isDirectory() && cur.depth < MAX_AUDIT_SIZE_DEPTH) stack.push({ dir: full, depth: cur.depth + 1 })
+    }
+  }
+  return total
+}
+
+export async function pruneStaleWorktrees(repoDir: string, options: GitRunOptions = {}): Promise<{ pruned: number }> {
+  const stdout = await gitGcExec(['worktree', 'list', '--porcelain'], repoDir, options)
+  const pruned = parseWorktreeListPorcelain(stdout).filter(entry => entry.prunable).length
+  await gitGcExec(['worktree', 'prune'], repoDir, options)
+  return { pruned }
+}
+
+export async function inspectRepoWorktrees(input: {
+  readonly repoDir: string; readonly workspaceId: string; readonly baseBranch: string
+  readonly managedRootDir: string; readonly activeDirs?: ReadonlySet<string>; readonly options?: GitRunOptions
+}): Promise<RepoWorktreeAuditItem[]> {
+  const repoReal = safeReal(input.repoDir), managedRootReal = safeReal(input.managedRootDir)
+  const activeReal = new Set<string>()
+  for (const d of input.activeDirs ?? []) if (d) activeReal.add(safeReal(d))
+  const observations = await observeWorktrees(input.repoDir, input.options)
+  const items: RepoWorktreeAuditItem[] = []
+  for (const tree of observations) {
+    const treeReal = safeReal(tree.path)
+    if (treeReal === repoReal) continue
+    const provenance: 'managed' | 'external' = treeReal.startsWith(`${managedRootReal}${sep}`) ? 'managed' : 'external'
+    const active = activeReal.has(treeReal)
+    const mergedIntoBase = tree.branch
+      ? await isBranchMergedIntoBase(input.repoDir, tree.branch, input.baseBranch, input.options)
+      : undefined
+    const reclaimability: RepoWorktreeAuditItem['reclaimability'] = (active || tree.locked)
+      ? 'active_protected'
+      : (provenance === 'managed' && (tree.prunable || (tree.dirty === false && mergedIntoBase === true)))
+        ? 'safe_auto' : 'needs_confirm'
+    const sizeBytes = tree.prunable ? 0 : computeBoundedDirSizeBytes(tree.path)
+    items.push({
+      workspaceId: input.workspaceId, path: tree.path, ...(tree.branch ? { branch: tree.branch } : {}),
+      head: tree.head, locked: tree.locked, prunable: tree.prunable,
+      ...(tree.dirty !== undefined ? { dirty: tree.dirty } : {}),
+      ...(mergedIntoBase !== undefined ? { mergedIntoBase } : {}),
+      active, provenance, sizeBytes, reclaimability,
+    })
+  }
+  return items
 }
 
 /** 执行回收计划：严禁 `--force`，加 `--` 与前缀校验防选项注入，删分支只用 `-d`。 */

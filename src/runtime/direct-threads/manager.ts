@@ -16,6 +16,7 @@ import type { ToolRiskOracle } from '../worker-guard.ts'
 import type { AttachmentStore } from '../workspace-files.ts'
 import { buildStructuredHandoffPack } from './handoff-pack.ts'
 import { applyThreadUpdatePatch, buildImportedThreadRecord, resolveAndProvisionThread, ThreadPrepareCoordinator, type ThreadUpdatePatch } from './provision-helper.ts'
+import { cleanupDeletedThreadArtifacts } from './thread-cleanup.ts'
 import { createDirectSessionDriver, executeDirectTurn } from './turn-executor.ts'
 import type {
   CreateThreadInput, DirectSessionDriver, DirectTurnOutcome, QueuedThreadMessage, SendMessageInput, SendMessageOutcome,
@@ -98,9 +99,18 @@ export class DirectThreadManager {
     return this.emitUpdated(next)
   }
 
-  async delete(id: string): Promise<boolean> {
-    await this.releaseDriver(id); const ok = this.threadStore.deleteThread(id)
-    if (ok) this.deps.bus.emit('thread.deleted', { id }); return ok
+  async delete(id: string, opts?: { readonly discardUnmerged?: boolean }): Promise<boolean> {
+    const cur = this.get(id)
+    await this.releaseDriver(id)
+    const ok = this.threadStore.deleteThread(id)
+    if (ok && cur) {
+      await cleanupDeletedThreadArtifacts({
+        rec: cur, stateDir: this.deps.stateDir, workspaces: this.deps.getSettings().workspaces,
+        homeDir: this.deps.homeDir, discardUnmerged: opts?.discardUnmerged,
+      }).catch(() => undefined)
+    }
+    if (ok) this.deps.bus.emit('thread.deleted', { id, ...(cur ? { workDir: cur.workDir, capabilities: cur.capabilities } : {}) })
+    return ok
   }
 
   listImportable(opts?: { readonly workspaceId?: string; readonly provider?: 'claude' | 'codex'; readonly query?: string; readonly limit?: number }): ImportableSessionEntry[] {

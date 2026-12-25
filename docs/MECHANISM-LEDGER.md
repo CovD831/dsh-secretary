@@ -252,3 +252,23 @@
 - **损害与代价**: 新增 `src/runtime/interconnect/` 与 `src/server/a2a-routes.ts`；远端人工审批依赖 `tasks/get` 轮询而非长挂 HTTP 连接；离线分享包 `sha256` 仅保证完整性摘要而非密码学身份签名。
 - **证伪单测**: `tests/v88-a2a-interconnect.spec.ts`, `tests/v88-e2e-wiring.spec.ts`
 - **淘汰条件**: 若未来行业 A2A 协议原生标准化双向签发能力令牌、异步审批状态机与签名能力包格式，可收敛自研 `PeerEnvoy` 适配与 `AgentPack` 校验胶水（`Simplify`）。
+
+## [MECH-026] 命名通用事务空间、`WorkItem`（Matter）与 `Watch` 收敛及防膨胀硬闸
+- **状态**: active
+- **动作**: Add
+- **来源**: v8.9 对标收敛（可命名持久化非 Git 空间 + `WorkItem`/`Watch` 长期事务合流，禁绝无上限造空间/造追踪） · `src/workspaces/general-space.ts` + `src/policy.ts` + `src/workspaces/registry.ts` + `src/server/workspace-helper.ts` + `src/server/workspace-extras.ts` + `src/runtime/worker-runner-helpers.ts` + `src/runtime/workers.ts` + `src/runtime/direct-threads/provision-helper.ts` + `src/runtime/work-item-matter.ts` + `src/runtime/work-items.ts` + `src/runtime/watches.ts` + `src/runtime/workitem-wiring.ts` + `src/runtime/space-matter-tools.ts` + `app/src/components/governance/SettingsWorkspacesPanel.tsx` + `app/src/components/dock/FocusMatterSection.tsx`
+- **根因契约**: ① 复用 `WorkspaceDef`（新增可选 `kind?: 'git' | 'space'` 与 `description`）承载可命名持久化非 Git 事务空间，统一置备 `<stateDir>/spaces/<id>/artifacts`（保留 `general`/`tk-*`/`th-*` 禁令并封锁指向 `stateDir` 敏感子目录），同时在任务/工位上兼设 `spaceKind: 'general'`（跳过 Git diff-review 与 worktree）与 `workspaceId`（复用 `m3/<id>/` 作用域记忆）；② `space_propose` 强制走 `RulingManager` 决策卡审批后经总线监听才创建目录与落盘设置，严禁秘书静默建空间；③ 将 `WorkItem` 泛化支持 `kind: 'matter'`（`tracking`/`ready_to_close`、有界 12 条去重观察笔记、必填 `doneMeans`、默认 14 天/上限 90 天 TTL 与 `MAX_ACTIVE_MATTERS=30` 上限），并将 `WatchItem`（默认 14 天/上限 90 天 TTL、`MAX_ACTIVE_WATCHES=20`、到期前即熔断免探测并写 M0 `watch.expired`）挂靠至 `workItemId`，触发自动回写笔记与 `needs_you`、事项结项/取消联动关闭关联追踪，彻底保留既有 `'code'` 交付单与 `general` 匿名兜底语义。
+- **提升了什么**: 补齐非代码场景的长期领域上下文容器感与跨轮次事务追踪闭环，复用既有工作区、M3 记忆与焦点面板零造第 4 套平行系统，同时从源头封死无人值守僵尸空间与僵尸追踪膨胀。
+- **损害与代价**: 新增 `src/runtime/work-item-matter.ts`、`src/runtime/space-matter-tools.ts` 与前端 `FocusMatterSection`/`FocusWatchSection`/`WorkspaceAdvancedEditor`；事项与追踪默认 14 天自动到期（最长 90 天）需到期时显式续期或重新创建；`space_propose` 多一次老板拍板卡片交互。
+- **证伪单测**: `tests/v89-named-spaces-matters.spec.ts`
+- **淘汰条件**: 若未来所有长期外部目标均迁移为独立声明式工作流引擎并淘汰 `WorkItem`/`WatchManager` 双元存储，可合并 `work-item-matter.ts` 与 `watches.ts` 为单一事项状态机（`Simplify`）。
+
+## [MECH-027] 全链路存储卫生巡检、Worktree 安全回收闭环与外部历史两步确认门禁
+- **状态**: active
+- **动作**: Tighten
+- **来源**: v8.9 存储瘦身与全链路闭环（Wave 1 `wt-lifecycle`/`hygiene-engine`/`repo-slim` + Wave 2 路由/CLI/巡检/UI 接线） · `src/runtime/storage-hygiene.ts` + `src/runtime/storage-hygiene-external.ts` + `src/runtime/direct-threads/thread-cleanup.ts` + `src/workspaces/gc.ts` + `src/server/storage-routes.ts` + `src/cli-clean.ts` + `src/server/app-routes.ts` + `src/server/app.ts` + `src/server/v4-routes.ts` + `app/src/components/governance/SettingsStorageCard.tsx`
+- **根因契约**: ① 此前 `app-routes.ts`/`app.ts`/`cli.ts` 传入 `threads.list({ includeArchived: true })` 导致已归档工位的 Worktree 永远被视为活跃而无法 GC，且 `DELETE /api/threads/:id` 缺少 `?discardUnmerged` 显式弃用透传；现统一改为 `includeArchived: false`（仅保护未归档工位与活跃任务），巡检 `runWorktreeGc` 同时挂载 `runSafePatrolStorageHygiene`（严格 `includeExternal: false, confirmExternal: false`）；② 新增 `GET /api/storage/scan` 与 `POST /api/storage/clean` 及 CLI `clean` 子命令（默认只读预览，仅 `--apply` 执行），对 `dryRun: false && includeExternal: true && !confirmExternal` 强制 `400` / 退出码 `1` 硬拦截，复用 `assertNotDshOrEnvPath`、符号链接防逃逸、TOCTOU 窗口与 `MemoryGitLock`；③ 运维页挂载 `SettingsStorageCard`（`data-setting-id="ops-storage"`），内嵌两步确认清理陈旧外部历史。
+- **提升了什么**: 打通已归档干净已合并 Worktree 自动回收、状态目录（松散 Git 对象 / SQLite WAL / 过期会话 / 孤立目录 / 未引用附件）受控瘦身及外部 Harness 陈旧历史的可见可控清理闭环，同时守住 `~/.dsh`、`.env`、活跃工位、命名空间与未合并改动零误删底线。
+- **损害与代价**: 新增 `src/server/storage-routes.ts`、`src/cli-clean.ts` 与 `SettingsStorageCard.tsx`；巡检周期内多一次轻量只读扫描与受管清理；外部历史删除须显式两步确认（CLI 需双旗标）。
+- **证伪单测**: `tests/v89-worktree-lifecycle-gc.spec.ts`, `tests/v89-storage-hygiene.spec.ts`, `tests/v89-repo-slim.spec.ts`, `tests/v89-storage-routes-ui.spec.ts`
+- **淘汰条件**: 若未来全量会话、附件与隔离工作树统一迁入具备原生生命周期 TTL 与配额回收的容器/对象存储底座，可收敛自研扫描器与 UI 卡片（`Simplify`）。

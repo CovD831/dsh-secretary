@@ -4,7 +4,7 @@ import type {
   BrowserCheckResponse, BrowserCheckSpec, CalibrationStatus, DoctorReport, DoctorTier, EvalCaseSummary,
   EvalProposalsResponse, GuardDraftPrefill, LoadedModuleInfo, MemoryBelievabilityMetrics, MemoryCommitInfo,
   MemoryListResponse, MemoryRecallResponse, ModuleInspectResult, ModuleLedgerReport, ModuleStage,
-  PairedReplayReport, PatrolStatusView, ProviderPreset, RoutingPoolSummary, RoutingStatusResponse, SopDraftsResponse, WebSearchConfigView, WorkspaceDef,
+  PairedReplayReport, PatrolStatusView, ProviderPreset, RoutingPoolSummary, RoutingStatusResponse, SopDraftsResponse, StorageCategory, StorageCleanResult, StorageScanReport, WebSearchConfigView, WorkspaceDef,
 } from '../types'
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
@@ -99,8 +99,19 @@ export const govApi = {
     req<RoutingStatusResponse & { ok: boolean }>('/api/routing/reset', { method: 'POST', body: JSON.stringify(candidateId ? { candidateId } : {}) }),
   putWorkspaces: (workspaces: readonly WorkspaceDef[]) =>
     req<{ items: WorkspaceDef[] }>('/api/workspaces', { method: 'PUT', body: JSON.stringify({ workspaces }) }),
+  createSpace: (body: { id: string; description?: string; approvalMode?: 'always-ask' | 'smart-auto' | 'full-trust' }) =>
+    req<{ space: WorkspaceDef; items: WorkspaceDef[] }>('/api/spaces', { method: 'POST', body: JSON.stringify(body) }),
   gcWorkspaces: () => req<{ ok?: boolean; removed?: number; pruned?: number }>('/api/workspaces/gc', { method: 'POST', body: '{}' }),
   getDoctor: (tier: DoctorTier = 'static') => req<DoctorReport>(`/api/doctor?tier=${tier}`),
+  scanStorage: (opts?: { readonly days?: number; readonly externalDays?: number }) => {
+    const sp = new URLSearchParams()
+    if (opts?.days !== undefined) sp.set('days', String(opts.days))
+    if (opts?.externalDays !== undefined) sp.set('externalDays', String(opts.externalDays))
+    const qs = sp.toString()
+    return req<StorageScanReport>(`/api/storage/scan${qs ? `?${qs}` : ''}`)
+  },
+  cleanStorage: (body: { readonly dryRun?: boolean; readonly categories?: readonly StorageCategory[]; readonly ids?: readonly string[]; readonly includeExternal?: boolean; readonly confirmExternal?: boolean; readonly packMemoryGit?: boolean; readonly vacuumSqlite?: boolean; readonly retentionDays?: number; readonly externalStaleDays?: number } = {}) =>
+    req<StorageCleanResult>('/api/storage/clean', { method: 'POST', body: JSON.stringify(body) }),
   runBrowserCheck: (spec: BrowserCheckSpec) =>
     req<BrowserCheckResponse>('/api/browser-check', { method: 'POST', body: JSON.stringify(spec) }),
 }

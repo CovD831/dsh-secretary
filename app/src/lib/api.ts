@@ -168,8 +168,12 @@ export const api = {
   rebaseTask: (id: string) => request<TaskRecord>(`/api/tasks/${encodeURIComponent(id)}/rebase-resolve`, { method: 'POST', body: '{}' }),
   revertTaskFile: (id: string, path: string) => request<unknown>(`/api/tasks/${encodeURIComponent(id)}/revert-file`, { method: 'POST', body: JSON.stringify({ path }) }),
 
-  // WorkItem 冻结验收单（S1）
+  // WorkItem 冻结验收单（S1）与长期事项（v8.9）
   listWorkItems: () => request<{ items?: WorkItemRecord[] }>('/api/work-items').then(r => r.items ?? []),
+  createWorkItem: (body: { title: string; kind?: 'code' | 'matter'; spaceKind?: 'workspace' | 'general'; doneMeans?: string; workspaceId?: string; ttlDays?: number; note?: string }) =>
+    request<WorkItemRecord>('/api/work-items', { method: 'POST', body: JSON.stringify(body) }),
+  closeWorkItem: (id: string, opts?: { cancel?: boolean; note?: string }) =>
+    request<WorkItemRecord>(`/api/work-items/${encodeURIComponent(id)}/close`, { method: 'POST', body: JSON.stringify(opts ?? {}) }),
   updateWorkItemAcceptance: (id: string, body: { doneMeans?: string; items?: AcceptanceItem[]; commands?: string[]; protectedPaths?: string[]; maxReworkRounds?: number; rerunTaskId?: string }) =>
     request<{ workItem: WorkItemRecord; task?: TaskRecord }>(`/api/work-items/${encodeURIComponent(id)}/acceptance`, { method: 'PATCH', body: JSON.stringify(body) }),
   reverifyWorkItem: (id: string, taskId?: string) =>
@@ -190,7 +194,7 @@ export const api = {
   revokeGrant: (id: string) => request<{ ok: boolean; items: ApprovalGrant[] }>(`/api/grants/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   revokeAllGrants: (opts?: { resetApprovalMode?: boolean }) => request<{ ok: boolean; items: ApprovalGrant[]; clearedCount: number; clearedThreadCount?: number; clearedPersistentCount?: number; approvalMode?: AppSettings['approvalMode'] }>(`/api/grants${opts?.resetApprovalMode ? '?resetApprovalMode=1' : ''}`, { method: 'DELETE' }),
   listWatches: (includeClosed = false) => request<{ items?: WatchItem[] }>(`/api/watches${includeClosed ? '?includeClosed=1' : ''}`).then(r => r.items ?? []),
-  createWatch: (body: { title: string; kind: WatchItem['kind']; urgency?: 'now' | 'digest'; workspaceId?: string; threadId?: string; targetUrl?: string; checkCommand?: string; onlyWhen?: string; dueAt?: string; intervalMinutes?: number }) =>
+  createWatch: (body: { title: string; kind: WatchItem['kind']; urgency?: 'now' | 'digest'; workspaceId?: string; workItemId?: string; threadId?: string; targetUrl?: string; checkCommand?: string; onlyWhen?: string; dueAt?: string; ttlDays?: number; intervalMinutes?: number }) =>
     request<{ watch: WatchItem }>('/api/watches', { method: 'POST', body: JSON.stringify(body) }).then(r => r.watch),
   resolveWatch: (id: string, action: 'done' | 'cancel' | 'reactivate' | 'snooze', opts?: { snoozeMinutes?: number; feedback?: 'useful' | 'not_useful' }) =>
     request<{ watch: WatchItem }>(`/api/watches/${encodeURIComponent(id)}/resolve`, { method: 'POST', body: JSON.stringify({ action, ...(opts ?? {}) }) }).then(r => r.watch),

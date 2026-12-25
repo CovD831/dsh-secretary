@@ -105,6 +105,7 @@ const CATALOG: readonly SettingsSearchEntry[] = [
   item('memory-panel', 'memory', '长期记忆', '待确认记忆、自动整理、召回验证与历史回滚', ['memory', 'consolidate', 'rollback', '记忆', '巩固', '回滚'], 'cqjy jy hg', 'jiyi changqijiyi gonggu huigun'),
   item('modules-panel', 'modules', '护栏与沉淀', '四阶段生命周期轨道、钩子规则启停与配对回放验证', ['guard', 'hook', 'module', 'deposit', 'eval', '护栏', '沉淀', '回放'], 'hl cd hook hf', 'hulan chendian huifang guize'),
   item('ops-panel', 'ops', '运维体检、联网与推送通知', '系统体检、联网检索、定时巡检、温度校准与通知渠道', ['doctor', 'ops', 'websearch', 'patrol', 'notify', '运维', '体检', '巡检', '通知'], 'ywtj yw tj lwjs xj tz', 'yunwei tijian xunjian tongzhi lianwang'),
+  item('ops-storage', 'ops', '存储与瘦身', '扫描状态目录体积、安全回收托管缓存与二步确认清理陈旧外部历史', ['storage', 'worktree', 'cleanup', 'claude', 'codex', 'antigravity', '清理', '瘦身', '存储', '体积'], 'ccss ql ss cc tj', 'cunchu shoushen qingli tiji'),
 ]
 
 function normalizeQuery(raw: string): string {

@@ -25,6 +25,7 @@
     "test": "vitest run",
     "check:guards": "node scripts/check-repo-guards.mjs",
     "check": "pnpm check:guards && pnpm typecheck && pnpm test && pnpm build",
+    "clean:dev": "node scripts/clean-dev-bloat.mjs",
     "eval:memory-live": "node scripts/run-ts.mjs scripts/eval-memory-live.ts"
   },
   "engines": {

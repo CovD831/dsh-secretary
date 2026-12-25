@@ -34,6 +34,7 @@ import { createNotificationRoutes } from './notification-routes.ts'
 import { createRoutingRoutes } from './routing-routes.ts'
 import { createScreenRoutes } from './screen-routes.ts'
 import { createStage4Routes } from './stage4-routes.ts'
+import { createStorageRoutes } from './storage-routes.ts'
 import { createStage6bRoutes } from './stage6b-routes.ts'
 import { createStage7Routes } from './stage7-routes.ts'
 import { createV4MobileRoutes } from './v4-mobile-routes.ts'
@@ -150,7 +151,8 @@ export function buildAppExtraRoutes(deps: AppExtraRoutesDeps): ExtraRouteHandler
   return [
     createV4MobileRoutes(mobileAuth, getServer, host.appender, mobileWan),
     createMemoryRoutes(host),
-    createWorkspaceExtrasRoutes(host, { activeWorkDirs: () => threads.list({ includeArchived: true }).map(t => t.workDir) }),
+    createWorkspaceExtrasRoutes(host, { activeWorkDirs: () => threads.list({ includeArchived: false }).map(t => t.workDir) }),
+    createStorageRoutes({ host, threads }),
     createModuleRoutes(modules),
     createEvalRoutes(host, modules, threads),
     createStage4Routes(host),

@@ -16,6 +16,8 @@ export interface ImportableSession {
 
 export interface WorkspaceDef {
   readonly id: string
+  readonly kind?: 'git' | 'space'
+  readonly description?: string
   readonly repository: string
   readonly baseBranch: string
   readonly branchPrefix?: string

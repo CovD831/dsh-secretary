@@ -15,6 +15,8 @@ export const ISOLATION_CEILING: IsolationCeiling = ISOLATION_CEILINGS
 
 export interface WorkspaceDef {
   id: string
+  kind?: 'git' | 'space'
+  description?: string
   repository: string
   source?: string
   baseBranch: string

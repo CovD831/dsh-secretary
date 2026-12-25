@@ -13,7 +13,7 @@ import { TaskBriefDistiller } from './task-distiller.ts'
 import type { WorkItemManager } from './work-items.ts'
 import type { TaskRecord } from './worker-guard.ts'
 import type { TaskRunner } from './workers.ts'
-import { attachHostEventWiring, createOwedBriefingStore, createOwedThreadBriefingStore, enqueuePendingTaskContext } from './workitem-wiring.ts'
+import { attachHostEventWiring, createOwedBriefingStore, createOwedThreadBriefingStore, enqueuePendingTaskContext, type WatchSyncSource } from './workitem-wiring.ts'
 
 export interface HostBriefingSubsystemDeps {
   readonly store: StateStore
@@ -37,6 +37,7 @@ export interface HostBriefingSubsystemDeps {
   readonly appendFeed: (entry: FeedEntry) => unknown
   readonly onTaskDream: (rec: TaskRecord) => void
   readonly onThreadBriefed?: (threadId: string, turnId: string) => void
+  readonly getWatches?: () => WatchSyncSource | undefined
 }
 
 export function createHostBriefingSubsystem(deps: HostBriefingSubsystemDeps): {
@@ -90,6 +91,7 @@ export function createHostBriefingSubsystem(deps: HostBriefingSubsystemDeps): {
     tasks: deps.tasks,
     rulings: deps.rulings,
     workItems: deps.workItems,
+    ...(deps.getWatches ? { getWatches: deps.getWatches } : {}),
     briefing,
     getBriefingMode: () => deps.getSettings().briefingMode,
     onTaskDistill: rec => { void distiller.distill(rec) },

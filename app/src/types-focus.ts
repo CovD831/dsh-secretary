@@ -85,11 +85,13 @@ export interface WatchItem {
   readonly status: 'active' | 'triggered' | 'snoozed' | 'done' | 'cancelled'
   readonly urgency: 'now' | 'digest'
   readonly workspaceId?: string
+  readonly workItemId?: string
   readonly threadId?: string
   readonly targetUrl?: string
   readonly checkCommand?: string
   readonly onlyWhen?: string
   readonly dueAt?: string
+  readonly expiresAt?: string
   readonly intervalMs: number
   readonly snoozedUntil?: string
   readonly lastCheckedAt?: string
@@ -201,16 +203,30 @@ export interface AcceptanceReport {
   readonly at: string
 }
 
+export type WorkItemKind = 'code' | 'matter'
+
+export interface WorkItemNote {
+  readonly at: string
+  readonly source: 'boss' | 'secretary' | 'watch' | 'system'
+  readonly text: string
+  readonly watchId?: string
+}
+
 export interface WorkItemRecord {
   readonly id: string
   readonly number: number
   readonly title: string
+  readonly kind?: WorkItemKind
+  readonly spaceKind?: 'workspace' | 'general'
   readonly doneMeans?: string
-  readonly status: 'working' | 'needs_you' | 'ready_to_merge' | 'done' | 'cancelled'
+  readonly status: 'working' | 'tracking' | 'needs_you' | 'ready_to_merge' | 'ready_to_close' | 'done' | 'cancelled'
   readonly workspaceId?: string
   readonly taskIds: readonly string[]
   readonly rulingIds: readonly string[]
+  readonly watchIds?: readonly string[]
   readonly primaryWorktreeTaskId?: string
+  readonly expiresAt?: string
+  readonly notes?: readonly WorkItemNote[]
   readonly acceptance?: AcceptanceContract
   readonly latestAcceptanceReport?: AcceptanceReport
   readonly createdAt: string

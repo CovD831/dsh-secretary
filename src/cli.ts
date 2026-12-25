@@ -4,6 +4,7 @@ import { realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { runCleanCli } from './cli-clean.ts'
 import { getDaemonStatus, openBrowserUrl, readDaemonLogs, startDaemon, stopDaemon } from './cli-daemon.ts'
 import { runDoctorChecks } from './runtime/doctor.ts'
 import { createBackendApp } from './server/app.ts'
@@ -43,15 +44,20 @@ export interface ParsedCliFlags {
   readonly nodeName?: string
   readonly tunnel?: string
   readonly tier?: string
+  readonly days?: number
+  readonly apply?: boolean
+  readonly includeExternal?: boolean
+  readonly confirmExternal?: boolean
+  readonly vacuum?: boolean
   readonly positionals: string[]
 }
 
 export function parseCliFlags(rest: readonly string[]): ParsedCliFlags {
   const modDirs: string[] = []
   const positionals: string[] = []
-  let port: number | undefined, stateDir: string | undefined, lines: number | undefined
+  let port: number | undefined, stateDir: string | undefined, lines: number | undefined, days: number | undefined
   let host: string | undefined, relay: string | undefined, relayKey: string | undefined, webDir: string | undefined, tlsCert: string | undefined, tlsKey: string | undefined, nodeName: string | undefined, tunnel: string | undefined, tier: string | undefined
-  let open = false, mobile = false, noBuiltinDeposits = false
+  let open = false, mobile = false, noBuiltinDeposits = false, apply = false, includeExternal = false, confirmExternal = false, vacuum = false
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i]!
     const takeVal = (flag: string): string | undefined => {
@@ -72,13 +78,23 @@ export function parseCliFlags(rest: readonly string[]): ParsedCliFlags {
     const vNode = takeVal('--node-name'); if (vNode !== undefined) { nodeName = vNode; continue }
     const vTunnel = takeVal('--tunnel'); if (vTunnel !== undefined) { tunnel = vTunnel; continue }
     const vTier = takeVal('--tier'); if (vTier !== undefined) { tier = vTier; continue }
+    const vDays = takeVal('--days'); if (vDays !== undefined) { days = Number(vDays); continue }
     if (arg === '--open') { open = true; continue }
     if (arg === '--mobile') { mobile = true; continue }
     if (arg === '--no-builtin-deposits') { noBuiltinDeposits = true; continue }
+    if (arg === '--apply') { apply = true; continue }
+    if (arg === '--include-external') { includeExternal = true; continue }
+    if (arg === '--confirm-external') { confirmExternal = true; continue }
+    if (arg === '--vacuum') { vacuum = true; continue }
     positionals.push(arg)
   }
   return {
     port, stateDir, modDirs, lines, open, mobile, noBuiltinDeposits, positionals,
+    ...(days !== undefined ? { days } : {}),
+    ...(apply ? { apply } : {}),
+    ...(includeExternal ? { includeExternal } : {}),
+    ...(confirmExternal ? { confirmExternal } : {}),
+    ...(vacuum ? { vacuum } : {}),
     ...(host !== undefined ? { host } : {}),
     ...(relay !== undefined ? { relay } : {}),
     ...(relayKey !== undefined ? { relayKey } : {}),
@@ -122,6 +138,15 @@ async function runCli(argv: readonly string[]): Promise<void> {
     if (!rep.ok) process.exit(1)
     return
   }
+  if (cmd === 'clean') {
+    const out = await runCleanCli({
+      stateDir, apply: Boolean(flags.apply), includeExternal: Boolean(flags.includeExternal),
+      confirmExternal: Boolean(flags.confirmExternal), vacuum: Boolean(flags.vacuum),
+      ...(flags.days !== undefined && Number.isFinite(flags.days) ? { days: flags.days } : {}),
+    })
+    if (out.exitCode !== 0) process.exit(out.exitCode)
+    return
+  }
   if (cmd === 'logs') {
     const n = flags.lines ?? 40
     console.log(readDaemonLogs(stateDir, Number.isFinite(n) ? n : 40))
@@ -161,7 +186,7 @@ async function runCli(argv: readonly string[]): Promise<void> {
       await app.mobileWan.configureTunnel(bound, { mode: 'quick' })
     }
     void runWorkspacesGc(app.host, {
-      activeWorkDirs: () => app.threads.list({ includeArchived: true }).map(t => t.workDir),
+      activeWorkDirs: () => app.threads.list({ includeArchived: false }).map(t => t.workDir),
     }).catch(() => undefined)
     const url = `http://127.0.0.1:${bound}`
     console.log(JSON.stringify({ ok: true, url, stateDir, modules: app.modules.list().length, node: app.mobileAuth.getNodeIdentity() }))
@@ -222,6 +247,7 @@ async function runCli(argv: readonly string[]): Promise<void> {
     'secretary CLI (v3 backend)',
     '  start | stop | status | logs [--port=4330] [--state-dir=<dir>] [--open] [--mobile] [--relay=<url>] [--tunnel=quick]  后台常驻启停与日志',
     '  doctor [--tier=static|connect] [--state-dir=<dir>]             只读两档健康自检（零副作用/零计费）',
+    '  clean [--state-dir=<dir>] [--days=<N>] [--apply] [--vacuum] [--include-external --confirm-external]  存储卫生扫描与受控清理',
     '  serve [--port=4330] [--state-dir=<dir>] [--open] [--mobile] [--relay=<url>] [--relay-key=<k>] [--node-name=<n>] [--tunnel=quick]  前台启动',
     '  relay [--port=8780] [--host=0.0.0.0] [--relay-key=<secret>] [--web-dir=<dir>] [--tls-cert=<pem>] [--tls-key=<pem>]  启动多设备公网中继中心 (Relay Hub)',
     '  chat "<text>"                                                  向秘书发消息',

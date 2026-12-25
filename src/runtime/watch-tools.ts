@@ -20,6 +20,8 @@ export function buildWatchSecretaryTools(getWatches: () => WatchManager | undefi
         checkCommand: Type.Optional(Type.String({ description: 'kind=command 时必填，安全只读命令' })),
         onlyWhen: Type.Optional(Type.String({ description: '可选：自然语言过滤条件（仅在命中该条件时打扰老板）' })),
         intervalMinutes: Type.Optional(Type.Number({ description: '轮询间隔分钟数（默认 5，最小 1）' })),
+        workItemId: Type.Optional(Type.String({ description: '可选：挂靠所属长期事项或交付单 ID（wi-xxx）' })),
+        ttlDays: Type.Optional(Type.Number({ description: '可选：有效期天数（非提醒类默认 14 天，上限 90 天）' })),
       }),
       execute: async (_id, params) => {
         const fail = (error: string): { content: [{ type: 'text'; text: string }]; details: Record<string, unknown> } => ({
@@ -35,14 +37,16 @@ export function buildWatchSecretaryTools(getWatches: () => WatchManager | undefi
             ...(params.urgency ? { urgency: params.urgency as WatchUrgency } : {}),
             ...(params.dueAt ? { dueAt: params.dueAt } : {}),
             ...(params.threadId ? { threadId: params.threadId } : {}),
+            ...(params.workItemId ? { workItemId: params.workItemId } : {}),
             ...(params.targetUrl ? { targetUrl: params.targetUrl } : {}),
             ...(params.workspace ? { workspaceId: params.workspace } : {}),
             ...(params.checkCommand ? { checkCommand: params.checkCommand } : {}),
             ...(params.onlyWhen ? { onlyWhen: params.onlyWhen } : {}),
+            ...(params.ttlDays !== undefined ? { ttlDays: params.ttlDays } : {}),
             ...(params.intervalMinutes !== undefined ? { intervalMs: Math.max(1, params.intervalMinutes) * 60_000 } : {}),
           })
           return {
-            content: [{ type: 'text' as const, text: JSON.stringify({ ok: true, watchId: item.id, title: item.title, kind: item.kind, urgency: item.urgency, status: item.status }) }],
+            content: [{ type: 'text' as const, text: JSON.stringify({ ok: true, watchId: item.id, title: item.title, kind: item.kind, urgency: item.urgency, status: item.status, ...(item.workItemId ? { workItemId: item.workItemId } : {}), ...(item.expiresAt ? { expiresAt: item.expiresAt } : {}) }) }],
             details: { ok: true, watch: item } as Record<string, unknown>,
           }
         } catch (err) {
@@ -63,6 +67,7 @@ export function buildWatchSecretaryTools(getWatches: () => WatchManager | undefi
         const watches = wm.list({ includeClosed: params.includeClosed === true }).slice(0, 25).map(w => ({
           id: w.id, title: w.title, kind: w.kind, status: w.status, urgency: w.urgency,
           ...(w.dueAt ? { dueAt: w.dueAt } : {}), ...(w.threadId ? { threadId: w.threadId } : {}),
+          ...(w.workItemId ? { workItemId: w.workItemId } : {}), ...(w.expiresAt ? { expiresAt: w.expiresAt } : {}),
           ...(w.onlyWhen ? { onlyWhen: w.onlyWhen } : {}), ...(w.lastObservation ? { lastObservation: w.lastObservation } : {}),
         }))
         return { content: [{ type: 'text' as const, text: JSON.stringify({ watches }) }], details: { count: watches.length } }

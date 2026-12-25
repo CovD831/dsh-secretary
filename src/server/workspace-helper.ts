@@ -4,6 +4,7 @@ import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
+import { assertValidNamedSpaceId, ensureSpaceArtifactsDir, isPathInsideSensitiveState, provisionNamedSpace } from '../workspaces/general-space.ts'
 import { WORKSPACE_ID_PATTERN } from '../workspaces/registry.ts'
 
 const execFileAsync = promisify(execFile)
@@ -150,7 +151,7 @@ function validateApprovalMode(raw: unknown, wsId: string): 'always-ask' | 'smart
   return raw as 'always-ask' | 'smart-auto' | 'full-trust'
 }
 
-export async function normalizeAndValidateWorkspaces(rawList: unknown): Promise<Record<string, unknown>[]> {
+export async function normalizeAndValidateWorkspaces(rawList: unknown, stateDir?: string): Promise<Record<string, unknown>[]> {
   if (!Array.isArray(rawList)) throw badRequest('workspaces 必须是数组')
   const usedIds = new Set<string>()
   const out: Record<string, unknown>[] = []
@@ -159,56 +160,74 @@ export async function normalizeAndValidateWorkspaces(rawList: unknown): Promise<
     const raw = rawList[i]
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw badRequest(`第 ${i + 1} 个工作区配置格式无效`)
     const item = raw as Record<string, unknown>
-    const repo = expandLocalPath(String(item['repository'] ?? ''))
-    if (!repo) throw badRequest('工作区本地路径不能为空（请填写绝对路径，如 /Users/you/repo 或 ~/repo）')
-    if (!isAbsolute(repo)) throw badRequest(`工作区路径必须是绝对路径：${repo}`)
-    if (!existsSync(repo) || !statSync(repo).isDirectory()) throw badRequest(`工作区路径不存在或不是目录：${repo}`)
-
+    const kind = item['kind'] === 'space' ? 'space' : 'git'
     let id = String(item['id'] ?? '').trim()
-    if (!id) {
-      const baseId = suggestWorkspaceId(repo)
-      id = baseId
-      for (let n = 2; usedIds.has(id); n++) id = `${baseId}-${n}`
-    } else if (!WORKSPACE_ID_PATTERN.test(id)) {
-      throw badRequest(`工作区 ID "${id}" 格式非法：仅允许小写字母开头，后接小写字母、数字或连字符（例如 demo-app）`)
-    }
-    if (usedIds.has(id)) throw badRequest(`工作区 ID "${id}" 重复`)
-    usedIds.add(id)
-
-    const rawEdit = item['editMode']
-    let editMode: 'worktree' | 'in-place' = rawEdit === 'in-place' ? 'in-place' : 'worktree'
+    let repo = expandLocalPath(String(item['repository'] ?? ''))
+    let editMode: 'worktree' | 'in-place' = 'in-place'
     let baseBranch = String(item['baseBranch'] ?? '').trim()
-    let probed: DirectoryInspectResult | undefined
-    if (rawEdit === 'auto') {
-      probed = await inspectDirectory(repo)
-      editMode = probed.suggestedEditMode
-    }
-    if (editMode === 'worktree') {
-      const probe = probed ?? await inspectDirectory(repo)
-      if (!probe.isGitRepo || !probe.hasCommits) {
-        throw badRequest(`工作区 "${id}" 不是有效 Git 仓库（或尚无提交），无法开启 worktree 隔离；可改用 in-place 原地修改`)
-      }
-      if (!baseBranch) {
-        baseBranch = probe.currentBranch || 'main'
+
+    if (kind === 'space') {
+      id = assertValidNamedSpaceId(id)
+      if (usedIds.has(id)) throw badRequest(`工作区 ID "${id}" 重复`)
+      usedIds.add(id)
+      if (!repo) {
+        if (!stateDir) throw badRequest(`通用空间 "${id}" 缺少目录路径`)
+        repo = provisionNamedSpace(stateDir, id).workDir
       } else {
-        const refOk = await runGitQuiet(['rev-parse', '--verify', `${baseBranch}^{commit}`], repo)
-        if (!refOk) {
-          if (baseBranch === 'main' && probe.currentBranch) {
-            baseBranch = probe.currentBranch
-          } else {
-            throw badRequest(`工作区 "${id}" 不存在基线分支 "${baseBranch}"${probe.currentBranch ? `（当前分支：${probe.currentBranch}）` : ''}`)
+        if (!isAbsolute(repo)) throw badRequest(`通用空间路径必须是绝对路径：${repo}`)
+        if (!existsSync(repo) || !statSync(repo).isDirectory()) throw badRequest(`通用空间路径不存在或不是目录：${repo}`)
+        if (stateDir && isPathInsideSensitiveState(repo, stateDir)) throw badRequest(`通用空间路径禁止指向敏感状态目录：${repo}`)
+        repo = ensureSpaceArtifactsDir(repo)
+      }
+      baseBranch = 'main'
+    } else {
+      if (!repo) throw badRequest('工作区本地路径不能为空（请填写绝对路径，如 /Users/you/repo 或 ~/repo）')
+      if (!isAbsolute(repo)) throw badRequest(`工作区路径必须是绝对路径：${repo}`)
+      if (!existsSync(repo) || !statSync(repo).isDirectory()) throw badRequest(`工作区路径不存在或不是目录：${repo}`)
+      if (!id) {
+        const baseId = suggestWorkspaceId(repo)
+        id = baseId
+        for (let n = 2; usedIds.has(id); n++) id = `${baseId}-${n}`
+      } else if (!WORKSPACE_ID_PATTERN.test(id)) {
+        throw badRequest(`工作区 ID "${id}" 格式非法：仅允许小写字母开头，后接小写字母、数字或连字符（例如 demo-app）`)
+      }
+      if (id === 'general') throw badRequest('工作区 ID "general" 为系统保留名称')
+      if (usedIds.has(id)) throw badRequest(`工作区 ID "${id}" 重复`)
+      usedIds.add(id)
+
+      const rawEdit = item['editMode']
+      editMode = rawEdit === 'in-place' ? 'in-place' : 'worktree'
+      let probed: DirectoryInspectResult | undefined
+      if (rawEdit === 'auto') {
+        probed = await inspectDirectory(repo)
+        editMode = probed.suggestedEditMode
+      }
+      if (editMode === 'worktree') {
+        const probe = probed ?? await inspectDirectory(repo)
+        if (!probe.isGitRepo || !probe.hasCommits) {
+          throw badRequest(`工作区 "${id}" 不是有效 Git 仓库（或尚无提交），无法开启 worktree 隔离；可改用 in-place 原地修改`)
+        }
+        if (!baseBranch) baseBranch = probe.currentBranch || 'main'
+        else {
+          const refOk = await runGitQuiet(['rev-parse', '--verify', `${baseBranch}^{commit}`], repo)
+          if (!refOk) {
+            if (baseBranch === 'main' && probe.currentBranch) baseBranch = probe.currentBranch
+            else throw badRequest(`工作区 "${id}" 不存在基线分支 "${baseBranch}"${probe.currentBranch ? `（当前分支：${probe.currentBranch}）` : ''}`)
           }
         }
+      } else if (!baseBranch) {
+        baseBranch = (probed ?? (rawEdit === 'auto' ? await inspectDirectory(repo) : undefined))?.currentBranch || 'main'
       }
-    } else if (!baseBranch) {
-      baseBranch = (probed ?? (rawEdit === 'auto' ? await inspectDirectory(repo) : undefined))?.currentBranch || 'main'
     }
 
     const cowPaths = validateCowPaths(item['cowPaths'], id)
     const verifyCommands = validateVerifyCommands(item['verifyCommands'], id)
     const prepare = validatePrepare(item['prepare'], id)
     const approvalMode = validateApprovalMode(item['approvalMode'], id)
+    const desc = typeof item['description'] === 'string' ? item['description'].trim().slice(0, 200) : ''
     const next: Record<string, unknown> = { ...item, id, repository: repo, baseBranch, editMode }
+    if (kind === 'space') next['kind'] = 'space'; else delete next['kind']
+    if (desc) next['description'] = desc; else delete next['description']
     if (cowPaths) next['cowPaths'] = cowPaths; else delete next['cowPaths']
     if (verifyCommands) next['verifyCommands'] = verifyCommands; else delete next['verifyCommands']
     if (prepare !== undefined) next['prepare'] = prepare; else delete next['prepare']

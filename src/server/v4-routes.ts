@@ -199,7 +199,8 @@ export function createV4Routes(host: SecretaryHost, threads: DirectThreadManager
           return true
         }
         if (method === 'DELETE') {
-          sendJson(200, { ok: await threads.delete(id) })
+          const d = url.searchParams.get('discardUnmerged')
+          sendJson(200, { ok: await threads.delete(id, d === '1' || d === 'true' ? { discardUnmerged: true } : undefined) })
           return true
         }
       }

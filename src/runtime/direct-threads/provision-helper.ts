@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { CapabilityId, Settings } from '../../policy.ts'
-import { GENERAL_SPACE_ID, isGeneralSpaceRequested, provisionGeneralSpace } from '../../workspaces/general-space.ts'
+import { ensureSpaceArtifactsDir, GENERAL_SPACE_ID, isGeneralSpaceRequested, provisionGeneralSpace } from '../../workspaces/general-space.ts'
 import { checkMandateIsolation, provisionWorktree, resolveWorkspaceForText, type WorkspaceDef } from '../../workspaces/index.ts'
 import type { SpineAppender } from '../../spine/types.ts'
 import type { WorkerHarnessId } from '../cli-adapters/types.ts'
@@ -32,11 +32,13 @@ export async function resolveAndProvisionThread(opts: {
     throw httpErr(400, `找不到工作区: ${input.workspaceId}`)
   }
   const ws = wantGeneral ? undefined : resolveWorkspaceForText(settings.workspaces, { explicitId: input.workspaceId, cwd: input.cwd, title: input.title, prompt: input.promptHint })
+  const isNamedSpace = ws?.kind === 'space'
+  const isGeneral = wantGeneral || isNamedSpace
   const baseDir = wantGeneral ? undefined : (input.cwd ?? ws?.repository)
   if (!wantGeneral && !baseDir) throw httpErr(400, '未指定工作目录且尚未配置工作区')
 
   const id = `th-${randomUUID().slice(0, 10)}`
-  const editMode: ThreadEditMode = wantGeneral ? 'in-place' : (input.editMode ?? ws?.editMode ?? 'in-place')
+  const editMode: ThreadEditMode = isGeneral ? 'in-place' : (input.editMode ?? ws?.editMode ?? 'in-place')
   const profile = input.profileId ? resolveAgentProfile(input.profileId, settings, { mode: 'coding', providers }) : undefined
   const harness: WorkerHarnessId = input.harness ?? profile?.harness ?? settings.harnesses?.defaults?.coding ?? 'pi'
   const provider = input.provider ?? profile?.provider, model = input.model ?? profile?.model, effort = input.effort ?? profile?.effort
@@ -44,10 +46,10 @@ export async function resolveAndProvisionThread(opts: {
   const egoChk = assertEgoCapabilitySupportedOnHarness(harness, capabilities)
   if (!egoChk.ok) throw httpErr(400, egoChk.reason)
   const strictIsolation = input.strictIsolation ?? profile?.strictIsolation
-  let workDir = wantGeneral ? provisionGeneralSpace(stateDir, id).workDir : baseDir!
+  let workDir = wantGeneral ? provisionGeneralSpace(stateDir, id).workDir : (isNamedSpace ? ensureSpaceArtifactsDir(baseDir!) : baseDir!)
   let branch: string | undefined
 
-  if (!wantGeneral && editMode === 'worktree') {
+  if (!isGeneral && editMode === 'worktree') {
     const deferPrepare = Boolean(input.deferPrepare && ws?.prepare?.trim())
     const prov = await provisionThreadWorktree({ id, stateDir, ws, appender, ...(deferPrepare ? { skipPrepare: true } : {}) })
     workDir = prov.workDir; branch = prov.branch
@@ -56,7 +58,8 @@ export async function resolveAndProvisionThread(opts: {
 
   return {
     id, title: input.title?.trim() || (wantGeneral ? '通用空间 · 新对话' : (ws ? `${ws.id} · 新对话` : `新对话 · ${profile?.label ?? harness}`)),
-    ...(wantGeneral ? { spaceKind: 'general' as const } : (ws ? { workspaceId: ws.id, baseBranch: ws.baseBranch } : {})),
+    ...(isGeneral ? { spaceKind: 'general' as const } : {}),
+    ...(ws ? { workspaceId: ws.id, ...(isNamedSpace ? {} : { baseBranch: ws.baseBranch }) } : {}),
     harness, ...(input.profileId ? { profileId: input.profileId } : {}), ...(provider ? { provider } : {}),
     ...(model ? { model } : {}), ...(effort ? { effort } : {}),
     ...(capabilities?.length ? { capabilities: [...capabilities] } : {}),

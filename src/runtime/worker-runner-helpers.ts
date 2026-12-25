@@ -7,6 +7,8 @@ import type { ModuleStage } from '../modules/types.ts'
 import type { ApprovalMode, CapabilityId, Settings } from '../policy.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import type { StateStore } from '../storage/state-store.ts'
+import { GENERAL_SPACE_ID, isGeneralSpaceRequested } from '../workspaces/general-space.ts'
+import { checkMandateIsolation, resolveWorkspaceForText, type WorkspaceDef } from '../workspaces/index.ts'
 import { createAcceptanceGate } from './acceptance-settle.ts'
 import { runBrowserCheck } from './browser-check.ts'
 import type { HarnessEffort, WorkerHarnessId } from './cli-adapters/types.ts'
@@ -22,6 +24,7 @@ import {
 } from './worker-types.ts'
 import type { WorkItemManager } from './work-items.ts'
 import type { AcceptanceContract } from './work-item-acceptance.ts'
+import { resolveReusableWorktreeCandidate } from './worktree-rework-helper.ts'
 
 export const READONLY_SPEED_PROMPT = [
   BASE_READONLY_SPEED_PROMPT,
@@ -29,6 +32,37 @@ export const READONLY_SPEED_PROMPT = [
 ].join('\n')
 
 export const KV_MODULE_STAGES = 'v3-module-stages'
+const helperHttpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
+
+export function resolveTaskSpaceTarget(opts: {
+  readonly input: StartTaskInput
+  readonly settings: Settings
+  readonly resolveWorkspace: (id?: string) => WorkspaceDef | undefined
+  readonly getTask: (id: string) => TaskRecord | undefined
+  readonly isTaskBusy: (id: string) => boolean
+  readonly workItems?: WorkItemManager
+}) {
+  const { input, settings } = opts
+  const explicitGeneral = input.workspaceId?.trim() === GENERAL_SPACE_ID
+  const wantGeneral = isGeneralSpaceRequested({ workspaceId: input.workspaceId, cwd: input.cwd, workspacesCount: settings.workspaces.length })
+  if (input.workspaceId && !explicitGeneral && !opts.resolveWorkspace(input.workspaceId)) {
+    const avail = settings.workspaces.map(w => w.id).join(', ')
+    throw helperHttpErr(400, `找不到工作区 "${input.workspaceId}"${avail ? `（当前可用：${avail}）` : '（尚未配置任何工作区）'}`)
+  }
+  const ws = wantGeneral ? undefined : resolveWorkspaceForText(settings.workspaces, { explicitId: input.workspaceId, cwd: input.cwd, title: input.title, prompt: input.prompt })
+  const isNamedSpace = ws?.kind === 'space'
+  const isGeneralSpace = wantGeneral || isNamedSpace
+  const baseWorkDir = wantGeneral ? undefined : (input.cwd ?? ws?.repository)
+  if (!wantGeneral && !baseWorkDir) throw helperHttpErr(400, '未指定工作目录且尚未在「设置」中配置工作区')
+  const resolvedEditMode: TaskRecord['editMode'] = input.mode === 'readonly' ? 'readonly' : (isGeneralSpace ? 'in-place' : (input.editMode ?? ws?.editMode ?? 'worktree'))
+  const reuse = isGeneralSpace ? {} : resolveReusableWorktreeCandidate({ input, ws, workspaces: settings.workspaces, resolvedEditMode, getTask: opts.getTask, isTaskBusy: opts.isTaskBusy, workItems: opts.workItems })
+  const effectiveWs = reuse.task ? (opts.resolveWorkspace(reuse.task.workspaceId) ?? ws) : ws
+  if (input.mode === 'coding' && effectiveWs) {
+    const iso = checkMandateIsolation('local-write', effectiveWs)
+    if (iso.kind === 'deny') throw helperHttpErr(403, iso.blockers.join('; '))
+  }
+  return { wantGeneral, isNamedSpace, isGeneralSpace, ws, baseWorkDir, resolvedEditMode, reuse }
+}
 
 export function reconcileStaleTasks(
   taskStore: { list(): TaskRecord[]; upsert(r: TaskRecord): TaskRecord; prune(max: number): number },

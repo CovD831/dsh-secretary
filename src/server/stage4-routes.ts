@@ -29,22 +29,43 @@ export function createStage4Routes(host: SecretaryHost): ExtraRouteHandler {
     }
 
     if (method === 'POST' && path === '/api/work-items') {
-      const body = await readJson<{ title?: unknown; doneMeans?: unknown; workspaceId?: unknown; taskId?: unknown }>()
-      const title = typeof body.title === 'string' ? body.title.trim() : ''
-      if (!title) {
-        sendJson(400, { error: '事项标题 title 不能为空' })
-        return true
+      try {
+        const body = await readJson<Record<string, unknown>>()
+        const title = typeof body.title === 'string' ? body.title.trim() : ''
+        if (!title) { sendJson(400, { error: '事项标题 title 不能为空' }); return true }
+        const kind = body.kind === 'matter' ? 'matter' : (body.kind === undefined || body.kind === 'code' ? undefined : (() => { throw Object.assign(new Error('kind 仅支持 code 或 matter'), { statusCode: 400 }) })())
+        const workspaceId = typeof body.workspaceId === 'string' && body.workspaceId.trim() ? body.workspaceId.trim() : undefined
+        const explicitSpaceKind = body.spaceKind === 'general' || body.spaceKind === 'workspace' ? body.spaceKind : undefined
+        const spaceKind = explicitSpaceKind ?? (workspaceId && host.getSettings().workspaces.find(w => w.id === workspaceId)?.kind === 'space' ? 'general' : undefined)
+        const ttlDays = typeof body.ttlDays === 'number' && Number.isFinite(body.ttlDays) ? body.ttlDays : undefined
+        const item = host.workItems.create({
+          title, ...(kind ? { kind } : {}), ...(spaceKind ? { spaceKind } : {}),
+          ...(typeof body.doneMeans === 'string' && body.doneMeans.trim() ? { doneMeans: body.doneMeans.trim() } : {}),
+          ...(workspaceId ? { workspaceId } : {}),
+          ...(typeof body.taskId === 'string' && body.taskId.trim() ? { taskId: body.taskId.trim() } : {}),
+          ...(typeof body.expiresAt === 'string' && body.expiresAt.trim() ? { expiresAt: body.expiresAt.trim() } : {}),
+          ...(ttlDays !== undefined ? { ttlDays } : {}),
+          ...(typeof body.note === 'string' && body.note.trim() ? { note: body.note.trim() } : {}),
+        })
+        if (item.taskIds.length > 0) host.workItems.syncFromState(host.tasks.list(), host.rulings.list())
+        sendJson(201, host.workItems.get(item.id) ?? item)
+      } catch (err) {
+        const parsed = readStatusError(err)
+        sendJson(parsed.status, { error: parsed.message })
       }
-      const item = host.workItems.create({
-        title,
-        ...(typeof body.doneMeans === 'string' && body.doneMeans.trim() ? { doneMeans: body.doneMeans.trim() } : {}),
-        ...(typeof body.workspaceId === 'string' && body.workspaceId.trim() ? { workspaceId: body.workspaceId.trim() } : {}),
-        ...(typeof body.taskId === 'string' && body.taskId.trim() ? { taskId: body.taskId.trim() } : {}),
-      })
-      if (item.taskIds.length > 0) {
-        host.workItems.syncFromState(host.tasks.list(), host.rulings.list())
-      }
-      sendJson(201, host.workItems.get(item.id) ?? item)
+      return true
+    }
+
+    const noteMatch = /^\/api\/work-items\/([^/]+)\/notes$/.exec(path)
+    if (method === 'POST' && noteMatch) {
+      const id = safeDecode(noteMatch[1]!)
+      if (!id) { sendJson(400, { error: 'URL 参数编码非法' }); return true }
+      const body = await readJson<{ text?: unknown }>().catch(() => ({ text: '' }))
+      const text = typeof body.text === 'string' ? body.text.trim() : ''
+      if (!text) { sendJson(400, { error: '笔记内容 text 不能为空' }); return true }
+      const updated = host.workItems.appendNote(id, { source: 'boss', text })
+      if (!updated) { sendJson(404, { error: `未找到事项: ${id}` }); return true }
+      sendJson(200, { workItem: updated })
       return true
     }
 

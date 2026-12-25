@@ -88,11 +88,20 @@ export function consumePendingTaskContextPrompt(
   return `[后台刚完成任务（提炼简报已同步至右侧汇报台；无需主动复述，仅当老板问起或与本轮直接相关时自然引用；如需完整原始表格或代码细节，请调 task_status(taskId) 查底稿）]\n${lines.join('\n\n')}`
 }
 
+export interface WatchSyncSource {
+  list(opts?: { readonly includeClosed?: boolean }): readonly {
+    readonly id: string; readonly status: string; readonly workItemId?: string
+    readonly title?: string; readonly lastObservation?: string; readonly lastTriggeredAt?: string
+  }[]
+  closeByWorkItem(workItemId: string, action?: 'done' | 'cancel'): number
+}
+
 export interface HostEventWiringDeps {
   readonly bus: RuntimeEventBus
   readonly tasks: { list(): TaskRecord[] }
   readonly rulings: Pick<RulingManager, 'list'>
   readonly workItems: WorkItemManager
+  readonly getWatches?: () => WatchSyncSource | undefined
   readonly briefing: TaskBriefingScheduler
   readonly getBriefingMode?: () => BriefingMode
   readonly onTaskDistill?: (task: TaskRecord) => void
@@ -119,6 +128,7 @@ const SYNC_EVENTS = new Set([
   'ruling.queued',
   'ruling.decided',
   'ruling.cancelled',
+  'watch.updated',
 ])
 
 function resolveRootTaskId(taskId: string, tasks: readonly TaskRecord[]): string {
@@ -141,12 +151,29 @@ export function attachHostEventWiring(deps: HostEventWiringDeps): () => void {
       const isWt = rec.editMode === 'worktree'
       const linked = rec.workItemId ? deps.workItems.linkTask(rec.workItemId, rec.id, isWt) : undefined
       if (!linked && rec.mode === 'coding' && !deps.workItems.findByTask(rec.id)) {
+        const isGen = rec.spaceKind === 'general'
         const wi = deps.workItems.create({
           title: rec.title,
+          ...(isGen ? { kind: 'matter' as const, spaceKind: 'general' as const } : {}),
           ...(rec.workspaceId ? { workspaceId: rec.workspaceId } : {}),
           taskId: rec.id,
         })
         if (isWt) deps.workItems.linkTask(wi.id, rec.id, true)
+      }
+    } else if (ev.type === 'watch.updated') {
+      const w = ev.data as { id?: string; workItemId?: string; status?: string; title?: string; lastObservation?: string; lastTriggeredAt?: string } | undefined
+      if (w?.id && w.workItemId) {
+        deps.workItems.linkWatch(w.workItemId, w.id)
+        if (w.status === 'triggered' && w.lastTriggeredAt && w.lastObservation) {
+          deps.workItems.appendNote(w.workItemId, {
+            source: 'watch', watchId: w.id, text: `${w.title ?? '追踪'}：${w.lastObservation}`, at: w.lastTriggeredAt,
+          })
+        }
+      }
+    } else if (ev.type === 'workitem.updated') {
+      const wi = ev.data as { id?: string; status?: string } | undefined
+      if (wi?.id && (wi.status === 'done' || wi.status === 'cancelled')) {
+        deps.getWatches?.()?.closeByWorkItem(wi.id, wi.status === 'done' ? 'done' : 'cancel')
       }
     } else if (ev.type === 'ruling.queued') {
       const ruling = ev.data as RulingRecord
@@ -188,7 +215,7 @@ export function attachHostEventWiring(deps: HostEventWiringDeps): () => void {
     }
 
     if (SYNC_EVENTS.has(ev.type)) {
-      deps.workItems.syncFromState(deps.tasks.list(), deps.rulings.list())
+      deps.workItems.syncFromState(deps.tasks.list(), deps.rulings.list(), deps.getWatches?.()?.list({ includeClosed: true }))
     }
   })
 }

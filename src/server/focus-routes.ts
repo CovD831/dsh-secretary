@@ -64,16 +64,20 @@ export function createFocusRoutes(host: SecretaryHost, watches: WatchManager): E
         if (!kind || !VALID_KINDS.has(kind)) throw httpErr(400, 'kind 仅支持 reminder / thread / url / command')
         const urgency = b.urgency === 'digest' ? 'digest' : ('now' as WatchUrgency)
         const intervalMin = typeof b.intervalMinutes === 'number' && Number.isFinite(b.intervalMinutes) ? b.intervalMinutes : undefined
+        const ttlDays = typeof b.ttlDays === 'number' && Number.isFinite(b.ttlDays) ? b.ttlDays : undefined
         const watch = watches.create({
           title: typeof b.title === 'string' ? b.title : '',
           kind,
           urgency,
           ...(optStr(b.workspaceId) ? { workspaceId: optStr(b.workspaceId) } : {}),
+          ...(optStr(b.workItemId) ? { workItemId: optStr(b.workItemId) } : {}),
           ...(optStr(b.threadId) ? { threadId: optStr(b.threadId) } : {}),
           ...(optStr(b.targetUrl) ? { targetUrl: optStr(b.targetUrl) } : {}),
           ...(optStr(b.checkCommand) ? { checkCommand: optStr(b.checkCommand) } : {}),
           ...(optStr(b.onlyWhen) ? { onlyWhen: optStr(b.onlyWhen) } : {}),
           ...(optStr(b.dueAt) ? { dueAt: optStr(b.dueAt) } : {}),
+          ...(optStr(b.expiresAt) ? { expiresAt: optStr(b.expiresAt) } : {}),
+          ...(ttlDays !== undefined ? { ttlDays } : {}),
           ...(intervalMin !== undefined ? { intervalMs: Math.max(1, intervalMin) * 60_000 } : {}),
         })
         sendJson(201, { watch })

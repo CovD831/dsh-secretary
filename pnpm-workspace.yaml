@@ -1,4 +1,8 @@
+packages:
+  - .
+  - app
 allowBuilds:
+  esbuild: true
   protobufjs: false
 minimumReleaseAgeExclude:
   - '@earendil-works/pi-agent-core@1.8.0'

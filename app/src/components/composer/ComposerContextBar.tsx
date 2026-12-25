@@ -161,10 +161,10 @@ export function ComposerContextBar(props: ComposerContextBarProps) {
                     >
                       <div className="composer-ws-main">
                         <span className="composer-pop-title"><FolderGit2 size={13} /> <span className="mono">{w.id}</span></span>
-                        <span className="composer-ws-path mono" title={w.repository}>{w.repository}</span>
+                        <span className="composer-ws-path mono" title={w.repository}>{w.kind === 'space' ? (w.description || w.repository) : w.repository}</span>
                       </div>
                       <span className="composer-pop-right">
-                        <span className="pill mono">{w.editMode === 'in-place' ? '目录' : w.baseBranch}</span>
+                        <span className={`pill ${w.kind === 'space' ? 'pill-sage' : 'mono'}`}>{w.kind === 'space' ? '空间' : (w.editMode === 'in-place' ? '目录' : w.baseBranch)}</span>
                         {active && <Check size={13} />}
                       </span>
                     </button>

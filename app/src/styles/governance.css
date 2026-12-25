@@ -10,6 +10,8 @@
   background: var(--bg-panel); display: flex; flex-direction: column; gap: 7px; min-width: 0;
 }
 .gov-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.gov-card-head > .gov-row-main { flex: 1 1 180px; min-width: 0; }
+.gov-card-head > .topbar-group { flex-shrink: 0; }
 .gov-card-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: var(--text-xs); color: var(--ink-muted); }
 
 /* 模块按开放 Hook 挂载节点分组 */

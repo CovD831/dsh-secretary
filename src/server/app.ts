@@ -18,6 +18,7 @@ import { PatrolScheduler, runSandboxedPrecheck } from '../runtime/patrol-schedul
 import { isOsSandboxAvailable } from '../runtime/sandbox.ts'
 import { SecretaryHost } from '../runtime/secretary-host.ts'
 import { SkillRegistry } from '../runtime/skill-registry.ts'
+import { attachSpaceProposalListener, buildSpaceMatterSecretaryTools } from '../runtime/space-matter-tools.ts'
 import { buildSwarmSecretaryTools, buildSwarmWorkerTools, SwarmOrchestrator } from '../runtime/swarms/index.ts'
 import { WatchManager } from '../runtime/watches.ts'
 import { buildWatchSecretaryTools } from '../runtime/watch-tools.ts'
@@ -26,6 +27,7 @@ import { buildAppExtraRoutes, buildEgoToolsForTarget, buildWrappedInterconnectSe
 import { SecretaryHttpServer } from './http-server.ts'
 import { MobileAuthService } from './mobile-auth.ts'
 import { MobileWanManager, type MobileWanTunnelOptions } from './mobile-wan.ts'
+import { runSafePatrolStorageHygiene } from './storage-routes.ts'
 import { runWorkspacesGc } from './workspace-extras.ts'
 
 export interface BackendAppOptions {
@@ -114,6 +116,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       ...buildThreadSecretaryTools(() => threads, () => host.getPinnedWorkspaceId()),
       ...buildSwarmSecretaryTools(() => swarms),
       ...buildWatchSecretaryTools(() => watches),
+      ...buildSpaceMatterSecretaryTools(host),
       ...buildConnectorSecretaryTools(() => connectors, { appendFeed: e => host.appendFeed(e), ...(options.now ? { now: options.now } : {}) }),
       ...(envoyStoreRef && connectors && mobileAuthRef
         ? buildWrappedInterconnectSecretaryTools(getInterconnectDeps(), async () => { if (server) await server.rebind(desiredListenHost()) })
@@ -136,6 +139,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     },
     onSecretarySessionReset: () => { threadBridge?.clearPending(); watches?.clearPending() },
     onThreadBriefed: (tid, turnId) => threadBridge?.removePendingIfTurnMatches(tid, turnId),
+    getWatches: () => watches,
     getRiskOracle: () => oracle,
   })
 
@@ -163,7 +167,11 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       return !Number.isFinite(lastDeepMs) || (options.now ?? (() => new Date()))().getTime() - lastDeepMs >= DEEP_DREAM_INTERVAL_MS
     },
     runScheduledDream: sid => host.dreamer.maybeRunScheduled(sid),
-    runWorktreeGc: () => runWorkspacesGc(host, { activeWorkDirs: () => (threads ? threads.list({ includeArchived: true }).map(t => t.workDir) : []) }),
+    runWorktreeGc: async () => {
+      const gc = await runWorkspacesGc(host, { activeWorkDirs: () => (threads ? threads.list({ includeArchived: false }).map(t => t.workDir) : []) })
+      if (threads) await runSafePatrolStorageHygiene(host, threads).catch(() => undefined)
+      return gc
+    },
     dispatchReadonlyTask: input => host.tasks.start({ mode: 'readonly', title: input.title, prompt: input.prompt, workspaceId: input.workspaceId }),
     onTickExtra: async sig => { if (watches) await watches.tickAll(sig); if (persistent) await persistent.tickResting(sig); if (swarms) await swarms.tickStallMonitor() },
     ...(options.now ? { now: options.now } : {}),
@@ -171,10 +179,12 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
 
   watches = new WatchManager({
     store: host.store, appender: host.appender, bus: host.bus, getSettings: () => host.getSettings(),
+    getWorkItem: id => host.workItems.get(id),
     getThread: id => threads?.get(id), runCheckCommand: input => runSandboxedPrecheck({ ...input, stateDir, checkSandbox: isOsSandboxAvailable }),
     complete: host.providers.createTextCompletionFn(() => host.getSettings(), 'fastWorker'), appendFeed: e => host.appendFeed(e),
     ...(host.webFetchImpl ? { fetchImpl: host.webFetchImpl } : {}), ...(options.now ? { now: options.now } : {}),
   })
+  host.workItems.syncFromState(host.tasks.list(), host.rulings.list(), watches.list({ includeClosed: true }))
   connectors = new ConnectorGateway({
     stateDir, vault: host.vault, store: host.store, appender: host.appender, bus: host.bus, rulings: host.rulings,
     getExternalRefs: () => mcp.listVaultRefs(), ...(host.webFetchImpl ? { fetchImpl: host.webFetchImpl } : {}), ...(options.now ? { now: options.now } : {}),
@@ -222,6 +232,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   workflows = new WorkflowRunner({ stateDir, store: host.store, appender: host.appender, bus: host.bus, tasks: host.tasks, rulings: host.rulings, providers: host.providers, getSettings: () => host.getSettings(), ...(options.now ? { now: options.now } : {}) })
   const notifier = new NotificationDispatcher({ store: host.store, vault: connectors.vault, ...(host.webFetchImpl ? { fetchImpl: host.webFetchImpl } : {}), ...(options.now ? { now: options.now } : {}) })
   const unsubNotifier = notifier.attachBus(host.bus)
+  const unsubSpaceProposals = attachSpaceProposalListener(host)
   const mobileAuth = mobileAuthRef = new MobileAuthService({ store: host.store, ...(options.now ? { now: options.now } : {}) })
   const envoyStore = envoyStoreRef = new PeerEnvoyStore(host.store, options.now)
   envoyStore.reconcileOnBoot()
@@ -242,7 +253,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     host, threads, races, swarms, threadBridge, watches, connectors, skills, mcp, notifier, workflows, modules, oracle, patrol, mobileAuth, mobileWan, envoyStore, envoyRunner, server,
     start: async (port = 0) => { const bound = await server.start(port, desiredListenHost()); patrol.start(); await mobileWan.resumeOnStart(bound); return bound },
     close: async () => {
-      closed = true; unsubEgoCleanup(); unsubNotifier(); envoyRunner.dispose(); threadBridge?.dispose(); persistent?.close(); swarms?.close()
+      closed = true; unsubEgoCleanup(); unsubNotifier(); unsubSpaceProposals(); envoyRunner.dispose(); threadBridge?.dispose(); persistent?.close(); swarms?.close()
       await mobileWan.close(); await patrol.stop(); await workflows!.shutdown(); await threads!.close(); await server.close(); await host.close()
     },
   }

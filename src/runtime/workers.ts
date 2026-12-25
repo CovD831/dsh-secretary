@@ -4,8 +4,8 @@ import { join } from 'node:path'
 import type { ApprovalMode } from '../policy.ts'
 import { redactValue } from '../spine/redact.ts'
 import { TaskStore } from '../storage/task-store.ts'
-import { GENERAL_SPACE_ID, isGeneralSpaceRequested, provisionGeneralSpace } from '../workspaces/general-space.ts'
-import { checkMandateIsolation, deriveBranchName, provisionWorktree, resolveWorkspaceForText, type WorkspaceDef } from '../workspaces/index.ts'
+import { ensureSpaceArtifactsDir, GENERAL_SPACE_ID, provisionGeneralSpace } from '../workspaces/general-space.ts'
+import { deriveBranchName, provisionWorktree, type WorkspaceDef } from '../workspaces/index.ts'
 import type { WorkerHarnessId } from './cli-adapters/types.ts'
 import { ensureAcceptanceFrozen, filterNonAcceptanceCommands } from './acceptance-settle.ts'
 import { assertEgoCapabilitySupportedOnHarness } from './capabilities.ts'
@@ -14,8 +14,8 @@ import { reapOrphanProcessGroups, runWorkspacePrepare } from './long-run-control
 import { DEFAULT_TASK_TOKEN_BUDGET, type DiffLineComment, type ReworkCheckpoint, type TaskPhase, type TaskRecord, type TaskTokenUsage } from './worker-guard.ts'
 import type { ActivePiSessionHandle } from './worker-pi-exec.ts'
 import { buildAcceptanceReworkPrompt, type AcceptanceContract } from './work-item-acceptance.ts'
-import { dispatchTaskWorker, reconcileStaleTasks, type StartTaskInput, type TaskRunnerDeps } from './worker-runner-helpers.ts'
-import { ACTIVE_TASK_STATUSES, assertReworkableWorktreeRecord, buildFollowupReworkLaunch, resolveReusableWorktreeCandidate } from './worktree-rework-helper.ts'
+import { dispatchTaskWorker, reconcileStaleTasks, resolveTaskSpaceTarget, type StartTaskInput, type TaskRunnerDeps } from './worker-runner-helpers.ts'
+import { ACTIVE_TASK_STATUSES, assertReworkableWorktreeRecord, buildFollowupReworkLaunch } from './worktree-rework-helper.ts'
 import { acquireOrEnqueueTaskSlot, assertSubagentDelegationAllowed } from './subagent-delegation.ts'
 import { WorkspaceSlotCoordinator } from './workspace-semaphore.ts'
 
@@ -91,19 +91,10 @@ export class TaskRunner {
   async start(input: StartTaskInput): Promise<TaskRecord> {
     const settings = this.deps.getSettings()
     assertSubagentDelegationAllowed(settings, input)
-    const explicitGeneral = input.workspaceId?.trim() === GENERAL_SPACE_ID
-    const wantGeneral = isGeneralSpaceRequested({ workspaceId: input.workspaceId, cwd: input.cwd, workspacesCount: settings.workspaces.length })
-    if (input.workspaceId && !explicitGeneral && !this.resolveWorkspace(input.workspaceId)) {
-      const avail = settings.workspaces.map(w => w.id).join(', ')
-      throw httpErr(400, `找不到工作区 "${input.workspaceId}"${avail ? `（当前可用：${avail}）` : '（尚未配置任何工作区）'}`)
-    }
-    const ws = wantGeneral ? undefined : resolveWorkspaceForText(settings.workspaces, { explicitId: input.workspaceId, cwd: input.cwd, title: input.title, prompt: input.prompt })
-    const baseWorkDir = wantGeneral ? undefined : (input.cwd ?? ws?.repository)
-    if (!wantGeneral && !baseWorkDir) throw httpErr(400, '未指定工作目录且尚未在「设置」中配置工作区')
-    const resolvedEditMode: TaskRecord['editMode'] = input.mode === 'readonly' ? 'readonly' : (wantGeneral ? 'in-place' : (input.editMode ?? ws?.editMode ?? 'worktree'))
-    const reuse = wantGeneral ? {} : resolveReusableWorktreeCandidate({ input, ws, workspaces: settings.workspaces, resolvedEditMode, getTask: id => this.get(id), isTaskBusy: id => this.isTaskBusy(id), workItems: this.deps.workItems })
-    const effectiveWs = reuse.task ? (this.resolveWorkspace(reuse.task.workspaceId) ?? ws) : ws
-    if (input.mode === 'coding' && effectiveWs) { const iso = checkMandateIsolation('local-write', effectiveWs); if (iso.kind === 'deny') throw httpErr(403, iso.blockers.join('; ')) }
+    const { wantGeneral, isNamedSpace, isGeneralSpace, ws, baseWorkDir, resolvedEditMode, reuse } = resolveTaskSpaceTarget({
+      input, settings, resolveWorkspace: id => this.resolveWorkspace(id),
+      getTask: id => this.get(id), isTaskBusy: id => this.isTaskBusy(id), workItems: this.deps.workItems,
+    })
     if (reuse.task) {
       if (input.acceptance && reuse.normalizedWorkItemId) this.deps.workItems?.updateAcceptance(reuse.normalizedWorkItemId, input.acceptance)
       return this.withTaskReservation(reuse.task.id, async () => {
@@ -117,14 +108,14 @@ export class TaskRunner {
     const id = `tk-${randomUUID().slice(0, 10)}`, createdAt = this.now().toISOString()
     const rawWi = input.workItemId?.trim()
     const workItemId = reuse.normalizedWorkItemId ?? (rawWi && !rawWi.startsWith('tk-') && !this.get(rawWi) ? rawWi : undefined)
-    const workDir = wantGeneral ? provisionGeneralSpace(this.deps.stateDir, id).workDir : (resolvedEditMode === 'worktree' ? join(this.deps.stateDir, 'worktrees', id) : baseWorkDir!)
+    const workDir = wantGeneral ? provisionGeneralSpace(this.deps.stateDir, id).workDir : (isNamedSpace ? ensureSpaceArtifactsDir(baseWorkDir!) : (resolvedEditMode === 'worktree' ? join(this.deps.stateDir, 'worktrees', id) : baseWorkDir!))
     const branch = resolvedEditMode === 'worktree' ? deriveBranchName(ws!.branchPrefix, id) : undefined
     const phase: TaskPhase = resolvedEditMode === 'worktree' ? 'provisioning' : (input.mode === 'coding' && ws?.prepare?.trim() ? 'preparing' : 'running')
     const harness: WorkerHarnessId = input.harness ?? settings.harnesses?.defaults?.[input.mode] ?? 'pi'
     const egoChk = assertEgoCapabilitySupportedOnHarness(harness, input.capabilities); if (!egoChk.ok) throw httpErr(400, egoChk.reason)
     const initial: TaskRecord = {
       id, mode: input.mode, title: input.title, prompt: input.prompt, harness, workDir, editMode: resolvedEditMode, status: 'running', phase, createdAt,
-      ...(wantGeneral ? { spaceKind: 'general' as const } : {}),
+      ...(isGeneralSpace ? { spaceKind: 'general' as const } : {}),
       ...(input.provider ? { provider: input.provider } : {}), ...(input.model ? { model: input.model } : {}),
       ...(input.effort ? { effort: input.effort } : {}), ...(input.profileId ? { profileId: input.profileId } : {}),
       ...(input.capabilities?.length ? { capabilities: [...input.capabilities] } : {}),
@@ -180,7 +171,9 @@ export class TaskRunner {
     if (this.isTaskBusy(taskId) || ACTIVE_TASK_STATUSES.has(cur.status)) throw httpErr(409, '任务仍在运行中，无法重试')
     return this.start({
       mode: cur.mode, title: cur.title, prompt: cur.prompt, retryOf: cur.id,
-      ...(cur.spaceKind === 'general' ? { workspaceId: GENERAL_SPACE_ID, spaceKind: 'general' as const } : (cur.workspaceId ? { workspaceId: cur.workspaceId } : { cwd: cur.workDir })),
+      ...(cur.workspaceId
+        ? { workspaceId: cur.workspaceId, ...(cur.spaceKind === 'general' ? { spaceKind: 'general' as const } : {}) }
+        : (cur.spaceKind === 'general' ? { workspaceId: GENERAL_SPACE_ID, spaceKind: 'general' as const } : { cwd: cur.workDir })),
       ...(cur.capabilities?.length ? { capabilities: [...cur.capabilities] } : {}),
       ...(cur.workItemId ? { workItemId: cur.workItemId } : {}), ...(cur.declaredPaths?.length ? { declaredPaths: cur.declaredPaths } : {}),
       ...(cur.mode === 'coding' ? { editMode: cur.spaceKind === 'general' || cur.editMode === 'in-place' ? 'in-place' : 'worktree' } : {}),

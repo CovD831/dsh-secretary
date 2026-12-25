@@ -56,8 +56,13 @@ export const RoleModelSchema = z.object({
 })
 export type RoleModel = z.infer<typeof RoleModelSchema>
 
+export const WorkspaceKindSchema = z.enum(['git', 'space'])
+export type WorkspaceKind = z.infer<typeof WorkspaceKindSchema>
+
 export const WorkspaceDefSchema = z.object({
   id: z.string().regex(/^[a-z][a-z0-9-]*$/).refine(id => id !== 'general', 'Workspace id "general" is reserved'),
+  kind: WorkspaceKindSchema.optional(),
+  description: z.string().trim().max(200).optional(),
   repository: z.string().min(1).refine(p => isAbsolute(p), 'Workspace repository must be an absolute path'),
   source: z.string().optional(),
   baseBranch: z.string().min(1).default('main'),
@@ -69,6 +74,15 @@ export const WorkspaceDefSchema = z.object({
   cowPaths: z.array(z.string().min(1)).optional(),
   verifyCommands: z.array(z.string().min(1)).optional(),
   maxConcurrentCoding: z.number().int().min(1).max(16).optional(),
+}).superRefine((ws, ctx) => {
+  if (ws.kind === 'space') {
+    if (ws.editMode === 'worktree') {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['editMode'], message: 'Non-git space cannot use worktree editMode' })
+    }
+    if (/^(?:tk|th)-/.test(ws.id)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['id'], message: 'Space id cannot start with tk- or th-' })
+    }
+  }
 })
 
 export const PersonalizationConfigSchema = z.object({
