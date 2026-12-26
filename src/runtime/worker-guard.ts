@@ -265,8 +265,10 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
 
       if (input.task.mode === 'coding' && input.verifyCommands.length > 0 && input.sandboxOps) {
         const ops = input.sandboxOps
+        let lastStopError = false
+        pi.on('message_end', ev => { const m = (ev as { message?: { role?: unknown; stopReason?: unknown } }).message; if (m?.role === 'assistant') lastStopError = m.stopReason === 'error' || m.stopReason === 'aborted' })
         pi.on('agent_before_settle', async () => {
-          if (bossRejected && !hasEdited) return undefined
+          if (lastStopError || (bossRejected && !hasEdited)) return undefined
           input.verifyResults.length = 0
           let allPassed = true
           for (const cmd of input.verifyCommands) {

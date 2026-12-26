@@ -54,7 +54,7 @@ export interface ExecutePiTaskContext {
 }
 
 export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskRecord> {
-  const initial = ctx.task, t0 = Date.now(), settings = ctx.getSettings(), role = initial.mode === 'readonly' ? 'fastWorker' : 'codingWorker'
+  const initial = ctx.task, t0 = Date.now(), settings = ctx.getSettings(), role = initial.profileId === 'reviewer' ? 'reviewer' : (initial.mode === 'readonly' ? 'fastWorker' : 'codingWorker')
   const explicitModel = initial.model ? ctx.providers.resolveExplicitModel(initial.provider, initial.model) : undefined
   const resolved = explicitModel ? { model: explicitModel } : ctx.providers.resolveRoleModel(role, settings)
   if (!resolved) return ctx.finishFailed(initial, initial.model ? `未找到指定模型 ${initial.provider ? `${initial.provider}/` : ''}${initial.model}，请先在设置中同步网关/模型` : '未配置可用模型接口，请先通过 /api/providers 添加模型')
@@ -191,7 +191,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       } catch (err) { thrownErr = err } finally { promptActive = false }
       syncUsage()
       const errText = lastModelError ?? (thrownErr ? (thrownErr instanceof Error ? thrownErr.message : String(thrownErr)) : undefined)
-      if (!initial.model && !usedRoleFallback && !breakerReason && !ctx.signal.aborted && !ctx.isClosed() && errText && turns <= 1 && !toolCalled && !assistantText && patches.length === 0 && isRoleFallbackError(errText)) {
+      if (!initial.model && !usedRoleFallback && !breakerReason && !ctx.signal.aborted && !ctx.isClosed() && errText && !toolCalled && !assistantText && patches.length === 0 && isRoleFallbackError(errText)) {
         const fb = ctx.providers.resolveRoleFallbackModel(role, ctx.getSettings(), modelId())
         if (fb) { usedRoleFallback = true; activeModel = fb; cleanupSession(); if (mcpShutdownPromise) await mcpShutdownPromise; priorUsage = totUsage; priorCost = totCost; continue }
       }

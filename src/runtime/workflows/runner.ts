@@ -131,13 +131,14 @@ export class WorkflowRunner {
     const reuseWt = Boolean(prevTask && prevTask.editMode === 'worktree' && !prevTask.worktreeMergedAt && !prevTask.worktreeCleanedAt)
     const effectiveWsId = run.workspaceId ?? (reuseWt ? prevTask?.workspaceId : undefined)
     const effectiveCwd = overrideCwd ?? (reuseWt ? prevTask?.workDir : run.cwd)
+    const passModel = resolved.harness !== 'pi' || Boolean(resolved.pinnedModel)
     const task = await this.deps.tasks.start({
       mode: branch.mode, title: `[/${run.recipeId}] ${branch.label ?? branch.id}`, prompt,
       ...(effectiveWsId ? { workspaceId: effectiveWsId } : {}),
       ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
       ...(reuseWt ? { workItemId: prevTask!.id } : {}),
       ...(branch.editMode ? { editMode: branch.editMode } : {}),
-      harness: resolved.harness, ...(resolved.provider ? { provider: resolved.provider } : {}), ...(resolved.model ? { model: resolved.model } : {}),
+      harness: resolved.harness, ...(passModel && resolved.provider ? { provider: resolved.provider } : {}), ...(passModel && resolved.model ? { model: resolved.model } : {}),
       ...(resolved.effort ? { effort: resolved.effort } : {}), profileId: resolved.resolvedProfileId,
       ...(resolved.capabilities.length ? { capabilities: resolved.capabilities } : {}), strictIsolation: resolved.strictIsolation,
       ...(spendGateApproved ? { spendGateApproved: true } : {}), workflowRunId: run.id, workflowStepId: branch.id,

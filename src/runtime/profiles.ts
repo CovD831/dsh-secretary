@@ -15,6 +15,7 @@ export interface ResolvedProfile {
   readonly strictIsolation: boolean
   readonly resolvedFromFallback: boolean
   readonly fallbackReason?: string
+  readonly pinnedModel?: boolean
   readonly targetKey: string
 }
 
@@ -41,7 +42,11 @@ function mergeCaps(a?: readonly CapabilityId[], b?: readonly CapabilityId[]): re
   return [...set]
 }
 
+const defaultRoleFor = (id: string, mode?: 'readonly' | 'coding'): 'reviewer' | 'fastWorker' | 'codingWorker' =>
+  id === 'reviewer' ? 'reviewer' : (mode === 'readonly' ? 'fastWorker' : 'codingWorker')
+
 function checkProfileAvailability(
+  profileId: string,
   profile: AgentProfile,
   settings: Settings,
   opts: ResolveProfileOptions,
@@ -54,7 +59,7 @@ function checkProfileAvailability(
       const m = opts.providers.resolveExplicitModel(profile.provider, profile.model)
       if (!m) return `未找到 Pi 模型 ${profile.provider ? `${profile.provider}/` : ''}${profile.model}`
     } else {
-      const role = opts.mode === 'readonly' ? 'fastWorker' : 'codingWorker'
+      const role = defaultRoleFor(profileId, opts.mode)
       if (!opts.providers.resolveRoleModel(role, settings)) return '未配置可用 Pi 模型接口'
     }
   }
@@ -76,7 +81,7 @@ function resolveDefaultFallback(
   let provider = override?.providerId
   let model = override?.model
   if (harness === 'pi' && opts.providers) {
-    const resolved = opts.providers.resolveRoleModel(mode === 'readonly' ? 'fastWorker' : 'codingWorker', settings)
+    const resolved = opts.providers.resolveRoleModel(defaultRoleFor(profileId, mode), settings)
     if (resolved) {
       provider = resolved.model.provider
       model = resolved.model.id
@@ -94,6 +99,7 @@ function resolveDefaultFallback(
     strictIsolation: Boolean(override?.strictIsolation),
     resolvedFromFallback: Boolean(fallbackReason),
     ...(fallbackReason ? { fallbackReason } : {}),
+    pinnedModel: Boolean(override?.model),
     targetKey: buildCanonicalTargetKey({ harness, provider, model }),
   }
 }
@@ -113,14 +119,14 @@ export function resolveAgentProfile(
     visited.add(curId)
     const entry = profiles[curId]
     if (!entry) break
-    const unavailReason = checkProfileAvailability(entry, settings, opts)
+    const unavailReason = checkProfileAvailability(curId, entry, settings, opts)
     if (!unavailReason || !entry.fallbackProfile || !profiles[entry.fallbackProfile]) {
       let provider = entry.provider
       let model = entry.model
       if (entry.harness === 'pi' && opts.providers) {
         const hit = entry.model
           ? opts.providers.resolveExplicitModel(entry.provider, entry.model)
-          : opts.providers.resolveRoleModel(opts.mode === 'readonly' ? 'fastWorker' : 'codingWorker', settings)?.model
+          : opts.providers.resolveRoleModel(defaultRoleFor(curId, opts.mode), settings)?.model
         if (hit) { provider = hit.provider; model = hit.id }
       }
       const override = settings.harnesses?.overrides?.[entry.harness]
@@ -136,6 +142,7 @@ export function resolveAgentProfile(
         strictIsolation: entry.strictIsolation ?? Boolean(override?.strictIsolation),
         resolvedFromFallback: curId !== profileId,
         ...(curId !== profileId && firstReason ? { fallbackReason: firstReason } : {}),
+        pinnedModel: Boolean(entry.model || override?.model),
         targetKey: buildCanonicalTargetKey({
           harness: entry.harness,
           provider: provider ?? override?.providerId,
