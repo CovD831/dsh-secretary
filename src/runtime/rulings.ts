@@ -32,6 +32,7 @@ export interface RulingRecord {
   readonly grantLabel?: string
   readonly maxGrantScope?: ApprovalGrantScope
   readonly appliedGrantScope?: ApprovalGrantScope
+  readonly canRework?: boolean
   readonly options?: readonly RulingOption[]
   readonly createdAt: string
   readonly decidedAt?: string
@@ -60,6 +61,7 @@ export interface RequestApprovalInput {
   readonly grantKey?: string
   readonly grantLabel?: string
   readonly maxGrantScope?: ApprovalGrantScope
+  readonly canRework?: boolean
   readonly signal?: AbortSignal
 }
 
@@ -141,6 +143,7 @@ export class RulingManager {
       ...(input.grantKey ? { grantKey: input.grantKey } : {}),
       ...(input.grantLabel ? { grantLabel: input.grantLabel } : {}),
       ...(input.maxGrantScope ? { maxGrantScope: input.maxGrantScope } : {}),
+      ...(input.canRework ? { canRework: true } : {}),
       options: [
         { id: 'approve', label: '允许本次', consequence: `放行 ${input.toolName} 执行`, recommended: false },
         { id: 'reject', label: '拒绝拦截', consequence: '阻止该动作并通知执行器改道', recommended: true },

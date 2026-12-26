@@ -12,7 +12,7 @@ export type TaskDetailTab = 'brief' | 'report' | 'diff' | 'trace'
 export type WorkerHarnessId = 'pi' | 'claude' | 'codex' | 'mcode' | 'omp' | 'dsh' | 'opencode' | 'agy' | 'gemini'
 export type HarnessProtocol = 'embedded' | 'stream-json' | 'codex-json' | 'acp'
 export const WORKER_HARNESS_IDS: readonly WorkerHarnessId[] = ['pi', 'claude', 'codex', 'mcode', 'omp', 'opencode', 'gemini', 'agy', 'dsh']
-export type CapabilityId = 'gflow' | 'colab' | 'web' | 'github' | 'cloudflare'
+export type CapabilityId = 'gflow' | 'colab' | 'web' | 'github' | 'cloudflare' | 'ego'
 export type ThreadStatus = 'idle' | 'running' | 'waiting_approval' | 'resting' | 'error'
 export type ToolCallCategory = 'read' | 'edit' | 'bash' | 'search' | 'web' | 'mcp' | 'other'
 export type ToolCallStatus = 'running' | 'completed' | 'failed' | 'canceled'
@@ -227,6 +227,7 @@ export interface RulingItem {
   readonly appliedGrantScope?: ApprovalGrantScope
   readonly options?: readonly RulingOption[]
   readonly decision?: 'approve' | 'reject'
+  readonly canRework?: boolean
   readonly createdAt: string
 }
 

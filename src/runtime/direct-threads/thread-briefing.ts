@@ -1,11 +1,11 @@
 /** 子会话 ↔ 主管（总秘）双向汇报桥：回合收口蒸馏、脱敏、按线程合并待消费上下文与主频道回执落账。 */
 import type { TextCompletionFn } from '../../memory/dreamer-llm.ts'
-import { redactValue } from '../../spine/redact.ts'
 import type { SpineAppender } from '../../spine/types.ts'
 import type { StateStore } from '../../storage/state-store.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
 import { needsDistillation } from '../task-distiller.ts'
 import type { OwedThreadBriefingItem } from '../task-briefing.ts'
+import { scrubVaultAndRedact } from '../vault-scrub.ts'
 import type { DirectTurnOutcome, ThreadRecord, ThreadSupervisorReport } from './types.ts'
 
 const KV_PENDING_THREAD_REPORTS = 'v4-pending-thread-reports'
@@ -50,11 +50,12 @@ export interface ThreadSupervisorBridgeDeps {
   readonly isClosed?: () => boolean
   readonly timeoutMs?: number
   readonly now?: () => Date
+  readonly getVaultSecrets?: () => readonly string[]
   readonly onSecretaryReport?: (item: OwedThreadBriefingItem) => void
 }
 
-function scrub(text: string): string {
-  return String(redactValue(text).value).replace(/\r\n/g, '\n').trim()
+function scrub(text: string, getVaultSecrets?: () => readonly string[]): string {
+  return scrubVaultAndRedact(text, getVaultSecrets).replace(/\r\n/g, '\n').trim()
 }
 
 function findUnclosedMarkdown(s: string): { earliest: number; latestIdx: number; latestLen: number } | undefined {
@@ -101,13 +102,13 @@ function detectNeedsBoss(outcome: DirectTurnOutcome, cleanReply: string): boolea
   return NEEDS_BOSS_RE.test(tail)
 }
 
-export function buildDeterministicThreadBrief(outcome: DirectTurnOutcome): string {
-  if (outcome.error) return clip(`执行出错：${scrub(outcome.error)}`, MAX_FALLBACK_BRIEF_CHARS)
+export function buildDeterministicThreadBrief(outcome: DirectTurnOutcome, getVaultSecrets?: () => readonly string[]): string {
+  if (outcome.error) return clip(`执行出错：${scrub(outcome.error, getVaultSecrets)}`, MAX_FALLBACK_BRIEF_CHARS)
   if (outcome.aborted) return '本轮执行已被中止。'
-  const clean = scrub(outcome.assistantText)
+  const clean = scrub(outcome.assistantText, getVaultSecrets)
   if (!clean) {
     return outcome.toolSummaries.length
-      ? clip(`已完成工具操作：${outcome.toolSummaries.slice(0, 5).join('、')}`, MAX_FALLBACK_BRIEF_CHARS)
+      ? clip(`已完成工具操作：${scrub(outcome.toolSummaries.slice(0, 5).join('、'), getVaultSecrets)}`, MAX_FALLBACK_BRIEF_CHARS)
       : '本轮已完成（无文字输出）。'
   }
   const lines = clean.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('```') && !/^\s*\|?[-:| ]+\|?\s*$/.test(l))
@@ -115,16 +116,16 @@ export function buildDeterministicThreadBrief(outcome: DirectTurnOutcome): strin
   return clip(joined, MAX_FALLBACK_BRIEF_CHARS)
 }
 
-function buildDistillPrompt(rec: ThreadRecord, outcome: DirectTurnOutcome): string {
+function buildDistillPrompt(rec: ThreadRecord, outcome: DirectTurnOutcome, getVaultSecrets?: () => readonly string[]): string {
   const originLabel = outcome.origin === 'secretary' ? '总秘派发' : outcome.origin === 'handoff' ? '执行器交接' : '老板直聊'
   const parts = [
-    `子会话：${rec.title}（${rec.id} · ${rec.harness}${rec.workspaceId ? ` · ${rec.workspaceId}` : ''}）`,
+    `子会话：${scrub(rec.title, getVaultSecrets)}（${rec.id} · ${rec.harness}${rec.workspaceId ? ` · ${rec.workspaceId}` : ''}）`,
     `触发来源：${originLabel}`,
-    `本轮输入：${clip(scrub(outcome.prompt), 600)}`,
+    `本轮输入：${clip(scrub(outcome.prompt, getVaultSecrets), 600)}`,
   ]
-  if (outcome.toolSummaries.length) parts.push(`调用工具：${outcome.toolSummaries.join('；')}`)
-  if (outcome.error) parts.push(`错误：${clip(scrub(outcome.error), 500)}`)
-  if (outcome.assistantText.trim()) parts.push(`子会话回复：\n${clip(scrub(outcome.assistantText), MAX_DISTILL_INPUT_CHARS)}`)
+  if (outcome.toolSummaries.length) parts.push(`调用工具：${scrub(outcome.toolSummaries.join('；'), getVaultSecrets)}`)
+  if (outcome.error) parts.push(`错误：${clip(scrub(outcome.error, getVaultSecrets), 500)}`)
+  if (outcome.assistantText.trim()) parts.push(`子会话回复：\n${clip(scrub(outcome.assistantText, getVaultSecrets), MAX_DISTILL_INPUT_CHARS)}`)
   return parts.join('\n\n')
 }
 
@@ -162,10 +163,10 @@ export class ThreadSupervisorBridge {
   recordTurnEnded(rec: ThreadRecord, outcome: DirectTurnOutcome, opts?: { readonly llmDistill?: boolean }): Promise<void> {
     if (this.deps.isClosed?.()) return Promise.resolve()
     const status: ThreadSupervisorReport['status'] = outcome.error ? 'error' : outcome.aborted ? 'aborted' : 'completed'
-    const cleanReply = scrub(outcome.assistantText)
+    const cleanReply = scrub(outcome.assistantText, this.deps.getVaultSecrets)
     const needsBoss = detectNeedsBoss(outcome, cleanReply)
-    const promptPreview = clip(scrub(outcome.prompt).replace(/\s+/g, ' '), MAX_PROMPT_PREVIEW_CHARS)
-    const fallbackBrief = buildDeterministicThreadBrief(outcome)
+    const promptPreview = clip(scrub(outcome.prompt, this.deps.getVaultSecrets).replace(/\s+/g, ' '), MAX_PROMPT_PREVIEW_CHARS)
+    const fallbackBrief = buildDeterministicThreadBrief(outcome, this.deps.getVaultSecrets)
 
     const initialReport: ThreadSupervisorReport = {
       turnId: outcome.turnId, at: outcome.endedAt || this.now().toISOString(), origin: outcome.origin, status,
@@ -194,11 +195,11 @@ export class ThreadSupervisorBridge {
       try {
         const res = await this.deps.complete!({
           system: THREAD_REPORT_SYSTEM_PROMPT,
-          user: buildDistillPrompt(rec, outcome),
+          user: buildDistillPrompt(rec, outcome, this.deps.getVaultSecrets),
           maxTokens: 320,
           signal: ctrl.signal,
         })
-        const text = res?.text ? clip(scrub(res.text), 420) : ''
+        const text = res?.text ? clip(scrub(res.text, this.deps.getVaultSecrets), 420) : ''
         if (text && !this.deps.isClosed?.() && !ctrl.signal.aborted) {
           finalReport = { ...initialReport, brief: text, ...(needsBoss || NEEDS_BOSS_RE.test(text) ? { needsBoss: true } : {}) }
           this.persistReport(rec, promptPreview, finalReport)

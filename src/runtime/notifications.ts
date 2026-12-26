@@ -37,7 +37,7 @@ export interface NotificationDispatcherDeps {
 const KV_NOTIFICATIONS = 'v4-notifications'
 const ID_RE = /^[a-z][a-z0-9_-]{1,31}$/
 const VALID_KINDS = new Set<NotificationChannelKind>(['feishu', 'telegram', 'generic'])
-const VALID_EVENTS = new Set<NotificationEventKind>(['ruling_queued', 'acceptance_halted', 'thread_needs_boss', 'watch_triggered'])
+const VALID_EVENTS = new Set<NotificationEventKind>(['ruling_queued', 'acceptance_halted', 'thread_needs_boss', 'watch_triggered', 'inbound_signal'])
 const HALTED_REASONS = new Set(['2-strike', 'budget_exhausted', 'tampered', 'unmeasured'])
 const MAX_LOGS = 30, MAX_DEDUP = 512, TIMEOUT_MS = 5000
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
@@ -269,6 +269,11 @@ export class NotificationDispatcher {
         const w = ev.data as { id?: string; title?: string; status?: string; workspaceId?: string; lastTriggeredAt?: string; updatedAt?: string; lastObservation?: string } | undefined
         const ts = w?.lastTriggeredAt ?? w?.updatedAt
         if (w?.id && w.status === 'triggered' && ts) void this.dispatch({ event: 'watch_triggered', severity: 'info', title: `关注事项触发: ${w.title || w.id}`, summary: w.lastObservation || w.title || w.id, workspaceId: w.workspaceId, dedupKey: `watch:${w.id}:${ts}` })
+      } else if (ev.type === 'inbound.signal') {
+        const sig = ev.data as { channelId?: string; channelName?: string; signalId?: string; priority?: string; chatName?: string; title?: string; summary?: string } | undefined
+        if (sig?.channelId && sig.signalId && sig.priority === 'P0') {
+          void this.dispatch({ event: 'inbound_signal', severity: 'warn', title: `群聊高优信号: ${sig.chatName || sig.channelName || sig.channelId}`, summary: sig.summary || sig.title || sig.signalId, dedupKey: `inbsig:${sig.channelId}:${sig.signalId}` })
+        }
       }
     })
   }

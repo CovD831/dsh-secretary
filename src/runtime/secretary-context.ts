@@ -48,6 +48,15 @@ async function waitWithTimeoutCap(promise: Promise<void>, maxWaitMs: number): Pr
   } finally { if (timer) clearTimeout(timer) }
 }
 
+const RELATIVE_TIME_RE = /今天|明天|后天|昨天|本周|这周|下周|周[一二三四五六日天]|星期|几号|日期|几点|小时|分钟|月底|月初/
+const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const
+function formatLocalTimeLine(d: Date): { readonly dateKey: string; readonly line: string } {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const dateKey = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'local'
+  return { dateKey, line: `[当前本地时间] ${dateKey} (${WEEKDAYS[d.getDay()]}) ${pad(d.getHours())}:${pad(d.getMinutes())} (${tz})` }
+}
+
 export interface SecretaryContextExtensionDeps {
   readonly epochInjector: Pick<EpochMemoryInjector, 'residentSection' | 'prepareTurnDelta' | 'onCompactionEnded'>
   readonly store: StateStore; readonly tasks: { get(id: string): TaskRecord | undefined; list(): TaskRecord[] }
@@ -59,7 +68,7 @@ export interface SecretaryContextExtensionDeps {
   readonly onCompactionDream?: (sessionId: string) => void
   readonly onTurnRecall?: (entries: readonly RecalledMemorySummary[]) => void
   readonly initialWorkspaceSnapshot?: string; readonly initialResidentSection?: string
-  readonly distillWaitMs?: number; readonly maxPendingChars?: number
+  readonly distillWaitMs?: number; readonly maxPendingChars?: number; readonly now?: () => Date
 }
 
 export function createSecretaryMemoryExtension(deps: SecretaryContextExtensionDeps): InlineExtension {
@@ -67,8 +76,7 @@ export function createSecretaryMemoryExtension(deps: SecretaryContextExtensionDe
   let lastResidentSnapshot = (deps.initialResidentSection ?? deps.epochInjector.residentSection()).trim()
   const staticPersonalization = (deps.initialPersonalization ?? deps.getPersonalization?.() ?? '').trim()
   let lastPersonalization = staticPersonalization
-  let lastUnmergedSnapshot = ''
-  let pendingCompactionContext = ''
+  let lastUnmergedSnapshot = '', pendingCompactionContext = '', lastInjectedDateKey = ''
   const waitCapMs = deps.distillWaitMs ?? PENDING_DISTILL_WAIT_MS
   const maxPendingChars = deps.maxPendingChars ?? MAX_PENDING_TASK_CONTEXT_CHARS
 
@@ -97,6 +105,13 @@ export function createSecretaryMemoryExtension(deps: SecretaryContextExtensionDe
         if (delta.includedEntries?.length) deps.onTurnRecall?.(delta.includedEntries)
 
         const parts: string[] = []
+        if (deps.now && rawPrompt) {
+          const { dateKey, line } = formatLocalTimeLine(deps.now())
+          if (lastInjectedDateKey === '' || dateKey !== lastInjectedDateKey || RELATIVE_TIME_RE.test(rawPrompt)) {
+            parts.push(line)
+            lastInjectedDateKey = dateKey
+          }
+        }
         if (pendingCompactionContext) {
           parts.push(pendingCompactionContext)
           pendingCompactionContext = ''
@@ -144,7 +159,7 @@ export function createSecretaryMemoryExtension(deps: SecretaryContextExtensionDe
           workspaces: workspaces.map(w => ({ id: w.id, baseBranch: w.baseBranch })),
         })
         lastWsSnapshot = formatWorkspaceSnapshot(workspaces)
-        lastUnmergedSnapshot = ''
+        lastUnmergedSnapshot = ''; lastInjectedDateKey = ''
         const nextResident = comp.residentText.trim()
         const compParts = [comp.anchorText]
         if (nextResident && nextResident !== lastResidentSnapshot) compParts.push(nextResident)

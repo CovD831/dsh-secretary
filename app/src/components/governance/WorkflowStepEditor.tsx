@@ -8,7 +8,8 @@ import {
 } from '../../lib/workflow-rail'
 
 const PROFILE_PRESETS = ['ideator', 'lead', 'executor', 'reviewer'] as const
-const CAPABILITY_OPTIONS = ['gflow', 'colab', 'web', 'github', 'cloudflare'] as const
+const CAPABILITY_OPTIONS = ['gflow', 'colab', 'web', 'github', 'cloudflare', 'ego'] as const
+const CAPABILITY_LABELS: Partial<Record<(typeof CAPABILITY_OPTIONS)[number], string>> = { ego: '受控浏览器' }
 
 function BranchFieldsEditor(props: {
   readonly branch: EditableAgentBranch
@@ -84,7 +85,7 @@ function BranchFieldsEditor(props: {
         <span className="field-label">能力包</span>
         <div className="wf-cap-row">
           {CAPABILITY_OPTIONS.map(cap => (
-            <label key={cap} className="check-label mono"><input type="checkbox" checked={caps.includes(cap)} onChange={() => toggleCap(cap)} /> {cap}</label>
+            <label key={cap} className={`check-label${CAPABILITY_LABELS[cap] ? '' : ' mono'}`} title={CAPABILITY_LABELS[cap] ? '受控浏览器桥接' : undefined}><input type="checkbox" checked={caps.includes(cap)} onChange={() => toggleCap(cap)} /> {CAPABILITY_LABELS[cap] ?? cap}</label>
           ))}
         </div>
       </div>

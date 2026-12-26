@@ -39,6 +39,9 @@ export const isLoopbackOnlyPath = (p: string): boolean =>
 export const isA2aPublicPath = (p: string): boolean =>
   p === '/.well-known/agent-card.json' || p === '/a2a' || p.startsWith('/a2a/')
 
+export const isInboundWebhookPath = (p: string): boolean =>
+  p === '/inbound/signals' || p.startsWith('/inbound/signals/')
+
 const firstHeaderVal = (v: string | string[] | undefined): string => {
   const s = Array.isArray(v) ? (v[0] ?? '') : (v ?? '')
   return s.split(',')[0]?.trim() ?? ''

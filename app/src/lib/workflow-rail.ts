@@ -236,6 +236,11 @@ export function listAvailableTemplateChips(steps: readonly EditableWorkflowStep[
       chips.push({ expr: `{{steps.${sid}.output}}`, label: `${title} 校验输出`, sourceStepId: sid })
     } else chips.push({ expr: `{{gate.${sid}.note}}`, label: `${title} 批注`, sourceStepId: sid })
   }
+  const target = steps[beforeIndex]
+  const targetId = target?.kind === 'agent' ? target.id.trim() : ''
+  if (targetId && steps.slice(beforeIndex + 1).some(s => (s.kind === 'gate' || s.kind === 'check') && s.reworkToStep?.trim() === targetId)) {
+    chips.push({ expr: '{{rework.feedback}}', label: '打回返工意见' })
+  }
   return chips
 }
 

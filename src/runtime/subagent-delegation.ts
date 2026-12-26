@@ -17,7 +17,7 @@ export const MIN_REMAINING_BUDGET_TOKENS = 2_000
 export const KV_HOST_BOOT_STATE = 'v4-host-boot-state'
 export const KV_OWED_BRIEFINGS = 'v3-owed-briefings'
 export const KV_OWED_THREAD_BRIEFINGS = 'v7.8-owed-thread-briefings'
-const CRASH_LOOP_WINDOW_MS = 30_000
+const CRASH_LOOP_WINDOW_MS = 60_000
 
 export interface SubagentBudgetState {
   fanoutCount: number

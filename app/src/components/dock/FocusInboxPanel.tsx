@@ -1,9 +1,11 @@
 /** 主管统一焦点收件箱（Needs You）：聚合待拍板审批（三档授权）、长期事项、追踪关注事项、待处理子会话与已记授权撤销。 */
 import { ChevronRight, ShieldCheck } from 'lucide-react'
+import { useImInbox } from '../../hooks/useImInbox'
 import { waitingGates, selectVisibleProposal } from '../../lib/focus-count'
 import { formatTaskError, formatTaskStatus, stripInlineMarkdown } from '../../lib/summary-cleaner'
 import type { ApprovalGrant, ApprovalGrantScope, EvalProposalItem, MemoryAttentionView, RulingItem, TaskRecord, ThreadRecord, WatchItem, WorkItemRecord, WorkflowRunRecord, WorkspaceDef } from '../../types'
 import { RulingOptions } from '../composer/RulingOptions'
+import { FocusImSignalsSection } from './FocusImSignalsSection'
 import { FocusMatterSection } from './FocusMatterSection'
 import { FocusMemoryProposalCards } from './FocusMemoryProposalCards'
 import { FocusWatchSection } from './FocusWatchSection'
@@ -31,10 +33,12 @@ interface FocusInboxPanelProps {
   readonly onOpenWorkflows: () => void
   readonly onRefreshFocus: () => void
   readonly onRefreshWorkflows: () => void
+  readonly onFollowUpSignal?: (text: string) => Promise<void> | void
   readonly onToast: (msg: string) => void
 }
 
 export function FocusInboxPanel(props: FocusInboxPanelProps) {
+  const imInbox = useImInbox(true)
   const workItems = props.workItems ?? []
   const openMatters = workItems.filter(w => w.kind === 'matter' && w.status !== 'done' && w.status !== 'cancelled')
   const attentionThreads = props.threads.filter(
@@ -56,7 +60,7 @@ export function FocusInboxPanel(props: FocusInboxPanelProps) {
   const emptyAll = plainRulings.length === 0 && gates.length === 0 && runningRuns.length === 0
     && props.watches.length === 0 && openMatters.length === 0 && attentionThreads.length === 0
     && runningThreads.length === 0 && attentionTasks.length === 0 && runningTasks.length === 0
-    && openMemoryAttention.length === 0 && !hasProposal
+    && openMemoryAttention.length === 0 && !hasProposal && imInbox.signals.length === 0 && !imInbox.latestDigest
 
   return (
     <div className="gov-list">
@@ -98,6 +102,16 @@ export function FocusInboxPanel(props: FocusInboxPanelProps) {
       )}
 
       <WorkflowGateCards gates={gates} onOpenWorkflows={props.onOpenWorkflows} onResolved={() => { props.onRefreshFocus(); props.onRefreshWorkflows() }} onToast={props.onToast} />
+
+      <FocusImSignalsSection
+        inbox={imInbox}
+        openMatters={openMatters}
+        secBusy={props.secBusy}
+        onOpenThread={props.onOpenThread}
+        onFollowUp={props.onFollowUpSignal}
+        onRefreshFocus={props.onRefreshFocus}
+        onToast={props.onToast}
+      />
 
       <FocusMemoryProposalCards
         memoryAttention={props.memoryAttention ?? []}

@@ -29,6 +29,7 @@ export interface WorkflowRunnerDeps {
   readonly rulings: RulingManager
   readonly providers: ProviderManager
   readonly getSettings: () => Settings
+  readonly getVaultSecrets?: () => readonly string[]
   readonly now?: () => Date
   readonly probeHarnessesFn?: (overrides?: Partial<Record<WorkerHarnessId, CliHarnessConfig>>) => Promise<readonly HarnessProbeInfo[]>
 }
@@ -190,9 +191,10 @@ export class WorkflowRunner {
           const preview = step.showStepOutput ? (stepOutputs.get(step.showStepOutput) ?? '').slice(0, 1200) : ''
           patchStep(i, { status: 'waiting_gate', startedAt })
           run = this.emit({ ...run, status: 'waiting_gate', currentStepIndex: i })
+          const canRework = Boolean(step.reworkToStep) && recipe.steps.some((s, idx) => idx < i && s.id === step.reworkToStep && s.kind === 'agent') && (reworkCounts.get(step.id) ?? 0) < Math.min(2, Math.max(1, step.maxReworks ?? 1))
           const rulingPromise = this.deps.rulings.requestApproval({
             question: `[/${recipe.id} · ${step.label ?? step.id}] ${step.question}`, taskId: run.id, ...(run.workspaceId ? { workspaceId: run.workspaceId } : {}),
-            toolName: 'workflow.gate', reason: preview || step.question, inputSummary: preview ? preview.slice(0, 240) : undefined, signal,
+            toolName: 'workflow.gate', reason: preview || step.question, inputSummary: preview ? preview.slice(0, 240) : undefined, ...(canRework ? { canRework: true } : {}), signal,
           })
           const latestPending = this.deps.rulings.list({ status: 'pending' }).find(r => r.taskId === run.id && r.toolName === 'workflow.gate')
           if (latestPending) patchStep(i, { rulingId: latestPending.id })
@@ -201,7 +203,7 @@ export class WorkflowRunner {
             if (res.note?.trim()) gateNotes.set(step.id, res.note.trim())
             if (!signal.aborted && !res.cancelled && step.reworkToStep) {
               const detail = res.note?.trim() ? `老板打回修改意见：${res.note.trim()}` : `老板在拍板门「${step.label ?? step.id}」打回要求重做`
-              const jump = tryPrepareWorkflowRework({ run, recipe, fromIndex: i, targetStepId: step.reworkToStep, maxReworks: step.maxReworks, reworkCounts, stepOutputs, sourceLabel: step.label ?? step.id, detail })
+              const jump = tryPrepareWorkflowRework({ run, recipe, fromIndex: i, targetStepId: step.reworkToStep, maxReworks: step.maxReworks, reworkCounts, stepOutputs, sourceLabel: step.label ?? step.id, detail, ...(this.deps.getVaultSecrets ? { getVaultSecrets: this.deps.getVaultSecrets } : {}) })
               if (jump) { i = commitRework(jump, step.id, step.reworkToStep); continue }
             }
             return failRun(i, step.id, true, res.note ? `审批拒绝：${res.note}` : '老板在拍板门中止了工作流', { gateNote: res.note }, `gate-reject-${i}`, { note: res.note })
@@ -216,12 +218,12 @@ export class WorkflowRunner {
         if (step.kind === 'check') {
           const workDir = resolveWorkflowCheckWorkDir(step, run, stepWorkDirs, this.deps.getSettings())
           patchStep(i, { status: 'running', startedAt, command: step.command })
-          const chk = await executeWorkflowCheckStep({ run, step, workDir, stateDir: this.deps.stateDir, rulings: this.deps.rulings, spendGateApproved, signal, onRulingCreated: rulingId => patchStep(i, { status: 'waiting_gate', rulingId }) })
+          const chk = await executeWorkflowCheckStep({ run, step, workDir, stateDir: this.deps.stateDir, rulings: this.deps.rulings, spendGateApproved, signal, ...(this.deps.getVaultSecrets ? { getVaultSecrets: this.deps.getVaultSecrets } : {}), onRulingCreated: rulingId => patchStep(i, { status: 'waiting_gate', rulingId }) })
           const endedAt = this.now().toISOString()
           stepOutputs.set(step.id, chk.output)
           if (chk.ok) { patchStep(i, { status: 'completed', exitCode: 0, output: chk.output, endedAt }); continue }
           if (!chk.cancelled && !chk.unmeasured && step.reworkToStep) {
-            const jump = tryPrepareWorkflowRework({ run, recipe, fromIndex: i, targetStepId: step.reworkToStep, maxReworks: step.maxReworks, reworkCounts, stepOutputs, sourceLabel: step.label ?? step.id, detail: buildCheckFailureDetail(step, chk) })
+            const jump = tryPrepareWorkflowRework({ run, recipe, fromIndex: i, targetStepId: step.reworkToStep, maxReworks: step.maxReworks, reworkCounts, stepOutputs, sourceLabel: step.label ?? step.id, detail: buildCheckFailureDetail(step, chk, this.deps.getVaultSecrets), ...(this.deps.getVaultSecrets ? { getVaultSecrets: this.deps.getVaultSecrets } : {}) })
             if (jump) { i = commitRework(jump, step.id, step.reworkToStep, { exitCode: chk.exitCode }); continue }
           }
           const isCancel = Boolean(chk.cancelled || signal.aborted)

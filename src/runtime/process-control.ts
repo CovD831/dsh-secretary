@@ -195,6 +195,7 @@ export function buildSandboxChildEnv(
     ...(opts?.leaseId ? { [PROC_LEASE_ENV_KEY]: opts.leaseId } : {}),
   }
   delete safeBase['SECRETARY_VAULT_KEY']
+  delete safeBase['DSH_PNPM_SHIM_GUARD']
   if (!realTmp) return safeBase
   const pmCache = join(realTmp, 'pm-cache')
   return {

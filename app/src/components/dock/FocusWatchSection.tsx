@@ -123,13 +123,13 @@ export function FocusWatchSection(props: FocusWatchSectionProps) {
                 <strong>{w.title}</strong>
               </span>
               <span className="topbar-group">
-                <button type="button" className="btn btn-ghost btn-xs" disabled={busyId === w.id} title="立即检查" onClick={() => void runWatchAction(w.id, () => api.checkWatch(w.id), '已完成即时检查')}>
+                <button type="button" className="btn btn-ghost btn-xs" disabled={busyId === w.id} title="立即检查" aria-label="立即检查" onClick={() => void runWatchAction(w.id, () => api.checkWatch(w.id), '已完成即时检查')}>
                   <RefreshCw size={12} />
                 </button>
-                <button type="button" className="btn btn-ghost btn-xs" disabled={busyId === w.id} title="标记完成" onClick={() => void runWatchAction(w.id, () => api.resolveWatch(w.id, 'done', { feedback: 'useful' }), '已标完成')}>
+                <button type="button" className="btn btn-ghost btn-xs" disabled={busyId === w.id} title="标记完成" aria-label="标记完成" onClick={() => void runWatchAction(w.id, () => api.resolveWatch(w.id, 'done', { feedback: 'useful' }), '已标完成')}>
                   <Check size={12} />
                 </button>
-                <button type="button" className="btn btn-ghost btn-xs" disabled={busyId === w.id} title="取消追踪" onClick={() => void runWatchAction(w.id, () => api.resolveWatch(w.id, 'cancel'), '已取消追踪')}>
+                <button type="button" className="btn btn-ghost btn-xs" disabled={busyId === w.id} title="取消追踪" aria-label="取消追踪" onClick={() => void runWatchAction(w.id, () => api.resolveWatch(w.id, 'cancel'), '已取消追踪')}>
                   <Trash2 size={12} />
                 </button>
               </span>

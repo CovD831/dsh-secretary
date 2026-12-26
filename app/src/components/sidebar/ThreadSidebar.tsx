@@ -152,8 +152,8 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
             </span>
           ) : statusPill ? <span className="nav-row-diff">{statusPill}</span> : null)}
           <span className={`nav-row-actions${isArmed ? ' is-visible' : ''}`}>
-            <button type="button" className="btn btn-ghost btn-xs" title="归档" onClick={() => props.onArchive(th.id)}><Archive size={12} /></button>
-            <button type="button" className={`btn btn-xs ${isArmed ? 'btn-danger' : 'btn-ghost'}`} title={isArmed ? '再次点击确认删除' : '删除线程'} onClick={() => { if (isArmed) { setArmedDelete(null); props.onDelete(th.id) } else setArmedDelete(th.id) }} onBlur={() => { if (isArmed) setArmedDelete(null) }}>{isArmed ? '确认?' : <Trash2 size={12} />}</button>
+            <button type="button" className="btn btn-ghost btn-xs" title="归档" aria-label="归档" onClick={() => props.onArchive(th.id)}><Archive size={12} /></button>
+            <button type="button" className={`btn btn-xs ${isArmed ? 'btn-danger' : 'btn-ghost'}`} title={isArmed ? '再次点击确认删除' : '删除线程'} aria-label={isArmed ? '再次点击确认删除' : '删除线程'} onClick={() => { if (isArmed) { setArmedDelete(null); props.onDelete(th.id) } else setArmedDelete(th.id) }} onBlur={() => { if (isArmed) setArmedDelete(null) }}>{isArmed ? '确认?' : <Trash2 size={12} />}</button>
           </span>
         </div>
       </div>

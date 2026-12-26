@@ -126,7 +126,7 @@ export function buildInterconnectSecretaryTools(deps: InterconnectToolDeps): Too
   const grantManage = defineTool({
     name: 'envoy_grant_manage',
     label: '管理入站外交授权',
-    description: '受控查看、吊销或启停 A2A 入站授权（不回显明文令牌，新签发令牌仅在本地控制面展示）。',
+    description: '列出或吊销 A2A 入站授权，并可启停外部智能体 A2A 互联总开关（set_enabled；不回显明文令牌，签发新令牌或导入导出能力包请前往「设置 → 高级 → 运维与通知 → 外部智能体互联与能力包」）。',
     parameters: Type.Object({
       action: Type.Union([Type.Literal('list'), Type.Literal('revoke'), Type.Literal('set_enabled')]),
       grantId: Type.Optional(Type.String()),

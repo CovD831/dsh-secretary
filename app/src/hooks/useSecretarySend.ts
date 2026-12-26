@@ -3,6 +3,7 @@ import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction 
 import type { ComposerSendPayload } from '../components/composer/types'
 import { ApiHttpError, api } from '../lib/api'
 import { insertOptimisticBossEntry, removeOptimisticBossEntry } from '../lib/feed-reducer'
+import type { WorkbenchStateLedger } from '../lib/state-ledger'
 import type { FeedEntry, ThreadRecord } from '../types'
 
 const REJECT_HTTP_STATUSES = new Set([400, 409, 413, 422])
@@ -22,11 +23,12 @@ export interface UseSecretarySendDeps {
   readonly setSecStream: (text: string) => void
   readonly setSecTools: (tools: Array<{ toolName: string; phase: string }>) => void
   readonly setFeed: Dispatch<SetStateAction<FeedEntry[]>>
+  readonly ledger?: WorkbenchStateLedger
   readonly flashToast: (msg: string) => void
 }
 
 export function useSecretarySend(deps: UseSecretarySendDeps) {
-  const { activeThread, selectedWorkspaceId, secBusyRef, bossTurnInFlightRef, setSecBusy, setSecStream, setSecTools, setFeed, flashToast } = deps
+  const { activeThread, selectedWorkspaceId, secBusyRef, bossTurnInFlightRef, setSecBusy, setSecStream, setSecTools, setFeed, ledger, flashToast } = deps
 
   return useCallback(async (payload: ComposerSendPayload) => {
     if (activeThread) {
@@ -56,6 +58,7 @@ export function useSecretarySend(deps: UseSecretarySendDeps) {
         ...(payload.files.length ? { files: payload.files } : {}),
       },
     }
+    ledger?.markFeedLiveWrite(clientMsgId)
     setFeed(prev => insertOptimisticBossEntry(prev, optimistic))
     secBusyRef.current = true
     if (bossTurnInFlightRef) bossTurnInFlightRef.current = true
@@ -79,10 +82,11 @@ export function useSecretarySend(deps: UseSecretarySendDeps) {
       setSecStream('')
       setSecTools([])
       if (isExplicitRejectError(err)) {
+        ledger?.markFeedTombstone(clientMsgId)
         setFeed(prev => removeOptimisticBossEntry(prev, clientMsgId))
         throw err
       }
       flashToast(err instanceof Error ? err.message : '网络异常，请确认消息发送状态')
     }
-  }, [activeThread, selectedWorkspaceId, secBusyRef, bossTurnInFlightRef, setSecBusy, setSecStream, setSecTools, setFeed, flashToast])
+  }, [activeThread, selectedWorkspaceId, secBusyRef, bossTurnInFlightRef, setSecBusy, setSecStream, setSecTools, setFeed, ledger, flashToast])
 }

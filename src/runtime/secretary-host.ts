@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
-import { lockSync } from 'proper-lockfile'
+import { acquireStateDirLock } from './host-lock.ts'
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type AgentSession, type InlineExtension, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { createJudgementRegistry, type ExtendedJudgementRegistry } from '../judgement/registry.ts'
 import { KV } from '../kv.ts'
@@ -46,10 +46,8 @@ export interface SecretaryHostOptions {
   readonly getExtraSecretaryTools?: () => readonly ToolDefinition[]; readonly getRiskOracle?: () => ToolRiskOracle | undefined
   readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string; readonly prompt: string; readonly getSessionId: () => string | undefined; readonly onApprovalWait?: (waiting: boolean) => void }) => readonly ToolDefinition[]
   readonly consumeExtraTurnContext?: (maxWaitMs?: number) => Promise<string>
-  readonly onSecretarySessionReset?: () => void
-  readonly onThreadBriefed?: (threadId: string, turnId: string) => void
-  readonly getWatches?: () => WatchSyncSource | undefined
-  readonly inlineReadonlyTimeoutMs?: number; readonly webFetchImpl?: typeof fetch
+  readonly onSecretarySessionReset?: () => void; readonly onThreadBriefed?: (threadId: string, turnId: string) => void
+  readonly getWatches?: () => WatchSyncSource | undefined; readonly inlineReadonlyTimeoutMs?: number; readonly webFetchImpl?: typeof fetch
 }
 
 const KV_SETTINGS = 'v3-settings', KV_FEED = 'v3-feed', KV_SECRETARY_SESSION = 'v3-secretary-session', KV_BRIEFING_AUTO_MIGRATED = 'v7.8-briefing-auto-migrated'
@@ -131,7 +129,7 @@ export class SecretaryHost {
   }
 
   static async create(options: SecretaryHostOptions): Promise<SecretaryHost> {
-    const stateDir = resolve(options.stateDir); mkdirSync(stateDir, { recursive: true, mode: 0o700 }); const release = lockSync(stateDir, { stale: 30_000 })
+    const stateDir = resolve(options.stateDir); mkdirSync(stateDir, { recursive: true, mode: 0o700 }); const release = acquireStateDirLock(stateDir)
     try {
       const vault = new ConnectorVault(stateDir), providers = await ProviderManager.create(stateDir, { vault, startProxy: true }), host = new SecretaryHost(stateDir, release, vault, providers, options)
       const bootStaleIds = host.tasks.list().filter(t => t.status === 'running' || t.status === 'queued' || t.status === 'waiting_approval' || t.status === 'waiting_quota').map(t => t.id)
@@ -192,7 +190,7 @@ export class SecretaryHost {
     const staticAppend = buildStaticSecretaryAppendPrompt(wsList, initialResident, initialPersonalization)
     const memoryHook = createSecretaryMemoryExtension({
       epochInjector: this.epochInjector, store: this.store, tasks: this.tasks, rulings: this.rulings,
-      waitForPendingDistill: (ids, ms) => this.distiller.waitForPending(ids, ms),
+      waitForPendingDistill: (ids, ms) => this.distiller.waitForPending(ids, ms), now: this.now,
       ...(this.opts.consumeExtraTurnContext ? { consumeExtraTurnContext: this.opts.consumeExtraTurnContext } : {}),
       getWorkspaces: () => this.getSettings().workspaces, getSessionId: () => this.getActiveSecretarySessionId(),
       getPersonalization: secPers, initialPersonalization,

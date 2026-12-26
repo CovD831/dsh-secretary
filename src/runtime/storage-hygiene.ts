@@ -1,13 +1,14 @@
 /** 状态目录卫生扫描与受控清理：保护 M0/M1-M6 真源、活跃会话、附件与命名空间。 */
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, readdirSync, rmSync, unlinkSync } from 'node:fs'
+import { existsSync, lstatSync, rmSync, unlinkSync } from 'node:fs'
+import { lstat, readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, extname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { GitRepoLock } from '../spine/git-sink.ts'
 import type { StateStore } from '../storage/state-store.ts'
-import { assertNotDshOrEnvPath, cleanExternalHygieneItems, DAY_MS, measureDirNoFollow, scanExternalHarnessBloat, TOCTOU_RECENT_MS } from './storage-hygiene-external.ts'
+import { assertNotDshOrEnvPath, assertRegularFileNoFollow, cleanExternalHygieneItems, DAY_MS, isProtectedConfig, measureDirNoFollowAsync, scanExternalHarnessBloatAsync, TOCTOU_RECENT_MS, yieldEventLoop } from './storage-hygiene-external.ts'
 import type { HygieneCandidateItem, StorageCategory, StorageCategorySummary, StorageCleanInput, StorageCleanResult, StorageScanOptions, StorageScanReport } from './storage-hygiene-types.ts'
 
 const execFileAsync = promisify(execFile)
@@ -27,12 +28,13 @@ function isolatedGitEnv(): NodeJS.ProcessEnv {
   return env
 }
 
-function countLooseObjects(repoDir: string): number {
+async function countLooseObjectsAsync(repoDir: string): Promise<number> {
   const objectsDir = join(repoDir, '.git', 'objects')
-  let count = 0, dirs: string[] = []
-  try { dirs = readdirSync(objectsDir) } catch { return 0 }
+  let count = 0, seen = 0, dirs: string[] = []
+  try { dirs = await readdir(objectsDir) } catch { return 0 }
   for (const d of dirs) {
-    if (LOOSE_DIR_RE.test(d)) { try { count += readdirSync(join(objectsDir, d)).length } catch { /* ignore */ } }
+    if (++seen % 32 === 0) await yieldEventLoop()
+    if (LOOSE_DIR_RE.test(d)) { try { count += (await readdir(join(objectsDir, d))).length } catch { /* ignore */ } }
   }
   return count
 }
@@ -89,20 +91,20 @@ function collectRefs(opts: StorageScanOptions): Refs {
   return { existingThreads, activeThreads, existingTasks, activeTasks, sessionFiles, attachments, activeSessions, importedSessions }
 }
 
-function scanManagedDir(
+async function scanManagedDirAsync(
   dir: string, nowMs: number, minAgeMs: number, category: StorageCategory, target: string, idPrefix: string, reason: string,
   filterName: (name: string) => boolean, isProtected: (name: string, full: string) => boolean,
-): { total: number; items: HygieneCandidateItem[] } {
-  if (!existsSync(dir)) return { total: 0, items: [] }
-  let names: string[] = [], total = 0
+): Promise<{ total: number; items: HygieneCandidateItem[] }> {
+  let names: string[] = [], total = 0, seen = 0
   const items: HygieneCandidateItem[] = []
-  try { names = readdirSync(dir) } catch { return { total: 0, items: [] } }
+  try { names = await readdir(dir) } catch { return { total: 0, items: [] } }
   for (const name of names) {
+    if (++seen % 32 === 0) await yieldEventLoop()
     if (!filterName(name)) continue
     const full = join(dir, name)
-    let st; try { st = lstatSync(full) } catch { continue }
+    let st; try { st = await lstat(full) } catch { continue }
     if (st.isSymbolicLink()) continue
-    const stats = st.isDirectory() ? measureDirNoFollow(full) : { bytes: st.size, maxMtimeMs: st.mtimeMs }
+    const stats = st.isDirectory() ? await measureDirNoFollowAsync(full) : { bytes: st.size, maxMtimeMs: st.mtimeMs }
     total += stats.bytes
     if (isProtected(name, full) || nowMs - stats.maxMtimeMs < minAgeMs) continue
     items.push({
@@ -124,25 +126,25 @@ export async function scanStorageHygiene(opts: StorageScanOptions): Promise<Stor
   const namedRepos = new Set([...(opts.namedWorkspaceRepos ?? [])].map(p => resolve(p)))
 
   const memDir = join(stateDir, 'memory')
-  const memBytes = existsSync(memDir) ? measureDirNoFollow(memDir).bytes : 0
-  const looseObjects = existsSync(memDir) ? countLooseObjects(memDir) : 0
+  const memBytes = (await measureDirNoFollowAsync(memDir)).bytes
+  const looseObjects = await countLooseObjectsAsync(memDir)
   const sql = measureSqlite(stateDir)
-  const sessions = scanManagedDir(
+  const sessions = await scanManagedDirAsync(
     join(stateDir, 'sessions'), nowMs, Math.max(0, opts.retentionDays ?? 14) * DAY_MS,
     'sessions', 'session-trace', 'session:', '已结束或归档会话轨迹，超过保留期',
     n => n.endsWith('.jsonl'),
     (n, f) => refs.sessionFiles.has(resolve(f)) || refs.activeTasks.has(basename(n, '.jsonl')) || refs.activeThreads.has(basename(n, '.jsonl')),
   )
-  const taskTmp = scanManagedDir(join(stateDir, 'task-tmp'), nowMs, TOCTOU_RECENT_MS, 'orphan-state', 'task-tmp', 'orphan:task-tmp:', '孤立 task-tmp 残留', () => true, n => refs.activeTasks.has(n) || refs.activeThreads.has(n))
-  const claudeDir = scanManagedDir(join(stateDir, 'claude-direct'), nowMs, TOCTOU_RECENT_MS, 'orphan-state', 'claude-direct', 'orphan:claude-direct:', '孤立 claude-direct 残留', () => true, n => refs.activeThreads.has(n) || refs.activeTasks.has(n))
-  const spaces = scanManagedDir(join(stateDir, 'spaces'), nowMs, TOCTOU_RECENT_MS, 'orphan-state', 'anon-space', 'orphan:spaces:', '孤立匿名空间残留', () => true, (n, f) => {
+  const taskTmp = await scanManagedDirAsync(join(stateDir, 'task-tmp'), nowMs, TOCTOU_RECENT_MS, 'orphan-state', 'task-tmp', 'orphan:task-tmp:', '孤立 task-tmp 残留', () => true, n => refs.activeTasks.has(n) || refs.activeThreads.has(n))
+  const claudeDir = await scanManagedDirAsync(join(stateDir, 'claude-direct'), nowMs, TOCTOU_RECENT_MS, 'orphan-state', 'claude-direct', 'orphan:claude-direct:', '孤立 claude-direct 残留', () => true, n => refs.activeThreads.has(n) || refs.activeTasks.has(n))
+  const spaces = await scanManagedDirAsync(join(stateDir, 'spaces'), nowMs, TOCTOU_RECENT_MS, 'orphan-state', 'anon-space', 'orphan:spaces:', '孤立匿名空间残留', () => true, (n, f) => {
     if (!ANON_SPACE_RE.test(n) || namedIds.has(n) || namedRepos.has(resolve(f))) return true
     return n.startsWith('th-') ? refs.existingThreads.has(n) || refs.activeThreads.has(n) : refs.existingTasks.has(n) || refs.activeTasks.has(n)
   })
-  const atts = scanManagedDir(join(stateDir, 'attachments'), nowMs, DAY_MS, 'orphan-state', 'attachment', 'orphan:attachments:', '孤立未引用附件', () => true, n => refs.attachments.has(basename(n, extname(n))))
+  const atts = await scanManagedDirAsync(join(stateDir, 'attachments'), nowMs, DAY_MS, 'orphan-state', 'attachment', 'orphan:attachments:', '孤立未引用附件', () => true, n => refs.attachments.has(basename(n, extname(n))))
   const orphanTotal = taskTmp.total + claudeDir.total + spaces.total + atts.total
   const worktrees = opts.inspectWorktrees ? [...await opts.inspectWorktrees()] : []
-  const externalItems = scanExternalHarnessBloat({
+  const externalItems = await scanExternalHarnessBloatAsync({
     homeDir, now, managedRetentionDays: opts.managedExternalRetentionDays ?? 7,
     externalStaleDays: opts.externalStaleDays ?? 14, ownedSettledSessionIds: opts.ownedSettledSessionIds,
     activeSessionIds: refs.activeSessions, importedSessionIds: refs.importedSessions,
@@ -185,13 +187,13 @@ async function packMemoryGit(memDir: string, homeDir: string, lock: GitRepoLock,
   assertNotDshOrEnvPath(memDir, homeDir)
   if (!existsSync(join(memDir, '.git'))) return { packed: false, looseAfter: looseBefore, reclaimed: 0 }
   return lock.run(async () => {
-    const before = measureDirNoFollow(memDir).bytes
+    const before = (await measureDirNoFollowAsync(memDir)).bytes
     const env = isolatedGitEnv()
     const runGit = (args: string[]) => execFileAsync('git', args, { cwd: memDir, env, maxBuffer: 8 * 1024 * 1024 })
     if (looseBefore > 32) { await runGit(['repack', '-ad']); await runGit(['prune-packed']) }
     else await runGit(['gc', '--auto'])
-    const after = measureDirNoFollow(memDir).bytes
-    return { packed: true, looseAfter: countLooseObjects(memDir), reclaimed: Math.max(0, before - after) }
+    const after = (await measureDirNoFollowAsync(memDir)).bytes
+    return { packed: true, looseAfter: await countLooseObjectsAsync(memDir), reclaimed: Math.max(0, before - after) }
   })
 }
 
@@ -216,7 +218,7 @@ export async function cleanStorageHygiene(input: StorageCleanInput): Promise<Sto
   }
   const stateDir = resolve(input.stateDir), homeDir = input.homeDir ? resolve(input.homeDir) : homedir()
   assertNotDshOrEnvPath(stateDir, homeDir)
-  const now = input.now ?? new Date()
+  const now = input.now ?? new Date(), nowMs = now.getTime()
   const reportBefore = await scanStorageHygiene({ ...input, stateDir, homeDir, now })
   const cats = new Set<StorageCategory>(input.categories?.length ? input.categories : ALL_CATEGORIES)
   const idFilter = input.ids?.length ? new Set(input.ids) : undefined
@@ -240,9 +242,17 @@ export async function cleanStorageHygiene(input: StorageCleanInput): Promise<Sto
     if (item.category !== 'sessions' && item.category !== 'orphan-state') continue
     try {
       assertNotDshOrEnvPath(item.path, homeDir)
+      if (isProtectedConfig(item.path, homeDir)) { skippedIds.push(item.id); continue }
       const st = lstatSync(item.path)
-      if (st.isSymbolicLink()) { skippedIds.push(item.id); continue }
-      if (!dryRun) { if (st.isDirectory()) rmSync(item.path, { recursive: true, force: false }); else unlinkSync(item.path) }
+      if (st.isSymbolicLink()) { errors.push(`拒绝删除符号链接: ${item.id}`); skippedIds.push(item.id); continue }
+      if (st.isDirectory()) {
+        if (nowMs - (await measureDirNoFollowAsync(item.path)).maxMtimeMs < TOCTOU_RECENT_MS) { skippedIds.push(item.id); continue }
+        if (!dryRun) rmSync(item.path, { recursive: true, force: false })
+      } else {
+        const chk = assertRegularFileNoFollow(item.path, nowMs, TOCTOU_RECENT_MS)
+        if (!chk.ok) { if (chk.code !== 'recent') errors.push(`${item.id}: ${chk.message}`); skippedIds.push(item.id); continue }
+        if (!dryRun) unlinkSync(item.path)
+      }
       removedIds.push(item.id); reclaimedBytes += item.sizeBytes
     } catch (error) { errors.push(`${item.id}: ${(error as Error).message}`); skippedIds.push(item.id) }
   }

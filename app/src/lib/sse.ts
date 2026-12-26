@@ -1,5 +1,6 @@
 /** WebSocket-First (/api/events/ws) + 同源 SSE (/api/events/stream) 回退的实时增量流客户端。 */
-import { isSameOriginTarget, resolveEventsSseUrl, resolveEventsWsUrl } from './fleet-store'
+import { getFleetSnapshot, isSameOriginTarget, resolveEventsSseUrl, resolveEventsWsUrl } from './fleet-store'
+import { openE2eEventStream } from './relay-e2e'
 
 export interface StreamEvent {
   readonly seq: number
@@ -32,6 +33,7 @@ export function connectSse(opts: {
   let checkSeqRegression = false
   let ws: WebSocket | undefined
   let es: EventSource | undefined
+  let closeE2e: (() => void) | undefined
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let backoffMs = 800
 
@@ -88,6 +90,27 @@ export function connectSse(opts: {
   const openWs = () => {
     if (closed) return
     opts.onState(lastSeq > 0 ? 'reconnecting' : 'connecting')
+    const snap = getFleetSnapshot()
+    const e2eKey = snap.activeEntry?.e2eKey || snap.pendingE2eKey
+    if (e2eKey && snap.activeEntry?.nodeId && snap.activeBaseUrl) {
+      closeE2e = openE2eEventStream({
+        baseUrl: snap.activeBaseUrl, nodeId: snap.activeEntry.nodeId, e2eKey,
+        sinceSeq: lastSeq, token: snap.activeEntry.sessionToken,
+        onOpen: () => {
+          if (closed) return
+          const isReconnect = hasOpened; hasOpened = true
+          if (isReconnect) checkSeqRegression = true
+          backoffMs = 800; opts.onState('open')
+          if (isReconnect) opts.onReconnect?.()
+        },
+        onMessage: handleFrame,
+        onClose: () => {
+          closeE2e = undefined
+          if (!closed) scheduleReconnect()
+        },
+      })
+      return
+    }
     let opened = false
     let settled = false
     let socket: WebSocket
@@ -138,6 +161,7 @@ export function connectSse(opts: {
   return () => {
     closed = true
     if (retryTimer) clearTimeout(retryTimer)
+    closeE2e?.()
     ws?.close()
     es?.close()
   }

@@ -141,11 +141,20 @@ export function McpServersPanel(props: { readonly onMessage: (msg: string) => vo
     finally { setBusy(false) }
   }
 
+  const fillImGatewayPreset = () => {
+    setSrvName('im-gateway'); setTransport('http'); setUrl('http://127.0.0.1:8765/mcp')
+    setDescription('查询微信、QQ、Telegram 群聊高优告警、时段摘要与消息检索')
+    setExposure('deferred'); setShowAdd(true)
+  }
+
   return (
     <div className="gov-section">
       <div className="gov-section-head">
         <span className="field-label">受控 MCP 服务（隔离于 stateDir/mcp.json · 默认 deferred 防前缀膨胀 · 写操作需审批）</span>
         <div className="topbar-group">
+          <button type="button" className="btn btn-xs" disabled={busy} onClick={fillImGatewayPreset}>
+            填入群聊网关预设
+          </button>
           <button type="button" className="btn btn-xs" disabled={busy} onClick={() => void handleDiscover()}>
             <Search size={12} /> 发现本机 MCP
           </button>

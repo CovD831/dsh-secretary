@@ -81,7 +81,7 @@ export async function runDeepConsolidation(input: {
     if (quote.length < 4) continue
     const res = await input.writer.propose({
       layer: 'm4', statement: lead.statement, scope: 'global', sourceType: 'inference',
-      sourceRef: input.batchRef, author: 'consolidator', taint: 'clean', clearance: 'public',
+      sourceRef: input.batchRef, author: 'consolidator', taint: 'clean', clearance: 'workspace',
       ...(lead.topicKey ? { topicKey: lead.topicKey } : {}),
       verbatimQuote: quote, evidenceText: lead.statement,
       workspacesSeen: workspaces, seenCount: Math.max(workspaces.length, list.length),

@@ -9,13 +9,13 @@
 .topbar-back-btn { padding: 0 7px; gap: 4px; color: var(--ink-secondary); }
 .topbar-badge-btn { gap: 4px; }
 .topbar-count { padding: 0 5px; height: 18px; }
-.topbar-left { display: flex; align-items: center; gap: 8px; min-width: 0; justify-self: start; }
+.topbar-left { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; overflow: hidden; justify-self: start; }
 .topbar-center { display: flex; align-items: center; justify-content: center; min-width: 0; justify-self: center; }
 .topbar-right { display: flex; align-items: center; gap: 4px; justify-self: end; }
 .topbar-group { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .topbar-title-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.topbar-title { font-size: var(--text-heading); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
-.topbar-branch { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbar-title { font-size: var(--text-heading); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; min-width: 0; }
+.topbar-branch { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }
 .topbar-toast { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topbar-sec-center { display: flex; align-items: center; gap: 8px; }
 .topbar-subtitle { font-size: var(--text-xs); white-space: nowrap; }

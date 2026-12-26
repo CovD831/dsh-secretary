@@ -58,9 +58,10 @@ export function computeInboxTotalBadge(src: {
   readonly memoryAttention?: readonly MemoryAttentionView[]
   readonly evalProposals?: readonly EvalProposalItem[]
   readonly secBusy?: boolean
+  readonly imUnreadCount?: number
 }): number {
   const proposalCount = selectVisibleProposal(src.evalProposals ?? [], Boolean(src.secBusy)) ? 1 : 0
-  return computeFocusBadge(src) + (src.attentionTasks ?? 0) + proposalCount
+  return computeFocusBadge(src) + (src.attentionTasks ?? 0) + proposalCount + (src.imUnreadCount ?? 0)
 }
 
 export const SNOOZE_MS = 7 * 86_400_000

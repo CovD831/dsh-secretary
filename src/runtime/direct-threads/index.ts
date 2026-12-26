@@ -14,6 +14,10 @@ export { PersistentThreadController, type ConfigurePersistentInput, type Persist
 export { buildPersistentWorkerTools } from './persistent-helpers.ts'
 export { buildStructuredHandoffPack } from './handoff-pack.ts'
 export {
+  runThreadSideChat, type RunThreadSideChatInput, type SideChatCompleteFn,
+  type SideChatHistoryTurn, type ThreadSideChatResult,
+} from './side-chat.ts'
+export {
   ThreadRaceManager, type PickRaceInput, type PickRaceResult, type RaceCompareResult,
   type RaceContenderComparison, type RaceContenderInput, type StartRaceInput, type ThreadRaceManagerDeps,
 } from './race-manager.ts'

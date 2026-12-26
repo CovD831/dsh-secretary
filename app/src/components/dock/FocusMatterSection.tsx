@@ -96,17 +96,19 @@ export function FocusMatterSection(props: FocusMatterSectionProps) {
         const watchCount = m.watchIds?.length ?? 0
         return (
           <div key={m.id} className="delivery-receipt">
-            <div className="delivery-receipt-head">
-              <span className="topbar-group">
-                <span className={`pill ${meta.cls}`}>{meta.label}</span>
-                <strong>#{m.number} {m.title}</strong>
-                {m.workspaceId && <span className="pill">{m.workspaceId}</span>}
-              </span>
-              <span className="topbar-group">
-                <button type="button" className="btn btn-ghost btn-xs" disabled={busyId === m.id} title="标记结项" onClick={() => void handleClose(m.id, false)}>
+            <div className="delivery-receipt-head matter-card-head">
+              <div className="gov-row-main">
+                <span className="topbar-group">
+                  <span className={`pill ${meta.cls}`}>{meta.label}</span>
+                  <strong>#{m.number} {m.title}</strong>
+                  {m.workspaceId && <span className="pill">{m.workspaceId}</span>}
+                </span>
+              </div>
+              <span className="topbar-group matter-card-actions">
+                <button type="button" className="btn btn-ghost btn-xs" disabled={busyId === m.id} title="标记结项" aria-label="标记结项" onClick={() => void handleClose(m.id, false)}>
                   <Check size={12} />
                 </button>
-                <button type="button" className="btn btn-ghost btn-xs" disabled={busyId === m.id} title="取消事项" onClick={() => void handleClose(m.id, true)}>
+                <button type="button" className="btn btn-ghost btn-xs" disabled={busyId === m.id} title="取消事项" aria-label="取消事项" onClick={() => void handleClose(m.id, true)}>
                   <Trash2 size={12} />
                 </button>
               </span>

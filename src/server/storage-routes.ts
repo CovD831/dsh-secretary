@@ -4,7 +4,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import type { DirectThreadManager } from '../runtime/direct-threads/index.ts'
 import type { SecretaryHost } from '../runtime/secretary-host.ts'
 import { cleanStorageHygiene, scanStorageHygiene } from '../runtime/storage-hygiene.ts'
-import type { HygieneCandidateItem, StorageCategory, StorageCleanResult, WorktreeHygieneResult } from '../runtime/storage-hygiene-types.ts'
+import type { HygieneCandidateItem, StorageCategory, StorageCleanResult, StorageScanReport, WorktreeHygieneResult } from '../runtime/storage-hygiene-types.ts'
 import { inspectRepoWorktrees } from '../workspaces/gc.ts'
 import type { ExtraRouteHandler } from './http-server.ts'
 import { runWorkspacesGc } from './workspace-extras.ts'
@@ -101,16 +101,25 @@ export async function runSafePatrolStorageHygiene(host: SecretaryHost, threads: 
 }
 
 export function createStorageRoutes(opts: { readonly host: SecretaryHost; readonly threads: DirectThreadManager; readonly homeDir?: string }): ExtraRouteHandler {
+  const inFlightScans = new Map<string, Promise<StorageScanReport>>()
   return async (req, _res, url, readJson, sendJson) => {
     const method = (req.method ?? 'GET').toUpperCase()
     if (method !== 'GET' && method !== 'POST') return false
     if (!((method === 'GET' && url.pathname === '/api/storage/scan') || (method === 'POST' && url.pathname === '/api/storage/clean'))) return false
     try {
-      const deps = buildStorageHygieneDeps(opts.host, opts.threads, { homeDir: opts.homeDir })
       if (method === 'GET') {
         const days = parseDays(url.searchParams.get('days')), externalDays = parseDays(url.searchParams.get('externalDays'))
-        sendJson(200, await scanStorageHygiene({ ...deps, ...(days !== undefined ? { retentionDays: days } : {}), ...(externalDays !== undefined ? { externalStaleDays: externalDays } : {}) }))
+        const key = `${days ?? ''}:${externalDays ?? ''}`
+        let pending = inFlightScans.get(key)
+        if (!pending) {
+          const deps = buildStorageHygieneDeps(opts.host, opts.threads, { homeDir: opts.homeDir })
+          pending = scanStorageHygiene({ ...deps, ...(days !== undefined ? { retentionDays: days } : {}), ...(externalDays !== undefined ? { externalStaleDays: externalDays } : {}) })
+            .finally(() => { inFlightScans.delete(key) })
+          inFlightScans.set(key, pending)
+        }
+        sendJson(200, await pending)
       } else {
+        const deps = buildStorageHygieneDeps(opts.host, opts.threads, { homeDir: opts.homeDir })
         const b = await readJson<Record<string, unknown>>(), dryRun = b.dryRun !== false
         const includeExternal = b.includeExternal === true, confirmExternal = b.confirmExternal === true
         if (!dryRun && includeExternal && !confirmExternal) throw httpErr(400, '删除外部 Harness 数据必须同时传入 includeExternal=true 和 confirmExternal=true')

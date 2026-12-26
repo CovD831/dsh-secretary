@@ -28,11 +28,16 @@ async function refreshMemory(host: SecretaryHost, event: Record<string, unknown>
   host.bus.emit('memory.updated', event)
 }
 
+function safeDecode(raw: string): string {
+  try { return decodeURIComponent(raw) } catch { throw Object.assign(new Error('URL 参数编码非法'), { statusCode: 400 }) }
+}
+
 export function createMemoryRoutes(host: SecretaryHost): ExtraRouteHandler {
   const crudDeps = { memoryDir: host.memoryDir, writer: host.memory, appender: host.appender }
   return async (req, _res, url, readJson, sendJson) => {
     const method = (req.method ?? 'GET').toUpperCase()
     const p = url.pathname
+    try {
 
     if (method === 'GET' && p === '/api/memory') {
       const includeInvalidated = url.searchParams.get('includeInvalidated') === 'true'
@@ -61,7 +66,7 @@ export function createMemoryRoutes(host: SecretaryHost): ExtraRouteHandler {
     }
 
     if (method === 'POST' && p === '/api/memory/entries') {
-      const body = await readJson<{ statement?: string; layer?: string; workspaceKey?: string; resident?: boolean }>()
+      const body = await readJson<{ statement?: string; layer?: string; workspaceKey?: string; resident?: boolean; clearance?: string }>()
       const res = await createUserMemoryEntry(crudDeps, body)
       if (!res.ok) { sendJson(res.status, { error: res.error, ...(res.code ? { code: res.code } : {}) }); return true }
       await refreshMemory(host, { source: 'user-create', entryId: res.entryId })
@@ -71,7 +76,7 @@ export function createMemoryRoutes(host: SecretaryHost): ExtraRouteHandler {
 
     const entryMatch = /^\/api\/memory\/entries\/([^/]+)$/.exec(p)
     if (method === 'PATCH' && entryMatch) {
-      const id = decodeURIComponent(entryMatch[1]!)
+      const id = safeDecode(entryMatch[1]!)
       const body = await readJson<{ statement?: string; layer?: string; resident?: boolean }>()
       const res = await editUserMemoryEntry(crudDeps, id, body)
       if (!res.ok) { sendJson(res.status, { error: res.error, ...(res.code ? { code: res.code } : {}) }); return true }
@@ -84,8 +89,10 @@ export function createMemoryRoutes(host: SecretaryHost): ExtraRouteHandler {
       const isPin = p === '/api/memory/pin'
       const isUnpin = p === '/api/memory/unpin'
       const body = await readJson<{ id?: unknown; entryId?: unknown; reason?: unknown }>()
-      const rawId = isUnpin ? body.id : body.entryId
-      const entryId = typeof rawId === 'string' ? rawId.trim() : ''
+      const normEntryId = typeof body.entryId === 'string' ? body.entryId.trim() : ''
+      const normId = typeof body.id === 'string' ? body.id.trim() : ''
+      if (normEntryId && normId && normEntryId !== normId) { sendJson(400, { error: 'entryId 与 id 不一致' }); return true }
+      const entryId = normEntryId || normId
       if (!entryId) { sendJson(400, { error: isUnpin ? 'id 不能为空' : 'entryId 不能为空' }); return true }
       if (body.reason !== undefined && typeof body.reason !== 'string') { sendJson(400, { error: 'reason 必须为字符串' }); return true }
       const target = await findFactEntryTarget(host.memoryDir, entryId)
@@ -129,7 +136,7 @@ export function createMemoryRoutes(host: SecretaryHost): ExtraRouteHandler {
 
     const attMatch = /^\/api\/memory\/attention\/([^/]+)$/.exec(p)
     if (method === 'POST' && attMatch) {
-      const id = decodeURIComponent(attMatch[1]!)
+      const id = safeDecode(attMatch[1]!)
       const body = await readJson<{ action?: string; statement?: unknown }>()
       const action = body.action
       if (action !== 'approve' && action !== 'dismiss' && action !== 'expire') {
@@ -155,5 +162,13 @@ export function createMemoryRoutes(host: SecretaryHost): ExtraRouteHandler {
     }
 
     return false
+    } catch (err) {
+      if (err instanceof SyntaxError) { sendJson(400, { error: `JSON 请求体格式非法：${err.message}` }); return true }
+      const status = err && typeof err === 'object' ? (err as { statusCode?: unknown }).statusCode : undefined
+      if (typeof status === 'number' && status >= 400 && status < 500) {
+        sendJson(status, { error: err instanceof Error ? err.message : String(err) }); return true
+      }
+      throw err
+    }
   }
 }

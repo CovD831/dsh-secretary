@@ -22,6 +22,18 @@ export {
   type EgoTabInfo,
 } from './runner.ts'
 export {
+  EGO_ACCOUNT_PRESETS,
+  EgoAccountRegistry,
+  MAX_EGO_ACCOUNTS,
+  buildEgoAccountSpaceName,
+  type EgoAccountHealth,
+  type EgoAccountLease,
+  type EgoAccountPlatform,
+  type EgoAccountPreset,
+  type EgoAccountRecord,
+  type PublicEgoAccountView,
+} from './accounts.ts'
+export {
   EGO_READONLY_TOOL_NAMES,
   EGO_WRITE_TOOL_NAMES,
   HIGH_RISK_ACTION_RE,

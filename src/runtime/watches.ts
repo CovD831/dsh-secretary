@@ -233,7 +233,7 @@ export class WatchManager {
       }
       let summary = clipWatchText(obs.text, MAX_OBSERVATION_CHARS)
       if (w.onlyWhen && this.deps.complete && w.kind !== 'reminder') {
-        const verdict = await runWatchOnlyWhenFilter(this.deps.complete, w.onlyWhen, obs.text, signal)
+        const verdict = await runWatchOnlyWhenFilter(this.deps.complete, w.onlyWhen, obs.text, signal, this.deps.getVaultSecrets)
         if (verdict && !verdict.match) {
           this.patch(w.id, { lastCheckedAt: nowIso, lastDigestHash: obs.hash, lastObservation: verdict.summary ? clipWatchText(verdict.summary, MAX_OBSERVATION_CHARS) : summary, lastError: undefined, status: 'active', snoozedUntil: undefined })
           return { watchId: w.id, outcome: 'filtered', detail: verdict.summary }
@@ -247,7 +247,7 @@ export class WatchManager {
       this.onTriggered(updated, summary, nowIso)
       return { watchId: w.id, outcome: 'triggered', detail: summary }
     } catch (err) {
-      const msg = clipWatchText(scrubWatchText(err instanceof Error ? err.message : String(err)), 200)
+      const msg = clipWatchText(scrubWatchText(err instanceof Error ? err.message : String(err), this.deps.getVaultSecrets), 200)
       this.patch(w.id, { lastCheckedAt: nowIso, lastError: msg })
       return { watchId: w.id, outcome: 'error', detail: msg }
     }

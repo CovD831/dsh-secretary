@@ -9,7 +9,7 @@ export interface IslandPulseLike {
   readonly tone: 'running' | 'approval'; readonly quietSec?: number
   readonly stalled?: { readonly quietSec: number; readonly cause: string; readonly label: string; readonly detail: string } | null
 }
-export interface IslandSourceLink { readonly kind: 'thread' | 'task'; readonly id: string; readonly title: string }
+export interface IslandSourceLink { readonly kind: 'thread' | 'task' | 'focus'; readonly id: string; readonly title: string }
 export interface IslandRulingView {
   readonly id: string; readonly kind: 'tool_approval' | 'secretary_ask'; readonly question: string
   readonly toolName?: string; readonly inputSummary?: string
@@ -17,12 +17,16 @@ export interface IslandRulingView {
 }
 export interface IslandGateView {
   readonly key: string; readonly rulingId?: string; readonly recipeLabel: string
-  readonly stepTitle: string; readonly gateNote?: string
+  readonly stepTitle: string; readonly gateNote?: string; readonly canRework?: boolean
 }
 export interface IslandAttentionView {
-  readonly key: string; readonly kind: 'thread' | 'task' | 'stalled'
-  readonly targetKind: 'thread' | 'task'; readonly targetId: string
+  readonly key: string; readonly kind: 'thread' | 'task' | 'stalled' | 'im_signal'
+  readonly targetKind: 'thread' | 'task' | 'focus'; readonly targetId: string
   readonly badgeLabel: string; readonly badgeTone: 'rust' | 'brass'; readonly title: string; readonly detail: string
+}
+export interface IslandImSignalLike {
+  readonly signal_id: string; readonly priority: string; readonly chat_name: string; readonly title: string
+  readonly summary: string; readonly message_count?: number; readonly is_mention?: boolean
 }
 export interface TopbarIslandModel {
   readonly rulings: readonly IslandRulingView[]; readonly gates: readonly IslandGateView[]
@@ -47,6 +51,7 @@ const cleanGateSummary = (raw: string): string => stripInlineMarkdown(raw)
 export function buildTopbarIslandModel(input: {
   readonly rulings: readonly RulingItem[]; readonly threads: readonly ThreadRecord[]; readonly tasks: readonly TaskRecord[]
   readonly workflowRuns?: readonly WorkflowRunRecord[]; readonly livePulseItems?: readonly IslandPulseLike[]
+  readonly imSignals?: readonly IslandImSignalLike[]
   readonly focusBadgeCount?: number; readonly maxActionCards?: number; readonly maxAttentionRows?: number
 }): TopbarIslandModel {
   const threadById = new Map(input.threads.map(t => [t.id, t]))
@@ -70,11 +75,13 @@ export function buildTopbarIslandModel(input: {
   const gateRulingIds = new Set<string>()
   for (const g of waitingGates(input.workflowRuns ?? [])) {
     if (g.rulingId) gateRulingIds.add(g.rulingId)
+    const canRework = Boolean(g.step.reworkToStep) && (g.step.reworkCount ?? 0) < (g.step.maxReworks ?? 1)
     allGates.push({
       key: `${g.run.id}:${g.step.id}`, ...(g.rulingId ? { rulingId: g.rulingId } : {}),
       recipeLabel: redactIds(g.run.recipeName || '工作流门禁'),
       stepTitle: cleanGateSummary(redactIds(g.step.label || '等待拍板')),
       ...(g.step.gateNote ? { gateNote: cleanGateSummary(redactIds(g.step.gateNote)) } : {}),
+      ...(canRework ? { canRework: true } : {}),
     })
   }
 
@@ -89,6 +96,7 @@ export function buildTopbarIslandModel(input: {
           key: `ruling-${r.id}`, rulingId: r.id, recipeLabel: '工作流门禁',
           stepTitle: cleanGateSummary(redactIds(r.question)),
           ...(r.inputSummary ? { gateNote: cleanGateSummary(redactIds(r.inputSummary)) } : {}),
+          ...(r.canRework ? { canRework: true } : {}),
         })
       }
       continue
@@ -132,6 +140,17 @@ export function buildTopbarIslandModel(input: {
       badgeLabel: isErr ? '任务失败' : t.status === 'waiting_quota' ? '等待配额' : '等待审批',
       title: safeTitle(t.title, '后台任务'),
       detail: redactIds(rawDetail),
+    })
+  }
+  for (const sig of input.imSignals ?? []) {
+    attentionTargetIds.add(sig.signal_id)
+    const cnt = (sig.message_count ?? 1) > 1 ? `（${sig.message_count}条）` : ''
+    allAttention.push({
+      key: `im-${sig.signal_id}`, kind: 'im_signal', targetKind: 'focus', targetId: sig.signal_id,
+      badgeTone: sig.priority === 'P0' ? 'rust' : 'brass',
+      badgeLabel: sig.priority === 'P0' ? '群聊紧急' : (sig.is_mention ? '群内点名' : '群聊重点'),
+      title: `${sig.chat_name || sig.title}${cnt}`,
+      detail: redactIds(sig.summary.slice(0, 90)),
     })
   }
   const nonStalledAttentionCount = allAttention.length

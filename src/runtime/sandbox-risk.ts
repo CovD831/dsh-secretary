@@ -19,6 +19,19 @@ const EGO_SHELL_RE = /(?:\bego-browser\b|ego[\s\\]+lite\.app|\.local\/share\/ego
 const PROTECTED_PATH_RE = /(?:^|\/)(?:\.git|\.github|\.dsh|\.pi|\.ssh|\.env(?:\.[^/]+|rc)?|.*(?:secret|credential|private[_-]?key|id_rsa|id_ed25519|_ed25519).*|.*\.(?:pem|key))(?=$|\/)/i
 
 const PUBLISH_CMD_RE = /\b(?:npm|pnpm|yarn|bun|cargo|poetry|vsce|ovsx)\s+publish\b/i
+const DRY_RUN_FLAG_RE = /(?:^|\s)--dry-run(?=$|\s|=)(?:=["']?([^\s"']*)["']?|\s+(?:"([^"]*)"|'([^']*)'|(false|0|no|off|true|1|yes|on)(?=$|\s)))?/gi
+const DRY_RUN_NEGATE_RE = /(?:^|\s)--no-dry-run(?=$|\s|=)|\bnpm_config_dry_run\s*=\s*(?!["']?(?:true|1|yes|on)["']?(?=$|\s))/i
+function hasTruthyDryRunFlag(seg: string): boolean {
+  if (DRY_RUN_NEGATE_RE.test(seg)) return false
+  const termIdx = seg.search(/(?:^|\s)--(?:\s|$)/)
+  const optionPart = termIdx >= 0 ? seg.slice(0, termIdx) : seg
+  const matches = [...optionPart.matchAll(DRY_RUN_FLAG_RE)]
+  if (matches.length === 0) return false
+  return matches.every(m => {
+    const val = (m[1] ?? m[2] ?? m[3] ?? m[4])?.toLowerCase()
+    return val === undefined || val === 'true' || val === '1' || val === 'yes' || val === 'on'
+  })
+}
 const HARM_SHELL_PATTERNS: readonly [RegExp, string][] = [
   [/\bgit\s+(?:push|send-email)\b/i, '外部推送 git push/send-email'],
   [/\brm\s+-[a-zA-Z]*r[a-zA-Z]*f\b|\brm\s+-[a-zA-Z]*f[a-zA-Z]*r\b/i, '破坏性删除 rm -rf'],
@@ -81,7 +94,7 @@ function matchHarmShellCommand(cmd: string): string | undefined {
     for (const [pattern, label] of HARM_SHELL_PATTERNS) {
       if (pattern.test(seg)) return label
     }
-    if (PUBLISH_CMD_RE.test(seg) && !/--dry-run\b/i.test(seg)) return '外部包仓库发布 publish'
+    if (PUBLISH_CMD_RE.test(seg) && !hasTruthyDryRunFlag(seg)) return '外部包仓库发布 publish'
   }
   return undefined
 }

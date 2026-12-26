@@ -50,7 +50,8 @@ export function TopbarFocusPopover(props: TopbarFocusPopoverProps) {
 
   const jumpToSource = (src: IslandSourceLink) => {
     props.onClose()
-    if (src.kind === 'thread') props.onOpenThread?.(src.id)
+    if (src.kind === 'focus') props.onOpenFocusDock()
+    else if (src.kind === 'thread') props.onOpenThread?.(src.id)
     else props.onOpenTask?.(src.id)
   }
 
@@ -117,6 +118,7 @@ export function TopbarFocusPopover(props: TopbarFocusPopoverProps) {
           const rid = g.rulingId
           const busy = Boolean(rid && busyIds[rid])
           const note = rid ? (notes[rid] ?? '').trim() || undefined : undefined
+          const canRework = Boolean(g.canRework)
           return (
             <div key={g.key} className="topbar-island-item" data-testid={`island-gate-${g.key}`}>
               <div className="topbar-island-item-head">
@@ -132,11 +134,11 @@ export function TopbarFocusPopover(props: TopbarFocusPopoverProps) {
               {g.gateNote && <div className="topbar-island-sub">{g.gateNote}</div>}
               {rid && (
                 <>
-                  <input type="text" className="input input-sm topbar-island-note" data-testid={`island-gate-note-${g.key}`} value={notes[rid] ?? ''} disabled={busy} onChange={e => setNote(rid, e.target.value)} placeholder="可选：附上微调意见或中止理由…" />
+                  <input type="text" className="input input-sm topbar-island-note" data-testid={`island-gate-note-${g.key}`} value={notes[rid] ?? ''} disabled={busy} onChange={e => setNote(rid, e.target.value)} placeholder={canRework ? '可选：附上微调意见或打回意见…' : '可选：附上微调意见或中止理由…'} />
                   <div className="topbar-island-actions">
                     <button type="button" className="btn btn-primary btn-xs" data-testid={`island-gate-approve-${g.key}`} disabled={busy} onClick={() => void runRuling(rid, async () => { await props.onResolveRuling(rid, 'approve', false, undefined, undefined, note); props.onFocusRefresh?.(); props.onWorkflowRefresh?.() })}>拍板放行</button>
                     <button type="button" className="btn btn-danger btn-xs" data-testid={`island-gate-reject-${g.key}`} disabled={busy} onClick={() => void runRuling(rid, async () => { await props.onResolveRuling(rid, 'reject', false, undefined, undefined, note); props.onFocusRefresh?.(); props.onWorkflowRefresh?.() })}>
-                      {note ? '带理由中止' : '中止流水线'}
+                      {canRework ? (note ? '带意见打回' : '打回返工') : (note ? '带理由中止' : '中止流水线')}
                     </button>
                   </div>
                 </>
@@ -157,7 +159,7 @@ export function TopbarFocusPopover(props: TopbarFocusPopoverProps) {
                 type="button" className="btn btn-ghost btn-xs" data-testid={`island-attn-jump-${row.key}`}
                 onClick={() => jumpToSource({ kind: row.targetKind, id: row.targetId, title: row.title })}
               >
-                {row.targetKind === 'thread' ? '进入' : '查看'}
+                {row.targetKind === 'thread' ? '进入' : row.targetKind === 'focus' ? '前往处理' : '查看'}
               </button>
             )}
           </div>

@@ -4,13 +4,16 @@ import { Type } from 'typebox'
 import type { ApprovalMode } from '../../policy.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
 import type { RulingManager } from '../rulings.ts'
+import type { FeedEntry } from '../secretary-host.ts'
+import type { EgoAccountRegistry, PublicEgoAccountView } from './accounts.ts'
 import {
   assertAllowedEgoUrl, assertSafeOutputPath, assertSafeUploadPath, buildEgoSpaceName, scrubEgoText,
   type EgoActionKind, type EgoBrowserRunner, type EgoElementMeta,
 } from './runner.ts'
+import { buildEgoStagePublishTool } from './stage-publish.ts'
 
 export const EGO_READONLY_TOOL_NAMES = new Set(['ego_open', 'ego_snapshot', 'ego_screenshot', 'ego_finish'])
-export const EGO_WRITE_TOOL_NAMES = new Set(['ego_act', 'ego_upload', 'ego_handoff'])
+export const EGO_WRITE_TOOL_NAMES = new Set(['ego_act', 'ego_upload', 'ego_handoff', 'ego_stage_publish'])
 export const HIGH_RISK_ACTION_RE = /(?:发布|发表|提交|支付|付款|购买|下单|转账|提现|删除|注销|确认|publish|submit|pay|payment|checkout|delete|confirm|buy|order|transfer|withdraw|remove\s+account|close\s+account)/i
 
 export interface EgoBrowserWorkerToolsDeps {
@@ -29,6 +32,9 @@ export interface EgoBrowserWorkerToolsDeps {
   readonly blockedLocalPorts?: readonly number[]
   readonly lookupFn?: (hostname: string) => Promise<readonly { readonly address: string; readonly family?: number }[]>
   readonly getVaultSecrets?: () => readonly string[]
+  readonly accounts?: EgoAccountRegistry
+  readonly stateDir?: string
+  readonly appendFeed?: (entry: FeedEntry) => FeedEntry
   readonly signal?: AbortSignal
 }
 
@@ -59,7 +65,7 @@ const okJson = (payload: Record<string, unknown>, extraText?: string) => ({
   content: [{ type: 'text' as const, text: extraText ? `${JSON.stringify(payload)}\n${extraText}` : JSON.stringify(payload) }],
   details: payload,
 })
-const failJson = (error: string) => ({ content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, error }) }], details: { ok: false, error } as Record<string, unknown> })
+const failJson = (error: string) => ({ content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, error }) }], details: { ok: false, error } as Record<string, unknown>, isError: true })
 
 async function runWithSingleApproval(
   deps: EgoBrowserWorkerToolsDeps,
@@ -95,23 +101,35 @@ export function buildEgoBrowserWorkerTools(deps: EgoBrowserWorkerToolsDeps): Too
   const scrub = (text: string) => scrubEgoText(text, deps.getVaultSecrets?.() ?? [])
   const safeErr = (err: unknown) => failJson(scrub(err instanceof Error ? err.message : String(err)))
   const spaceFor = (slug?: string) => buildEgoSpaceName(deps.taskId, slug ?? 'default')
+  const resolveSpaceTarget = (p: { readonly account?: string; readonly slug?: string }): { readonly spaceName: string; readonly account?: PublicEgoAccountView } => {
+    const acctId = p.account?.trim()
+    if (!acctId) return { spaceName: spaceFor(p.slug) }
+    if (!deps.accounts) throw new Error('当前环境未挂载持久账号工位注册表')
+    const account = deps.accounts.acquireLease(acctId, deps.taskId, deps.taskTitle)
+    return { spaceName: account.spaceName, account }
+  }
+  const noteAccount = (acct: PublicEgoAccountView | undefined, url: URL, title?: string) => {
+    if (acct) deps.accounts?.patchRuntimeState(acct.id, { lastUrl: url.toString(), ...(title ? { lastTitle: scrub(title) } : {}), lastUsedAt: new Date().toISOString() })
+  }
 
   const readonlyTools: ToolDefinition[] = [
     defineTool({
       name: 'ego_open',
       label: 'Open Page in Controlled Ego Space',
-      description: '在 Agent 专属 TaskSpace (`dsh:<taskId>:<slug>`) 中打开 http/https URL，执行双阶段 SSRF 校验并返回脱敏且 nonce 包裹的快照。',
+      description: '在 Agent 专属 TaskSpace (`dsh:<taskId>:<slug>`) 或已登记持久账号空间 (`account`) 中打开 http/https URL，执行双阶段 SSRF 校验并返回脱敏且 nonce 包裹的快照。',
       parameters: Type.Object({
         url: Type.String({ description: '目标 http/https URL' }),
+        account: Type.Optional(Type.String({ description: '可选：持久账号工位 ID（如 xhs-main）' })),
         slug: Type.Optional(Type.String()), tab: Type.Optional(Type.String()),
         scope: Type.Optional(Type.Union([Type.Literal('viewport'), Type.Literal('full_page')])),
       }),
       execute: async (_id, params, signal) => {
         try {
-          const sig = signal ?? deps.signal, spaceName = spaceFor(params.slug)
+          const sig = signal ?? deps.signal, target = resolveSpaceTarget(params), spaceName = target.spaceName
           await assertAllowedEgoUrl(params.url, { allowLocalhost: deps.allowLocalhost, blockedLocalPorts: deps.blockedLocalPorts, lookupFn: deps.lookupFn })
           const res = await deps.runner.execute('open', { spaceName, url: params.url, ...(params.tab ? { tab: params.tab } : {}), ...(params.scope ? { scope: params.scope } : {}) }, sig)
           const checkedUrl = await deps.runner.enforceUrlSafety(spaceName, res.url, res.tab, sig)
+          noteAccount(target.account, checkedUrl, res.title)
           return okJson({ ok: true, spaceName, url: checkedUrl.toString(), title: scrub(res.title ?? ''), tab: res.tab }, deps.runner.formatSnapshot(String(res.data?.snapshot ?? '')))
         } catch (err) { return safeErr(err) }
       },
@@ -120,12 +138,13 @@ export function buildEgoBrowserWorkerTools(deps: EgoBrowserWorkerToolsDeps): Too
       name: 'ego_snapshot',
       label: 'Snapshot Controlled Ego Page',
       description: '读取 Agent 专属空间当前页面的无障碍快照（禁止读取 (user) 标签页，返回脱敏+nonce 包裹内容）。',
-      parameters: Type.Object({ slug: Type.Optional(Type.String()), tab: Type.Optional(Type.String()), scope: Type.Optional(Type.Union([Type.Literal('viewport'), Type.Literal('full_page')])) }),
+      parameters: Type.Object({ account: Type.Optional(Type.String()), slug: Type.Optional(Type.String()), tab: Type.Optional(Type.String()), scope: Type.Optional(Type.Union([Type.Literal('viewport'), Type.Literal('full_page')])) }),
       execute: async (_id, params, signal) => {
         try {
-          const sig = signal ?? deps.signal, spaceName = spaceFor(params.slug)
+          const sig = signal ?? deps.signal, target = resolveSpaceTarget(params), spaceName = target.spaceName
           const res = await deps.runner.execute('snapshot', { spaceName, ...(params.tab ? { tab: params.tab } : {}), ...(params.scope ? { scope: params.scope } : {}) }, sig)
           const checkedUrl = await deps.runner.enforceUrlSafety(spaceName, res.url, res.tab, sig)
+          noteAccount(target.account, checkedUrl, res.title)
           return okJson({ ok: true, spaceName, url: checkedUrl.toString(), title: scrub(res.title ?? ''), tab: res.tab }, deps.runner.formatSnapshot(String(res.data?.snapshot ?? '')))
         } catch (err) { return safeErr(err) }
       },
@@ -134,13 +153,14 @@ export function buildEgoBrowserWorkerTools(deps: EgoBrowserWorkerToolsDeps): Too
       name: 'ego_screenshot',
       label: 'Screenshot Controlled Ego Page',
       description: '将当前 Agent 标签页截图保存至工作目录内指定路径（严格校验父目录 realpath 与软链防逃逸）。',
-      parameters: Type.Object({ path: Type.String(), slug: Type.Optional(Type.String()), tab: Type.Optional(Type.String()) }),
+      parameters: Type.Object({ path: Type.String(), account: Type.Optional(Type.String()), slug: Type.Optional(Type.String()), tab: Type.Optional(Type.String()) }),
       execute: async (_id, params, signal) => {
         try {
-          const sig = signal ?? deps.signal, spaceName = spaceFor(params.slug), safeTarget = assertSafeOutputPath(params.path, deps.workDir)
+          const sig = signal ?? deps.signal, target = resolveSpaceTarget(params), spaceName = target.spaceName, safeTarget = assertSafeOutputPath(params.path, deps.workDir)
           const res = await deps.runner.execute('screenshot', { spaceName, path: safeTarget, ...(params.tab ? { tab: params.tab } : {}) }, sig)
           try {
             const checkedUrl = await deps.runner.enforceUrlSafety(spaceName, res.url, res.tab, sig)
+            noteAccount(target.account, checkedUrl)
             return okJson({ ok: true, spaceName, url: checkedUrl.toString(), path: safeTarget, tab: res.tab })
           } catch (ssrfErr) { rmSync(safeTarget, { force: true }); throw ssrfErr }
         } catch (err) { return safeErr(err) }
@@ -149,11 +169,15 @@ export function buildEgoBrowserWorkerTools(deps: EgoBrowserWorkerToolsDeps): Too
     defineTool({
       name: 'ego_finish',
       label: 'Finish Controlled Ego Space',
-      description: '结束并清理 Agent 自创的 TaskSpace（严禁关闭或接管用户空间）。',
-      parameters: Type.Object({ slug: Type.Optional(Type.String()) }),
+      description: '结束并清理 Agent 自创的临时 TaskSpace（传入持久 account 时仅释放互斥租约，保留账号标签页与登录态）。',
+      parameters: Type.Object({ account: Type.Optional(Type.String()), slug: Type.Optional(Type.String()) }),
       execute: async (_id, params, signal) => {
         try {
-          const spaceName = spaceFor(params.slug)
+          const target = resolveSpaceTarget(params), spaceName = target.spaceName
+          if (target.account) {
+            deps.accounts?.releaseLease(target.account.id, deps.taskId)
+            return okJson({ ok: true, spaceName, accountId: target.account.id, leaseReleased: true, persistentKept: true })
+          }
           await deps.runner.execute('finish', { spaceName }, signal ?? deps.signal)
           return okJson({ ok: true, spaceName, finished: true })
         } catch (err) { return safeErr(err) }
@@ -170,12 +194,13 @@ export function buildEgoBrowserWorkerTools(deps: EgoBrowserWorkerToolsDeps): Too
       description: '在 Agent 专属标签页执行受控 DOM 动作；执行前自动探测目标元素元数据，命中高危关键词/提交/密码表单或无法探测时一律强制单次审批（full-trust 不可豁免）。',
       parameters: Type.Object({
         action: Type.Union([Type.Literal('click'), Type.Literal('dblclick'), Type.Literal('fill'), Type.Literal('selectOption'), Type.Literal('hover'), Type.Literal('focus'), Type.Literal('press')]),
-        target: Type.String(), value: Type.Optional(Type.String()), slug: Type.Optional(Type.String()), tab: Type.Optional(Type.String()),
+        target: Type.String(), value: Type.Optional(Type.String()), account: Type.Optional(Type.String()),
+        slug: Type.Optional(Type.String()), tab: Type.Optional(Type.String()),
         scope: Type.Optional(Type.Union([Type.Literal('viewport'), Type.Literal('full_page')])),
       }),
       execute: async (_id, params, signal) => {
         try {
-          const sig = signal ?? deps.signal, spaceName = spaceFor(params.slug)
+          const sig = signal ?? deps.signal, target = resolveSpaceTarget(params), spaceName = target.spaceName
           const inspected = await deps.runner.execute('inspect', { spaceName, target: params.target, ...(params.tab ? { tab: params.tab } : {}) }, sig)
           await deps.runner.enforceUrlSafety(spaceName, inspected.url, inspected.tab, sig)
           const assessment = assessEgoActionRisk(params.action, inspected.data?.meta as EgoElementMeta | undefined)
@@ -194,6 +219,7 @@ export function buildEgoBrowserWorkerTools(deps: EgoBrowserWorkerToolsDeps): Too
             ...(params.tab ? { tab: params.tab } : {}), ...(params.scope ? { scope: params.scope } : {}),
           }, sig)
           const checkedUrl = await deps.runner.enforceUrlSafety(spaceName, res.url, res.tab, sig)
+          noteAccount(target.account, checkedUrl, res.title)
           return okJson({ ok: true, spaceName, url: checkedUrl.toString(), title: scrub(res.title ?? ''), tab: res.tab, approved: needApproval }, deps.runner.formatSnapshot(String(res.data?.snapshot ?? '')))
         } catch (err) { return safeErr(err) }
       },
@@ -202,10 +228,10 @@ export function buildEgoBrowserWorkerTools(deps: EgoBrowserWorkerToolsDeps): Too
       name: 'ego_upload',
       label: 'Upload Workspace File via Controlled Ego',
       description: '向网页文件控件上传工作目录内受检普通文件（硬拒 .env*/.key/.pem/.git 与软链越界；每次强制单次审批，full-trust 不可豁免）。',
-      parameters: Type.Object({ target: Type.String(), files: Type.Array(Type.String(), { minItems: 1 }), slug: Type.Optional(Type.String()), tab: Type.Optional(Type.String()) }),
+      parameters: Type.Object({ target: Type.String(), files: Type.Array(Type.String(), { minItems: 1 }), account: Type.Optional(Type.String()), slug: Type.Optional(Type.String()), tab: Type.Optional(Type.String()) }),
       execute: async (_id, params, signal) => {
         try {
-          const sig = signal ?? deps.signal, spaceName = spaceFor(params.slug)
+          const sig = signal ?? deps.signal, target = resolveSpaceTarget(params), spaceName = target.spaceName
           const safeFiles = params.files.map(f => assertSafeUploadPath(f, deps.workDir))
           const approval = await runWithSingleApproval(deps, {
             toolName: 'ego_upload',
@@ -215,6 +241,7 @@ export function buildEgoBrowserWorkerTools(deps: EgoBrowserWorkerToolsDeps): Too
           if (!approval.approved) return failJson(`老板拒绝了文件上传 ego_upload${approval.note ? `：${scrub(approval.note)}` : ''}`)
           const res = await deps.runner.execute('upload', { spaceName, target: params.target, files: safeFiles, ...(params.tab ? { tab: params.tab } : {}) }, sig)
           const checkedUrl = await deps.runner.enforceUrlSafety(spaceName, res.url, res.tab, sig)
+          noteAccount(target.account, checkedUrl)
           return okJson({ ok: true, spaceName, url: checkedUrl.toString(), tab: res.tab, uploadedCount: safeFiles.length }, deps.runner.formatSnapshot(String(res.data?.snapshot ?? '')))
         } catch (err) { return safeErr(err) }
       },
@@ -223,10 +250,11 @@ export function buildEgoBrowserWorkerTools(deps: EgoBrowserWorkerToolsDeps): Too
       name: 'ego_handoff',
       label: 'Hand Off Ego Page to User',
       description: '挂起当前浏览器空间交由老板在真实窗口完成扫码/验证码/确认，审批期间暂停 Watchdog，确认后收回控制并返回最新快照。',
-      parameters: Type.Object({ reason: Type.String(), slug: Type.Optional(Type.String()), tab: Type.Optional(Type.String()) }),
+      parameters: Type.Object({ reason: Type.String(), account: Type.Optional(Type.String()), slug: Type.Optional(Type.String()), tab: Type.Optional(Type.String()) }),
       execute: async (_id, params, signal) => {
         try {
-          const sig = signal ?? deps.signal, spaceName = spaceFor(params.slug)
+          const sig = signal ?? deps.signal, target = resolveSpaceTarget(params), spaceName = target.spaceName
+          if (target.account) deps.accounts?.patchRuntimeState(target.account.id, { health: 'needs_login' })
           await deps.runner.execute('handoff', { spaceName }, sig)
           const approval = await runWithSingleApproval(deps, {
             toolName: 'ego_handoff',
@@ -236,10 +264,12 @@ export function buildEgoBrowserWorkerTools(deps: EgoBrowserWorkerToolsDeps): Too
           if (!approval.approved) return failJson(`老板取消或拒绝了人工接力 ego_handoff${approval.note ? `：${scrub(approval.note)}` : ''}`)
           const res = await deps.runner.execute('takeover', { spaceName, ...(params.tab ? { tab: params.tab } : {}) }, sig)
           const checkedUrl = await deps.runner.enforceUrlSafety(spaceName, res.url, res.tab, sig)
+          if (target.account) deps.accounts?.patchRuntimeState(target.account.id, { health: 'ready', lastUrl: checkedUrl.toString(), ...(res.title ? { lastTitle: scrub(res.title) } : {}), lastUsedAt: new Date().toISOString() })
           return okJson({ ok: true, spaceName, url: checkedUrl.toString(), title: scrub(res.title ?? ''), tab: res.tab, resumed: true }, deps.runner.formatSnapshot(String(res.data?.snapshot ?? '')))
         } catch (err) { return safeErr(err) }
       },
     }),
+    buildEgoStagePublishTool(deps, { resolveSpaceTarget, scrub, safeErr, okJson, failJson, runWithSingleApproval }),
   ]
   return [...readonlyTools, ...writeTools]
 }

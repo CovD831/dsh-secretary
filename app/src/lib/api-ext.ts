@@ -1,5 +1,5 @@
 /** Skill 与 MCP 管理面前端强类型客户端（对齐 /api/skills* 与 /api/mcp* 路由）。 */
-import { buildFleetHeaders, resolveApiUrl } from './fleet-store'
+import { buildFleetHeaders, fleetFetch, resolveApiUrl } from './fleet-store'
 
 export type SkillSourceKind = 'workspace' | 'managed' | 'imported'
 export type McpExposure = 'codemode' | 'deferred' | 'direct' | 'hidden'
@@ -108,7 +108,7 @@ export interface McpUpsertPayload {
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = buildFleetHeaders(init?.headers as Record<string, string> | undefined)
   if (init?.body !== undefined && !headers['content-type']) headers['content-type'] = 'application/json'
-  const res = await fetch(resolveApiUrl(path), { ...init, headers })
+  const res = await fleetFetch(resolveApiUrl(path), { ...init, headers })
   const raw = await res.text()
   const data = raw ? (() => { try { return JSON.parse(raw) } catch { return { error: raw } } })() : {}
   if (!res.ok) throw new Error(typeof data?.error === 'string' ? data.error : `请求失败 (${res.status})`)

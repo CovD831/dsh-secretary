@@ -22,7 +22,7 @@ export function MobileInstallBar({ className }: MobileInstallBarProps) {
           onClick={() => void promptInstall()}
         >
           <Download size={15} />
-          <span>{installing ? '正在唤醒安装…' : '📲 安装独立手机客户端 (App)'}</span>
+          <span>{installing ? '正在唤醒安装…' : '安装独立手机客户端'}</span>
         </button>
       </div>
     )
@@ -33,7 +33,7 @@ export function MobileInstallBar({ className }: MobileInstallBarProps) {
       <div className="mobile-install-ios-copy">
         <Smartphone size={15} className="mobile-install-ios-ico" />
         <span>
-          📲 安装到 iPhone 桌面：点击浏览器底部「分享」→「添加到主屏幕」，即可作为独立全屏 App 扫码管多机
+          安装到 iPhone 桌面：点击浏览器底部「分享」→「添加到主屏幕」，即可作为独立全屏应用扫码管多机
         </span>
       </div>
       <button

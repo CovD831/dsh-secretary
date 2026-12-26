@@ -15,6 +15,7 @@ import { ComposerTelemetryBar } from './ComposerTelemetryBar'
 import { RulingDock } from './RulingDock'
 import { COMPOSER_FILE_ACCEPT, isSupportedUploadFile, type ComposerCapabilitiesProps, type ComposerContextProps, type ComposerSendPayload } from './types'
 import { useRulingDockGuard } from './useRulingDockGuard'
+import { stripAnsi } from '../timeline/TurnCollapseGroup'
 
 interface SpeechRecLike { lang: string; interimResults: boolean; continuous: boolean; onresult: ((ev: { readonly results: ArrayLike<{ readonly isFinal: boolean; readonly 0: { readonly transcript: string } }> }) => void) | null; onerror: (() => void) | null; onend: (() => void) | null; start: () => void; stop: () => void; abort: () => void }
 
@@ -53,6 +54,7 @@ export function RichComposer(props: RichComposerProps) {
   const searchSeqRef = useRef(0)
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const historyRef = useRef(createHistoryState())
+  const sizeCacheRef = useRef({ h: 44, lines: 1, len: 0 })
   const sessionKey = props.mode === 'thread' ? (props.threadId ?? 'thread') : 'secretary'
   const clearInput = () => { lastEnterClearAtRef.current = Date.now(); if (textareaRef.current) textareaRef.current.value = '' }
   const rulingGuard = useRulingDockGuard({ topRuling: props.pendingRulings[0], draftValue: props.draftValue, hasAttachments: files.length > 0 || attachments.length > 0, onDraftChange: props.onDraftChange, onResolveRuling: props.onResolveRuling, clearTextarea: clearInput })
@@ -74,8 +76,17 @@ export function RichComposer(props: RichComposerProps) {
   useEffect(() => () => { if (searchTimerRef.current) clearTimeout(searchTimerRef.current); stopSpeech(true) }, [])
   useEffect(() => {
     const ta = textareaRef.current; if (!ta) return
-    document.documentElement.style.setProperty('--composer-h', '40px')
-    document.documentElement.style.setProperty('--composer-h', `${Math.max(40, Math.min(180, ta.scrollHeight || 40))}px`)
+    const val = props.draftValue, lines = val ? val.split('\n').length : 1, prev = sizeCacheRef.current
+    const host = ta.closest<HTMLElement>('[data-composer-stage], .composer-area') ?? ta
+    const setH = (h: number) => { prev.h = h; host.style.setProperty('--composer-h', `${h}px`) }
+    if (!val) { prev.lines = 1; prev.len = 0; if (prev.h !== 44) setH(44); return }
+    const sameLines = lines === prev.lines, singleCap = window.innerWidth >= 720 ? 44 : 20, prevLines = prev.lines, prevLen = prev.len
+    prev.lines = lines; prev.len = val.length
+    if (sameLines && lines === 1 && val.length <= singleCap && prevLen <= singleCap && prev.h === 44) return
+    const shrinking = lines < prevLines || (sameLines && val.length < prevLen && prev.h > 44)
+    if (shrinking) host.style.setProperty('--composer-h', '44px')
+    const measured = Math.max(44, Math.min(180, Math.round(ta.scrollHeight || 44)))
+    if (measured !== prev.h || (shrinking && measured !== 44)) setH(measured)
   }, [props.draftValue])
 
   const detectTrigger = (val: string, caret: number, wsOverride?: string) => {
@@ -183,11 +194,16 @@ export function RichComposer(props: RichComposerProps) {
   }
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    for (const item of Array.from(e.clipboardData.items)) {
-      if (item.kind !== 'file') continue
-      const f = item.getAsFile()
-      if (f && isSupportedUploadFile(f)) { e.preventDefault(); void uploadAttachmentFile(f) }
+    for (const item of Array.from(e.clipboardData?.items ?? [])) {
+      const f = item.kind === 'file' ? item.getAsFile() : null
+      if (f && isSupportedUploadFile(f)) { e.preventDefault(); void uploadAttachmentFile(f); return }
     }
+    const raw = typeof e.clipboardData?.getData === 'function' ? e.clipboardData.getData('text/plain') : '', clean = raw ? stripAnsi(raw) : raw
+    if (!raw || clean === raw) return
+    e.preventDefault()
+    const el = e.currentTarget, start = el.selectionStart ?? props.draftValue.length, end = el.selectionEnd ?? start
+    const next = `${props.draftValue.slice(0, start)}${clean}${props.draftValue.slice(end)}`, caret = start + clean.length
+    props.onDraftChange(next); detectTrigger(next, caret); focusAtEnd(caret)
   }
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
@@ -253,7 +269,7 @@ export function RichComposer(props: RichComposerProps) {
   }
 
   return (
-    <footer className="composer-area" onDragOver={e => e.preventDefault()} onDrop={handleDrop}>
+    <footer className="composer-area" data-composer-stage="" onDragOver={e => e.preventDefault()} onDrop={handleDrop}>
       <RulingDock pendingRulings={props.pendingRulings} queuedMessages={props.queuedMessages} queueHeld={props.queueHeld} {...rulingGuard.dockProps} onPromoteQueue={props.onPromoteQueue} onRemoveQueue={props.onRemoveQueue} onRecallQueue={props.onRemoveQueue ? handleRecallQueue : undefined} />
       <div className="composer-shell">
         {popKind && popItems.length > 0 && (

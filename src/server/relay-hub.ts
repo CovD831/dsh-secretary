@@ -6,6 +6,7 @@ import { createServer as createHttpsServer, type Server as HttpsServer } from 'n
 import type { AddressInfo } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { readJsonBody, writeJson } from './http-helpers.ts'
+import { isInboundWebhookPath } from './mobile-net.ts'
 import { createWebStaticRoute } from './web-static.ts'
 import { upgradeToWebSocket, type WsConnection } from './ws-codec.ts'
 
@@ -133,7 +134,7 @@ export function createRelayHubServer(opts: RelayHubOptions = {}): RelayHubServer
     ws.on('error', () => { if (rec.ws === ws) disconnectNode(rec) })
   }
 
-  function handleClientWsUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL, nodeId: string): void {
+  function handleClientWsUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL, nodeId: string, subPath = '/api/events/ws'): void {
     if (!NODE_ID_RE.test(nodeId)) { socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); socket.destroy(); return }
     const rec = nodes.get(nodeId)
     if (!rec || !rec.online || !rec.ws?.isOpen()) { socket.write('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n'); socket.destroy(); return }
@@ -142,7 +143,7 @@ export function createRelayHubServer(opts: RelayHubOptions = {}): RelayHubServer
     const streamId = randomUUID()
     rec.streams.set(streamId, cws)
     try {
-      rec.ws.sendText(JSON.stringify({ kind: 'ws_open', streamId, path: `/api/events/ws${url.search}`, headers: sanitizeHeaders(req.headers) }))
+      rec.ws.sendText(JSON.stringify({ kind: 'ws_open', streamId, path: `${subPath}${url.search}`, headers: sanitizeHeaders(req.headers) }))
     } catch { rec.streams.delete(streamId); cws.close(1009, 'Open request too large'); return }
     cws.on('message', (data: string) => {
       if (Buffer.byteLength(data, 'utf8') > MAX_RELAY_WS_FRAME_BYTES) { cws.close(1009, 'Frame too large'); return }
@@ -171,7 +172,7 @@ export function createRelayHubServer(opts: RelayHubOptions = {}): RelayHubServer
     if (dm) {
       const nodeId = safeDecode(dm[1]!), sub = dm[2] || '/'
       if (!NODE_ID_RE.test(nodeId)) { writeJson(res, 400, { error: 'Invalid nodeId' }); return }
-      if (sub === '/.well-known/agent-card.json' || sub === '/a2a' || sub.startsWith('/a2a/') || sub === '/api' || sub.startsWith('/api/')) {
+      if (sub === '/.well-known/agent-card.json' || sub === '/a2a' || sub.startsWith('/a2a/') || sub === '/api' || sub.startsWith('/api/') || isInboundWebhookPath(sub)) {
         const rec = nodes.get(nodeId)
         if (!rec || !rec.online || !rec.ws?.isOpen()) { writeJson(res, 502, { error: '目标设备当前离线', nodeOffline: true, nodeId }); return }
         const bodyBuf = method === 'GET' || method === 'HEAD' ? Buffer.alloc(0) : await readRawBody(req), reqId = randomUUID()
@@ -215,8 +216,8 @@ export function createRelayHubServer(opts: RelayHubOptions = {}): RelayHubServer
       srv.on('upgrade', (req, socket, head) => {
         const u = new URL(req.url ?? '/', 'http://127.0.0.1')
         if (u.pathname === '/relay/connect') { handleNodeUpgrade(req, socket, head); return }
-        const wm = /^\/d\/([^/]+)\/api\/events\/ws$/.exec(u.pathname)
-        if (wm) { handleClientWsUpgrade(req, socket, head, u, safeDecode(wm[1]!)); return }
+        const wm = /^\/d\/([^/]+)\/(api\/(?:events|e2e)\/ws)$/.exec(u.pathname)
+        if (wm) { handleClientWsUpgrade(req, socket, head, u, safeDecode(wm[1]!), `/${wm[2]!}`); return }
         socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n'); socket.destroy()
       })
       await new Promise<void>((resStart, rejStart) => { srv.once('error', rejStart); srv.listen(port, host, () => { srv.off('error', rejStart); resStart() }) })

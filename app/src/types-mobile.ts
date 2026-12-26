@@ -25,6 +25,8 @@ export interface MobileRelayStatusView {
   readonly relayUrl?: string
   readonly publicOrigin?: string
   readonly hasRelayKey: boolean
+  readonly e2eEnabled?: boolean
+  readonly e2eOnly?: boolean
   readonly connectedAt?: string
   readonly error?: string
 }
@@ -100,6 +102,7 @@ export interface FleetDeviceEntry {
   readonly platform?: string
   readonly baseUrl: string
   readonly sessionToken?: string
+  readonly e2eKey?: string
   readonly deviceId?: string
   readonly via: 'local' | 'tunnel' | 'relay' | 'lan'
   readonly lastSeenAt: string

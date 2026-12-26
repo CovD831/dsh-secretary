@@ -21,3 +21,7 @@ export {
 export {
   SecretaryHost, type FeedEntry, type SecretaryHostOptions,
 } from './secretary-host.ts'
+export * from './ego-browser/index.ts'
+export * from './im-monitor/index.ts'
+export * from './mac-desktop-host.ts'
+export * from './mac-fda-guide.ts'

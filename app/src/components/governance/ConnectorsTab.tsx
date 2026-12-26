@@ -3,8 +3,10 @@ import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import type { ConnectorPreset, PublicConnectorView } from '../../types'
 import { ConnectorConnectModal, type ConnectorConnectInitial } from './ConnectorConnectModal'
+import { EgoAccountsPanel } from './EgoAccountsPanel'
 import { McpServersPanel } from './McpServersPanel'
 import { SegmentedControl } from './SegmentedControl'
+import { SettingsInboundSignalsCard } from './SettingsInboundSignalsCard'
 
 function connectorSummary(c: PublicConnectorView): string {
   if (c.kind === 'ssh') {
@@ -23,12 +25,16 @@ function connectorSummary(c: PublicConnectorView): string {
   ].filter(Boolean).join(' · ')
 }
 
-export function ConnectorsTab(props: { readonly initialSubTab?: 'connectors' | 'mcp'; readonly onMessage: (msg: string) => void }) {
+export function ConnectorsTab(props: { readonly initialSubTab?: 'connectors' | 'mcp' | 'accounts' | 'im-monitor'; readonly onMessage: (msg: string) => void }) {
   const [presets, setPresets] = useState<ConnectorPreset[]>([])
   const [items, setItems] = useState<PublicConnectorView[]>([])
   const [modal, setModal] = useState<ConnectorConnectInitial | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
-  const [subTab, setSubTab] = useState<'connectors' | 'mcp'>(props.initialSubTab ?? 'connectors')
+  const [subTab, setSubTab] = useState<'connectors' | 'mcp' | 'accounts' | 'im-monitor'>(props.initialSubTab ?? 'connectors')
+
+  useEffect(() => {
+    if (props.initialSubTab) setSubTab(props.initialSubTab)
+  }, [props.initialSubTab])
 
   useEffect(() => {
     void Promise.all([api.listConnectorPresets(), api.listConnectors()])
@@ -68,6 +74,8 @@ export function ConnectorsTab(props: { readonly initialSubTab?: 'connectors' | '
           options={[
             { value: 'connectors', label: 'API 与 SSH' },
             { value: 'mcp', label: 'MCP 外部软件' },
+            { value: 'accounts', label: '账号工位' },
+            { value: 'im-monitor', label: '群聊监控' },
           ]}
         />
         {subTab === 'connectors' && (
@@ -95,7 +103,7 @@ export function ConnectorsTab(props: { readonly initialSubTab?: 'connectors' | '
         )}
       </div>
 
-      {subTab === 'mcp' ? <McpServersPanel onMessage={props.onMessage} vaultItems={items} /> : (
+      {subTab === 'im-monitor' ? <SettingsInboundSignalsCard onMessage={props.onMessage} /> : subTab === 'accounts' ? <EgoAccountsPanel onMessage={props.onMessage} /> : subTab === 'mcp' ? <McpServersPanel onMessage={props.onMessage} vaultItems={items} /> : (
         <>
           <div className="gov-list">
             {connItems.length === 0 ? (

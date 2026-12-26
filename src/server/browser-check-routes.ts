@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { normalizeBrowserCheckSpec, runBrowserCheck, type BrowserCheckRunner } from '../runtime/browser-check.ts'
 import type { ExtraRouteHandler } from './http-server.ts'
 
-const SAFE_SCREENSHOT_RE = /^bc-[a-z0-9_-]+\.png$/i
+const SAFE_SCREENSHOT_RE = /^(?:bc|ops)-[a-z0-9_-]+\.png$/i
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
 
 function sendCaught(sendJson: (status: number, body: unknown) => void, err: unknown): void {

@@ -32,7 +32,7 @@ export const SETTINGS_PRIMARY_SECTIONS: readonly SettingsSectionDef[] = [
   { id: 'personalization', group: 'primary', label: '个性化', desc: '关于你、全局协作规则与代码审查准则。' },
   { id: 'routing', group: 'primary', label: '模型', desc: '子代理并发与递归深度、五角色模型、思考深度与路由池。' },
   { id: 'workspaces', group: 'primary', label: '工作区', desc: '仓库路径、默认 Worktree 隔离与单仓高级配置。' },
-  { id: 'connectors', group: 'primary', label: '连接器', desc: 'API 接口、SSH 远端主机与外部软件服务。' },
+  { id: 'connectors', group: 'primary', label: '连接器', desc: '接口、远端主机、外部软件服务、账号工位与群聊监控。' },
   { id: 'vault', group: 'primary', label: '安全存储', desc: '本地加密凭据箱、证书对与托管密钥总览。' },
   { id: 'permissions', group: 'primary', label: '权限', desc: '全局审批档位、熔断预算与四执行面授权管理。' },
   { id: 'memory', group: 'primary', label: '记忆', desc: '待确认记忆、自动整理与历史回滚。' },
@@ -95,7 +95,7 @@ const CATALOG: readonly SettingsSearchEntry[] = [
   item('review-delivery', 'compaction', '独立变更复核策略', '按风险自动分级、每次改动必审或仅基础护栏', ['review', 'diff', 'delivery', '复核', '审查'], 'dlfh fh diff', 'fuhe shencha biangeng'),
   item('review-advisor', 'compaction', '独立顾问介入策略', '关闭、按需呼叫或中高风险交付前强制复核', ['advisor', 'review', '顾问', '复核', '独立顾问'], 'dlgw gw advisor', 'fuhe guwen duliguwen shencha'),
   item('workspaces-advanced', 'workspaces', '工作区与隔离配置', '管理仓库路径、默认 Worktree 隔离、验证命令、分支前缀与隔离等级', ['workspace', 'repo', 'worktree', '工作区', '仓库'], 'gzq ck wt', 'gongzuoqu cangku geli'),
-  item('connectors-panel', 'connectors', '连接器与外部服务', '接口、远端主机与外部软件服务配置', ['connector', 'mcp', 'ssh', 'api', 'oauth', '连接器'], 'ljq mcp ssh', 'lianjieqi waibufuwu jiekou'),
+  item('connectors-panel', 'connectors', '连接器与账号工位', '接口、远端主机、外部软件服务与持久运营账号工位', ['connector', 'mcp', 'ssh', 'api', 'oauth', 'account', 'browser', 'xiaohongshu', 'douyin', 'goofish', '连接器', '账号', '工位', '小红书', '抖音', '闲鱼'], 'ljq mcp ssh zhgw xhs dy xy', 'lianjieqi waibufuwu zhanghaogongwei xiaohongshu douyin xianyu'),
   item('vault-panel', 'vault', '安全存储与凭据箱', '本地加密凭据箱、证书对与托管密钥总览', ['vault', 'token', 'tls', 'secret', '安全存储', '保险箱', '证书', '凭据', '密码', '密码库', '登录密码', '两步验证', '安全笔记', 'password', 'totp', 'login', 'note'], 'aqcc bxj zs pj mm mmk lbyz aqbj', 'mima mimaku anquancunchu pingju baoxianxiang zhengshu liangbuyanzheng anquanbiji'),
   item('skills-panel', 'skills', '技能管理', '启停本机与工作区技能包', ['skills', '技能', '扩展'], 'jn skills', 'jineng kuozhan'),
   item('recipes-panel', 'recipes', '工作流配方', '审阅、启停与运行多步骤工作流配方草稿', ['workflow', 'recipe', 'draft', '工作流', '配方', '草稿'], 'gzlpf gzl pf', 'gongzuoliu peifang caogao'),
@@ -106,6 +106,8 @@ const CATALOG: readonly SettingsSearchEntry[] = [
   item('modules-panel', 'modules', '护栏与沉淀', '四阶段生命周期轨道、钩子规则启停与配对回放验证', ['guard', 'hook', 'module', 'deposit', 'eval', '护栏', '沉淀', '回放'], 'hl cd hook hf', 'hulan chendian huifang guize'),
   item('ops-panel', 'ops', '运维体检、联网与推送通知', '系统体检、联网检索、定时巡检、温度校准与通知渠道', ['doctor', 'ops', 'websearch', 'patrol', 'notify', '运维', '体检', '巡检', '通知'], 'ywtj yw tj lwjs xj tz', 'yunwei tijian xunjian tongzhi lianwang'),
   item('ops-storage', 'ops', '存储与瘦身', '扫描状态目录体积、安全回收托管缓存与二步确认清理陈旧外部历史', ['storage', 'worktree', 'cleanup', 'claude', 'codex', 'antigravity', '清理', '瘦身', '存储', '体积'], 'ccss ql ss cc tj', 'cunchu shoushen qingli tiji'),
+  item('ops-inbound-signals', 'connectors', '本机群聊监控与通知库授权', '内置微信/QQ/Telegram 群聊监控、收件箱分级分流、分群档位与跨机推送', ['im-monitor', 'im-gateway', 'wechat', 'qq', 'telegram', 'onebot', 'usernoted', 'fda', 'webhook', 'signal', 'digest', '群聊', '监控', '群聊监控', '微信', '完全磁盘访问', '授权', '情报', '入站', '收件箱', '分群档位', '点名', '聚合'], 'qljb qljk wx fda sq sjx', 'qunliao jiankong weixin wanquan cipan fangwen shouquan qingbao ruzhan shoujianxiang fenqun dangwei dianming juhe'),
+  item('ops-interconnect', 'ops', '外部智能体互联与能力包', '外部互联开关、外交访问令牌签发撤销与能力分享包导出预览安全导入', ['a2a', 'interconnect', 'agentpack', 'agent-pack', '互联', '能力包', '能力分享包', '令牌', '外交'], 'wbznt hl nlb lp', 'hulian nenglibao lingpai waibu zhinengti'),
 ]
 
 function normalizeQuery(raw: string): string {
@@ -172,7 +174,7 @@ export function resolveInitialSection(
   opts: {
     readonly explicit?: GovSectionId
     readonly subModules?: 'skills'
-    readonly subConnectors?: 'mcp'
+    readonly subConnectors?: 'mcp' | 'accounts' | 'im-monitor'
     readonly subSettings?: 'ops'
   },
 ): GovSectionId {

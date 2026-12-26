@@ -190,7 +190,7 @@ export class SecretaryHttpServer {
     }
     const taskTraceMatch = /^\/api\/tasks\/([^/]+)\/trace$/.exec(p)
     if (method === 'GET' && taskTraceMatch) {
-      const rec = host.tasks.get(decodeURIComponent(taskTraceMatch[1]!))
+      const rec = host.tasks.get(safeDecodeParam(taskTraceMatch[1]!))
       if (!rec) { send(404, { error: '任务不存在' }); return }
       const key = rec.sessionFile ?? rec.sessionId
       const events = key ? await host.traceStore.readAll(key) : []
@@ -198,12 +198,12 @@ export class SecretaryHttpServer {
     }
     const taskCancelMatch = /^\/api\/tasks\/([^/]+)\/cancel$/.exec(p)
     if (method === 'POST' && taskCancelMatch) {
-      const cancelled = host.tasks.cancel(decodeURIComponent(taskCancelMatch[1]!))
+      const cancelled = host.tasks.cancel(safeDecodeParam(taskCancelMatch[1]!))
       send(cancelled ? 200 : 404, { ok: cancelled }); return
     }
     const taskMergeMatch = /^\/api\/tasks\/([^/]+)\/merge$/.exec(p)
     if (method === 'POST' && taskMergeMatch) {
-      const rec = host.tasks.get(decodeURIComponent(taskMergeMatch[1]!))
+      const rec = host.tasks.get(safeDecodeParam(taskMergeMatch[1]!))
       if (!rec) { send(404, { error: '任务不存在' }); return }
       const ws = host.getSettings().workspaces.find(w => w.id === rec.workspaceId)
       if (!ws) { send(400, { error: '找不到该任务对应的工作区配置' }); return }
@@ -219,7 +219,7 @@ export class SecretaryHttpServer {
     }
     const taskCleanMatch = /^\/api\/tasks\/([^/]+)\/cleanup$/.exec(p)
     if (method === 'POST' && taskCleanMatch) {
-      const rec = host.tasks.get(decodeURIComponent(taskCleanMatch[1]!))
+      const rec = host.tasks.get(safeDecodeParam(taskCleanMatch[1]!))
       if (!rec) { send(404, { error: '任务不存在' }); return }
       const ws = host.getSettings().workspaces.find(w => w.id === rec.workspaceId)
       if (!ws) { send(400, { error: '找不到该任务对应的工作区配置' }); return }
@@ -231,7 +231,7 @@ export class SecretaryHttpServer {
     }
     const taskMatch = /^\/api\/tasks\/([^/]+)$/.exec(p)
     if (method === 'GET' && taskMatch) {
-      const rec = host.tasks.get(decodeURIComponent(taskMatch[1]!))
+      const rec = host.tasks.get(safeDecodeParam(taskMatch[1]!))
       if (!rec) { send(404, { error: '任务不存在' }); return }
       send(200, rec)
       return
@@ -246,19 +246,24 @@ export class SecretaryHttpServer {
       const body = await read<{ decision?: 'approve' | 'reject'; selectedOptionId?: string; note?: string; falseBlock?: boolean; grantScope?: 'once' | 'thread' | 'persistent' }>()
       if (body.decision !== 'approve' && body.decision !== 'reject') { send(400, { error: 'decision 必须为 approve 或 reject' }); return }
       const grantScope = body.grantScope === 'thread' || body.grantScope === 'persistent' ? body.grantScope : (body.grantScope === 'once' ? 'once' : undefined)
-      const resolved = host.rulings.resolve(decodeURIComponent(rulingMatch[1]!), {
+      const resolved = host.rulings.resolve(safeDecodeParam(rulingMatch[1]!), {
         decision: body.decision, ...(body.selectedOptionId ? { selectedOptionId: body.selectedOptionId } : {}), ...(body.note ? { note: body.note } : {}), ...(body.falseBlock === true ? { falseBlock: true } : {}), ...(grantScope ? { grantScope } : {}),
       })
       send(200, resolved)
       return
     }
     if (method === 'GET' && p === '/api/settings') { send(200, host.getSettings()); return }
-    if (method === 'PATCH' && p === '/api/settings') { send(200, host.updateSettings(await read())); return }
+    if (method === 'PATCH' && p === '/api/settings') {
+      const body = await read<unknown>()
+      if (!body || typeof body !== 'object' || Array.isArray(body)) { send(400, { error: '请求体必须为 JSON 对象' }); return }
+      send(200, host.updateSettings(body)); return
+    }
     if (method === 'GET' && p === '/api/workspaces') { send(200, { items: host.getSettings().workspaces }); return }
     if (method === 'POST' && p === '/api/workspaces/pick') { send(200, await pickDirectoryDialog()); return }
     if (method === 'PUT' && p === '/api/workspaces') {
-      const body = await read<{ workspaces?: unknown[] }>()
-      const normalized = await normalizeAndValidateWorkspaces(body.workspaces ?? [], host.stateDir)
+      const body = await read<unknown>()
+      if (!body || typeof body !== 'object' || Array.isArray(body) || !Array.isArray((body as { workspaces?: unknown }).workspaces)) { send(400, { error: '请求体必须为包含 workspaces 数组的对象' }); return }
+      const normalized = await normalizeAndValidateWorkspaces((body as { workspaces: unknown[] }).workspaces, host.stateDir)
       const updated = host.updateSettings({ workspaces: normalized as never })
       send(200, { items: updated.workspaces })
       return

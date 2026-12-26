@@ -1,5 +1,6 @@
-/** 多设备 Fleet 持久化状态库：管理已配对主机列表、当前激活主机、URL 解析与 Bearer 头注入。 */
-import type { FleetDeviceEntry } from '../types'
+/** 多设备 Fleet 持久化状态库：管理已配对主机列表、当前激活主机、URL 解析、E2EE 透明转发与 Bearer 头注入。 */
+import type { FleetDeviceEntry } from '../types.ts'
+import { executeE2eFetch } from './relay-e2e.ts'
 
 export const FLEET_STORAGE_KEY = 'dsh.mobile.fleet.v1'
 export const ACTIVE_KEY_STORAGE_KEY = 'dsh.mobile.activeKey.v1'
@@ -10,12 +11,14 @@ export interface FleetSnapshot {
   readonly activeKey: string
   readonly activeEntry: FleetDeviceEntry | null
   readonly activeBaseUrl: string
+  readonly pendingE2eKey?: string
 }
 
 export interface ParsedPairInput {
   readonly baseUrl: string
   readonly token?: string
   readonly nodeId?: string
+  readonly e2eKey?: string
   readonly via: 'tunnel' | 'relay' | 'lan'
 }
 
@@ -29,7 +32,7 @@ export function isLoopbackHostname(hostname = hasWin() ? window.location.hostnam
 
 function extractNodeIdFromPath(pathname: string): string | null {
   const m = /^\/d\/([^/]+)/.exec(pathname)
-  if (!m) return null
+  if (!m?.[1]) return null
   try { return decodeURIComponent(m[1]) } catch { return m[1] }
 }
 
@@ -54,41 +57,44 @@ function findMatchingNodeEntry(entries: readonly FleetDeviceEntry[], nodeId: str
     ?? entries.find(e => e.nodeId === nodeId)
 }
 
-function initState(): { entries: FleetDeviceEntry[]; activeKey: string; pendingBaseUrl: string } {
+function initState(): { entries: FleetDeviceEntry[]; activeKey: string; pendingBaseUrl: string; pendingE2eKey: string } {
   const entries = loadEntries()
-  if (!hasWin()) return { entries, activeKey: LOCAL_FLEET_KEY, pendingBaseUrl: '' }
+  if (!hasWin()) return { entries, activeKey: LOCAL_FLEET_KEY, pendingBaseUrl: '', pendingE2eKey: '' }
   const hashParams = extractHashParams(window.location.hash)
   const searchParams = new URLSearchParams(window.location.search)
   const hasPairInUrl = Boolean(hashParams.get('pair') || searchParams.get('pair'))
   const urlNodeId = hashParams.get('node')?.trim() || extractNodeIdFromPath(window.location.pathname)
+  const urlE2e = hashParams.get('e2e')?.trim() || ''
   if (urlNodeId) {
     const matched = findMatchingNodeEntry(entries, urlNodeId)
     return matched
-      ? { entries, activeKey: matched.key, pendingBaseUrl: '' }
-      : { entries, activeKey: `relay:${urlNodeId}`, pendingBaseUrl: `/d/${encodeURIComponent(urlNodeId)}` }
+      ? { entries, activeKey: matched.key, pendingBaseUrl: '', pendingE2eKey: urlE2e }
+      : { entries, activeKey: `relay:${urlNodeId}`, pendingBaseUrl: `/d/${encodeURIComponent(urlNodeId)}`, pendingE2eKey: urlE2e }
   }
-  if (isLoopbackHostname()) return { entries, activeKey: LOCAL_FLEET_KEY, pendingBaseUrl: '' }
+  if (isLoopbackHostname()) return { entries, activeKey: LOCAL_FLEET_KEY, pendingBaseUrl: '', pendingE2eKey: '' }
   const origin = normBase(window.location.origin)
   const originMatch = entries.find(e => normBase(e.baseUrl) === origin || e.baseUrl === '')
-  if (originMatch) return { entries, activeKey: originMatch.key, pendingBaseUrl: '' }
+  if (originMatch) return { entries, activeKey: originMatch.key, pendingBaseUrl: '', pendingE2eKey: '' }
   if (!hasPairInUrl) {
     const storedKey = window.localStorage.getItem(ACTIVE_KEY_STORAGE_KEY) || ''
     const storedMatch = entries.find(e => e.key === storedKey && e.sessionToken && normBase(e.baseUrl).startsWith(`${origin}/d/`))
-    if (storedMatch) return { entries, activeKey: storedMatch.key, pendingBaseUrl: '' }
+    if (storedMatch) return { entries, activeKey: storedMatch.key, pendingBaseUrl: '', pendingE2eKey: '' }
   }
-  return { entries, activeKey: '', pendingBaseUrl: '' }
+  return { entries, activeKey: '', pendingBaseUrl: '', pendingE2eKey: '' }
 }
 
 const initial = initState()
 let entriesState = initial.entries
 let activeKeyState = initial.activeKey
 let pendingBaseUrlState = initial.pendingBaseUrl
+let pendingE2eKeyState = initial.pendingE2eKey
 let cachedSnapshot = buildSnapshot()
 
 function buildSnapshot(): FleetSnapshot {
   const activeEntry = activeKeyState === LOCAL_FLEET_KEY ? null : (entriesState.find(e => e.key === activeKeyState) ?? null)
   const activeBaseUrl = activeKeyState === LOCAL_FLEET_KEY ? '' : normBase(activeEntry ? activeEntry.baseUrl : pendingBaseUrlState)
-  return { entries: entriesState, activeKey: activeKeyState, activeEntry, activeBaseUrl }
+  const pendingE2eKey = pendingE2eKeyState || activeEntry?.e2eKey
+  return { entries: entriesState, activeKey: activeKeyState, activeEntry, activeBaseUrl, ...(pendingE2eKey ? { pendingE2eKey } : {}) }
 }
 
 function persistAndEmit(): void {
@@ -144,12 +150,13 @@ export function resolveEventsSseUrl(sinceSeq: number): string {
   return hasWin() && u.origin === window.location.origin ? `${u.pathname}${u.search}` : u.toString()
 }
 
-export function setRelayTargetNode(nodeId: string): void {
+export function setRelayTargetNode(nodeId: string, e2eKey?: string): void {
   const clean = nodeId.trim()
   if (!clean) return
   const matched = findMatchingNodeEntry(entriesState, clean)
   activeKeyState = matched ? matched.key : `relay:${clean}`
   pendingBaseUrlState = matched ? '' : `/d/${encodeURIComponent(clean)}`
+  if (e2eKey?.trim()) pendingE2eKeyState = e2eKey.trim()
   persistAndEmit()
 }
 
@@ -157,7 +164,7 @@ export function upsertFleetEntry(entry: FleetDeviceEntry, select = true): void {
   const normalized: FleetDeviceEntry = { ...entry, baseUrl: normBase(entry.baseUrl) }
   const idx = entriesState.findIndex(e => e.key === normalized.key)
   entriesState = idx >= 0 ? entriesState.map((e, i) => (i === idx ? normalized : e)) : [normalized, ...entriesState]
-  if (select) { activeKeyState = normalized.key; pendingBaseUrlState = '' }
+  if (select) { activeKeyState = normalized.key; pendingBaseUrlState = ''; pendingE2eKeyState = '' }
   persistAndEmit()
 }
 
@@ -165,6 +172,7 @@ export function selectFleetKey(key: string): void {
   if (key !== LOCAL_FLEET_KEY && !entriesState.some(e => e.key === key)) return
   activeKeyState = key
   pendingBaseUrlState = ''
+  pendingE2eKeyState = ''
   persistAndEmit()
 }
 
@@ -173,6 +181,7 @@ export function removeFleetKey(key: string): void {
   if (activeKeyState === key) {
     activeKeyState = isLoopbackHostname() ? LOCAL_FLEET_KEY : (entriesState[0]?.key ?? '')
     pendingBaseUrlState = ''
+    pendingE2eKeyState = ''
   }
   persistAndEmit()
 }
@@ -192,17 +201,37 @@ function isPrivateLanHost(host: string): boolean {
 export function parsePairInput(raw: string): ParsedPairInput | null {
   const trimmed = raw.trim()
   if (!trimmed) return null
+  const rawHost = (trimmed.split('/')[0] ?? '').split(':')[0] ?? ''
   const withScheme = /^https?:\/\//i.test(trimmed)
     ? trimmed
-    : `${isPrivateLanHost(trimmed.split('/')[0].split(':')[0]) ? 'http' : 'https'}://${trimmed}`
+    : `${isPrivateLanHost(rawHost) ? 'http' : 'https'}://${trimmed}`
   let u: URL
   try { u = new URL(withScheme) } catch { return null }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return null
   const hashParams = extractHashParams(u.hash)
   const token = hashParams.get('pair')?.trim() || u.searchParams.get('pair')?.trim() || undefined
   const nodeId = hashParams.get('node')?.trim() || extractNodeIdFromPath(u.pathname) || undefined
+  const e2eKey = hashParams.get('e2e')?.trim() || undefined
   const baseUrl = nodeId ? `${u.origin}/d/${encodeURIComponent(nodeId)}` : u.origin
   const via: ParsedPairInput['via'] = nodeId ? 'relay'
     : (u.hostname.endsWith('.trycloudflare.com') || (u.protocol === 'https:' && !isPrivateLanHost(u.hostname))) ? 'tunnel' : 'lan'
-  return { baseUrl, ...(token ? { token } : {}), ...(nodeId ? { nodeId } : {}), via }
+  return { baseUrl, ...(token ? { token } : {}), ...(nodeId ? { nodeId } : {}), ...(e2eKey ? { e2eKey } : {}), via }
+}
+
+export function fleetFetch(
+  inputUrl: string,
+  init?: RequestInit,
+  overrideTarget?: { readonly baseUrl?: string; readonly nodeId?: string; readonly e2eKey?: string },
+): Promise<Response> {
+  const e2eKey = overrideTarget?.e2eKey || pendingE2eKeyState || cachedSnapshot.activeEntry?.e2eKey
+  const base = normBase(overrideTarget?.baseUrl ?? cachedSnapshot.activeBaseUrl)
+  const basePath = base ? (() => { try { return new URL(base, 'http://127.0.0.1').pathname } catch { return base } })() : ''
+  const nodeId = overrideTarget?.nodeId || cachedSnapshot.activeEntry?.nodeId || extractNodeIdFromPath(basePath) || undefined
+  if (e2eKey && nodeId && base && (inputUrl.startsWith(base) || inputUrl.startsWith('/'))) {
+    const subPath = inputUrl.startsWith(base) ? (inputUrl.slice(base.length) || '/') : inputUrl
+    if ((subPath.startsWith('/api/') || subPath === '/api') && !subPath.startsWith('/api/relay/')) {
+      return executeE2eFetch({ baseUrl: base, nodeId, e2eKey, path: subPath, init })
+    }
+  }
+  return globalThis.fetch(inputUrl, init)
 }

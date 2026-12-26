@@ -8,13 +8,56 @@ import { ReasoningBlock, ToolCallCard } from './ToolCallCard'
 
 export { groupTimelineItems } from '../../lib/turn-collapse'
 
+const ANSI_ESCAPE_RE = /(?:\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|(?:\u001b\[|\u009b)[0-9;?]*[ -/]*[@-~])/g
+const USER_MSG_MAX_LINES = 18
+const USER_MSG_MAX_CHARS = 1200
+
+export function stripAnsi(text: string): string {
+  return text.includes('\u001b') || text.includes('\u009b') ? text.replace(ANSI_ESCAPE_RE, '') : text
+}
+
+export function CollapsibleUserText({ text }: { readonly text: string }) {
+  const [expanded, setExpanded] = useState(false)
+  const clean = stripAnsi(text)
+  const lines = clean.split('\n')
+  const oversized = lines.length > USER_MSG_MAX_LINES || clean.length > USER_MSG_MAX_CHARS
+  if (!oversized) return <div className="msg-user-text">{clean}</div>
+  const preview = lines.slice(0, USER_MSG_MAX_LINES).join('\n').slice(0, USER_MSG_MAX_CHARS)
+  return (
+    <>
+      <div className={`msg-user-text${expanded ? '' : ' is-clamped'}`}>{expanded ? clean : preview}</div>
+      <button
+        type="button"
+        className="msg-user-expand"
+        data-testid="msg-user-toggle"
+        aria-expanded={expanded}
+        onClick={() => setExpanded(v => !v)}
+      >
+        {expanded ? '收起' : `展开全部 (${lines.length} 行)`}
+      </button>
+    </>
+  )
+}
+
 export function TurnCollapseGroup(props: { readonly items: readonly CollapsibleStep[] }) {
   const { prefs } = useUiPrefs()
   const [open, setOpen] = useState(() => prefs.expandToolsByDefault)
-  useEffect(() => { setOpen(prefs.expandToolsByDefault) }, [prefs.expandToolsByDefault])
+  const [hasOpened, setHasOpened] = useState(() => prefs.expandToolsByDefault)
+  useEffect(() => {
+    setOpen(prefs.expandToolsByDefault)
+    if (prefs.expandToolsByDefault) setHasOpened(true)
+  }, [prefs.expandToolsByDefault])
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const { holdTrigger } = useDisclosure()
   const stats = summarizeRun(props.items)
+  const shouldRenderBody = open || hasOpened
+  const toggle = () => holdTrigger(triggerRef.current, () => {
+    setOpen(v => {
+      const next = !v
+      if (next) setHasOpened(true)
+      return next
+    })
+  })
 
   return (
     <div className={`turn-collapse${open ? ' is-open' : ''}`}>
@@ -23,7 +66,7 @@ export function TurnCollapseGroup(props: { readonly items: readonly CollapsibleS
         type="button"
         className="turn-collapse-trigger"
         aria-expanded={open}
-        onClick={() => holdTrigger(triggerRef.current, () => setOpen(v => !v))}
+        onClick={toggle}
       >
         <span className="disclosure-left">
           {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
@@ -38,7 +81,7 @@ export function TurnCollapseGroup(props: { readonly items: readonly CollapsibleS
       </button>
 
       <div className="turn-collapse-body" hidden={!open}>
-        {props.items.map(it => (
+        {shouldRenderBody && props.items.map(it => (
           it.kind === 'reasoning' ? (
             <ReasoningBlock key={it.id} text={it.text} streaming={it.streaming} />
           ) : (

@@ -30,9 +30,10 @@ function stripPairParam(): string | null {
   const hashParams = new URLSearchParams(rawHash.includes('=') ? rawHash : '')
   const token = hashParams.get('pair')?.trim() || searchParams.get('pair')?.trim() || null
   const nodeId = hashParams.get('node')?.trim() || null
-  if (nodeId) setRelayTargetNode(nodeId)
-  if (searchParams.has('pair') || hashParams.has('pair') || hashParams.has('node')) {
-    searchParams.delete('pair'); hashParams.delete('pair'); hashParams.delete('node')
+  const e2eKey = hashParams.get('e2e')?.trim() || undefined
+  if (nodeId) setRelayTargetNode(nodeId, e2eKey)
+  if (searchParams.has('pair') || hashParams.has('pair') || hashParams.has('node') || hashParams.has('e2e')) {
+    searchParams.delete('pair'); hashParams.delete('pair'); hashParams.delete('node'); hashParams.delete('e2e')
     const qs = searchParams.toString(), hs = hashParams.toString()
     window.history.replaceState({}, '', `${window.location.pathname}${qs ? `?${qs}` : ''}${hs ? `#${hs}` : ''}`)
   }
@@ -41,22 +42,25 @@ function stripPairParam(): string | null {
 
 let pendingInitialToken: string | null = stripPairParam()
 
-function saveClaimedToFleet(res: MobilePairClaimResult, targetBaseUrl: string, viaHint?: 'tunnel' | 'relay' | 'lan'): string {
+function saveClaimedToFleet(res: MobilePairClaimResult, targetBaseUrl: string, viaHint?: 'tunnel' | 'relay' | 'lan', e2eHint?: string): string {
   const origin = typeof window !== 'undefined' ? window.location.origin : ''
   const resolvedBase = targetBaseUrl ? (targetBaseUrl.startsWith('/') ? `${origin}${targetBaseUrl}` : targetBaseUrl) : origin
   const parsed = parsePairInput(resolvedBase)
   const via = viaHint ?? parsed?.via ?? (isLoopbackHostname() && !targetBaseUrl ? 'local' : 'lan')
   const nodeId = res.node?.nodeId ?? parsed?.nodeId ?? resolvedBase
+  const snap = getFleetSnapshot()
+  const prevEntry = snap.entries.find(e => e.key === nodeId)
+  const e2eKey = e2eHint || parsed?.e2eKey || snap.pendingE2eKey || prevEntry?.e2eKey
   upsertFleetEntry({
     key: nodeId, nodeId, nodeName: res.node?.nodeName || parsed?.nodeId || resolvedBase || '远程工作台',
     platform: res.node?.platform, baseUrl: resolvedBase, sessionToken: res.sessionToken,
-    deviceId: res.device?.id, via, lastSeenAt: new Date().toISOString(),
+    ...(e2eKey ? { e2eKey } : {}), deviceId: res.device?.id, via, lastSeenAt: new Date().toISOString(),
   }, true)
   return nodeId
 }
 
-async function resolveClaimOutcome(res: MobilePairClaimResult, targetBaseUrl: string, viaHint?: 'tunnel' | 'relay' | 'lan') {
-  const fleetKey = res.ok ? saveClaimedToFleet(res, targetBaseUrl, viaHint) : getFleetSnapshot().activeKey
+async function resolveClaimOutcome(res: MobilePairClaimResult, targetBaseUrl: string, viaHint?: 'tunnel' | 'relay' | 'lan', e2eHint?: string) {
+  const fleetKey = res.ok ? saveClaimedToFleet(res, targetBaseUrl, viaHint, e2eHint) : getFleetSnapshot().activeKey
   try {
     return { auth: await api.checkMobileAuth(), fleetKey }
   } catch {
@@ -201,8 +205,12 @@ export function useMobileAccess() {
     if (!parsed?.token) { setState(prev => ({ ...prev, claimError: '请粘贴包含 #pair= 或 ?pair= 的完整配对链接' })); return }
     setState(prev => ({ ...prev, claiming: true, claimError: '' }))
     try {
-      const res = await api.claimRemotePairAt(parsed.baseUrl, { token: parsed.token, ...(deviceName?.trim() ? { deviceName: deviceName.trim() } : {}) })
-      const out = await resolveClaimOutcome(res, parsed.baseUrl, parsed.via)
+      const res = await api.claimRemotePairAt(
+        parsed.baseUrl,
+        { token: parsed.token, ...(deviceName?.trim() ? { deviceName: deviceName.trim() } : {}) },
+        parsed.e2eKey ? { nodeId: parsed.nodeId, e2eKey: parsed.e2eKey } : undefined,
+      )
+      const out = await resolveClaimOutcome(res, parsed.baseUrl, parsed.via, parsed.e2eKey)
       appliedKeyRef.current = out.fleetKey
       applyAuthView(out.auth)
     } catch (err) {

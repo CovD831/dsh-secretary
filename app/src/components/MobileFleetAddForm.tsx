@@ -35,12 +35,12 @@ export function MobileFleetAddForm({ onAdded, onToast, onDone }: MobileFleetAddF
       const res = await api.claimRemotePairAt(parsed.baseUrl, {
         ...(addMode === 'link' ? { token: parsed.token } : { pin: cleanPin }),
         ...(deviceName.trim() ? { deviceName: deviceName.trim() } : {}),
-      })
+      }, parsed.e2eKey ? { nodeId: parsed.nodeId, e2eKey: parsed.e2eKey } : undefined)
       const nodeId = res.node?.nodeId ?? parsed.nodeId ?? parsed.baseUrl
       const entry: FleetDeviceEntry = {
         key: nodeId, nodeId, nodeName: res.node?.nodeName || parsed.nodeId || parsed.baseUrl,
         platform: res.node?.platform, baseUrl: parsed.baseUrl, sessionToken: res.sessionToken,
-        deviceId: res.device?.id, via: parsed.via, lastSeenAt: new Date().toISOString(),
+        ...(parsed.e2eKey ? { e2eKey: parsed.e2eKey } : {}), deviceId: res.device?.id, via: parsed.via, lastSeenAt: new Date().toISOString(),
       }
       onAdded(entry)
       onToast(`已接管「${entry.nodeName}」`)

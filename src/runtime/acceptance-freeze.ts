@@ -17,9 +17,9 @@ export function isSandboxPermissionError(outputTail: string): boolean {
   return /\bEPERM:\s*operation not permitted\b|sandbox-exec[^\n]*Operation not permitted|Operation not permitted[^\n]*\.env/i.test(outputTail)
 }
 
-/** 命令超时 / 被中止 / 缺沙箱 / 沙箱内核权限阻断 / 无退出码一律视为未测，禁止洗成 pass 或 fail。 */
+/** 命令超时 / 被中止 / 缺沙箱 / 沙箱内核权限阻断 / 命令不存在或不可执行 / 无退出码一律视为未测，禁止洗成 pass 或 fail。 */
 export function isUnmeasuredExit(exitCode: number | null, outputTail: string): boolean {
-  return exitCode === null || exitCode === 130 || (exitCode === 124 && /timed out/i.test(outputTail)) || outputTail.includes('[unmeasured:') || (exitCode !== 0 && isSandboxPermissionError(outputTail))
+  return exitCode === null || exitCode === 126 || exitCode === 127 || exitCode === 130 || (exitCode === 124 && /timed out/i.test(outputTail)) || outputTail.includes('[unmeasured:') || (exitCode !== 0 && isSandboxPermissionError(outputTail))
 }
 
 export async function runAcceptanceCommands(workDir: string, commands: readonly string[], ops?: BashOperations, signal?: AbortSignal, timeoutSec = 120): Promise<VerifyCommandOutcome[]> {

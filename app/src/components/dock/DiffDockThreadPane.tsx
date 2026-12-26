@@ -7,6 +7,7 @@ import type { DesktopSessionView } from '../DesktopSessionStage'
 import { DiffTableView, type BatchCommentInput } from './DiffTableView'
 import { RaceCompareBar } from './RaceCompareBar'
 import { ThreadPersistentBar } from './ThreadPersistentBar'
+import { ThreadSideChatBox } from './ThreadSideChatBox'
 
 const readViewMode = (): 'unified' | 'split' => {
   try { return localStorage.getItem('dsh.diff.viewMode') === 'split' ? 'split' : 'unified' } catch { return 'unified' }
@@ -97,6 +98,7 @@ export function DiffDockThreadPane(props: DiffDockThreadPaneProps) {
         onBanner={props.onBanner}
         onToast={props.onToast}
       />
+      <ThreadSideChatBox threadId={props.thread.id} focusPath={props.selectedPath || undefined} />
       {isWorktreeLive && (
         <div className="diff-toolbar">
           <button

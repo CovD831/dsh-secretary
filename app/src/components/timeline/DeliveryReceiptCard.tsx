@@ -45,6 +45,8 @@ function buildDisplayTask(entry: FeedEntry, linkedTask?: TaskRecord): TaskRecord
 
 export function canRenderDeliveryReceipt(entry: FeedEntry, linkedTask?: TaskRecord): boolean {
   if (entry.kind !== 'delivery') return false
+  if (typeof entry.meta?.inboundKind === 'string') return false
+  if (entry.meta?.opsDraft) return false
   if (typeof entry.meta?.watchId === 'string' || typeof entry.meta?.threadId === 'string') return true
   if (buildDisplayTask(entry, linkedTask)) return true
   return isErrorDelivery(entry)

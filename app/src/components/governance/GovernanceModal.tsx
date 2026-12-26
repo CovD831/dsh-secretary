@@ -16,6 +16,7 @@ import { MemoryTab } from './MemoryTab'
 import { ModulesTab } from './ModulesTab'
 import { SettingsAppearancePanel } from './SettingsAppearancePanel'
 import { SettingsCompactionPanel } from './SettingsCompactionPanel'
+import { SettingsInterconnectCard } from './SettingsInterconnectCard'
 import { SettingsNotificationsPanel } from './SettingsNotificationsPanel'
 import { SettingsOpsPanel } from './SettingsOpsPanel'
 import { SettingsPermissionsPanel } from './SettingsPermissionsPanel'
@@ -73,6 +74,9 @@ export function GovernanceModal(props: {
 
   const pendingDraftCount = listPendingAgentDraftWorkflows(props.workflows).length
   const [section, setSection] = useState<GovSectionId>(initState.section)
+  const [subConnectors, setSubConnectors] = useState<'connectors' | 'mcp' | 'accounts' | 'im-monitor' | undefined>(
+    () => initState.subConnectors ?? (initState.highlightId === 'ops-inbound-signals' ? 'im-monitor' : undefined),
+  )
   const [advancedOpen, setAdvancedOpen] = useState(() => Boolean(props.advancedMode) || pendingDraftCount > 0 || isAdvancedSection(initState.section))
   const [msg, setMsg] = useState('')
   const [query, setQuery] = useState('')
@@ -171,6 +175,10 @@ export function GovernanceModal(props: {
     const norm = normalizeGovSection(next)
     clearHighlight()
     setSection(norm)
+    if (norm === 'connectors') {
+      if (highlightSettingId === 'ops-inbound-signals') setSubConnectors('im-monitor')
+      else if (highlightSettingId === 'connectors-panel') setSubConnectors('connectors')
+    }
     if (isAdvancedSection(norm)) setAdvancedOpen(true)
     if (highlightSettingId) { highlightSeqRef.current += 1; setHighlightReq({ id: highlightSettingId, seq: highlightSeqRef.current }) }
     else setHighlightReq(null)
@@ -255,8 +263,8 @@ export function GovernanceModal(props: {
             {props.onToggleAdvanced && (
               <button type="button" className={`btn btn-xs${props.advancedMode ? ' btn-primary' : ' btn-ghost'}`}
                 aria-pressed={Boolean(props.advancedMode)} onClick={props.onToggleAdvanced}
-                title="开启后显示蜂群、赛马、远程屏幕与工作流配方">
-                <SlidersHorizontal size={12} /> {props.advancedMode ? '高级工具已开' : '简洁模式'}
+                title={props.advancedMode ? '高级工具已开（点击切回简洁模式）' : '当前为简洁模式（点击开启高级工具）'}>
+                <SlidersHorizontal size={12} /> {props.advancedMode ? '高级工具：开' : '高级工具：关'}
               </button>
             )}
           </aside>
@@ -279,7 +287,7 @@ export function GovernanceModal(props: {
               {section === 'harnesses' && <SettingsTab initialSubTab="harnesses" hideSubTabs settings={props.settings} providers={props.providers} harnesses={props.harnesses} onMessage={setMsg} onRefresh={props.onRefresh} />}
               {section === 'compaction' && <SettingsCompactionPanel settings={props.settings} providers={props.providers} harnesses={props.harnesses} onMessage={setMsg} onRefresh={props.onRefresh} />}
               {section === 'workspaces' && <SettingsWorkspacesPanel workspaces={props.settings.workspaces} onNavigate={selectSection} onMessage={setMsg} onRefresh={props.onRefresh} />}
-              {section === 'connectors' && <div className="gov-section" data-setting-id="connectors-panel"><ConnectorsTab initialSubTab={initState.subConnectors} onMessage={setMsg} /></div>}
+              {section === 'connectors' && <div className="gov-section" data-setting-id="connectors-panel"><ConnectorsTab initialSubTab={subConnectors} onMessage={setMsg} /></div>}
               {section === 'vault' && <SettingsVaultPanel onMessage={setMsg} />}
               {section === 'skills' && <div className="gov-section" data-setting-id="skills-panel"><SkillsPanel onMessage={setMsg} /></div>}
               {section === 'recipes' && (
@@ -294,6 +302,7 @@ export function GovernanceModal(props: {
               {section === 'ops' && (
                 <div className="gov-section" data-setting-id="ops-panel">
                   <SettingsOpsPanel settings={props.settings} onMessage={setMsg} onRefresh={props.onRefresh} />
+                  <SettingsInterconnectCard onMessage={setMsg} />
                   <SettingsNotificationsPanel onMessage={setMsg} />
                 </div>
               )}

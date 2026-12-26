@@ -137,7 +137,7 @@ export function MobileWanControls(props: MobileWanControlsProps) {
           {relay?.state === 'connected' && relay.publicOrigin && (
             <div className="wan-status-row">
               <span className="pill pill-sage mono">{relay.publicOrigin}{status.node ? `/d/${status.node.nodeId}` : ''}</span>
-              <span className="muted wan-status-note">已连接至 Relay Hub</span>
+              <span className="muted wan-status-note">已连接 · 零知识端到端加密已启用</span>
             </div>
           )}
           <div className="field-row">
@@ -153,6 +153,9 @@ export function MobileWanControls(props: MobileWanControlsProps) {
           <div className="mobile-pair-gen-actions">
             <button type="button" className="btn btn-brass btn-sm" disabled={busy || !relayUrl.trim()} onClick={() => void runAction(() => api.configureMobileRelay({ enabled: true, relayUrl: relayUrl.trim(), ...(relayKey.trim() ? { relayKey: relayKey.trim() } : {}), autoPair: true }))}>
               <Network size={14} /> 连接中继并生成二维码
+            </button>
+            <button type="button" role="switch" aria-checked={Boolean(relay?.e2eOnly)} className={`btn btn-sm ${relay?.e2eOnly ? 'btn-primary' : 'btn-ghost'}`} disabled={busy || (!relay?.enabled && !relayUrl.trim())} onClick={() => void runAction(() => api.configureMobileRelay({ enabled: Boolean(relay?.enabled), ...(relayUrl.trim() ? { relayUrl: relayUrl.trim() } : {}), e2eOnly: !relay?.e2eOnly }))}>
+              {relay?.e2eOnly ? '已开启：强制端到端加密' : '仅允许端到端加密'}
             </button>
             {relay?.enabled && (
               <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void runAction(() => api.configureMobileRelay({ enabled: false }))}>断开中继</button>

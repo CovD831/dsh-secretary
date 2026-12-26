@@ -155,7 +155,7 @@ function collectJsonlFiles(target: string): string[] {
   return readdirSync(abs).filter(f => f.endsWith('.jsonl')).sort().map(f => join(abs, f))
 }
 
-if (process.argv[1] && resolve(process.argv[1]).endsWith('audit-prefix-cache.ts')) {
+if (process.argv[1] && /audit-prefix-cache\.(?:ts|mjs)$/.test(resolve(process.argv[1]))) {
   const args = process.argv.slice(2)
   const asJson = args.includes('--json')
   const target = args.find(a => !a.startsWith('-'))

@@ -11,7 +11,8 @@ import { SettingsRoutingPanel } from './SettingsRoutingPanel'
 import { SettingsWorkspacesPanel } from './SettingsWorkspacesPanel'
 
 type SettingsSubTab = 'harnesses' | 'routing' | 'workspaces' | 'ops' | 'notifications'
-const CAP_OPTIONS: readonly CapabilityId[] = ['gflow', 'colab', 'web', 'github', 'cloudflare']
+const CAP_OPTIONS: readonly CapabilityId[] = ['gflow', 'colab', 'web', 'github', 'cloudflare', 'ego']
+const CAP_LABELS: Partial<Record<CapabilityId, string>> = { ego: '受控浏览器' }
 const ROLE_PRESETS = ['lead', 'ideator', 'executor', 'reviewer'] as const
 const EFFORT_OPTIONS: readonly SegmentedOption<'' | 'low' | 'medium' | 'high' | 'xhigh'>[] = [
   { value: '', label: '默认' }, { value: 'low', label: 'low' }, { value: 'medium', label: 'medium' },
@@ -160,8 +161,8 @@ export function SettingsTab(props: {
                   严格沙箱隔离
                 </label>
                 {CAP_OPTIONS.map(c => (
-                  <button key={c} type="button" className={`btn btn-xs btn-ghost${profCaps.includes(c) ? ' is-active' : ''}`} onClick={() => toggleCap(c)}>
-                    +{c}
+                  <button key={c} type="button" className={`btn btn-xs btn-ghost${profCaps.includes(c) ? ' is-active' : ''}`} title={CAP_LABELS[c] ? '受控浏览器桥接' : undefined} onClick={() => toggleCap(c)}>
+                    +{CAP_LABELS[c] ?? c}
                   </button>
                 ))}
                 <button type="button" className="btn btn-primary btn-sm" onClick={() => void saveProfile()}><Plus size={13} /> 保存预设</button>

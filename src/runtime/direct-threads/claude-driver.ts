@@ -1,9 +1,13 @@
 /** Claude Code 原生双向 stream-json 长会话驱动：零冷启多轮、Seatbelt + 0500 PreToolUse 守卫、结构化流与中断恢复。 */
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
 import { join } from 'node:path'
 import type { PreToolGuardPolicy } from '../../modules/flywheel.ts'
 import type { Settings } from '../../policy.ts'
+import { redactValue } from '../../spine/redact.ts'
 import { cleanupClaudePreToolHook, prepareClaudePreToolHook, type PreparedClaudePreToolHook } from '../cli-adapters/claude-pretool-hook.ts'
+import { inspectLocalHarnessConfig } from '../cli-adapters/local-config.ts'
 import { spawnSandboxedCli, type SandboxedCliHandle } from '../cli-adapters/sandbox-cli.ts'
 import { EXTERNAL_CAPABILITY_SPEND_PATTERNS, resolveCapabilitySandboxOpts } from '../capabilities.ts'
 import { buildSensitiveStateDenyReadDirs } from '../../workspaces/general-space.ts'
@@ -12,12 +16,44 @@ import { formatTextAttachmentsExcerpt } from '../workspace-files.ts'
 import { applyClaudeStreamLine, type ClaudePendingTurn } from './claude-parser.ts'
 import { stripProviderModelPrefix, type DirectSessionDriver, type DirectTurnCallbacks, type DirectTurnInput, type DirectTurnResult, type ThreadRecord } from './types.ts'
 
+export interface ClaudeEndpointProbeResult {
+  readonly reachable: boolean
+  readonly authError?: boolean
+  readonly error?: string
+}
+
 export interface ClaudeDirectDriverDeps {
   readonly thread: ThreadRecord
   readonly stateDir: string
   readonly getSettings: () => Settings
   readonly providers?: ProviderManager
   readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined
+  readonly probeEndpoint?: (opts: { providerId?: string; baseUrl?: string; timeoutMs: number }) => Promise<ClaudeEndpointProbeResult>
+}
+
+const COLD_START_PROBE_TIMEOUT_MS = 2500
+
+function probeClaudeHttpEndpoint(baseUrl: string, timeoutMs: number): Promise<ClaudeEndpointProbeResult> {
+  const clean = baseUrl.trim().replace(/\/+$/, '')
+  const urlStr = /\/v\d+(?:alpha|beta)?$/i.test(clean) ? `${clean}/models` : `${clean}/v1/models`
+  let parsed: URL
+  try { parsed = new URL(urlStr) } catch (err) {
+    return Promise.resolve({ reachable: false, error: String(redactValue(err instanceof Error ? err.message : String(err)).value).slice(0, 240) })
+  }
+  const requester = parsed.protocol === 'https:' ? httpsRequest : httpRequest
+  return new Promise(resolve => {
+    let settled = false
+    const done = (v: ClaudeEndpointProbeResult) => { if (!settled) { settled = true; resolve(v) } }
+    const req = requester(parsed, { method: 'GET', timeout: timeoutMs, headers: { 'user-agent': 'dsh-secretary/1.0' } }, res => {
+      const status = res.statusCode ?? 0
+      res.resume()
+      if (status >= 500) return done({ reachable: false, error: `上游异常 (HTTP ${status})` })
+      done({ reachable: true })
+    })
+    req.on('timeout', () => { req.destroy(); done({ reachable: false, error: `连接超时 (${timeoutMs}ms)` }) })
+    req.on('error', err => done({ reachable: false, error: String(redactValue(err.message).value).slice(0, 240) }))
+    req.end()
+  })
 }
 
 const DEFAULT_POLICY: PreToolGuardPolicy = {
@@ -153,6 +189,29 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
 
   async sendTurn(input: DirectTurnInput, callbacks: DirectTurnCallbacks): Promise<DirectTurnResult> {
     if (this.disposed) throw new Error('会话已释放')
+    if (!this.proc) {
+      const override = this.deps.getSettings().harnesses?.overrides?.claude
+      const providerId = this.deps.thread.provider || override?.providerId
+      const overrideEnv = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, 'claude') : undefined
+      const baseUrl = providerId
+        ? overrideEnv?.ANTHROPIC_BASE_URL
+        : (override?.command ? undefined : inspectLocalHarnessConfig('claude')?.baseUrl)
+      if (providerId || baseUrl) {
+        const ep = this.deps.probeEndpoint
+          ? await this.deps.probeEndpoint({ ...(providerId ? { providerId } : {}), ...(baseUrl ? { baseUrl } : {}), timeoutMs: COLD_START_PROBE_TIMEOUT_MS })
+          : (providerId && this.deps.providers
+            ? await this.deps.providers.probeTargetReadiness(providerId, COLD_START_PROBE_TIMEOUT_MS)
+            : (baseUrl ? await probeClaudeHttpEndpoint(baseUrl, COLD_START_PROBE_TIMEOUT_MS) : undefined))
+        if (this.disposed) throw new Error('会话已释放')
+        if (ep && !ep.reachable) {
+          return {
+            assistantText: '',
+            aborted: false,
+            error: `Claude 端点 ${baseUrl ?? providerId} 不可达（${ep.error ?? '连接失败'}），可在下方救援条切换其他执行器继续`,
+          }
+        }
+      }
+    }
     const proc = this.ensureProcess(callbacks)
     return new Promise<DirectTurnResult>(resolve => {
       const turn: ClaudePendingTurn = {

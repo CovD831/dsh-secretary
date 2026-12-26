@@ -16,6 +16,7 @@ const EVENT_OPTIONS: readonly { readonly id: NotificationEventKind; readonly lab
   { id: 'acceptance_halted', label: '验收熔断' },
   { id: 'thread_needs_boss', label: '子会话需拍板' },
   { id: 'watch_triggered', label: '追踪触发' },
+  { id: 'inbound_signal', label: '群聊高优信号' },
 ]
 
 const EVENT_LABELS: Record<NotificationEventKind | 'test', string> = {
@@ -23,6 +24,7 @@ const EVENT_LABELS: Record<NotificationEventKind | 'test', string> = {
   acceptance_halted: '验收熔断',
   thread_needs_boss: '子会话需拍板',
   watch_triggered: '追踪触发',
+  inbound_signal: '群聊高优信号',
   test: '连通测试',
 }
 

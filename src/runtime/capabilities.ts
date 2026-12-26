@@ -163,7 +163,8 @@ export function buildCapabilityPrompt(capabilities: readonly CapabilityId[] | un
       '已挂载宿主受控浏览器桥接能力（`ego`）：',
       '- 只能调用结构化 `ego_*` 工具（`ego_open` / `ego_snapshot` / `ego_screenshot` / `ego_finish`，以及非只读模式下的 `ego_act` / `ego_upload` / `ego_handoff`）；',
       '- 严禁在 `bash` / Shell 中直接调用 `ego-browser` 或访问 `~/.local/share/ego`、`com.citrolabs.ego.*`（沙箱硬拦截）；',
-      '- 仅操作 Agent 自创的 `dsh:<taskId>:<slug>` 空间，严禁读取、操作或关闭 `(user)` 用户标签页；高危点击、上传与人工接力须等待老板单次审批。',
+      '- 若使用已登记持久账号工位（如 `xhs-main`），在 `ego_*` 参数传 `account` 复用登录态并在末尾调 `ego_finish({ account })` 仅释放互斥锁；点击最终发布前务必先调 `ego_stage_publish` 截屏提交老板预览拍板；',
+      '- 仅操作 Agent 自创的 `dsh:<taskId>:<slug>` 或已登记账号空间，严禁读取、操作或关闭 `(user)` 用户标签页；高危点击、上传与人工接力须等待老板单次审批。',
     ].join('\n'))
   }
   return parts.join('\n\n')

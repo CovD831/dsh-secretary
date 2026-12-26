@@ -12,6 +12,9 @@
 .gov-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .gov-card-head > .gov-row-main { flex: 1 1 180px; min-width: 0; }
 .gov-card-head > .topbar-group { flex-shrink: 0; }
+.matter-card-head { align-items: flex-start; flex-wrap: nowrap; }
+.matter-card-head > .gov-row-main { flex: 1 1 160px; min-width: 0; }
+.matter-card-head > .matter-card-actions { flex: 0 0 auto; flex-wrap: nowrap; }
 .gov-card-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: var(--text-xs); color: var(--ink-muted); }
 
 /* 模块按开放 Hook 挂载节点分组 */
@@ -597,6 +600,12 @@
 .gov-preset-bar { flex-wrap: wrap; row-gap: 8px; }
 .gov-preset-bar > .input { flex: 1 1 180px; min-width: 0; }
 .gov-preset-bar > .check-label { flex: 0 0 auto; white-space: nowrap; }
+.gov-pref-input { width: 240px; max-width: 100%; }
+.gov-pref-input-wide { width: 340px; max-width: 100%; }
+.gov-pref-ctrl input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var(--cta-bg); cursor: pointer; }
+.gov-inline-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.gov-inline-bar > .input, .gov-inline-bar > .select { flex: 1 1 160px; width: auto; min-width: 120px; }
+.gov-inline-bar > .gov-num-input { flex: 0 0 84px; width: 84px; min-width: 84px; }
 @media (min-width: 768px) {
   .gov-role-head .mp-popover, .field-row > :last-child .mp-popover { left: auto; right: 0; }
 }
@@ -609,12 +618,14 @@
   .gov-nav-scroll::-webkit-scrollbar { display: none; }
   .gov-nav-group { flex-direction: row; align-items: center; gap: 4px; flex: 0 0 auto; }
   .gov-nav-group-label { display: none; }
-  .gov-nav-item { width: auto; flex: 0 0 auto; min-height: 36px; padding: 0 10px; }
+  .gov-nav-item { width: auto; flex: 0 0 auto; min-height: 44px; padding: 0 10px; }
   .gov-main-head { padding: 12px 14px 10px; flex-wrap: nowrap; align-items: flex-start; }
   .gov-main-body { padding: 12px 14px 20px; }
   .gov-pref-row { flex-direction: column; align-items: stretch; gap: 10px; padding: 12px 14px; }
   .gov-pref-ctrl { max-width: 100%; justify-content: flex-start; }
   .gov-pref-ctrl .select-sm { width: 100%; min-width: 0; }
+  .gov-pref-input, .gov-pref-input-wide { width: 100%; }
+  .gov-inline-bar > .input, .gov-inline-bar > .select { flex: 1 1 100%; width: 100%; }
   .gov-seg { max-width: 100%; }
   .gov-seg-btn { white-space: normal; text-align: center; height: auto; min-height: var(--ctrl-sm); padding: 4px 8px; }
   .gov-seg-xs .gov-seg-btn { min-height: calc(var(--ctrl-sm) - 2px); padding: 3px 6px; }

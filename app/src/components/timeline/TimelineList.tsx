@@ -14,7 +14,7 @@ import { SecretaryFeed } from './SecretaryFeed'
 import { StreamingMarkdown } from './StreamingMarkdown'
 import { ThreadLiveStatusStrip } from './ThreadLiveStatusStrip'
 import { ReasoningBlock, ToolCallCard } from './ToolCallCard'
-import { groupTimelineItems, TurnCollapseGroup } from './TurnCollapseGroup'
+import { CollapsibleUserText, groupTimelineItems, TurnCollapseGroup } from './TurnCollapseGroup'
 
 interface TimelineListProps {
   readonly mode: 'thread' | 'secretary'
@@ -99,7 +99,7 @@ export const TimelineList = memo(function TimelineList(props: TimelineListProps)
             if (item.kind === 'user_message') {
               return (
                 <article key={item.id} className="msg-user">
-                  <div className="msg-user-text">{item.text}</div>
+                  <CollapsibleUserText text={item.text} />
                   {item.files && item.files.length > 0 && (
                     <div className="msg-chips">
                       {item.files.map(f => (

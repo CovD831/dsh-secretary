@@ -292,8 +292,7 @@
   align-items: stretch;
   justify-content: flex-start;
   gap: 8px;
-  width: 100%;
-  max-width: 580px;
+  width: min(560px, 100%);
   margin-top: 10px;
   text-align: left;
 }
@@ -612,4 +611,100 @@
   .composer-telemetry-bar {
     transition: none;
   }
+}
+
+/* OpsDraftCard 预览截屏自适应限制（零内联样式） */
+.ops-draft-shot {
+  display: block;
+  max-width: 100%;
+  max-height: 260px;
+  margin-top: 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-soft);
+  object-fit: contain;
+}
+
+/* 直连工位旁路只读快问（Side Chat · Calm Atelier 令牌） */
+.side-chat-box {
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-md);
+  background: var(--bg-sheet);
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.side-chat-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.side-chat-toggle {
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--ink);
+  flex-wrap: wrap;
+}
+.side-chat-hint { font-weight: 400; }
+.side-chat-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+}
+.side-chat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.side-chat-msg {
+  padding: 6px 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-soft);
+  background: var(--bg-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.side-chat-msg.is-user { background: var(--bg-subtle); }
+.side-chat-msg-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-xs);
+  flex-wrap: wrap;
+}
+.side-chat-msg-text {
+  font-size: var(--text-sm);
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+.side-chat-input-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.side-chat-textarea {
+  flex: 1 1 auto;
+  min-width: 0;
+  resize: vertical;
+  font-size: var(--text-sm);
+}
+.side-chat-send { flex: 0 0 auto; }
+@media (max-width: 767px) {
+  .side-chat-toggle, .side-chat-clear, .side-chat-send { min-height: 44px; }
 }

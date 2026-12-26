@@ -11,6 +11,7 @@ function safeDecode(raw: string): string | undefined {
 }
 
 function readStatusError(err: unknown): { readonly status: number; readonly message: string; readonly blockers?: readonly string[] } {
+  if (err instanceof SyntaxError) return { status: 400, message: `JSON 请求体格式非法：${err.message}` }
   const rec = err && typeof err === 'object' ? (err as { statusCode?: unknown; message?: unknown; blockers?: unknown }) : undefined
   const status = typeof rec?.statusCode === 'number' ? rec.statusCode : 500
   const message = err instanceof Error ? err.message : String(err)
@@ -60,7 +61,9 @@ export function createStage4Routes(host: SecretaryHost): ExtraRouteHandler {
     if (method === 'POST' && noteMatch) {
       const id = safeDecode(noteMatch[1]!)
       if (!id) { sendJson(400, { error: 'URL 参数编码非法' }); return true }
-      const body = await readJson<{ text?: unknown }>().catch(() => ({ text: '' }))
+      let body: { text?: unknown }
+      try { body = req.headers['content-length'] === '0' ? {} : await readJson<{ text?: unknown }>() }
+      catch (err) { const parsed = readStatusError(err); sendJson(parsed.status, { error: parsed.message }); return true }
       const text = typeof body.text === 'string' ? body.text.trim() : ''
       if (!text) { sendJson(400, { error: '笔记内容 text 不能为空' }); return true }
       const updated = host.workItems.appendNote(id, { source: 'boss', text })
@@ -73,8 +76,8 @@ export function createStage4Routes(host: SecretaryHost): ExtraRouteHandler {
     if (method === 'POST' && closeMatch) {
       const id = safeDecode(closeMatch[1]!)
       if (!id) { sendJson(400, { error: 'URL 参数编码非法' }); return true }
-      const body = await readJson<{ note?: unknown; cancel?: unknown }>()
       try {
+        const body = req.headers['content-length'] === '0' ? {} : await readJson<{ note?: unknown; cancel?: unknown }>()
         const closed = host.workItems.close(id, {
           tasks: host.tasks.list(),
           rulings: host.rulings.list(),
@@ -100,7 +103,7 @@ export function createStage4Routes(host: SecretaryHost): ExtraRouteHandler {
       const item = host.workItems.get(id)
       if (!item) { sendJson(404, { error: `未找到事项: ${id}` }); return true }
       try {
-        const body = await readJson<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>))
+        const body = req.headers['content-length'] === '0' ? {} : await readJson<Record<string, unknown>>()
         const taskId = typeof (body['rerunTaskId'] ?? body['taskId']) === 'string' ? String(body['rerunTaskId'] ?? body['taskId']).trim() : (accMatch[2] === 'reverify' ? item.primaryWorktreeTaskId : undefined)
         if (accMatch[2] === 'reverify') {
           if (!item.acceptance) { sendJson(400, { error: '该事项尚未配置验收单' }); return true }
@@ -151,7 +154,9 @@ export function createStage4Routes(host: SecretaryHost): ExtraRouteHandler {
       const rec = host.tasks.get(id)
       if (!rec) { sendJson(404, { error: `未找到任务: ${id}` }); return true }
       if (rec.status !== 'completed' || !rec.delivery) { sendJson(409, { error: '仅已完成的任务支持提炼简报' }); return true }
-      const body = await readJson<{ force?: unknown }>().catch(() => ({} as { force?: unknown }))
+      let body: { force?: unknown }
+      try { body = req.headers['content-length'] === '0' ? {} : await readJson<{ force?: unknown }>() }
+      catch (err) { const parsed = readStatusError(err); sendJson(parsed.status, { error: parsed.message }); return true }
       const updated = await host.distillTask(id, body.force === true)
       sendJson(200, { ok: true, task: updated ?? rec })
       return true

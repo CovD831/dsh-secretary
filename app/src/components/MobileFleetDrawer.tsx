@@ -71,12 +71,17 @@ export function MobileFleetDrawer(props: MobileFleetDrawerProps) {
     setScanError('')
     setScanBusy(true)
     try {
-      const res = await api.claimRemotePairAt(parsed.baseUrl, { token: parsed.token })
+      const res = await api.claimRemotePairAt(
+        parsed.baseUrl,
+        { token: parsed.token },
+        parsed.e2eKey ? { nodeId: parsed.nodeId, e2eKey: parsed.e2eKey } : undefined,
+      )
       const nodeId = res.node?.nodeId ?? parsed.nodeId ?? parsed.baseUrl
       const nodeName = res.node?.nodeName || parsed.nodeId || parsed.baseUrl
       props.onAddEntry({
         key: nodeId, nodeId, nodeName, platform: res.node?.platform, baseUrl: parsed.baseUrl,
-        sessionToken: res.sessionToken, deviceId: res.device?.id, via: parsed.via, lastSeenAt: new Date().toISOString(),
+        sessionToken: res.sessionToken, ...(parsed.e2eKey ? { e2eKey: parsed.e2eKey } : {}),
+        deviceId: res.device?.id, via: parsed.via, lastSeenAt: new Date().toISOString(),
       })
       props.onToast(`已扫码绑定并切换至「${nodeName}」`)
       setShowScanner(false)

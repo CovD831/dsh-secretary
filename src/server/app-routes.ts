@@ -5,13 +5,15 @@ import { createModuleRoutes, type ModuleManager } from '../modules/index.ts'
 import type { CapabilityId } from '../policy.ts'
 import type { ConnectorGateway } from '../runtime/connectors/index.ts'
 import type { PrivateVaultStore } from '../runtime/connectors/vault-items.ts'
-import type { DirectThreadManager, ThreadRaceManager } from '../runtime/direct-threads/index.ts'
+import type { DirectThreadManager, SideChatCompleteFn, ThreadRaceManager } from '../runtime/direct-threads/index.ts'
 import { runDoctorChecks } from '../runtime/doctor.ts'
-import { buildEgoBrowserWorkerTools, EgoBrowserRunner, type EgoRunScriptFn } from '../runtime/ego-browser/index.ts'
+import { buildEgoBrowserWorkerTools, EgoBrowserRunner, type EgoAccountRegistry, type EgoRunScriptFn } from '../runtime/ego-browser/index.ts'
+import type { ImMonitorService } from '../runtime/im-monitor/index.ts'
 import {
   buildInterconnectSecretaryTools, type InterconnectToolDeps,
   type PeerEnvoyRunner, type PeerEnvoyStore,
 } from '../runtime/interconnect/index.ts'
+import type { InboundSignalManager } from '../runtime/inbound-signals.ts'
 import type { McpRegistry } from '../runtime/mcp-registry.ts'
 import type { NotificationDispatcher } from '../runtime/notifications.ts'
 import type { PatrolScheduler } from '../runtime/patrol-scheduler.ts'
@@ -23,10 +25,14 @@ import type { WorkflowRunner } from '../runtime/workflows/index.ts'
 import { createA2aRoutes } from './a2a-routes.ts'
 import { createBrowserCheckRoutes } from './browser-check-routes.ts'
 import { createConnectorRoutes } from './connector-routes.ts'
+import { createEgoAccountRoutes } from './ego-account-routes.ts'
 import { createExtensibilityRoutes } from './extensibility-routes.ts'
 import { createFocusRoutes } from './focus-routes.ts'
 import { createGitHubRoutes } from './github-routes.ts'
 import type { ExtraRouteHandler, SecretaryHttpServer } from './http-server.ts'
+import { createImMonitorRoutes } from './im-monitor-routes.ts'
+import { createInboundSignalRoutes } from './inbound-signal-routes.ts'
+import { createInterconnectControlRoutes } from './interconnect-control-routes.ts'
 import { createMemoryRoutes } from './memory-routes.ts'
 import type { MobileAuthService } from './mobile-auth.ts'
 import type { MobileWanManager } from './mobile-wan.ts'
@@ -42,6 +48,7 @@ import { createV4MobileWorkspaceRoutes } from './v4-mobile-workspace-routes.ts'
 import { createV4PersistentRoutes } from './v4-persistent-routes.ts'
 import { createV4RaceRoutes } from './v4-race-routes.ts'
 import { createV4Routes } from './v4-routes.ts'
+import { createV4SideChatRoutes } from './v4-side-chat-routes.ts'
 import { createV4SwarmRoutes } from './v4-swarm-routes.ts'
 import { createVaultRoutes } from './vault-routes.ts'
 import { createWebStaticRoute } from './web-static.ts'
@@ -68,6 +75,12 @@ export interface AppExtraRoutesDeps {
   readonly mobileWan: MobileWanManager
   readonly envoyStore: PeerEnvoyStore
   readonly envoyRunner: PeerEnvoyRunner
+  readonly inboundSignals: InboundSignalManager
+  readonly imMonitor: ImMonitorService
+  readonly egoAccounts: EgoAccountRegistry
+  readonly egoRunScript?: EgoRunScriptFn
+  readonly sideChatCompleteFn?: SideChatCompleteFn
+  readonly acquireWakeLease?: (key: string) => () => void
   readonly getServer: () => SecretaryHttpServer
   readonly webDir?: string
   readonly now?: () => Date
@@ -92,6 +105,7 @@ export function buildEgoToolsForTarget(input: {
     readonly capabilities?: readonly CapabilityId[]
   }
   readonly host: SecretaryHost
+  readonly egoAccounts?: EgoAccountRegistry
   readonly getBlockedLocalPorts: () => readonly number[]
   readonly getVaultSecrets: () => readonly string[]
   readonly egoRunScript?: EgoRunScriptFn
@@ -120,6 +134,9 @@ export function buildEgoToolsForTarget(input: {
     runner,
     rulings: input.host.rulings,
     bus: input.host.bus,
+    ...(input.egoAccounts ? { accounts: input.egoAccounts } : {}),
+    stateDir: input.host.stateDir,
+    appendFeed: e => input.host.appendFeed(e),
     ...(input.onApprovalWait ? { onApprovalWait: input.onApprovalWait } : {}),
     blockedLocalPorts,
     getVaultSecrets: input.getVaultSecrets,
@@ -146,8 +163,10 @@ export function buildWrappedInterconnectSecretaryTools(
 }
 
 export function buildAppExtraRoutes(deps: AppExtraRoutesDeps): ExtraRouteHandler[] {
-  const { host, modules, threads, persistent, races, swarms, watches, connectors, vaultItems, skills, mcp, notifier, workflows, patrol, mobileAuth, mobileWan, envoyStore, envoyRunner, getServer } = deps
+  const { host, modules, threads, persistent, races, swarms, watches, connectors, vaultItems, skills, mcp, notifier, workflows, patrol, mobileAuth, mobileWan, envoyStore, envoyRunner, inboundSignals, imMonitor, egoAccounts, getServer } = deps
   const node = mobileAuth.getNodeIdentity()
+  const desiredListenHost = () => (mobileAuth.isEnabled() || envoyStore.isEnabled() || inboundSignals.isRemoteAllowed()) ? '0.0.0.0' : '127.0.0.1'
+  const blockedPorts = () => collectBlockedLocalPorts(getServer().port(), host.providers.proxy.getOrigin())
   return [
     createV4MobileRoutes(mobileAuth, getServer, host.appender, mobileWan),
     createMemoryRoutes(host),
@@ -161,6 +180,12 @@ export function buildAppExtraRoutes(deps: AppExtraRoutesDeps): ExtraRouteHandler
     createV4PersistentRoutes(persistent),
     createV4RaceRoutes(races),
     createV4SwarmRoutes(swarms),
+    createV4SideChatRoutes({
+      host, threads, getVaultSecrets: () => connectors.vault.allValues(),
+      ...(deps.sideChatCompleteFn ? { sideChatCompleteFn: deps.sideChatCompleteFn } : {}),
+      ...(deps.acquireWakeLease ? { acquireWakeLease: deps.acquireWakeLease } : {}),
+      ...(deps.now ? { now: deps.now } : {}),
+    }),
     createV4Routes(host, threads, host.attachments),
     createV4MobileWorkspaceRoutes(host, threads),
     createFocusRoutes(host, watches),
@@ -188,12 +213,40 @@ export function buildAppExtraRoutes(deps: AppExtraRoutesDeps): ExtraRouteHandler
       }))
       return true
     },
+    createInterconnectControlRoutes({
+      stateDir: deps.stateDir,
+      host,
+      envoyStore,
+      vault: connectors.vault,
+      workflows,
+      skills,
+      modules,
+      getVaultSecrets: () => connectors.vault.allValues(),
+      onToggleEnabled: async () => {
+        await getServer().rebind(desiredListenHost())
+      },
+      ...(deps.now ? { now: deps.now } : {}),
+    }),
     createA2aRoutes({
       store: envoyStore,
       runner: envoyRunner,
       nodeId: node.nodeId,
       nodeName: node.nodeName,
       getPublicBaseUrl: () => mobileAuth.detectEndpoints(getServer().port()).find(e => e.wanReady)?.origin,
+    }),
+    createInboundSignalRoutes({
+      host, inboundSignals, mcp, mobileAuth, getServer,
+      getBlockedLocalPorts: blockedPorts,
+      onToggleRemote: async () => { await getServer().rebind(desiredListenHost()) },
+      ...(host.webFetchImpl ? { fetchImpl: host.webFetchImpl } : {}),
+      ...(deps.now ? { now: deps.now } : {}),
+    }),
+    createImMonitorRoutes({ host, imMonitor, stateDir: deps.stateDir, getPort: () => getServer().port(), ...(deps.now ? { now: deps.now } : {}) }),
+    createEgoAccountRoutes({
+      host, egoAccounts, getBlockedLocalPorts: blockedPorts,
+      getVaultSecrets: () => connectors.vault.allValues(),
+      ...(deps.egoRunScript ? { egoRunScript: deps.egoRunScript } : {}),
+      ...(deps.now ? { now: deps.now } : {}),
     }),
     createWebStaticRoute(deps.webDir ? { webDir: deps.webDir } : undefined),
   ]

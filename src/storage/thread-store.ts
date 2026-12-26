@@ -99,7 +99,8 @@ export class ThreadStore {
     if (!opts?.includeArchived) clauses.push('archived_at IS NULL')
     if (opts?.workspaceId) { clauses.push('workspace_id = ?'); params.push(opts.workspaceId) }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''
-    const limit = Math.max(1, Math.min(500, opts?.limit ?? 200))
+    const rawLimit = opts?.limit ?? 200
+    const limit = Math.max(1, Math.min(500, Number.isFinite(rawLimit) && rawLimit > 0 ? Math.trunc(rawLimit) : 200))
     const rows = this.store.db.prepare(
       `SELECT data_json FROM threads ${where} ORDER BY updated_at DESC LIMIT ?`,
     ).all(...params, limit) as Array<{ data_json: string }>
@@ -143,7 +144,8 @@ export class ThreadStore {
   }
 
   listItems(threadId: string, opts?: ListTimelineOptions): { readonly rows: readonly StoredTimelineRow[]; readonly hasMore: boolean; readonly nextBeforeSeq?: number } {
-    const limit = Math.max(1, Math.min(500, opts?.limit ?? 150))
+    const rawLimit = opts?.limit ?? 150
+    const limit = Math.max(1, Math.min(500, Number.isFinite(rawLimit) && rawLimit > 0 ? Math.trunc(rawLimit) : 150))
     const fetchLimit = limit + 1
     const rawRows = (opts?.beforeSeq && opts.beforeSeq > 0
       ? this.store.db.prepare(

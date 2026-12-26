@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import { parseUnifiedPatch } from '../../lib/diff-parser'
 import type { MergePreflight, StructuredDiff, ThreadRecord, WorkspaceGitStatus } from '../../types'
+import { ThreadSideChatBox } from '../dock/ThreadSideChatBox'
 
 interface MobileSourceSheetProps {
   readonly thread: ThreadRecord
@@ -152,6 +153,8 @@ export function MobileSourceSheet(props: MobileSourceSheetProps) {
             )}
           </section>
         )}
+
+        <ThreadSideChatBox threadId={props.thread.id} focusPath={expandedPath || undefined} />
 
         <section className="mob-bucket">
           <div className="mob-bucket-head">

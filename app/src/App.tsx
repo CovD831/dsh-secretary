@@ -10,6 +10,7 @@ import { ThreadSidebar } from './components/sidebar/ThreadSidebar'
 import { Topbar } from './components/Topbar'
 import { WorkbenchModals } from './components/WorkbenchModals'
 import { useComposerWorkspace } from './hooks/useComposerWorkspace'
+import { useImInbox } from './hooks/useImInbox'
 import { useIsMobile } from './hooks/useIsMobile'
 import { useLiveActivityPulse } from './hooks/useLiveActivityPulse'
 import { useMobileAccess } from './hooks/useMobileAccess'
@@ -80,9 +81,10 @@ export function App() {
   useWorkbenchHotkeys({ cmdK: () => setShowCmdK(v => !v), sidebar: () => setSidebarCollapsed(v => !v), dock: () => { setDockTab(activeIdRef.current === 'secretary' ? 'focus' : 'diff'); setDockOpen(v => !v) } })
 
   const activeThread = useMemo(() => wb.threads.find(t => t.id === activeId), [wb.threads, activeId])
+  const imInbox = useImInbox(false)
   const attentionTasks = useMemo(() => countUnruledAttentionTasks(wb.tasks, wb.rulings), [wb.tasks, wb.rulings])
   const activeSwarmsCount = useMemo(() => wb.swarms.filter(s => s.status === 'active').length, [wb.swarms])
-  const totalFocusBadge = useMemo(() => computeInboxTotalBadge({ rulings: wb.rulings, watches: wb.watches, threads: wb.threads, runs: wb.workflowRuns, attentionTasks, memoryAttention: wb.memoryAttention, evalProposals: wb.evalProposals, secBusy: wb.secBusy }), [wb.rulings, wb.watches, wb.threads, wb.workflowRuns, attentionTasks, wb.memoryAttention, wb.evalProposals, wb.secBusy])
+  const totalFocusBadge = useMemo(() => computeInboxTotalBadge({ rulings: wb.rulings, watches: wb.watches, threads: wb.threads, runs: wb.workflowRuns, attentionTasks, memoryAttention: wb.memoryAttention, evalProposals: wb.evalProposals, secBusy: wb.secBusy, imUnreadCount: imInbox.unreadCount }), [wb.rulings, wb.watches, wb.threads, wb.workflowRuns, attentionTasks, wb.memoryAttention, wb.evalProposals, wb.secBusy, imInbox.unreadCount])
 
   const selectChannel = useCallback((id: string, view?: DesktopSessionView) => {
     setActiveId(id)
@@ -131,7 +133,7 @@ export function App() {
   const handleSend = useSecretarySend({
     activeThread, selectedWorkspaceId: composerContext.selectedWorkspaceId,
     secBusyRef: wb.secBusyRef, bossTurnInFlightRef: wb.bossTurnInFlightRef,
-    setSecBusy: wb.setSecBusy, setSecStream: wb.setSecStream, setSecTools: wb.setSecTools, setFeed: wb.setFeed, flashToast,
+    setSecBusy: wb.setSecBusy, setSecStream: wb.setSecStream, setSecTools: wb.setSecTools, setFeed: wb.setFeed, ledger: wb.ledger ?? undefined, flashToast,
   })
 
   const { handleSlash, openPrecipitatedDraft, handleAdoptProposal, handlePrecipitateActiveThread, handleHashSwitch } = buildWorkbenchActions({
@@ -223,7 +225,7 @@ export function App() {
             onOpenRace={() => openRaceModal()} onOpenPersist={() => setDesktopView('persist')} onToggleTheme={toggleTheme}
             onOpenGov={setGovTab} onBackToSecretary={() => selectChannel('secretary')}
             onPrecipitateThread={activeThread ? () => void handlePrecipitateActiveThread() : undefined} onToast={flashToast}
-            rulings={wb.rulings} threads={wb.threads} tasks={wb.tasks} workflowRuns={wb.workflowRuns} livePulseItems={livePulse.items}
+            rulings={wb.rulings} threads={wb.threads} tasks={wb.tasks} workflowRuns={wb.workflowRuns} livePulseItems={livePulse.items} imSignals={imInbox.signals}
             onResolveRuling={wb.resolveRuling} onOpenFocusDock={toggleInboxDock} onOpenThread={selectChannel} onOpenTask={openTaskInspector} onOpenWorkflows={() => openDockPane('workflows')} onWorkflowRefresh={refreshWorkflows} onFocusRefresh={wb.refreshFocus}
           />
           <div className="workspace-body">

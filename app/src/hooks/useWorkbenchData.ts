@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import { apiExt, type DiscoveredSkillView, type PublicMcpServerView } from '../lib/api-ext'
 import { govApi } from '../lib/api-gov'
+import { WorkbenchStateLedger } from '../lib/state-ledger'
 import { connectSse, type ConnState, type StreamEvent } from '../lib/sse'
 import type {
   AppSettings, ApprovalGrant, ConnectorPreset, DoctorReport, DoctorTier, EvalProposalItem, FeedEntry, GuardDraftPrefill, HarnessProbe,
@@ -10,6 +11,7 @@ import type {
   TaskRecord, ThreadRecord, ThreadTimelineItem, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord,
 } from '../types'
 import { createWorkbenchBusHandler } from './workbench-bus-events'
+import { refreshImInbox, resetImInboxState } from './useImInbox'
 
 import type { ApprovalGrantScope } from '../types'
 
@@ -58,20 +60,24 @@ export function useWorkbenchData(
   const bootEpochRef = useRef(0)
   const loadingMoreRef = useRef(false)
   const activeAttemptIdRef = useRef<string | null>(null)
+  const ledgerRef = useRef<WorkbenchStateLedger | null>(null)
+  if (!ledgerRef.current) ledgerRef.current = new WorkbenchStateLedger()
   const onPulseBusEventRef = useRef(onPulseBusEvent)
   onPulseBusEventRef.current = onPulseBusEvent
 
   const resetAllState = useCallback(() => {
+    ledgerRef.current?.reset()
     setSettings({ workspaces: [] }); setProviders([]); setHarnesses([]); setThreads([])
     setTimeline([]); setHasMore(false); setNextBeforeSeq(undefined)
     setFeed([]); setSecBusy(false); secBusyRef.current = false; bossTurnInFlightRef.current = false; activeAttemptIdRef.current = null; setSecStream(''); setSecTools([])
     setSseStartSeq(null); setTasks([]); setRulings([]); setGrants([]); setWatches([])
     setWorkflows([]); setWorkflowRuns([]); setWorkItems([]); setConnectors([]); setConnectorPresets([])
-    setSwarms([]); setRecentSwarmPosts([]); setMemoryAttention([]); setEvalProposals([]); setDreamerRunning(false); setDoctor(null); setSkills([]); setMcpServers([])
+    setSwarms([]); setRecentSwarmPosts([]); setMemoryAttention([]); setEvalProposals([]); setDreamerRunning(false); setDoctor(null); setSkills([]); setMcpServers([]); resetImInboxState()
   }, [])
 
   const bootstrap = useCallback(async () => {
     const epoch = ++bootEpochRef.current
+    const fetchStartedAt = Date.now()
     const [st, prov, ths, fd, tks, rls, grs, wts, hl, wfs, wfr, wis, conns, cPresets, swRes, memRes, propRes] = await Promise.all([
       api.getSettings().catch(() => ({ workspaces: [] } as AppSettings)),
       api.listProviders().catch(() => []),
@@ -92,7 +98,10 @@ export function useWorkbenchData(
       govApi.evalProposals(1).catch(() => null),
     ])
     if (bootEpochRef.current !== epoch) return
-    setSettings(st); setProviders(prov); setThreads(ths); setFeed(fd.items); setTasks(tks); setRulings(rls)
+    setSettings(st); setProviders(prov)
+    setThreads(prev => ledgerRef.current!.reconcileThreads(prev, ths, fetchStartedAt))
+    setFeed(prev => ledgerRef.current!.reconcileFeed(prev, fd.items, fetchStartedAt))
+    setTasks(tks); setRulings(rls)
     setGrants(grs); setWatches(wts); setWorkflows(wfs); setWorkflowRuns(wfr); setWorkItems(wis)
     setConnectors(conns); setConnectorPresets(cPresets); setSwarms(swRes.swarms ?? [])
     if (memRes) { setMemoryAttention((memRes.attention ?? []).filter(a => a.status === 'pending' || a.status === 'asked')); setDreamerRunning(Boolean(memRes.dreamer?.running)) }
@@ -109,6 +118,7 @@ export function useWorkbenchData(
     }).catch(() => undefined)
     void apiExt.listSkills().then(r => { if (bootEpochRef.current === epoch) setSkills(r.skills ?? []) }).catch(() => undefined)
     void apiExt.listMcpServers().then(r => { if (bootEpochRef.current === epoch) setMcpServers(r.servers ?? []) }).catch(() => undefined)
+    void refreshImInbox()
   }, [])
 
   useEffect(() => {
@@ -122,19 +132,11 @@ export function useWorkbenchData(
     setTimeline([]); setHasMore(false); setNextBeforeSeq(undefined)
     if (!enabled || activeId === 'secretary') return
     let live = true
+    const fetchStartedAt = Date.now()
     void api.getThread(activeId).then(res => {
       if (!live || loadEpochRef.current !== epoch) return
       const loaded = res.rows.map(r => r.item)
-      setTimeline(prev => {
-        if (prev.length === 0) return loaded
-        const byId = new Map(loaded.map(it => [it.id, it]))
-        const extra: ThreadTimelineItem[] = []
-        for (const it of prev) {
-          if (byId.has(it.id)) byId.set(it.id, it)
-          else extra.push(it)
-        }
-        return [...loaded.map(it => byId.get(it.id)!), ...extra]
-      })
+      setTimeline(prev => ledgerRef.current!.reconcileTimeline(activeId, prev, loaded, fetchStartedAt))
       setHasMore(res.hasMore)
       setNextBeforeSeq(res.nextBeforeSeq)
     }).catch(err => { if (live && loadEpochRef.current === epoch) flashToast(err instanceof Error ? err.message : String(err)) })
@@ -155,11 +157,12 @@ export function useWorkbenchData(
     const curId = activeIdRef.current
     if (!curId || curId === 'secretary') return
     const epoch = ++loadEpochRef.current
+    const fetchStartedAt = Date.now()
     loadingMoreRef.current = false
     void api.getThread(curId).then(res => {
       if (loadEpochRef.current !== epoch || activeIdRef.current !== curId) return
-      setThreads(prev => prev.some(t => t.id === res.thread.id) ? prev.map(t => (t.id === res.thread.id ? res.thread : t)) : [res.thread, ...prev])
-      setTimeline(res.rows.map(r => r.item))
+      setThreads(prev => ledgerRef.current!.reconcileSingleThread(prev, res.thread, fetchStartedAt))
+      setTimeline(prev => ledgerRef.current!.reconcileTimeline(curId, prev, res.rows.map(r => r.item), fetchStartedAt))
       setHasMore(res.hasMore)
       setNextBeforeSeq(res.nextBeforeSeq)
     }).catch(() => undefined)
@@ -172,7 +175,7 @@ export function useWorkbenchData(
       onState: setConn,
       onReconnect: handleReconnect,
       onEvent: createWorkbenchBusHandler({
-        activeIdRef, activeAttemptIdRef, secBusyRef, bossTurnInFlightRef, onPulseBusEventRef,
+        activeIdRef, activeAttemptIdRef, secBusyRef, bossTurnInFlightRef, onPulseBusEventRef, ledger: ledgerRef.current ?? undefined,
         onSelectActiveId, setSecBusy, setSecStream, setSecTools, setFeed, setThreads, setTimeline,
         setRulings, setGrants, setWatches, setTasks, setWorkflows, setWorkflowRuns, setWorkItems,
         setSettings, setConnectors, setSwarms, setRecentSwarmPosts, refreshMemoryInbox,
@@ -263,10 +266,12 @@ export function useWorkbenchData(
 
   const refreshTasks = useCallback(() => { void Promise.all([api.listTasks().then(setTasks), api.listWorkItems().then(setWorkItems)]).catch(() => undefined) }, [])
   const refreshFocus = useCallback(() => {
-    void Promise.all([api.listRulings().then(setRulings), api.listGrants().then(setGrants), api.listWatches().then(setWatches), api.listThreads().then(setThreads), api.listTasks().then(setTasks), refreshMemoryInbox()]).catch(() => undefined)
+    const fetchAt = Date.now()
+    void Promise.all([api.listRulings().then(setRulings), api.listGrants().then(setGrants), api.listWatches().then(setWatches), api.listThreads().then(ths => setThreads(prev => ledgerRef.current!.reconcileThreads(prev, ths, fetchAt))), api.listTasks().then(setTasks), refreshMemoryInbox()]).catch(() => undefined)
   }, [refreshMemoryInbox])
 
   return {
+    ledger: ledgerRef.current,
     conn, bootstrapped: sseStartSeq !== null, settings, setSettings, providers, harnesses, threads, setThreads, timeline, hasMore,
     feed, setFeed, secBusy, setSecBusy, secBusyRef, bossTurnInFlightRef, secStream, setSecStream, secTools, setSecTools,
     tasks, setTasks, rulings, setRulings, grants, setGrants, watches, setWatches,

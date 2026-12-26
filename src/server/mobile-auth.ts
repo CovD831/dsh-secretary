@@ -6,7 +6,7 @@ import type { StateStore } from '../storage/state-store.ts'
 import type { MobileTunnelStatusView } from './cloudflared-tunnel.ts'
 import {
   authorizeLoopbackFallback, COOKIE_NAME, detectLocalEndpoints, extractClientIp,
-  hasForbiddenCsrfCt, hasSameOrigin, isA2aPublicPath, isLoopbackOnlyPath, isPhysicalLoopback,
+  hasForbiddenCsrfCt, hasSameOrigin, isA2aPublicPath, isInboundWebhookPath, isLoopbackOnlyPath, isPhysicalLoopback,
   MUTATING_METHODS, parseBearerToken, parseCookie,
   type GateResult, type MobileDeviceView, type MobileNodeIdentityView, type MobileReachableEndpoint,
 } from './mobile-net.ts'
@@ -36,7 +36,7 @@ export interface MobileAuthCheckView {
   readonly node: MobileNodeIdentityView
 }
 export type AuthChannel = 'bearer' | 'query' | 'cookie'
-export type WanContextProvider = () => { readonly tunnel?: MobileTunnelStatusView; readonly relay?: MobileRelayStatusView }
+export type WanContextProvider = () => { readonly tunnel?: MobileTunnelStatusView; readonly relay?: MobileRelayStatusView; readonly getRelayE2eKey?: () => string }
 
 interface StoredMobileConfig { readonly enabled?: boolean; readonly nodeId?: string; readonly nodeName?: string }
 interface StoredMobileDevice extends MobileDeviceView { readonly tokenHash: string }
@@ -59,6 +59,7 @@ export class MobileAuthService {
   private activeChallenge: PendingChallenge | null = null
   private wanProvider?: WanContextProvider
   private a2aEnabledChecker?: () => boolean
+  private inboundRemoteChecker?: () => boolean
 
   constructor(opts: { readonly store: StateStore; readonly now?: () => Date }) {
     this.store = opts.store
@@ -68,6 +69,8 @@ export class MobileAuthService {
   setWanContext(provider: WanContextProvider): void { this.wanProvider = provider }
   setA2aEnabledChecker(checker: () => boolean): void { this.a2aEnabledChecker = checker }
   isA2aEnabled(): boolean { return Boolean(this.a2aEnabledChecker?.()) }
+  setInboundRemoteChecker(checker: () => boolean): void { this.inboundRemoteChecker = checker }
+  isInboundRemoteEnabled(): boolean { return Boolean(this.inboundRemoteChecker?.()) }
 
   private readConfig(): StoredMobileConfig { return this.store.getRaw<StoredMobileConfig>(KV_MOBILE_CONFIG) ?? {} }
 
@@ -158,8 +161,9 @@ export class MobileAuthService {
     const pin = randomInt(0, 1_000_000).toString().padStart(6, '0')
     const wan = this.wanProvider?.(), node = this.getNodeIdentity()
     const relayBase = wan?.relay?.state === 'connected' && wan.relay.publicOrigin ? wan.relay.publicOrigin.replace(/\/+$/, '') : undefined
+    const e2eKey = relayBase ? wan?.getRelayE2eKey?.() : undefined
     const pairUrl = relayBase && (origin === relayBase || origin === `${relayBase}/d/${node.nodeId}`)
-      ? `${relayBase}/#node=${encodeURIComponent(node.nodeId)}&pair=${token}`
+      ? `${relayBase}/#node=${encodeURIComponent(node.nodeId)}&pair=${token}${e2eKey ? `&e2e=${encodeURIComponent(e2eKey)}` : ''}`
       : (origin.startsWith('https://') ? `${origin}/#pair=${token}` : `${origin}/?pair=${token}`)
     const expiresAtMs = this.now().getTime() + PAIR_TTL_MS, expiresAt = new Date(expiresAtMs).toISOString()
     const qrSvgDataUrl = toQrSvgDataUrl(pairUrl)
@@ -263,6 +267,12 @@ export class MobileAuthService {
       if (hasForbiddenCsrfCt(req, method)) return { ok: false, status: 415, body: { error: 'Unsupported Media Type' } }
       if (isPhysicalLoopback(req)) return { ok: true, isLoopback: true }
       if (!this.a2aEnabledChecker?.()) return { ok: false, status: 403, body: { error: 'A2A interconnect is disabled' } }
+      return { ok: true, isLoopback: false }
+    }
+    if (isInboundWebhookPath(pathname)) {
+      if (hasForbiddenCsrfCt(req, method)) return { ok: false, status: 415, body: { error: 'Unsupported Media Type' } }
+      if (isPhysicalLoopback(req)) return { ok: true, isLoopback: true }
+      if (!this.inboundRemoteChecker?.()) return { ok: false, status: 403, body: { error: 'Inbound remote webhook is disabled' } }
       return { ok: true, isLoopback: false }
     }
     if (isPhysicalLoopback(req)) {

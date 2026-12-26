@@ -143,10 +143,13 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
     if (!th || items.length <= 1) return items
     return [...items].sort((a, b) => Number(b.kind === 'thread' && b.targetId === th.id) - Number(a.kind === 'thread' && a.targetId === th.id))
   }, [props.livePulseItems, th])
-  const handleSend: DesktopSessionStageProps['onSend'] = async payload => {
+  const onSendRef = useRef(props.onSend)
+  onSendRef.current = props.onSend
+  const handleSend = useCallback<DesktopSessionStageProps['onSend']>(async payload => {
     setScrollNonce(n => n + 1)
-    await props.onSend(payload)
-  }
+    await onSendRef.current(payload)
+  }, [])
+  const handleStarterSend = useCallback((text: string) => handleSend({ text, delivery: 'auto', files: [], attachmentIds: [] }), [handleSend])
   const lastUserPrompt = useMemo(() => {
     const it = th ? [...props.timeline].reverse().find(x => x.kind === 'user_message') : undefined
     if (it && it.kind === 'user_message') return it.text
@@ -161,9 +164,9 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
             mode={th ? 'thread' : 'secretary'} thread={th} sessionKey={th ? th.id : 'secretary'} scrollNonce={scrollNonce}
             items={props.timeline} feed={props.feed} tasks={props.tasks} threads={props.threads}
             secretaryStreamText={props.secStream} secretaryTools={props.secTools} hasMore={props.hasMore}
-            onLoadMore={props.onLoadMore} onStarterPick={props.onDraftChange} onStarterSend={text => handleSend({ text, delivery: 'auto', files: [], attachmentIds: [] })} onOpenTask={props.onOpenTask}
+            onLoadMore={props.onLoadMore} onStarterPick={props.onDraftChange} onStarterSend={handleStarterSend} onOpenTask={props.onOpenTask}
             onOpenThread={props.onOpenThread} onOpenFocus={props.onOpenFocus}
-            onSendPlanFeedback={text => handleSend({ text, delivery: 'auto', files: [], attachmentIds: [] })}
+            onSendPlanFeedback={handleStarterSend}
             connectors={props.connectors} onConnectPrompt={props.onConnectPrompt} onOpenMemory={props.onOpenMemory}
             onTombstoneMemory={props.onTombstoneMemory} onPinMemory={props.onPinMemory} onTaskUpdated={props.onTaskUpdated} onThreadUpdated={props.onThreadUpdated} livePulseItems={props.livePulseItems} rulings={props.rulings} onToast={props.onToast}
           />

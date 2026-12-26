@@ -1,7 +1,8 @@
 /** 设置页系统健康体检卡：接入 GET /api/doctor?tier=static|connect，零副作用展示诊断项与修复建议。 */
-import { Activity, ShieldCheck } from 'lucide-react'
+import { Activity, RefreshCw, ShieldCheck } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { govApi } from '../../lib/api-gov'
+import { imMonitorApi, waitForBackendRestart } from '../../lib/api-inbound-signals'
 import type { DoctorReport, DoctorStatus, DoctorTier } from '../../types'
 
 const STATUS_META: Record<DoctorStatus, { readonly label: string; readonly cls: string }> = {
@@ -13,6 +14,7 @@ const STATUS_META: Record<DoctorStatus, { readonly label: string; readonly cls: 
 export function SettingsDoctorCard(props: { readonly onMessage: (msg: string) => void }) {
   const [report, setReport] = useState<DoctorReport | null>(null)
   const [busyTier, setBusyTier] = useState<DoctorTier | null>(null)
+  const [restarting, setRestarting] = useState(false)
 
   const runCheck = useCallback(async (tier: DoctorTier, silent = false) => {
     setBusyTier(tier)
@@ -56,8 +58,25 @@ export function SettingsDoctorCard(props: { readonly onMessage: (msg: string) =>
           <button type="button" className="btn btn-xs" disabled={busyTier !== null} onClick={() => void runCheck('static')}>
             <ShieldCheck size={12} /> {busyTier === 'static' ? '自检中…' : '静态自检'}
           </button>
-          <button type="button" className="btn btn-primary btn-xs" disabled={busyTier !== null} onClick={() => void runCheck('connect')}>
+          <button type="button" className="btn btn-primary btn-xs" disabled={busyTier !== null || restarting} onClick={() => void runCheck('connect')}>
             <Activity size={12} /> {busyTier === 'connect' ? '检测中…' : '全面连通体检'}
+          </button>
+          <button
+            type="button" className="btn btn-xs" disabled={busyTier !== null || restarting}
+            onClick={() => void (async () => {
+              setRestarting(true)
+              props.onMessage('正在通知后台服务重启…')
+              try {
+                await imMonitorApi.runSystemAction('restart_service')
+                const ok = await waitForBackendRestart()
+                if (ok) { await runCheck('static', true); props.onMessage('后台服务已重启恢复') }
+                else props.onMessage('等待后台重连超时，请刷新页面确认')
+              } catch (e) {
+                props.onMessage(e instanceof Error ? e.message : '重启失败')
+              } finally { setRestarting(false) }
+            })()}
+          >
+            <RefreshCw size={12} /> {restarting ? '重启重连中…' : '重启后台服务'}
           </button>
         </div>
       </div>

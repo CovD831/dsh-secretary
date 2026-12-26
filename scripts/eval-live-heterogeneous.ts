@@ -291,8 +291,8 @@ async function main() {
   try {
     const picked = pickModels(app)
     if (picked) {
-      await app.host.updateSettings(s => ({
-        ...s,
+      const s = app.host.getSettings()
+      app.host.updateSettings({
         models: {
           secretary: { provider: picked.providerId, model: picked.piModel },
           fastWorker: { provider: picked.providerId, model: picked.piModel },
@@ -306,7 +306,7 @@ async function main() {
             codex: { providerId: picked.providerId, model: picked.codexModel },
           },
         },
-      }))
+      })
     }
     const report: Record<string, unknown> = { at: new Date().toISOString(), runDir, pickedModels: picked, rulingsObserved: rulingObs }
     let partnerHarness: WorkerHarnessId = 'pi'

@@ -80,7 +80,7 @@ export function createV4MobileRoutes(
       if (method === 'POST' && path === '/api/mobile/toggle') {
         const b = await readJson<{ enabled?: unknown }>()
         if (typeof b.enabled !== 'boolean') throw httpErr(400, 'enabled 必须为布尔值')
-        const nextHost = (b.enabled || mobileAuth.isA2aEnabled()) ? '0.0.0.0' : '127.0.0.1'
+        const nextHost = (b.enabled || mobileAuth.isA2aEnabled() || mobileAuth.isInboundRemoteEnabled()) ? '0.0.0.0' : '127.0.0.1'
         await srv.rebind(nextHost)
         mobileAuth.setEnabled(b.enabled)
         appendEvent('mob-tog', 'mobile.toggled', 'boss', { enabled: b.enabled, bindHost: nextHost })
@@ -125,13 +125,15 @@ export function createV4MobileRoutes(
 
       if (method === 'POST' && path === '/api/mobile/relay') {
         if (!mobileWan) throw httpErr(501, 'Relay client unavailable')
-        const b = await readJson<{ enabled?: unknown; relayUrl?: unknown; relayKey?: unknown; clearRelayKey?: unknown; nodeName?: unknown; autoPair?: unknown }>()
+        const b = await readJson<{ enabled?: unknown; relayUrl?: unknown; relayKey?: unknown; clearRelayKey?: unknown; nodeName?: unknown; autoPair?: unknown; e2eOnly?: unknown; rotateE2eKey?: unknown }>()
         if (typeof b.enabled !== 'boolean') throw httpErr(400, 'enabled 必须为布尔值')
         const st = await mobileWan.configureRelay(srv.port(), {
           enabled: b.enabled,
           ...(optStr(b.relayUrl) ? { relayUrl: optStr(b.relayUrl)! } : {}),
           ...(optStr(b.relayKey) ? { relayKey: optStr(b.relayKey)! } : {}),
           ...(b.clearRelayKey === true ? { clearRelayKey: true } : {}),
+          ...(typeof b.e2eOnly === 'boolean' ? { e2eOnly: b.e2eOnly } : {}),
+          ...(b.rotateE2eKey === true ? { rotateE2eKey: true } : {}),
           ...(optStr(b.nodeName) ? { nodeName: optStr(b.nodeName)! } : {}),
           ...(b.autoPair === true ? { autoPair: true } : {}),
         })

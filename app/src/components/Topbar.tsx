@@ -1,7 +1,7 @@
 /** 极简 44px 顶栏：默认简洁模式（≤4 控件）、工位三段视图切换、工坊/主题/设置直达。 */
 import { ArrowLeft, Bell, BookmarkPlus, Columns2, GitBranch, Monitor, Moon, MoreHorizontal, PanelLeft, Repeat, Settings, Sun, Users, Zap } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { buildTopbarIslandModel, type IslandPulseLike } from '../lib/topbar-island'
+import { buildTopbarIslandModel, type IslandImSignalLike, type IslandPulseLike } from '../lib/topbar-island'
 import type { ResolveRulingFn, RulingItem, TaskRecord, ThreadRecord, WorkflowRunRecord } from '../types'
 import type { DesktopSessionView } from './DesktopSessionStage'
 import type { DockTabId } from './dock/DiffDock'
@@ -16,6 +16,7 @@ interface TopbarProps {
   readonly focusBadgeCount: number; readonly advancedMode: boolean; readonly sidebarCollapsed?: boolean
   readonly rulings?: readonly RulingItem[]; readonly threads?: readonly ThreadRecord[]; readonly tasks?: readonly TaskRecord[]
   readonly workflowRuns?: readonly WorkflowRunRecord[]; readonly livePulseItems?: readonly IslandPulseLike[]
+  readonly imSignals?: readonly IslandImSignalLike[]
   readonly onToggleViewport: () => void; readonly onToggleSidebar: () => void
   readonly onChangeDesktopView: (view: DesktopSessionView) => void; readonly onToggleInspector: () => void
   readonly onOpenSwarms: () => void; readonly onOpenRace: () => void; readonly onOpenPersist?: () => void
@@ -46,8 +47,9 @@ export function Topbar(props: TopbarProps) {
     tasks: props.tasks ?? [],
     workflowRuns: props.workflowRuns,
     livePulseItems: props.livePulseItems,
+    imSignals: props.imSignals,
     focusBadgeCount: props.focusBadgeCount,
-  }), [props.rulings, props.threads, props.tasks, props.workflowRuns, props.livePulseItems, props.focusBadgeCount])
+  }), [props.rulings, props.threads, props.tasks, props.workflowRuns, props.livePulseItems, props.imSignals, props.focusBadgeCount])
 
   useEffect(() => { setMoreOpen(false); setFocusOpen(false) }, [th?.id])
   useEffect(() => { if (props.dockOpen && props.dockTab === 'focus') setFocusOpen(false) }, [props.dockOpen, props.dockTab])

@@ -2,18 +2,21 @@
 import { ChevronRight, Pin } from 'lucide-react'
 import { memo, useMemo, useState } from 'react'
 import { extractTurnTelemetry } from '../../lib/context-telemetry'
-import { digestSecretaryFeed, getDeliveryRawText } from '../../lib/feed-digest'
+import { cleanSystemFeedText, digestSecretaryFeed, getDeliveryRawText } from '../../lib/feed-digest'
 import { isSecretaryPlanMessage } from '../../lib/plan-sections'
 import { resolveSecretaryDispatchBatches, type ParallelPulseLike } from '../../lib/secretary-dispatch'
 import type { ConnectorPromptMeta, FeedEntry, PublicConnectorView, RecalledMemorySummary, RulingItem, TaskDetailTab, TaskRecord, ThreadRecord } from '../../types'
 import { BossEntryChips } from './BossEntryChips'
 import { ConnectorPromptCard } from './ConnectorPromptCard'
 import { canRenderDeliveryReceipt, DeliveryReceiptCard, RawDetails } from './DeliveryReceiptCard'
+import { InboundSignalCard, isInboundFeedEntry } from './InboundSignalCard'
 import { MessageTelemetryFooter } from './MessageTelemetryFooter'
+import { isOpsDraftFeedEntry, OpsDraftCard } from './OpsDraftCard'
 import { PlanAnnotator } from './PlanAnnotator'
 import { SecretaryDeliveryBar } from './SecretaryDeliveryBar'
 import { SecretaryParallelCard } from './SecretaryParallelCard'
 import { StreamingMarkdown } from './StreamingMarkdown'
+import { CollapsibleUserText } from './TurnCollapseGroup'
 import type { DesktopSessionView } from '../DesktopSessionStage'
 
 export interface SecretaryFeedProps {
@@ -37,8 +40,6 @@ export interface SecretaryFeedProps {
   readonly onThreadUpdated?: () => void
   readonly onToast?: (msg: string) => void
 }
-
-import { cleanSystemFeedText } from '../../lib/feed-digest'
 
 const WHISPER_LAYER_LABELS: Record<string, string> = { m1: '事实与背景', m2: '习惯偏好', m3: '项目档案', m4: '经验规律' }
 const SEC_TOOL_LABELS: Record<string, string> = {
@@ -108,20 +109,22 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
         const entry = seg.entry
         if (entry.role === 'boss') {
           const bossKey = typeof entry.meta?.clientMsgId === 'string' ? entry.meta.clientMsgId : entry.id
-          return <article key={bossKey} className="msg-user"><BossEntryChips meta={entry.meta} /><div className="msg-user-text">{entry.text}</div></article>
+          return <article key={bossKey} className="msg-user"><BossEntryChips meta={entry.meta} /><CollapsibleUserText text={entry.text} /></article>
+        }
+
+        if (isInboundFeedEntry(entry)) {
+          return <InboundSignalCard key={entry.id} entry={entry} onFollowUp={props.onSendPlanFeedback} onOpenFocus={props.onOpenFocus} />
+        }
+        if (isOpsDraftFeedEntry(entry)) {
+          return <OpsDraftCard key={entry.id} entry={entry} onFollowUp={props.onSendPlanFeedback} onOpenFocus={props.onOpenFocus} />
         }
 
         const linkedTask = entry.taskId ? taskMap.get(entry.taskId) : undefined
         if (canRenderDeliveryReceipt(entry, linkedTask)) {
           return (
             <DeliveryReceiptCard
-              key={entry.id}
-              entry={entry}
-              linkedTask={linkedTask}
-              threadMap={threadMap}
-              onOpenTask={props.onOpenTask}
-              onOpenThread={props.onOpenThread}
-              onOpenFocus={props.onOpenFocus}
+              key={entry.id} entry={entry} linkedTask={linkedTask} threadMap={threadMap}
+              onOpenTask={props.onOpenTask} onOpenThread={props.onOpenThread} onOpenFocus={props.onOpenFocus}
             />
           )
         }
@@ -230,15 +233,9 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
             )}
             {hasDeliveryBar && (
               <SecretaryDeliveryBar
-                entry={entry}
-                attachedDeliveries={seg.attachedDeliveries}
-                taskMap={taskMap}
-                threadMap={threadMap}
-                onOpenTask={props.onOpenTask}
-                onOpenThread={props.onOpenThread}
-                onTaskUpdated={props.onTaskUpdated}
-                onThreadUpdated={props.onThreadUpdated}
-                onToast={props.onToast}
+                entry={entry} attachedDeliveries={seg.attachedDeliveries} taskMap={taskMap} threadMap={threadMap}
+                onOpenTask={props.onOpenTask} onOpenThread={props.onOpenThread}
+                onTaskUpdated={props.onTaskUpdated} onThreadUpdated={props.onThreadUpdated} onToast={props.onToast}
               />
             )}
             {!isSystem && entry.kind === 'message' && (

@@ -190,7 +190,7 @@ describe('Phase A 后端打磨验收', () => {
 
     const { port } = await startMockLlm(body => {
       const msgs = body.messages ?? []
-      const userMsgs = msgs.filter(m => m.role === 'user')
+      const userMsgs = msgs.filter(m => m.role === 'user' && !JSON.stringify(m.content ?? '').includes('[本轮动态上下文]'))
       const lastUser = JSON.stringify(userMsgs.at(-1) ?? '')
       if (lastUser.includes('BUDGET_BURN')) {
         const toolCount = msgs.filter(m => m.role === 'tool').length

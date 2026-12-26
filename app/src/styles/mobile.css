@@ -981,9 +981,24 @@
   .empty-chip,
   .mob-agents-empty .btn-sm,
   .mob-empty-card .btn-sm,
-  .starter-grid .btn-sm {
+  .starter-grid .btn-sm,
+  .mob-chip,
+  .mob-pill-btn,
+  .mobile-mode-tabs .btn,
+  .mobile-install-close,
+  .matter-card-actions .btn,
+  .delivery-receipt .btn-xs,
+  .delivery-receipt-head .btn-xs,
+  .mob-inline-toolbar .btn,
+  .mob-sheet-head .btn {
     min-height: 44px;
     height: auto;
+  }
+  .matter-card-actions .btn,
+  .delivery-receipt .btn-xs,
+  .delivery-receipt-head .btn-xs,
+  .mobile-install-close {
+    min-width: 44px;
   }
 }
 

@@ -1,5 +1,5 @@
 /** 远程手机未鉴权锁屏页：支持扫码配对、6 位 PIN、Relay Hub 在线电脑选择、配对链接直连与多设备切换。 */
-import { Laptop, Link2, Lock, Smartphone } from 'lucide-react'
+import { Camera, Laptop, Link2, Lock, Smartphone } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import type { MobileNodeIdentityView, RelayNodeSummaryView } from '../types'
 import { MobileInstallBar } from './MobileInstallBar'
@@ -67,7 +67,7 @@ export function MobileLockScreen(props: MobileLockScreenProps) {
           disabled={claiming}
           onClick={() => setShowScanner(true)}
         >
-          📷 扫一扫电脑二维码配对
+          <Camera size={16} aria-hidden="true" /> 扫一扫电脑二维码配对
         </button>
 
         {relayNodes.length > 0 && (

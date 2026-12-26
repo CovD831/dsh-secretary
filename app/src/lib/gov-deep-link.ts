@@ -1,7 +1,7 @@
 /** 治理与设置弹窗跨子页直达传递槽：供 ⌘K 与底栏微胶囊深链跳至 Skills / MCP / Doctor 或指定设置项。 */
 export interface GovSubTabMap {
   readonly modules: 'skills'
-  readonly connectors: 'mcp'
+  readonly connectors: 'mcp' | 'accounts' | 'im-monitor'
   readonly settings: 'ops'
 }
 

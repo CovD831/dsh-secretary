@@ -1,6 +1,6 @@
 /** 强类型 REST API 客户端：与后端所有路由路径和 JSON 字段（items / entries）100% 对齐。 */
 import { mobileApi, swarmApi } from './api-p1'
-import { buildFleetHeaders, resolveApiUrl } from './fleet-store'
+import { buildFleetHeaders, fleetFetch, resolveApiUrl } from './fleet-store'
 import type { PickDirectoryResponse } from '../components/composer/types'
 import type {
   AcceptanceItem, AcceptanceReport, AgentProfile, AppSettings, ApprovalGrant, ApprovalGrantScope, AttachmentRef, CapabilityId, ConnectorPreset, ConnectorTestResult, ExternalAppTarget, FeedEntry, GatewayDiscovery,
@@ -20,7 +20,7 @@ export class ApiHttpError extends Error {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = buildFleetHeaders(init?.headers as Record<string, string> | undefined)
   if (init?.body !== undefined && !headers['content-type']) headers['content-type'] = 'application/json'
-  const res = await fetch(resolveApiUrl(path), { ...init, headers })
+  const res = await fleetFetch(resolveApiUrl(path), { ...init, headers })
   const raw = await res.text()
   const data = raw ? (() => { try { return JSON.parse(raw) } catch { return { error: raw } } })() : {}
   if (!res.ok) throw new ApiHttpError(res.status, typeof data?.error === 'string' ? data.error : `请求失败 (${res.status})`)
@@ -88,6 +88,11 @@ export const api = {
   removeQueued: (id: string, qid: string) => request<{ thread: ThreadRecord }>(`/api/threads/${encodeURIComponent(id)}/queue/${encodeURIComponent(qid)}`, { method: 'DELETE' }),
   handoffThread: (id: string, harness: WorkerHarnessId, note?: string) =>
     request<{ thread: ThreadRecord }>(`/api/threads/${encodeURIComponent(id)}/handoff`, { method: 'POST', body: JSON.stringify({ harness, ...(note ? { note } : {}) }) }).then(r => r.thread),
+  askThreadSideChat: (id: string, body: { question: string; focusPath?: string; history?: Array<{ role: 'user' | 'assistant'; text: string }> }) =>
+    request<{ ok: true; answer: string; model: string; changedFiles: readonly string[]; focusPath?: string }>(
+      `/api/threads/${encodeURIComponent(id)}/side-chat`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
   updateThreadPersistent: (
     id: string,
     body: { enabled: boolean; goal?: string; commands?: string[]; protectedPaths?: string[]; maxRounds?: number; maxTokenBudget?: number; deadlineMinutes?: number },
@@ -246,14 +251,14 @@ export const api = {
   // L1 Read-Only Screen & Browser Snapshot
   resolveAssetUrl: (path: string) => resolveApiUrl(path),
   fetchAssetBlob: async (path: string): Promise<Blob> => {
-    const res = await fetch(resolveApiUrl(path), { headers: buildFleetHeaders() })
+    const res = await fleetFetch(resolveApiUrl(path), { headers: buildFleetHeaders() })
     if (!res.ok) throw new Error(`读取资源失败 (${res.status})`)
     return res.blob()
   },
   getScreenStatus: () => request<ScreenStatus>('/api/screen/status'),
   fetchScreenFrame: async (maxWidth = 1280): Promise<ScreenFrameResult> => {
     const sp = new URLSearchParams({ maxWidth: String(Math.round(maxWidth)) })
-    const res = await fetch(resolveApiUrl(`/api/screen/frame?${sp.toString()}`), {
+    const res = await fleetFetch(resolveApiUrl(`/api/screen/frame?${sp.toString()}`), {
       headers: buildFleetHeaders(),
       cache: 'no-store',
     })

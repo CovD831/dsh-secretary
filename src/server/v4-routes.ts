@@ -14,6 +14,7 @@ import { formatHttpError } from './workspace-helper.ts'
 
 const MAX_ATTACHMENT_BODY_BYTES = 12 * 1024 * 1024
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
+const parseLimit = (raw: string | null, fb: number) => { const n = Number(raw); return Number.isFinite(n) && n > 0 ? Math.trunc(n) : fb }
 const optStr = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
 const optStrArr = (v: unknown): string[] | undefined =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.trim().length > 0) : undefined
@@ -70,7 +71,7 @@ export function createV4Routes(host: SecretaryHost, threads: DirectThreadManager
       if (method === 'GET' && path === '/api/threads') {
         const includeArchived = url.searchParams.get('includeArchived') === '1' || url.searchParams.get('includeArchived') === 'true'
         const workspaceId = optStr(url.searchParams.get('workspaceId'))
-        const limit = Number(url.searchParams.get('limit') || 200)
+        const limit = parseLimit(url.searchParams.get('limit'), 200)
         const enriched = await attachThreadDiffStats(threads.list({ includeArchived, workspaceId, limit }))
         sendJson(200, { threads: enriched })
         return true
@@ -174,7 +175,7 @@ export function createV4Routes(host: SecretaryHost, threads: DirectThreadManager
         const id = safeDecode(thSingle[1]!)
         if (method === 'GET') {
           const thread = requireThread(id)
-          const timeline = threads.getTimeline(id, { limit: Number(url.searchParams.get('limit') || 150) })
+          const timeline = threads.getTimeline(id, { limit: parseLimit(url.searchParams.get('limit'), 150) })
           sendJson(200, { thread, ...timeline })
           return true
         }
@@ -209,7 +210,7 @@ export function createV4Routes(host: SecretaryHost, threads: DirectThreadManager
       if (method === 'GET' && tlMatch) {
         const id = safeDecode(tlMatch[1]!)
         const beforeSeq = Number(url.searchParams.get('beforeSeq') || 0)
-        const limit = Number(url.searchParams.get('limit') || 150)
+        const limit = parseLimit(url.searchParams.get('limit'), 150)
         sendJson(200, threads.getTimeline(id, { limit, ...(beforeSeq > 0 ? { beforeSeq } : {}) }))
         return true
       }
@@ -277,7 +278,8 @@ export function createV4Routes(host: SecretaryHost, threads: DirectThreadManager
           throw httpErr(409, rep?.tamperBlockers?.length ? `验收文件曾被篡改，禁止合并：${rep.tamperBlockers.join('；')}` : '验收尚未通过，禁止合并到目标分支')
         }
         const outcome = await mergeWorktreeTask(threadAsTask(th), requireWs(th))
-        threads.threadStore.upsertThread({ ...th, worktreeMergedAt: new Date().toISOString(), updatedAt: new Date().toISOString() })
+        const nowIso = new Date().toISOString()
+        threads.threadStore.upsertThread({ ...th, worktreeMergedAt: nowIso, ...(outcome.worktreeRemoved ? { worktreeCleanedAt: nowIso } : {}), updatedAt: nowIso })
         sendJson(200, outcome)
         return true
       }

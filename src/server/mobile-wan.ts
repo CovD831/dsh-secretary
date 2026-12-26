@@ -41,6 +41,7 @@ export class MobileWanManager {
     this.mobileAuth.setWanContext(() => ({
       tunnel: this.tunnel.getStatus(),
       relay: this.relay.getStatus(),
+      getRelayE2eKey: () => this.relay.ensureE2eKey(),
     }))
   }
 

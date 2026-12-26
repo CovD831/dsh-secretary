@@ -48,11 +48,13 @@ export function ThreadErrorRescueBar(props: ThreadErrorRescueBarProps) {
     }
   }, [candidates, handoffTarget])
 
-  if (!isErrorState) return null
-
   const errorText = props.thread.lastError?.trim()
     || (latestItem?.kind === 'error' ? latestItem.message : '')
     || '当前执行器或通道异常'
+  const isCleanRestart = props.thread.status === 'idle'
+    && (errorText.startsWith('服务重启，上轮执行已中断')
+      || (latestItem?.kind === 'error' && latestItem.id.startsWith('e-boot-')))
+  if (!isErrorState || isCleanRestart) return null
 
   const runProbe = async () => {
     setBusyAction('test')

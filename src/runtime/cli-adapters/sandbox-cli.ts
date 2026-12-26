@@ -7,6 +7,7 @@ import {
   killProcessGroup, resolveWorktreeGitWriteRules, SEATBELT_DENY_ENV_RULES,
 } from '../process-control.ts'
 import { buildSandboxChildEnv, isOsSandboxAvailable } from '../sandbox.ts'
+import { attachBoundedLineReader } from './line-reader.ts'
 import type { ExternalHarnessId, ExternalQuotaError, ExternalTokenUsage } from './types.ts'
 
 /** 与 worker-guard.computeBillableTaskTokens 一致的非缓存计费 Token 口径（全 0 时回退 total）。 */
@@ -141,28 +142,6 @@ export interface SandboxedCliHandle {
   readonly terminate: () => void
 }
 
-function attachLineReader(
-  stream: NodeJS.ReadableStream | null,
-  onLine: (line: string) => void,
-  onData?: () => void,
-): () => void {
-  if (!stream) return () => {}
-  let buf = ''
-  stream.on('data', (chunk: Buffer | string) => {
-    onData?.()
-    buf += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
-    const parts = buf.split(/\r?\n/)
-    buf = parts.pop() ?? ''
-    for (const line of parts) onLine(line)
-  })
-  return () => {
-    if (buf.length > 0) {
-      onLine(buf)
-      buf = ''
-    }
-  }
-}
-
 /** 在 macOS Seatbelt 或受控本地回退环境中启动异构 CLI，支持独立进程组强杀、总超时与静默看门狗。 */
 export function spawnSandboxedCli(opts: SpawnSandboxedCliOptions): SandboxedCliHandle {
   const useSandbox = isOsSandboxAvailable()
@@ -270,11 +249,11 @@ export function spawnSandboxedCli(opts: SpawnSandboxedCliOptions): SandboxedCliH
       },
     })
 
-    const flushStdout = attachLineReader(child.stdout, line => opts.onStdoutLine?.(line), () => watchdog.touch())
-    const flushStderr = attachLineReader(child.stderr, line => {
+    const flushStdout = attachBoundedLineReader(child.stdout, line => opts.onStdoutLine?.(line), { onData: () => watchdog.touch() })
+    const flushStderr = attachBoundedLineReader(child.stderr, line => {
       if (stderrBuf.length < MAX_STDERR_CHARS) stderrBuf += (stderrBuf ? '\n' : '') + line
       opts.onStderrLine?.(line)
-    }, () => watchdog.touch())
+    }, { onData: () => watchdog.touch() })
 
     const finish = (exitCode: number) => {
       if (settled) return

@@ -46,7 +46,7 @@ function startSlowMockProvider(capturedSystemPrompts: string[]): Promise<{ port:
         const messages = body.messages ?? []
         const sys = messages.find(m => m.role === 'system')
         if (sys) capturedSystemPrompts.push(String(sys.content ?? ''))
-        const lastUser = JSON.stringify(messages.filter(m => m.role === 'user').at(-1) ?? '')
+        const lastUser = JSON.stringify(messages.filter(m => m.role === 'user' && !JSON.stringify(m.content ?? '').includes('[本轮动态上下文]')).at(-1) ?? '')
 
         res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
         const emitChunk = (delta: Record<string, unknown>, finish: string | null = null) => {
@@ -312,7 +312,7 @@ describe('M5.0 极简 Web 后端补口验收', () => {
         const messages = body.messages ?? []
         const sys = messages.filter(m => m.role === 'system').map(m => typeof m.content === 'string' ? m.content : JSON.stringify(m.content)).join('\n')
         const last = messages.at(-1)
-        const lastUser = JSON.stringify(messages.filter(m => m.role === 'user').at(-1)?.content ?? '')
+        const lastUser = JSON.stringify(messages.filter(m => m.role === 'user' && !JSON.stringify(m.content ?? '').includes('[本轮动态上下文]')).at(-1)?.content ?? '')
         res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
         const emit = (delta: Record<string, unknown>, finish: string | null = null) => {
           if (!res.writableEnded) res.write(`data: ${JSON.stringify({ id: 'm', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`)

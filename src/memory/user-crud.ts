@@ -4,7 +4,7 @@ import type { SpineAppender, SourceRef } from '../spine/types.ts'
 import { listMemoryPages, readMemoryPage } from './codec.ts'
 import { writeUserDirectMemory } from './lifecycle.ts'
 import type {
-  AttentionItem, FactLayer, FactPage, LedgerPage, M2Kind,
+  AttentionItem, Clearance, FactLayer, FactPage, LedgerPage, M2Kind,
   MemoryEntry, MemoryPageTarget, MemoryScope, WriteResult,
 } from './types.ts'
 import type { MemoryWriter } from './writer.ts'
@@ -19,6 +19,7 @@ export type CrudFail = { readonly ok: false; readonly status: 400 | 404; readonl
 const FACT_LAYERS: readonly FactLayer[] = ['m1', 'm2', 'm3', 'm4']
 const CONFLICT_QUESTION_RE = /vs\s*新提议「([\s\S]+)」$/u
 const isFactLayer = (v: unknown): v is FactLayer => v === 'm1' || v === 'm2' || v === 'm3' || v === 'm4'
+const isClearance = (v: unknown): v is Clearance => v === 'private' || v === 'workspace' || v === 'public'
 const trimStr = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
 const normStmt = (s: string): string => s.trim().replace(/\s+/g, ' ').toLowerCase()
 const slugForStatement = (s: string): string => `user-${createHash('sha1').update(s.trim()).digest('hex').slice(0, 10)}`
@@ -82,7 +83,7 @@ async function writeDirectFact(
   deps: UserCrudDeps,
   input: {
     readonly statement: string; readonly layer: FactLayer; readonly scope?: MemoryScope; readonly workspaceKey?: string
-    readonly slug?: string; readonly topicKey?: string; readonly m2Kind?: M2Kind; readonly resident?: boolean; readonly invalidationReason?: string
+    readonly slug?: string; readonly topicKey?: string; readonly m2Kind?: M2Kind; readonly resident?: boolean; readonly clearance?: Clearance; readonly invalidationReason?: string
   },
 ): Promise<{ readonly sourceRef: SourceRef; readonly writeResult: WriteResult; readonly tombstonedIds: readonly string[] }> {
   const nowDate = (deps.now ?? (() => new Date()))()
@@ -96,7 +97,7 @@ async function writeDirectFact(
       layer: 'm4', statement: input.statement, scope: 'global', sourceType: 'user_ruling', sourceRef,
       author: 'user', taint: 'clean', confidence: 'stated', overrideTombstone: true,
       ...(input.topicKey ? { topicKey: input.topicKey } : {}), ...(input.resident !== undefined ? { resident: input.resident } : {}),
-      ...(input.invalidationReason ? { invalidationReason: input.invalidationReason } : {}),
+      ...(input.clearance ? { clearance: input.clearance } : {}), ...(input.invalidationReason ? { invalidationReason: input.invalidationReason } : {}),
     })
     return { sourceRef, writeResult, tombstonedIds: writeResult.kind === 'accepted' ? writeResult.supersededIds : [] }
   }
@@ -106,18 +107,21 @@ async function writeDirectFact(
     ...(input.scope ? { scope: input.scope } : {}), ...(input.workspaceKey ? { workspaceKey: input.workspaceKey } : {}),
     ...(slug ? { slug } : {}), ...(input.topicKey ? { topicKey: input.topicKey } : {}),
     ...(input.m2Kind ? { m2Kind: input.m2Kind } : {}), ...(input.resident !== undefined ? { resident: input.resident } : {}),
-    ...(input.invalidationReason ? { invalidationReason: input.invalidationReason } : {}),
+    ...(input.clearance ? { clearance: input.clearance } : {}), ...(input.invalidationReason ? { invalidationReason: input.invalidationReason } : {}),
   })
 }
 
 export async function createUserMemoryEntry(
   deps: UserCrudDeps,
-  input: { readonly statement?: string; readonly layer?: string; readonly workspaceKey?: string; readonly resident?: boolean },
+  input: { readonly statement?: string; readonly layer?: string; readonly workspaceKey?: string; readonly resident?: boolean; readonly clearance?: string },
 ): Promise<CrudFail | { readonly ok: true; readonly entryId: string; readonly result: WriteResult }> {
   const statement = trimStr(input.statement)
   if (!statement) return { ok: false, status: 400, error: 'statement 不能为空' }
   const layer = input.layer ?? 'm2'
   if (!isFactLayer(layer)) return { ok: false, status: 400, error: 'layer 必须为 m1 / m2 / m3 / m4' }
+  if (input.clearance !== undefined && !isClearance(input.clearance)) {
+    return { ok: false, status: 400, error: 'clearance 必须为 private / workspace / public' }
+  }
   if (input.workspaceKey !== undefined && input.workspaceKey !== null && typeof input.workspaceKey !== 'string') {
     return { ok: false, status: 400, error: 'workspaceKey 必须为字符串' }
   }
@@ -129,7 +133,8 @@ export async function createUserMemoryEntry(
     return { ok: false, status: 400, error: '已存在相同有效记忆，无需重复添加', code: 'duplicate-active-statement' }
   }
   const { writeResult } = await writeDirectFact(deps, {
-    statement, layer, resident: input.resident ?? (layer === 'm2'), ...(workspaceKey ? { workspaceKey } : {}),
+    statement, layer, resident: input.resident ?? (layer === 'm2'),
+    ...(input.clearance ? { clearance: input.clearance } : {}), ...(workspaceKey ? { workspaceKey } : {}),
   })
   if (writeResult.kind !== 'accepted') return { ok: false, status: 400, error: writeResult.detail, code: writeResult.reason, writeResult }
   return { ok: true, entryId: writeResult.entry.id, result: writeResult }

@@ -1,5 +1,5 @@
 export type NotificationChannelKind = 'feishu' | 'telegram' | 'generic'
-export type NotificationEventKind = 'ruling_queued' | 'acceptance_halted' | 'thread_needs_boss' | 'watch_triggered'
+export type NotificationEventKind = 'ruling_queued' | 'acceptance_halted' | 'thread_needs_boss' | 'watch_triggered' | 'inbound_signal'
 
 export interface PublicNotificationChannel {
   readonly id: string

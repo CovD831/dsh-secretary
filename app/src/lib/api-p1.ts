@@ -1,5 +1,5 @@
 /** P1 强类型 REST 客户端：工作区 GitHub、通知渠道、原生蜂群、移动端配对与 WAN/Relay Fleet 接口。 */
-import { buildFleetHeaders, resolveApiUrl } from './fleet-store'
+import { buildFleetHeaders, fleetFetch, resolveApiUrl } from './fleet-store'
 import type {
   CreateSwarmInput, CreateSwarmMemberInput, FleetDeviceEntry, GitHubCheckItem, GitHubWorkspaceOverview,
   MobileAuthCheckView, MobilePairClaimResult, MobileStatusView,
@@ -9,10 +9,15 @@ import type {
 
 const enc = encodeURIComponent
 
-async function rawFetch<T>(url: string, init?: RequestInit, headersOverride?: Record<string, string>): Promise<T> {
+async function rawFetch<T>(
+  url: string,
+  init?: RequestInit,
+  headersOverride?: Record<string, string>,
+  e2eTarget?: { readonly baseUrl?: string; readonly nodeId?: string; readonly e2eKey?: string },
+): Promise<T> {
   const headers: Record<string, string> = headersOverride ?? buildFleetHeaders(init?.headers as Record<string, string> | undefined)
   if (init?.body !== undefined && !headers['content-type']) headers['content-type'] = 'application/json'
-  const res = await fetch(url, { ...init, headers })
+  const res = await fleetFetch(url, { ...init, headers }, e2eTarget)
   const raw = await res.text()
   const data = raw ? (() => { try { return JSON.parse(raw) } catch { return { error: raw } } })() : {}
   if (!res.ok) {
@@ -50,7 +55,7 @@ export const mobileApi = {
   revokeMobileDevice: (id: string) => jsonReq<MobileStatusView>('DELETE', `/api/mobile/devices/${enc(id)}`),
   configureMobileTunnel: (body: { mode: 'off' | 'quick' | 'named'; token?: string; clearToken?: boolean; publicOrigin?: string; autoPair?: boolean }) =>
     jsonReq<MobileStatusView>('POST', '/api/mobile/tunnel', body),
-  configureMobileRelay: (body: { enabled: boolean; relayUrl?: string; relayKey?: string; clearRelayKey?: boolean; nodeName?: string; autoPair?: boolean }) =>
+  configureMobileRelay: (body: { enabled: boolean; relayUrl?: string; relayKey?: string; clearRelayKey?: boolean; nodeName?: string; autoPair?: boolean; e2eOnly?: boolean; rotateE2eKey?: boolean }) =>
     jsonReq<MobileStatusView>('POST', '/api/mobile/relay', body),
   renameMobileNode: (nodeName: string) => jsonReq<MobileStatusView>('PATCH', '/api/mobile/node', { nodeName }),
   getRelayInfo: async (origin = ''): Promise<{ isRelayHub: boolean; onlineNodes?: number }> => {
@@ -70,11 +75,16 @@ export const mobileApi = {
     )
     return Array.isArray(data) ? data : (data.nodes ?? data.items ?? [])
   },
-  claimRemotePairAt: (baseUrl: string, body: { token?: string; pin?: string; deviceName?: string }) =>
+  claimRemotePairAt: (
+    baseUrl: string,
+    body: { token?: string; pin?: string; deviceName?: string },
+    e2eTarget?: { readonly nodeId?: string; readonly e2eKey?: string },
+  ) =>
     rawFetch<MobilePairClaimResult>(
       resolveApiUrl('/api/mobile/pair/claim', baseUrl),
       { method: 'POST', body: JSON.stringify(body) },
       { 'content-type': 'application/json' },
+      e2eTarget ? { baseUrl, ...e2eTarget } : undefined,
     ),
   probeFleetEntry: async (entry: FleetDeviceEntry): Promise<{
     readonly online: boolean
@@ -86,11 +96,12 @@ export const mobileApi = {
     const ctrl = new AbortController()
     const timer = setTimeout(() => ctrl.abort(), 4000)
     const headers = buildFleetHeaders(undefined, entry.sessionToken ?? '')
+    const e2eTarget = entry.e2eKey ? { baseUrl: entry.baseUrl, nodeId: entry.nodeId, e2eKey: entry.e2eKey } : undefined
     try {
       const [auth, rulings, threads] = await Promise.all([
-        rawFetch<MobileAuthCheckView>(resolveApiUrl('/api/mobile/auth-check', entry.baseUrl), { signal: ctrl.signal }, headers).catch(err => err as { status?: number }),
-        rawFetch<{ items?: unknown[]; rulings?: unknown[] }>(resolveApiUrl('/api/rulings?status=pending', entry.baseUrl), { signal: ctrl.signal }, headers).catch(() => null),
-        rawFetch<{ threads?: unknown[] }>(resolveApiUrl('/api/threads', entry.baseUrl), { signal: ctrl.signal }, headers).catch(() => null),
+        rawFetch<MobileAuthCheckView>(resolveApiUrl('/api/mobile/auth-check', entry.baseUrl), { signal: ctrl.signal }, headers, e2eTarget).catch(err => err as { status?: number }),
+        rawFetch<{ items?: unknown[]; rulings?: unknown[] }>(resolveApiUrl('/api/rulings?status=pending', entry.baseUrl), { signal: ctrl.signal }, headers, e2eTarget).catch(() => null),
+        rawFetch<{ threads?: unknown[] }>(resolveApiUrl('/api/threads', entry.baseUrl), { signal: ctrl.signal }, headers, e2eTarget).catch(() => null),
       ])
       if (!auth || !('ok' in auth) || !auth.ok) {
         const status = (auth as { status?: number })?.status
@@ -128,7 +139,7 @@ export const mobileApi = {
   fetchWorkspaceRawBlob: async (wsId: string, path: string, threadId?: string): Promise<Blob> => {
     const sp = new URLSearchParams({ path, raw: '1' })
     if (threadId) sp.set('threadId', threadId)
-    const res = await fetch(resolveApiUrl(`/api/workspaces/${enc(wsId)}/file?${sp.toString()}`), { headers: buildFleetHeaders() })
+    const res = await fleetFetch(resolveApiUrl(`/api/workspaces/${enc(wsId)}/file?${sp.toString()}`), { headers: buildFleetHeaders() })
     if (!res.ok) throw new Error(`读取文件失败 (${res.status})`)
     return res.blob()
   },
