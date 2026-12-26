@@ -3,7 +3,7 @@ import type {
   ConnectorAuthKind, ConnectorKind, ConnectorPreset, ConnectorPresetId,
   ConnectorPromptMeta, PublicConnectorView, UpsertConnectorPayload,
 } from '../types'
-import { extractOrigin } from './connector-url'
+import { extractOrigin, inferConnectorFromUrl, type InferredConnector } from './connector-url'
 
 export interface ConnectorFormState {
   readonly kind: ConnectorKind
@@ -52,7 +52,7 @@ export function initialConnectorForm(opts: {
     preset: existing?.preset ?? prompt?.preset ?? preset?.id ?? 'custom',
     baseUrl: existing?.baseUrl ?? prompt?.baseUrl ?? preset?.baseUrl ?? '',
     authKind: existing?.authKind ?? prompt?.authKind ?? preset?.authKind ?? 'bearer',
-    authHeaderName: existing?.authHeaderName ?? 'X-API-Key',
+    authHeaderName: existing?.authHeaderName ?? preset?.authHeaderName ?? matchedPreset?.authHeaderName ?? 'X-API-Key',
     authQueryParam: existing?.authQueryParam ?? 'token',
     authKeyHeaderName: existing?.authKeyHeaderName ?? matchedPreset?.authKeyHeaderName ?? 'X-API-Key',
     authSecretHeaderName: existing?.authSecretHeaderName ?? matchedPreset?.authSecretHeaderName ?? 'X-API-Secret',
@@ -156,5 +156,15 @@ export function validateConnectorForm(
     ...(cleanSec2 ? { secondarySecret: cleanSec2 } : {}),
     ...(cleanCa ? { caSecret: cleanCa } : {}),
     ...(form.clearCaSecret ? { clearCaSecret: true } : {}),
+  }
+}
+
+export function applyConnectorUrlChange(prev: ConnectorFormState, baseUrl: string, allowInfer: boolean): ConnectorFormState {
+  const inferred: InferredConnector | null = allowInfer ? inferConnectorFromUrl(baseUrl) : null
+  if (!inferred) return { ...prev, baseUrl }
+  return {
+    ...prev, baseUrl, id: inferred.id, name: inferred.name, preset: inferred.preset,
+    authKind: inferred.authKind, ...(inferred.authHeaderName ? { authHeaderName: inferred.authHeaderName } : {}),
+    probePath: inferred.probePath, allowPrivateHost: inferred.allowPrivateHost,
   }
 }

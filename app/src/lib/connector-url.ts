@@ -1,5 +1,5 @@
 /** 从用户粘贴的 API URL 推导连接器预设、合法 slug ID、私网标记与防钓鱼 Origin。 */
-import type { ConnectorAuthKind, ConnectorKind, ConnectorPresetId } from '../types'
+import type { ConnectorAuthKind, ConnectorKind, ConnectorPresetId } from '../types.ts'
 
 export interface InferredConnector {
   readonly id: string
@@ -7,6 +7,7 @@ export interface InferredConnector {
   readonly preset: ConnectorPresetId
   readonly baseUrl: string
   readonly authKind: ConnectorAuthKind
+  readonly authHeaderName?: string
   readonly probePath: string
   readonly allowPrivateHost: boolean
 }
@@ -60,11 +61,19 @@ export function inferConnectorFromUrl(rawUrl: string): InferredConnector | null 
   if (host === 'github.com' || host === 'api.github.com') {
     return { id: 'github', name: 'GitHub API', preset: 'github', baseUrl: 'https://api.github.com', authKind: 'bearer', probePath: '/user', allowPrivateHost: false }
   }
+  if (host === 'gitee.com' || host === 'api.gitee.com') {
+    return { id: 'gitee', name: 'Gitee API', preset: 'gitee', baseUrl: 'https://gitee.com/api/v5', authKind: 'bearer', probePath: '/user', allowPrivateHost: false }
+  }
   if (host === 'cloudflare.com' || host === 'api.cloudflare.com') {
     return { id: 'cloudflare', name: 'Cloudflare API', preset: 'cloudflare', baseUrl: 'https://api.cloudflare.com/client/v4', authKind: 'bearer', probePath: '/user/tokens/verify', allowPrivateHost: false }
   }
   if (host === 'vercel.com' || host === 'api.vercel.com') {
     return { id: 'vercel', name: 'Vercel API', preset: 'vercel', baseUrl: 'https://api.vercel.com', authKind: 'bearer', probePath: '/v2/user', allowPrivateHost: false }
+  }
+  if (host.includes('zentao') || u.pathname.toLowerCase().includes('/api.php/v1')) {
+    const trimmedPath = u.pathname === '/' ? '' : u.pathname.replace(/\/+$/, '')
+    const basePath = trimmedPath.toLowerCase().includes('/api.php/v1') ? trimmedPath : `${trimmedPath}/api.php/v1`
+    return { id: 'zentao', name: '禅道 API v1', preset: 'zentao', baseUrl: `${u.origin}${basePath}`, authKind: 'header', authHeaderName: 'Token', probePath: '/user', allowPrivateHost: isPrivateHost(host) }
   }
 
   const path = u.pathname === '/' ? '' : u.pathname.replace(/\/+$/, '')

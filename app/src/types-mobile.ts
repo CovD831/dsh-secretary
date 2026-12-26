@@ -149,3 +149,34 @@ export interface QuickCommandItem {
   readonly workspaceId?: string
   readonly autoSend?: boolean
 }
+
+export interface TailscalePeerView {
+  readonly id: string
+  readonly hostName: string
+  readonly dnsName?: string
+  readonly ips: readonly string[]
+  readonly os?: string
+  readonly online: boolean
+  readonly exitNodeOption?: boolean
+  readonly exitNode?: boolean
+  readonly active?: boolean
+}
+
+export interface TailscaleSelfView {
+  readonly hostName: string
+  readonly dnsName?: string
+  readonly ips: readonly string[]
+  readonly os?: string
+}
+
+export interface TailscaleStatusView {
+  readonly cliAvailable: boolean
+  readonly cliPath?: string
+  readonly state: 'not_installed' | 'stopped' | 'needs_login' | 'running' | 'error'
+  readonly backendState?: string
+  readonly tailnetName?: string
+  readonly self?: TailscaleSelfView
+  readonly peers: readonly TailscalePeerView[]
+  readonly error?: string
+  readonly checkedAt: string
+}

@@ -6,6 +6,34 @@ export type BrowserCheckAssertion =
   | { readonly kind: 'no_horizontal_overflow' }
   | { readonly kind: 'title_contains'; readonly text: string }
 
+export interface BrowserCheckHighlightSpec {
+  readonly selector: string
+  readonly label?: string
+}
+
+export interface BrowserCheckAnnotationSpec {
+  readonly enabled?: boolean
+  readonly title?: string
+  readonly env?: string
+  readonly sha?: string
+  readonly highlights?: readonly BrowserCheckHighlightSpec[]
+}
+
+export interface BrowserCheckAnnotatedBox {
+  readonly index: number
+  readonly selector: string
+  readonly label: string
+  readonly passed: boolean
+  readonly rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+}
+
+export interface BrowserCheckEvidenceMeta {
+  readonly env: string
+  readonly sha?: string
+  readonly viewport: string
+  readonly capturedAt: string
+}
+
 export interface BrowserCheckSpec {
   readonly url: string
   readonly viewport?: { readonly width: number; readonly height: number }
@@ -13,6 +41,7 @@ export interface BrowserCheckSpec {
   readonly timeoutMs?: number
   readonly assertions?: readonly BrowserCheckAssertion[]
   readonly captureScreenshot?: boolean
+  readonly annotate?: boolean | BrowserCheckAnnotationSpec
 }
 
 export interface BrowserCheckAssertionResult {
@@ -30,6 +59,9 @@ export interface BrowserCheckResult {
   readonly failedRequests: readonly { readonly url: string; readonly status: number }[]
   readonly assertionResults: readonly BrowserCheckAssertionResult[]
   readonly screenshotFile?: string
+  readonly annotated?: boolean
+  readonly annotatedBoxes?: readonly BrowserCheckAnnotatedBox[]
+  readonly evidenceMeta?: BrowserCheckEvidenceMeta
   readonly durationMs: number
   readonly reason?: string
 }
@@ -83,6 +115,57 @@ function normalizeAssertion(raw: unknown, idx: number): BrowserCheckAssertion {
   throw httpErr(400, `不支持的 browserCheck 断言类型：${String(kind)}`)
 }
 
+const SAFE_SHA_RE = /^[a-zA-Z0-9._-]{4,40}$/
+
+function normalizeAnnotate(raw: unknown): boolean | BrowserCheckAnnotationSpec | undefined {
+  if (raw === undefined) return undefined
+  if (typeof raw === 'boolean') return raw
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw httpErr(400, 'annotate 必须为布尔值或配置对象')
+  const a = raw as Record<string, unknown>
+  if (a['enabled'] !== undefined && typeof a['enabled'] !== 'boolean') throw httpErr(400, 'annotate.enabled 必须为布尔值')
+  let env = 'local'
+  if (a['env'] !== undefined) {
+    if (typeof a['env'] !== 'string') throw httpErr(400, 'annotate.env 必须为字符串')
+    const trimmed = a['env'].trim()
+    if (trimmed.length > 24) throw httpErr(400, 'annotate.env 长度不得超过 24 字符')
+    if (trimmed) env = trimmed
+  }
+  let title: string | undefined
+  if (a['title'] !== undefined) {
+    if (typeof a['title'] !== 'string') throw httpErr(400, 'annotate.title 必须为字符串')
+    const trimmed = a['title'].trim()
+    if (trimmed) title = trimmed.slice(0, 80)
+  }
+  let sha: string | undefined
+  if (a['sha'] !== undefined && a['sha'] !== '') {
+    if (typeof a['sha'] !== 'string' || !SAFE_SHA_RE.test(a['sha'].trim())) {
+      throw httpErr(400, 'annotate.sha 仅允许 4–40 位字母、数字、点、下划线或连字符')
+    }
+    sha = a['sha'].trim()
+  }
+  let highlights: BrowserCheckHighlightSpec[] | undefined
+  if (a['highlights'] !== undefined) {
+    if (!Array.isArray(a['highlights']) || a['highlights'].length > 8) {
+      throw httpErr(400, 'annotate.highlights 必须为最多 8 条的数组')
+    }
+    highlights = a['highlights'].map((item, idx) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) throw httpErr(400, `第 ${idx + 1} 条 highlight 必须为对象`)
+      const h = item as Record<string, unknown>
+      const selector = typeof h['selector'] === 'string' ? h['selector'].trim() : ''
+      if (!selector) throw httpErr(400, `第 ${idx + 1} 条 highlight 缺少 selector`)
+      const label = typeof h['label'] === 'string' && h['label'].trim() ? h['label'].trim().slice(0, 48) : undefined
+      return { selector, ...(label ? { label } : {}) }
+    })
+  }
+  return {
+    enabled: a['enabled'] === undefined ? true : Boolean(a['enabled']),
+    env,
+    ...(title ? { title } : {}),
+    ...(sha ? { sha } : {}),
+    ...(highlights ? { highlights } : {}),
+  }
+}
+
 export function normalizeBrowserCheckSpec(raw: unknown): BrowserCheckSpec {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw httpErr(400, 'browserCheck 必须为对象')
   const o = raw as Record<string, unknown>
@@ -107,6 +190,7 @@ export function normalizeBrowserCheckSpec(raw: unknown): BrowserCheckSpec {
     assertions = o['assertions'].map(normalizeAssertion)
   }
   const captureScreenshot = typeof o['captureScreenshot'] === 'boolean' ? o['captureScreenshot'] : undefined
+  const annotate = normalizeAnnotate(o['annotate'])
   return {
     url: parsed.href,
     ...(viewport ? { viewport } : {}),
@@ -114,5 +198,6 @@ export function normalizeBrowserCheckSpec(raw: unknown): BrowserCheckSpec {
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     ...(assertions ? { assertions } : {}),
     ...(captureScreenshot !== undefined ? { captureScreenshot } : {}),
+    ...(annotate !== undefined ? { annotate } : {}),
   }
 }

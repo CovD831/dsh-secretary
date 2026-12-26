@@ -1005,3 +1005,20 @@
 @media (prefers-reduced-motion: reduce) {
   .mob-mic-btn.is-recording, .mob-pod-mic.is-recording { animation: none; }
 }
+
+.ts-guide-box {
+  display: flex; flex-direction: column; gap: 8px;
+  margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--line-soft);
+}
+.ts-guide-head, .ts-guide-toolbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.ts-guide-self, .ts-guide-copy { font-size: var(--text-xs); color: var(--ink-secondary); line-height: 1.55; }
+.ts-guide-empty { display: flex; flex-direction: column; gap: 8px; }
+.ts-guide-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ts-peer-item { display: flex; flex-direction: column; gap: 6px; }
+.ts-peer-inline-form {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 6px 8px; border-radius: var(--r-sm); background: var(--bg-sheet); border: 1px solid var(--line-soft);
+}
+.ts-peer-inline-form .input { flex: 1 1 110px; min-width: 90px; }

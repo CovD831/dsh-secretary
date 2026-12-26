@@ -1,11 +1,30 @@
 /** 宿主侧只读 localhost 浏览器验收预言机 HTTP 路由与截图静态服务。 */
+import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { normalizeBrowserCheckSpec, runBrowserCheck, type BrowserCheckRunner } from '../runtime/browser-check.ts'
 import type { ExtraRouteHandler } from './http-server.ts'
 
+const execFileAsync = promisify(execFile)
 const SAFE_SCREENSHOT_RE = /^(?:bc|ops)-[a-z0-9_-]+\.png$/i
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
+
+async function resolveWorkspaceShortSha(
+  host: { readonly getSettings?: () => { readonly workspaces: readonly { readonly id: string; readonly repository: string }[] } },
+  workspaceId: string | undefined,
+): Promise<string | undefined> {
+  if (!workspaceId || !host.getSettings) return undefined
+  const ws = host.getSettings().workspaces.find(w => w.id === workspaceId)
+  if (!ws?.repository) return undefined
+  try {
+    const { stdout } = await execFileAsync('git', ['rev-parse', '--short', 'HEAD'], { cwd: ws.repository, timeout: 2000 })
+    const sha = stdout.trim()
+    return /^[a-zA-Z0-9._-]{4,40}$/.test(sha) ? sha : undefined
+  } catch {
+    return undefined
+  }
+}
 
 function sendCaught(sendJson: (status: number, body: unknown) => void, err: unknown): void {
   if (err instanceof SyntaxError) {
@@ -18,7 +37,10 @@ function sendCaught(sendJson: (status: number, body: unknown) => void, err: unkn
 }
 
 export function createBrowserCheckRoutes(
-  host: { readonly stateDir: string },
+  host: {
+    readonly stateDir: string
+    readonly getSettings?: () => { readonly workspaces: readonly { readonly id: string; readonly repository: string }[] }
+  },
   runner: BrowserCheckRunner = runBrowserCheck,
 ): ExtraRouteHandler {
   return async (req, res, url, readJson, sendJson) => {
@@ -27,8 +49,15 @@ export function createBrowserCheckRoutes(
 
     try {
       if (method === 'POST' && path === '/api/browser-check') {
-        const body = await readJson<unknown>()
-        const spec = normalizeBrowserCheckSpec(body)
+        const body = await readJson<Record<string, unknown>>()
+        let spec = normalizeBrowserCheckSpec(body)
+        const wsId = typeof body?.['workspaceId'] === 'string' && body['workspaceId'].trim() ? body['workspaceId'].trim() : undefined
+        if (spec.annotate && (spec.annotate === true || (spec.annotate.enabled !== false && !spec.annotate.sha))) {
+          const sha = await resolveWorkspaceShortSha(host, wsId)
+          if (sha) {
+            spec = { ...spec, annotate: spec.annotate === true ? { enabled: true, env: 'local', sha } : { ...spec.annotate, sha } }
+          }
+        }
         const result = await runner(spec, { stateDir: host.stateDir })
         sendJson(200, {
           result,

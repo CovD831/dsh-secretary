@@ -40,6 +40,8 @@ export function BrowserCheckBar(props: {
   const [expanded, setExpanded] = useState(false)
   const [url, setUrl] = useState(() => readSavedUrl(props.thread.workspaceId))
   const [viewportKey, setViewportKey] = useState<'desktop' | 'mobile'>('desktop')
+  const [highlightInput, setHighlightInput] = useState('')
+  const [annotateEnabled, setAnnotateEnabled] = useState(true)
   const [running, setRunning] = useState(false)
   const [sending, setSending] = useState(false)
   const [resp, setResp] = useState<BrowserCheckResponse | null>(null)
@@ -65,11 +67,21 @@ export function BrowserCheckBar(props: {
     setRunning(true)
     try {
       const viewport = viewportKey === 'mobile' ? { width: 390, height: 844 } : { width: 1280, height: 800 }
+      const highlights = highlightInput
+        .split(/[,，]/)
+        .map(s => s.trim())
+        .filter(Boolean)
+        .slice(0, 8)
+        .map(selector => ({ selector }))
       const out = await govApi.runBrowserCheck({
         url: cleanUrl,
         viewport,
         captureScreenshot: true,
         assertions: [{ kind: 'no_horizontal_overflow' }],
+        ...(props.thread.workspaceId ? { workspaceId: props.thread.workspaceId } : {}),
+        annotate: annotateEnabled
+          ? { enabled: true, env: 'local', title: (props.thread.title || '本地预览验真').slice(0, 80), ...(highlights.length ? { highlights } : {}) }
+          : false,
       })
       setResp(out)
       setExpanded(true)
@@ -155,6 +167,19 @@ export function BrowserCheckBar(props: {
               <option value="mobile">移动 390×844</option>
             </select>
           </div>
+          <div className="browser-check-annotate-row">
+            <input
+              className="input input-sm mono"
+              aria-label="红框标注选择器"
+              value={highlightInput}
+              onChange={e => setHighlightInput(e.target.value)}
+              placeholder="红框选择器（可选，逗号分隔，如 #app, .btn-primary）"
+            />
+            <label className="check-label">
+              <input type="checkbox" checked={annotateEnabled} onChange={e => setAnnotateEnabled(e.target.checked)} />
+              <span>红框图证</span>
+            </label>
+          </div>
 
           {r && (
             <div className="browser-check-result" data-testid="browser-check-result">
@@ -165,6 +190,11 @@ export function BrowserCheckBar(props: {
                 </button>
               )}
               <div className="browser-check-summary">
+                {r.evidenceMeta && (
+                  <div className="muted mono browser-check-meta">
+                    环境 {r.evidenceMeta.env}{r.evidenceMeta.sha ? ` · SHA ${r.evidenceMeta.sha}` : ''}{r.annotatedBoxes?.length ? ` · 红框 ${r.annotatedBoxes.length} 处` : ''}
+                  </div>
+                )}
                 {r.reason && <div className="browser-check-reason">{r.reason}</div>}
                 {failedAsserts.map((a, i) => (
                   <div key={i} className="browser-check-err-line mono">[{a.assertion.kind}] {a.detail}</div>

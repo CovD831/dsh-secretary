@@ -79,9 +79,9 @@ describe('Wave 3: 声明式可沉淀多步工作流引擎与控制面路由', ()
     const base = `http://127.0.0.1:${port}`
 
     try {
-      // 1. 列出 3 条内置配方
+      // 1. 列出 4 条内置配方
       const listRes = await (await fetch(`${base}/api/workflows`)).json() as { recipes: Array<{ id: string }> }
-      expect(listRes.recipes.map(r => r.id)).toEqual(['ideate-ship', 'council', 'google-ops'])
+      expect(listRes.recipes.map(r => r.id)).toEqual(['ideate-ship', 'council', 'google-ops', 'ticket-to-pr'])
 
       // 2. 启动 /ideate-ship
       const startRes = await fetch(`${base}/api/workflows/ideate-ship/run`, {

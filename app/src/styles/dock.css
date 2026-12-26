@@ -258,6 +258,8 @@
 .browser-check-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .browser-check-body { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line-soft); padding-top: 8px; }
 .browser-check-controls { display: grid; grid-template-columns: minmax(0, 1fr) 150px; gap: 8px; align-items: center; }
+.browser-check-annotate-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.browser-check-meta { font-size: var(--text-xs); }
 .browser-check-result { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
 .browser-check-shot-btn {
   display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 4px;

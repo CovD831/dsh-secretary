@@ -4,7 +4,7 @@ import type {
   CreateSwarmInput, CreateSwarmMemberInput, FleetDeviceEntry, GitHubCheckItem, GitHubWorkspaceOverview,
   MobileAuthCheckView, MobilePairClaimResult, MobileStatusView,
   NotificationDeliveryLog, PublicNotificationChannel, QuickCommandItem, RelayNodeSummaryView, SwarmMemberView, SwarmPostView,
-  SwarmSummaryView, ThreadRecord, UpsertNotificationPayload, WorkspaceFileReadResult, WorkspaceGitStatus, WorkspaceTreeEntry,
+  SwarmSummaryView, TailscaleStatusView, ThreadRecord, UpsertNotificationPayload, WorkspaceFileReadResult, WorkspaceGitStatus, WorkspaceTreeEntry,
 } from '../types'
 
 const enc = encodeURIComponent
@@ -58,6 +58,7 @@ export const mobileApi = {
   configureMobileRelay: (body: { enabled: boolean; relayUrl?: string; relayKey?: string; clearRelayKey?: boolean; nodeName?: string; autoPair?: boolean; e2eOnly?: boolean; rotateE2eKey?: boolean }) =>
     jsonReq<MobileStatusView>('POST', '/api/mobile/relay', body),
   renameMobileNode: (nodeName: string) => jsonReq<MobileStatusView>('PATCH', '/api/mobile/node', { nodeName }),
+  getTailscaleStatus: () => jsonReq<TailscaleStatusView>('GET', '/api/mobile/tailscale'),
   getRelayInfo: async (origin = ''): Promise<{ isRelayHub: boolean; onlineNodes?: number }> => {
     const clean = origin.trim().replace(/\/+$/, '')
     const data = await rawFetch<Record<string, unknown>>(`${clean}/api/relay/info`, { method: 'GET' }, {})

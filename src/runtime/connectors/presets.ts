@@ -5,7 +5,7 @@ import { isBlockedIp } from '../web-ssrf.ts'
 
 export type ConnectorKind = 'http' | 'ssh' | 'token' | 'tls'
 export type ConnectorAuthKind = 'bearer' | 'header' | 'query' | 'basic' | 'key_secret_headers' | 'none'
-export type ConnectorPresetId = 'github' | 'cloudflare' | 'vercel' | 'custom'
+export type ConnectorPresetId = 'github' | 'gitee' | 'zentao' | 'cloudflare' | 'vercel' | 'custom'
 export type ConnectorHttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
 export interface ConnectorRefTarget {
@@ -132,6 +132,8 @@ export interface ConnectorCallResult {
 
 export const CONNECTOR_PRESETS: readonly ConnectorPreset[] = [
   { id: 'github', name: 'GitHub API', description: '查仓、PR、Issue、Actions 与仓库管理（Personal Access Token）', baseUrl: 'https://api.github.com', authKind: 'bearer', defaultHeaders: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'dsh-secretary' }, probePath: '/user', tokenHint: '填入 GitHub Fine-grained PAT 或 ghp_ Token', permissionsHint: 'Fine-grained PAT 只读勾选：Issues / Pull requests / Actions / Commit statuses' },
+  { id: 'gitee', name: 'Gitee API', description: '码云仓库、PR 评论、Issue 与测试状态查询（私人令牌）', baseUrl: 'https://gitee.com/api/v5', authKind: 'bearer', probePath: '/user', tokenHint: '填入 Gitee 私人令牌（Personal Access Token）', permissionsHint: '只读拉单勾选 user_info / projects / pull_requests / issues' },
+  { id: 'zentao', name: '禅道 API v1', description: '禅道需求/任务/缺陷拉单与进度回写（REST API v1 Token 头）', baseUrl: '', authKind: 'header', authHeaderName: 'Token', probePath: '/user', tokenHint: '填入禅道 API v1 Token（放入 Token 请求头；Base URL 填 https://<host>/api.php/v1）', permissionsHint: '建议使用最小权限协同账号，严禁自动合主干或关单' },
   { id: 'cloudflare', name: 'Cloudflare API', description: 'DNS 记录、Zones、Workers、缓存与隧道管理（API Token）', baseUrl: 'https://api.cloudflare.com/client/v4', authKind: 'bearer', probePath: '/user/tokens/verify', tokenHint: '填入 Cloudflare API Token（Bearer）', permissionsHint: '只读排查建议：Zone / DNS / Workers Scripts Read' },
   { id: 'vercel', name: 'Vercel API', description: '项目部署状态、域名与环境变量只读排查（Access Token）', baseUrl: 'https://api.vercel.com', authKind: 'bearer', probePath: '/v2/user', tokenHint: '填入 Vercel Account / Team Token', permissionsHint: '建议选择对应 Team 作用域（只读/部署状态查看）' },
   { id: 'custom', name: '自定义服务器 / REST API', description: '任意带 Bearer / Header / Query Token 的云面板、自建服务器或业务 API', baseUrl: '', authKind: 'bearer', probePath: '/', tokenHint: '填入该服务的 API Token / Key' },
@@ -139,6 +141,7 @@ export const CONNECTOR_PRESETS: readonly ConnectorPreset[] = [
 
 const KNOWN_PRESET_HOSTS: Readonly<Record<string, Exclude<ConnectorPresetId, 'custom'>>> = {
   'api.github.com': 'github', 'github.com': 'github',
+  'gitee.com': 'gitee', 'api.gitee.com': 'gitee',
   'api.cloudflare.com': 'cloudflare', 'cloudflare.com': 'cloudflare',
   'api.vercel.com': 'vercel', 'vercel.com': 'vercel',
 }
@@ -150,6 +153,7 @@ export interface DerivedConnectorInfo {
   readonly baseUrl: string
   readonly allowPrivateHost: boolean
   readonly authKind: ConnectorAuthKind
+  readonly authHeaderName?: string
   readonly probePath: string
 }
 
@@ -164,10 +168,15 @@ export function deriveConnectorFromUrl(rawUrl: string): DerivedConnectorInfo | u
     const p = CONNECTOR_PRESETS.find(item => item.id === knownId)!
     return { preset: p.id, id: p.id, name: p.name, baseUrl: p.baseUrl, allowPrivateHost: false, authKind: p.authKind, probePath: p.probePath }
   }
+  const allowPrivateHost = host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || (isIP(host) !== 0 && isBlockedIp(host))
+  if (host.includes('zentao') || u.pathname.toLowerCase().includes('/api.php/v1')) {
+    const trimmedPath = u.pathname.replace(/\/+$/, '')
+    const basePath = trimmedPath.toLowerCase().includes('/api.php/v1') ? trimmedPath : `${trimmedPath}/api.php/v1`
+    return { preset: 'zentao', id: 'zentao', name: '禅道 API v1', baseUrl: `${u.origin}${basePath}`, allowPrivateHost, authKind: 'header', authHeaderName: 'Token', probePath: '/user' }
+  }
   let slug = host.replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
   if (!/^[a-z]/.test(slug)) slug = `svc-${slug || 'api'}`
   if (slug.length < 2) slug = `${slug}-svc`
-  const allowPrivateHost = host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || (isIP(host) !== 0 && isBlockedIp(host))
   return { preset: 'custom', id: slug.slice(0, 32), name: host, baseUrl: `${u.origin}${u.pathname.replace(/\/+$/, '')}`, allowPrivateHost, authKind: 'bearer', probePath: '/' }
 }
 
@@ -225,7 +234,7 @@ export function buildStoredConnector(id: string, input: UpsertConnectorInput, ex
   const authKind = input.authKind ?? existing?.authKind ?? preset?.authKind ?? 'bearer', defaultHeaders = input.defaultHeaders ?? existing?.defaultHeaders ?? preset?.defaultHeaders
   return {
     ...base, name: (input.name?.trim() || existing?.name || preset?.name || id).slice(0, 64), baseUrl, authKind,
-    ...(authKind === 'header' ? { authHeaderName: input.authHeaderName?.trim() || existing?.authHeaderName || 'X-API-Key' } : {}),
+    ...(authKind === 'header' ? { authHeaderName: input.authHeaderName?.trim() || existing?.authHeaderName || preset?.authHeaderName || 'X-API-Key' } : {}),
     ...(authKind === 'key_secret_headers' ? { authKeyHeaderName: input.authKeyHeaderName?.trim() || existing?.authKeyHeaderName || 'X-API-Key', authSecretHeaderName: input.authSecretHeaderName?.trim() || existing?.authSecretHeaderName || 'X-API-Secret' } : {}),
     ...(authKind === 'query' ? { authQueryParam: input.authQueryParam?.trim() || existing?.authQueryParam || 'token' } : {}),
     ...(defaultHeaders ? { defaultHeaders } : {}), probePath: input.probePath?.trim() || existing?.probePath || preset?.probePath || '/',

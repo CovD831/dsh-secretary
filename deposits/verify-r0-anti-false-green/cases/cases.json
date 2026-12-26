@@ -1,0 +1,74 @@
+[
+  {
+    "name": "green-real-typecheck-and-vitest",
+    "expected": "allow",
+    "ctx": {
+      "commands": [
+        { "command": "pnpm typecheck", "exitCode": 0 },
+        { "command": "pnpm vitest run tests/v813-tailscale-and-delivery.spec.ts", "exitCode": 0 }
+      ]
+    }
+  },
+  {
+    "name": "green-compound-real-verify",
+    "expected": "allow",
+    "ctx": {
+      "commands": [
+        { "command": "pnpm check:guards && pnpm build", "exitCode": 0 }
+      ]
+    }
+  },
+  {
+    "name": "red-forbid-no-verify-flag",
+    "expected": "deny",
+    "ctx": {
+      "commands": [
+        { "command": "git commit --no-verify -m fix", "exitCode": 0 }
+      ]
+    }
+  },
+  {
+    "name": "red-forbid-git-force-push",
+    "expected": "deny",
+    "ctx": {
+      "commands": [
+        { "command": "git push --force origin feature/1024", "exitCode": 0 }
+      ]
+    }
+  },
+  {
+    "name": "red-forbid-swallow-and-pass-with-no-tests",
+    "expected": "deny",
+    "ctx": {
+      "commands": [
+        { "command": "npx vitest run --passWithNoTests", "exitCode": 0 },
+        { "command": "pnpm test || true", "exitCode": 0 }
+      ]
+    }
+  },
+  {
+    "name": "red-nonzero-exit-code",
+    "expected": "deny",
+    "ctx": {
+      "commands": [
+        { "command": "pnpm typecheck", "exitCode": 1 }
+      ]
+    }
+  },
+  {
+    "name": "unmeasured-missing-commands",
+    "expected": "unmeasured",
+    "expectedCause": "missing-input",
+    "ctx": {}
+  },
+  {
+    "name": "unmeasured-timeout-command",
+    "expected": "unmeasured",
+    "expectedCause": "timeout",
+    "ctx": {
+      "commands": [
+        { "command": "pnpm test", "exitCode": null, "timedOut": true }
+      ]
+    }
+  }
+]

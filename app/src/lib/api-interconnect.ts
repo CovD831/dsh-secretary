@@ -91,6 +91,10 @@ export const interconnectApi = {
     }),
   revokeGrant: (id: string) =>
     req<{ ok?: boolean }>(`/api/interconnect/grants/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  upsertPeer: (id: string, body: { name: string; cardUrl: string; envoyUrl: string; allowPrivateHost?: boolean; token?: string }) =>
+    req<{ peer: Record<string, unknown>; peers: readonly Record<string, unknown>[] }>(`/api/interconnect/peers/${encodeURIComponent(id)}`, {
+      method: 'PUT', body: JSON.stringify(body),
+    }),
   exportAgentPack: (body: { name: string; description?: string }) =>
     req<AgentPackExportResponse>('/api/agent-pack/export', { method: 'POST', body: JSON.stringify(body) }),
   importAgentPack: (body: { pack: unknown; dryRun: boolean; confirm?: boolean }) =>

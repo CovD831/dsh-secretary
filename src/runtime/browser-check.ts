@@ -1,19 +1,21 @@
 /** 宿主侧只读 localhost 空白 Profile 无头 Chrome CDP 验收预言机（零新增依赖，严格三态诚实）。 */
 import { spawn, type ChildProcess } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { captureEvidenceScreenshot } from './browser-check-annotate.ts'
 import {
   normalizeBrowserCheckSpec, validateLocalhostBrowserUrl,
-  type BrowserCheckAssertion, type BrowserCheckAssertionResult, type BrowserCheckResult,
-  type BrowserCheckRunner, type BrowserCheckSpec,
+  type BrowserCheckAnnotatedBox, type BrowserCheckAnnotationSpec, type BrowserCheckAssertion,
+  type BrowserCheckAssertionResult, type BrowserCheckEvidenceMeta, type BrowserCheckHighlightSpec,
+  type BrowserCheckResult, type BrowserCheckRunner, type BrowserCheckSpec,
 } from './browser-check-types.ts'
 import { IS_POSIX, killProcessGroup } from './process-control.ts'
 
 export type {
-  BrowserCheckAssertion, BrowserCheckAssertionResult, BrowserCheckResult,
-  BrowserCheckRunner, BrowserCheckSpec,
+  BrowserCheckAnnotatedBox, BrowserCheckAnnotationSpec, BrowserCheckAssertion,
+  BrowserCheckAssertionResult, BrowserCheckEvidenceMeta, BrowserCheckHighlightSpec,
+  BrowserCheckResult, BrowserCheckRunner, BrowserCheckSpec,
 }
 export { normalizeBrowserCheckSpec, validateLocalhostBrowserUrl }
 
@@ -24,19 +26,6 @@ const CHROME_CANDIDATES = [
   '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
 ] as const
 const MAX_ITEMS = 20
-const MAX_SCREENSHOTS = 100
-
-function pruneScreenshots(dir: string, keep = MAX_SCREENSHOTS): void {
-  try {
-    const pngs = readdirSync(dir)
-      .filter(f => f.endsWith('.png'))
-      .map(f => {
-        try { return { f, mtimeMs: statSync(join(dir, f)).mtimeMs } } catch { return { f, mtimeMs: 0 } }
-      })
-      .sort((a, b) => b.mtimeMs - a.mtimeMs)
-    for (const old of pngs.slice(keep)) rmSync(join(dir, old.f), { force: true })
-  } catch { /* ignore */ }
-}
 
 export function findChromiumBinary(overridePath?: string): string | undefined {
   if (overridePath !== undefined) return overridePath && existsSync(overridePath) ? overridePath : undefined
@@ -201,7 +190,7 @@ export async function runBrowserCheck(
   let cdp: CdpClient | undefined
   const consoleErrors: string[] = [], pageErrors: string[] = []
   const failedRequests: Array<{ readonly url: string; readonly status: number }> = []
-  let httpStatus: number | undefined
+  let httpStatus: number | undefined, collecting = true
 
   try {
     child = spawn(chromeBin, [
@@ -211,6 +200,7 @@ export async function runBrowserCheck(
     ], { stdio: ['ignore', 'ignore', 'pipe'], detached: IS_POSIX })
     cdp = await connectCdp(await resolvePageWsUrl(child, ac.signal), ac.signal)
     cdp.onEvent((method, params) => {
+      if (!collecting) return
       if (method === 'Runtime.consoleAPICalled' && params['type'] === 'error' && consoleErrors.length < MAX_ITEMS) {
         const args = Array.isArray(params['args']) ? params['args'] as Array<{ value?: unknown; description?: string; type?: string }> : []
         consoleErrors.push(args.map((a) => (a.value !== undefined ? String(a.value) : (a.description ?? a.type ?? ''))).join(' ').trim() || 'console.error')
@@ -227,9 +217,8 @@ export async function runBrowserCheck(
         if (status >= 400 && failedRequests.length < MAX_ITEMS) failedRequests.push({ url: resp?.url ?? '', status })
       }
     })
-    await cdp.send('Emulation.setDeviceMetricsOverride', {
-      width: spec.viewport?.width ?? 1280, height: spec.viewport?.height ?? 800, deviceScaleFactor: 1, mobile: false,
-    })
+    const vpWidth = spec.viewport?.width ?? 1280, vpHeight = spec.viewport?.height ?? 800
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: vpWidth, height: vpHeight, deviceScaleFactor: 1, mobile: false })
     for (const m of ['Runtime.enable', 'Log.enable', 'Network.enable', 'Page.enable']) await cdp.send(m)
 
     const loadPromise = cdp.waitForEvent('Page.loadEventFired')
@@ -255,24 +244,20 @@ export async function runBrowserCheck(
       assertionResults = val as BrowserCheckAssertionResult[]
     }
 
-    let screenshotFile: string | undefined
-    if (spec.captureScreenshot && opts?.stateDir) {
-      const shot = await cdp.send('Page.captureScreenshot', { format: 'png' })
-      if (typeof shot['data'] === 'string' && shot['data']) {
-        const dir = join(opts.stateDir, 'browser-checks')
-        mkdirSync(dir, { recursive: true })
-        screenshotFile = `bc-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}.png`
-        writeFileSync(join(dir, screenshotFile), Buffer.from(shot['data'], 'base64'))
-        pruneScreenshots(dir)
-      }
-    }
-
     const failed = (httpStatus !== undefined && httpStatus >= 400) || consoleErrors.length > 0 ||
       pageErrors.length > 0 || failedRequests.length > 0 || assertionResults.some((r) => !r.passed)
+    const shotInfo = spec.captureScreenshot && opts?.stateDir
+      ? await captureEvidenceScreenshot({
+          cdp, stateDir: opts.stateDir, annotate: spec.annotate, assertions: assertionResults,
+          vpWidth, vpHeight, failed, ...(httpStatus !== undefined ? { httpStatus } : {}),
+          consoleCount: consoleErrors.length, pageCount: pageErrors.length, netCount: failedRequests.length,
+          stopCollecting: () => { collecting = false }, signal: ac.signal, nowIso: new Date(getNow()).toISOString(),
+        })
+      : {}
+
     return {
       status: failed ? 'fail' : 'pass', url: spec.url, ...(httpStatus !== undefined ? { httpStatus } : {}),
-      consoleErrors, pageErrors, failedRequests, assertionResults,
-      ...(screenshotFile ? { screenshotFile } : {}), durationMs: elapsed(),
+      consoleErrors, pageErrors, failedRequests, assertionResults, ...shotInfo, durationMs: elapsed(),
     }
   } catch (err) {
     return unmeasured(err instanceof Error ? err.message : String(err), {

@@ -1,7 +1,7 @@
 import { KeyRound, PlugZap, ShieldCheck, Trash2, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
-import { initialConnectorForm, validateConnectorForm, type ConnectorFormState } from '../../lib/connector-form'
+import { applyConnectorUrlChange, initialConnectorForm, validateConnectorForm, type ConnectorFormState } from '../../lib/connector-form'
 import { deriveConnectorSlug, extractOrigin, inferConnectorFromUrl } from '../../lib/connector-url'
 import type { ConnectorAuthKind, ConnectorKind, ConnectorPreset, ConnectorPromptMeta, PublicConnectorView } from '../../types'
 import { ConnectorShapeFields } from './ConnectorShapeFields'
@@ -59,10 +59,7 @@ export function ConnectorConnectModal(props: {
   const refs = existing?.referencedBy ?? []
   const isReferenced = refs.length > 0
 
-  const handleUrlChange = (val: string) => {
-    const inferred = mode !== 'edit' ? inferConnectorFromUrl(val) : null
-    setForm(prev => ({ ...prev, baseUrl: val, ...(inferred ? { id: inferred.id, name: inferred.name, preset: inferred.preset, probePath: inferred.probePath, allowPrivateHost: inferred.allowPrivateHost } : {}) }))
-  }
+  const handleUrlChange = (val: string) => setForm(prev => applyConnectorUrlChange(prev, val, mode !== 'edit'))
   const handleIdentityChange = (p: Partial<ConnectorFormState>) => {
     setForm(prev => {
       const next = { ...prev, ...p }

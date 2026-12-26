@@ -68,7 +68,7 @@ function startMockLlm(onRequest: (body: MockReq) => { text?: string; tool?: { id
 }
 
 describe('Phase A 后端打磨验收', () => {
-  it('自动挂载全部 14 套内置 deposits/ 并诚实区分可执行(6)与宿主作用域(8)，且真实执行拦阻与结单重试', async () => {
+  it('自动挂载全部 15 套内置 deposits/ 并诚实区分可执行(7)与宿主作用域(8)，且真实执行拦阻与结单重试', async () => {
     const dir = mkTmp('v3-dep14-')
     const stateDir = join(dir, 'state')
     const workDir = join(dir, 'repo')
@@ -112,7 +112,7 @@ describe('Phase A 后端打磨验收', () => {
     try {
       const mods = (await api('GET', '/api/modules')).body['items'] as Array<{ id: string; builtin?: boolean; runtimeCapability?: string; stage: string; error?: string }>
       const builtins = mods.filter(m => m.builtin)
-      expect(builtins).toHaveLength(14)
+      expect(builtins).toHaveLength(15)
       expect(builtins.every(m => !m.error)).toBe(true)
       expect(builtins.every(m => m.stage === 'observe')).toBe(true)
       const execIds = builtins.filter(m => m.runtimeCapability === 'executable').map(m => m.id).sort()
@@ -121,6 +121,7 @@ describe('Phase A 后端打磨验收', () => {
         'verify.changed-paths',
         'verify.command-contract',
         'verify.diff-review',
+        'verify.r0-anti-false-green',
         'verify.rerun',
         'verify.secret-path-guard',
       ])

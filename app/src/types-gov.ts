@@ -267,6 +267,21 @@ export interface BrowserCheckAssertionResult {
   readonly detail: string
 }
 
+export interface BrowserCheckAnnotatedBox {
+  readonly index: number
+  readonly selector: string
+  readonly label: string
+  readonly passed: boolean
+  readonly rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+}
+
+export interface BrowserCheckEvidenceMeta {
+  readonly env: string
+  readonly sha?: string
+  readonly viewport: string
+  readonly capturedAt: string
+}
+
 export interface BrowserCheckResult {
   readonly status: 'pass' | 'fail' | 'unmeasured'
   readonly url: string
@@ -276,6 +291,9 @@ export interface BrowserCheckResult {
   readonly failedRequests: readonly { readonly url: string; readonly status: number }[]
   readonly assertionResults: readonly BrowserCheckAssertionResult[]
   readonly screenshotFile?: string
+  readonly annotated?: boolean
+  readonly annotatedBoxes?: readonly BrowserCheckAnnotatedBox[]
+  readonly evidenceMeta?: BrowserCheckEvidenceMeta
   readonly durationMs: number
   readonly reason?: string
 }

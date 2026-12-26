@@ -412,3 +412,33 @@
 - **损害与代价**: 新增 `host-wakelock.ts` 与 `line-reader.ts`；活跃期间在 macOS 多 1 个极轻量 `caffeinate -i -w` 系统子进程；超过 64MB 的单行畸形输出会被丢弃并触发 `onOverflow` 保护内存。
 - **证伪单测**: `tests/v812-state-ledger-and-framer.spec.ts`
 - **淘汰条件**: 当后端常驻宿主转为独立服务端守护模式（如 macOS LaunchDaemon 原生 Power Assertion API 绑进系统级壳）或节点升级提供原生有界行流转换器时可替换或简化对应模块（`Simplify`）。
+
+## [MECH-042] Tailscale 只读跨网感知、避坑引导与 SSH/A2A 节点一键联动
+- **状态**: active
+- **动作**: Add
+- **来源**: 吸收多机 Tailscale 跨网协同经验，避免自建下载器与双 TUN 出口节点路由冲突 · `src/server/{tailscale-probe,mobile-net,v4-mobile-routes}.ts` + `app/src/components/governance/{TailscaleGuideCard,MobileWanControls}.tsx` + `app/src/{types-mobile,styles/mobile.css}` + `app/src/lib/{api-p1,api-interconnect}.ts`
+- **根因契约**: 此前桌面端仅有基于网卡前缀 `100.64.0.0/10` 的被动 IP 下拉探测，用户既不了解 Tailscale 适合跨机 SSH / A2A 而非替代手机单槽 VPN，也无法从本机已连 Tailnet 发现其他在线机器。现新增物理回环门控的只读 `GET /api/mobile/tailscale`（`probeTailscaleStatus` 仅执行 `tailscale status --json` 并严格裁剪公钥/NodeKey，严禁任何写子命令或自动下载安装二进制）；未安装/未登录时在 `TailscaleGuideCard` 展示生态科普、官网外链与 Homebrew 命令复制；运行态列出在线同网设备并支持就地展开一键写入加密 `SSH` 连接器或 `A2A` 出站节点（默认开启 `allowPrivateHost: true` 适配私网 `100.x`）。
+- **提升了什么**: 零供应链风险与零路由越权下消除用户使用跨机私网组网的信息差，同网机器可两步接入 SSH 与 A2A 多机协同，且保持对未安装或离线状态的诚实降级展示。
+- **损害与代价**: 新增 `tailscale-probe.ts`（213 行）与 `TailscaleGuideCard.tsx`（234 行）；依赖用户自行通过官网或 Homebrew 安装并登录 Tailscale，写入 SSH/A2A 后仍需人工前往「连接器/互联」补全私钥或对方授权令牌。
+- **证伪单测**: `tests/v813-tailscale-and-delivery.spec.ts`, `tests/v813-tailscale-ui.spec.ts`
+- **淘汰条件**: 若未来多机互联全面改为原生零配置加密 Mesh 协议而无需用户侧运维 Tailscale 节点，可下线 `TailscaleGuideCard` 及其只读探测路由（`Prune`）。
+
+## [MECH-043] Gitee/禅道连接器预设、通用 `ticket-to-pr` 配方与 `verify.r0-anti-false-green` 沉淀包
+- **状态**: active
+- **动作**: Add
+- **来源**: 吸收通用研发交付 SOP（禅道全生命周期 × Gitee PR 对抗审批 × R0/防假绿门禁） · `src/runtime/connectors/{presets,tools}.ts` + `src/server/connector-routes.ts` + `app/src/{types-connector,lib/connector-*,components/governance/ConnectorConnectModal.tsx}` + `src/runtime/workflows/{builtin-recipes,store}.ts` + `src/runtime/isolated-verifier.ts` + `deposits/verify-r0-anti-false-green/`
+- **根因契约**: 此前连接器预设仅覆盖海外 GitHub/Cloudflare/Vercel，内置工作流缺少对应「显式入列工单 → H1 定界 → 隔离 Worktree 研发与 R0 自检 → 独立对抗审阅 → H2 人工拍板」的标准配方，且未把 SOP 中的 R0/防假绿禁令沉淀为机检 Deposit。现扩展 `gitee` 与 `zentao`（默认 `authKind='header'`、`authHeaderName='Token'` 与 `/api.php/v1` URL 自动推导）预设；拆分 `builtin-recipes.ts` 并新增 `ticket-to-pr` 配方（显式停在 H2 人工拍板门，严禁 AI 自合主干或关单）；沉淀 `deposits/verify-r0-anti-false-green/`（`command_check` 拦截 `--no-verify`、`git push --force`、`|| true`、`--passWithNoTests` 与非零退出码并附带 `elevated` Playbook），同步在 `isolated-verifier.ts` 补齐 R0 与历史回归审计锚点。
+- **提升了什么**: 原生兼容国内 Gitee 与禅道私有部署接单生态，为研发团队提供开箱即用的人机边界分明交付流水线与可灰度启用（`observe → enforce`）的反假绿机检包。
+- **损害与代价**: 新增 `builtin-recipes.ts` 与 `deposits/verify-r0-anti-false-green/`（共 1 个内置配方与 1 个默认 `observe` 沉淀包）；内置 `ticket-to-pr` 不强绑具体禅道插件字段，由用户按项目提示词或自定义连接器适配。
+- **证伪单测**: `tests/v813-tailscale-and-delivery.spec.ts`, `tests/v4-workflows.spec.ts`
+- **淘汰条件**: 若后续引入通用插件市场承载全部第三方研发平台适配器与团队级 SOP 包，可将 `gitee`/`zentao` 预设与 `ticket-to-pr` 迁出核心仓按需加载（`Prune`）。
+
+## [MECH-044] 无头浏览器 `browser-check` 可视化红框与环境/SHA 验收图证
+- **状态**: active
+- **动作**: Tighten
+- **来源**: 吸收 SOP 范式 C「精确 DOM 坐标红框 + 底部深色中文说明栏 + 无损真彩 PNG」 · `src/runtime/{browser-check,browser-check-types,browser-check-annotate}.ts` + `src/server/browser-check-routes.ts` + `app/src/{types-focus,types-gov,lib/api-gov,lib/context-telemetry,components/dock/BrowserCheckBar.tsx,styles/dock.css}`
+- **根因契约**: 此前 `browser-check` 仅保存裸网页截图，审阅者无法从图片一眼核对“实际测了哪个元素、属于哪次提交/环境、是否命中旧构建”。现于目标页收集断言及显式 `highlights` 元素的真实 `getBoundingClientRect()` 坐标并捕获原图后，立即停止 CDP 错误采集并切换至零 CSP 限制的隔离 `about:blank` Canvas 合成无损 RGBA PNG（绘制白底外描边 `#E11D48` 红框、`#1/#2` 编号胶囊与底部深色 `PASS/FAIL + ENV + SHA + 异常计数 + 折行图例` 说明条）；后端路由 `POST /api/browser-check` 支持根据 `workspaceId` 只读解析当前 Git 短 `HEAD` SHA 自动绑定图证。
+- **提升了什么**: 零新增原生图像库依赖即可在桌面与移动端（含 `390×844` 窄屏）直接产出强绑定代码版本的红框图证，合成失败诚实降级保留原裸图且 `annotated=false`，彻底隔离空白页操作防止污染原页报错与 HTTP 状态。
+- **损害与代价**: 新增 `browser-check-annotate.ts`（286 行）；开启 `annotate` 时每次截图多一次轻量 `about:blank` Canvas 合成往返（通常 < 100ms）；`annotatedBoxes` 依赖 CSS 选择器在视口内可见，跨帧隐藏元素会诚实跳过标注而不虚构坐标。
+- **证伪单测**: `tests/v813-browser-check-annotate.spec.ts`, `tests/v4-s4-browser-check.spec.ts`
+- **淘汰条件**: 若未来接入服务端原生无头截图合成管线或标准视觉测试报告组件，可替换 `about:blank` Canvas 合成步骤并简化 CDP 切换逻辑（`Replace`）。

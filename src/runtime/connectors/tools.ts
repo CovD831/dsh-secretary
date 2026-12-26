@@ -85,14 +85,15 @@ function resolvePromptCard(p: {
   const presetObj = CONNECTOR_PRESETS.find(item => item.id === (lockedId ?? 'custom'))!
   if (!lockedId && !derived) return { error: '自定义连接器必须提供合法的 http/https baseUrl（严禁内嵌账号密码）' }
   const preset: ConnectorPresetId = lockedId ? presetObj.id : 'custom'
+  const baseUrl = lockedId ? (presetObj.baseUrl || derived?.baseUrl || '') : derived!.baseUrl
+  if (!baseUrl) return { error: `${presetObj.name} 必须提供有效的部署 Base URL` }
   return {
     card: {
       id: p.connectorId?.trim() || (lockedId ? presetObj.id : derived!.id),
       name: p.name?.trim() || (lockedId ? presetObj.name : derived!.name),
-      kind: 'http', preset,
-      baseUrl: lockedId ? presetObj.baseUrl : derived!.baseUrl,
+      kind: 'http', preset, baseUrl,
       authKind: (p.authKind as ConnectorAuthKind | undefined) ?? (lockedId ? presetObj.authKind : derived!.authKind),
-      readOnly, allowPrivateHost: lockedId ? false : derived!.allowPrivateHost,
+      readOnly, allowPrivateHost: derived ? derived.allowPrivateHost : false,
       ...(serviceHint ? { serviceHint } : {}), ...(reason ? { reason } : {}),
       tokenHint: presetObj.tokenHint,
       ...(presetObj.permissionsHint ? { permissionsHint: presetObj.permissionsHint } : {}),
@@ -162,7 +163,7 @@ export function buildConnectorSecretaryTools(getGateway: () => ConnectorGateway 
       description: '在对话流中向老板展示安全连接卡片（支持 http / ssh / token / tls 四种安全卡，点击「连接」在本地加密弹窗填写凭据，严禁在聊天框发明文）。',
       parameters: Type.Object({
         kind: Type.Optional(Type.Union([Type.Literal('http'), Type.Literal('ssh'), Type.Literal('token'), Type.Literal('tls')])),
-        preset: Type.Optional(Type.Union([Type.Literal('github'), Type.Literal('cloudflare'), Type.Literal('vercel'), Type.Literal('custom')])),
+        preset: Type.Optional(Type.Union([Type.Literal('github'), Type.Literal('gitee'), Type.Literal('zentao'), Type.Literal('cloudflare'), Type.Literal('vercel'), Type.Literal('custom')])),
         connectorId: Type.Optional(Type.String()),
         name: Type.Optional(Type.String()),
         baseUrl: Type.Optional(Type.String()),

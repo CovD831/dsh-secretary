@@ -7,6 +7,7 @@ import {
   isSecureProxyRequest, type MobileAuthService,
 } from './mobile-auth.ts'
 import type { MobileWanManager } from './mobile-wan.ts'
+import { probeTailscaleStatus, type TailscaleStatusView } from './tailscale-probe.ts'
 
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
 const optStr = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
@@ -26,6 +27,7 @@ export function createV4MobileRoutes(
   getServer: () => SecretaryHttpServer,
   appender: SpineAppender,
   mobileWan?: MobileWanManager,
+  probeTailscale: () => Promise<TailscaleStatusView> = () => probeTailscaleStatus(),
 ): ExtraRouteHandler {
   const appendEvent = (prefix: string, type: EventType, ref: string, payload: Record<string, unknown>) => {
     appender.append({
@@ -75,6 +77,10 @@ export function createV4MobileRoutes(
 
       if (method === 'GET' && path === '/api/mobile/status') {
         sendJson(200, mobileAuth.getStatus(srv.bindHost(), srv.port())); return true
+      }
+
+      if (method === 'GET' && path === '/api/mobile/tailscale') {
+        sendJson(200, await probeTailscale()); return true
       }
 
       if (method === 'POST' && path === '/api/mobile/toggle') {

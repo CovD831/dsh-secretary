@@ -62,6 +62,16 @@ export function formatBrowserCheckFeedback(resp: BrowserCheckResponse): string {
     lines.push('- 失败网络请求：')
     for (const r of result.failedRequests.slice(0, 6)) lines.push(`  - HTTP ${r.status} ${r.url}`)
   }
+  if (result.evidenceMeta || result.annotatedBoxes?.length) {
+    const meta = result.evidenceMeta
+    const parts = [
+      meta ? `env=${meta.env}` : '',
+      meta?.sha ? `sha=${meta.sha}` : '',
+      meta ? `视口 ${meta.viewport}` : '',
+      result.annotatedBoxes?.length ? `红框 ${result.annotatedBoxes.length} 处` : '',
+    ].filter(Boolean)
+    if (parts.length > 0) lines.push(`- 证据绑定：${parts.join(' · ')}`)
+  }
   if (result.screenshotFile) lines.push(`- 截图文件：${result.screenshotFile}${screenshotUrl ? ` (${screenshotUrl})` : ''}`)
   return lines.join('\n')
 }

@@ -50,6 +50,7 @@ const VALID_SEVERITIES = new Set<DiffReviewSeverity>(['critical', 'high', 'mediu
 const REVIEW_SYSTEM_PROMPT = [
   '你是冷酷独立的对抗代码审阅者。仅凭「原始任务诉求 + git diff + 只读查证调用链」判断修复是否真正在主运行时入口生效，是否存在未接入调用链、遗漏边界或安全越界缺陷。',
   '重点核查：新增或修改的函数、守卫与逻辑是否真正被主运行时入口调用（严防只测新辅助函数而漏接主调用链）。',
+  'R0 与防假绿核查：严查空 catch / || true 吞错、失败路径部分写入或事务未提交前提前发送外部副作用、路径/ID/URL 别名绕过及误删历史回归断言；针对核心改动推演 2 个破坏性边界反例。',
   '只能使用只读工具（read/grep/find/ls）定向查证关键入口调用点，严控在 2–3 轮内完成（单次 read ≤120 行、勿通读测试文件），尽快收敛并输出最终 JSON 裁决。',
   '凡提出阻断级（critical/high）问题：findings[].file 必须严格填写本次 changedPaths 清单中的真实相对路径；若漏接发生在未改动入口，仍在 findings[].file 填对应已改动核心文件的相对路径，并在 issue 与 evidence 写明未接线入口文件与行号。',
   '最终回复只输出严格 JSON（禁止附带多余闲聊）：{"verdict":"approve"|"request_changes","summary":"...","findings":[{"severity":"critical|high|medium|low","file":"...","line":1,"issue":"...","evidence":"..."}]}',

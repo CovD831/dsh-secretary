@@ -1,6 +1,6 @@
 /** 多形态零明文保险箱连接器前端 DTO 契约（http / ssh / token / tls，与后端只读投影 1:1 对齐）。 */
 export type ConnectorKind = 'http' | 'ssh' | 'token' | 'tls'
-export type ConnectorPresetId = 'github' | 'cloudflare' | 'vercel' | 'custom'
+export type ConnectorPresetId = 'github' | 'gitee' | 'zentao' | 'cloudflare' | 'vercel' | 'custom'
 export type ConnectorAuthKind = 'bearer' | 'header' | 'query' | 'basic' | 'key_secret_headers' | 'none'
 
 export interface ConnectorPreset {
@@ -8,6 +8,7 @@ export interface ConnectorPreset {
   readonly name: string
   readonly baseUrl: string
   readonly authKind: ConnectorAuthKind
+  readonly authHeaderName?: string
   readonly probePath: string
   readonly defaultHeaders?: Readonly<Record<string, string>>
   readonly docsHint?: string

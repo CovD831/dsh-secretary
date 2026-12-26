@@ -28,7 +28,7 @@ const PROXY_HEADERS = [
 ] as const
 const LOOPBACK_ONLY_EXACT = new Set([
   '/api/mobile/status', '/api/mobile/toggle', '/api/mobile/pair/start',
-  '/api/mobile/tunnel', '/api/mobile/relay', '/api/mobile/node',
+  '/api/mobile/tunnel', '/api/mobile/relay', '/api/mobile/node', '/api/mobile/tailscale',
   '/api/workspaces/pick', '/api/open-external',
 ])
 

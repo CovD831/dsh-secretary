@@ -3,6 +3,7 @@ import { Check, Copy, Globe, Network, QrCode, Server, Wifi } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import type { MobileReachableEndpoint, MobileStatusView } from '../../types'
+import { TailscaleGuideCard } from './TailscaleGuideCard'
 
 export type WanTabId = 'tunnel' | 'relay' | 'lan'
 
@@ -205,6 +206,7 @@ export function MobileWanControls(props: MobileWanControlsProps) {
             </button>
             {!lanOpen && <span className="muted mobile-pair-hint">生成时将自动开启局域网 0.0.0.0 监听</span>}
           </div>
+          <TailscaleGuideCard localPort={status.port} busy={busy} onToast={props.onToast} onError={props.onError} />
         </div>
       )}
     </div>

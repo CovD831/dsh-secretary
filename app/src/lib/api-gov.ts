@@ -112,6 +112,6 @@ export const govApi = {
   },
   cleanStorage: (body: { readonly dryRun?: boolean; readonly categories?: readonly StorageCategory[]; readonly ids?: readonly string[]; readonly includeExternal?: boolean; readonly confirmExternal?: boolean; readonly packMemoryGit?: boolean; readonly vacuumSqlite?: boolean; readonly retentionDays?: number; readonly externalStaleDays?: number } = {}) =>
     req<StorageCleanResult>('/api/storage/clean', { method: 'POST', body: JSON.stringify(body) }),
-  runBrowserCheck: (spec: BrowserCheckSpec) =>
+  runBrowserCheck: (spec: BrowserCheckSpec & { readonly workspaceId?: string }) =>
     req<BrowserCheckResponse>('/api/browser-check', { method: 'POST', body: JSON.stringify(spec) }),
 }

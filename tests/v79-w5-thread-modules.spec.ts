@@ -145,12 +145,12 @@ describe('Wave 5 Card D: Boot interruption receipt/dedup & Guardrails plain-talk
     expect(tickCount % 2).toBe(0)
   })
 
-  it('5. All 14 builtin deposits expose plain-Chinese titles (name !== id) and render cleanly in ModuleCard', async () => {
+  it('5. All 15 builtin deposits expose plain-Chinese titles (name !== id) and render cleanly in ModuleCard', async () => {
     const dir = mkTmp('w51-builtin-mods-')
     const app = await createBackendApp({ stateDir: join(dir, 'state'), includeBuiltinDeposits: true })
     try {
       const builtins = app.modules.list().filter(m => m.builtin && m.kind === 'deposit')
-      expect(builtins).toHaveLength(14)
+      expect(builtins).toHaveLength(15)
       for (const m of builtins) {
         expect(m.error).toBeUndefined()
         expect(m.name).not.toBe(m.id)

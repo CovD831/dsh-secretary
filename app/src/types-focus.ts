@@ -135,6 +135,19 @@ export type BrowserCheckAssertion =
   | { readonly kind: 'no_horizontal_overflow' }
   | { readonly kind: 'title_contains'; readonly text: string }
 
+export interface BrowserCheckHighlightSpec {
+  readonly selector: string
+  readonly label?: string
+}
+
+export interface BrowserCheckAnnotationSpec {
+  readonly enabled?: boolean
+  readonly title?: string
+  readonly env?: string
+  readonly sha?: string
+  readonly highlights?: readonly BrowserCheckHighlightSpec[]
+}
+
 export interface BrowserCheckSpec {
   readonly url: string
   readonly viewport?: { readonly width: number; readonly height: number }
@@ -142,6 +155,7 @@ export interface BrowserCheckSpec {
   readonly timeoutMs?: number
   readonly assertions?: readonly BrowserCheckAssertion[]
   readonly captureScreenshot?: boolean
+  readonly annotate?: boolean | BrowserCheckAnnotationSpec
 }
 
 export type AcceptanceItemStatus = 'pass' | 'fail' | 'unmeasured' | 'non_discriminative'
