@@ -93,7 +93,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
             ...(capSandbox.preserveXdgConfig ? { preserveXdgConfig: true } : {}),
           })
         : undefined
-      let activeWatchdog: InactivityWatchdog | undefined
+      let activeWatchdog: InactivityWatchdog | undefined, rejectedSummary: string | undefined
       const extraExtPaths = [...(ctx.getExtraExtensionPaths?.() ?? [])], mcp = resolveSessionMcpWiring(ctx.stateDir, initial.mode)
       const extraSkillPaths = filterSkillPathsForMode(ctx.getExtraSkillPaths?.({ workDir: initial.workDir, mode: initial.mode }) ?? [], initial.mode)
       const guardReadDirs = [...(taskTempDir ? [taskTempDir] : []), ...extraSkillPaths.map(p => (p.endsWith('.md') ? dirname(p) : p))]
@@ -102,7 +102,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
         task: initial, approvalMode: ctx.approvalMode, verifyCommands: ctx.verifyCommands, ...(sandbox ? { sandboxOps: sandbox.operations } : {}),
         signal: ctx.signal, bus: ctx.bus, rulings: ctx.rulings, patches, verifyResults, ...(ctx.acceptanceGate ? { acceptanceMode: true } : {}), ...(ctx.protectedPaths?.length ? { protectedPaths: ctx.protectedPaths } : {}),
         ...(guardReadDirs.length ? { extraReadDirs: guardReadDirs } : {}), ...(mcp.enabledCount > 0 ? { mcpToolRiskMap: mcp.toolRiskByServer } : {}),
-        setStatus: setGuardStatus, ...(ctx.getRiskOracle ? { getRiskOracle: ctx.getRiskOracle } : {}),
+        setStatus: setGuardStatus, onBossRejected: s => { if (!rejectedSummary) rejectedSummary = s }, ...(ctx.getRiskOracle ? { getRiskOracle: ctx.getRiskOracle } : {}),
       })
       const reviewBlockers: string[] = []
       let hasDepositReview = false, settled = false, failedOrCancelled = false, depositReviewInFlight = 0
@@ -169,6 +169,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
           ctx.bus.emit('task.tool', { id: initial.id, phase: 'start', toolName: ev.toolName, toolCallId: ev.toolCallId, ...(summary ? { summary } : {}) })
         }
         else if (ev.type === 'tool_execution_end') {
+          if (!ev.isError && rejectedSummary && initial.mode === 'readonly') rejectedSummary = undefined
           ctx.bus.emit('task.tool', { id: initial.id, phase: 'end', toolName: ev.toolName, toolCallId: ev.toolCallId, isError: ev.isError, durationMs: ev.durationMs })
           consecutiveErrors = ev.isError ? consecutiveErrors + 1 : 0
           if (!breakerReason && consecutiveErrors >= MAX_CONSECUTIVE_TOOL_ERRORS) { breakerReason = `连续 ${consecutiveErrors} 次工具调用报错或被拦截，已自动熔断防止死循环`; void session.abort() }
@@ -208,7 +209,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
         verifyResults, signal: ctx.signal, shutdownSignal: ctx.shutdownSignal, isClosed: ctx.isClosed, now: ctx.now, onBackgroundReview: ctx.onBackgroundReview,
         acceptanceGate: ctx.acceptanceGate, appender: ctx.appender, bus: ctx.bus, stream, diffTracker, curTask, upsert: ctx.upsert, patchTask, finishFailed: ctx.finishFailed,
       }
-      if (!ctx.isClosed() && !breakerReason && !errText && !ctx.signal.aborted) {
+      if (!ctx.isClosed() && !breakerReason && !errText && !ctx.signal.aborted && !(rejectedSummary && patches.length === 0)) {
         const sr = await maybeRunPiSettleDiffReview({
           ctx: settleCtx, session, watchdog, hasDepositReview, depositReviewInFlight, reviewBlockers, syncUsage,
           setPromptActive: v => { promptActive = v }, clearLastModelError: () => { lastModelError = undefined }, getAbortReason: () => breakerReason ?? lastModelError,
@@ -223,6 +224,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       if (breakerReason) { failedOrCancelled = true; recordUsage('failed'); return ctx.finishFailed(curTask(), breakerReason, sessionId, sessionFile, totUsage) }
       if (errText && !ctx.signal.aborted) { failedOrCancelled = true; recordUsage('failed'); return ctx.finishFailed(curTask(), `上游模型请求中断：${errText}`, sessionId, sessionFile, totUsage) }
       if (ctx.signal.aborted) { failedOrCancelled = true; recordUsage('cancelled'); return cancelOut(sessionId, sessionFile) }
+      if (rejectedSummary && patches.length === 0) { failedOrCancelled = true; recordUsage('failed'); return ctx.finishFailed(curTask(), `老板拒绝工具审批，任务已中止：${rejectedSummary}`, sessionId, sessionFile, totUsage) }
       settled = true
       return await finalizePiTaskDelivery({
         ctx: settleCtx, t0, endedAt, sessionId, ...(sessionFile ? { sessionFile } : {}), modelId: modelId(),

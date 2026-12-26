@@ -43,6 +43,7 @@ export interface WorkerGuardInput {
   readonly protectedPaths?: readonly string[]
   readonly extraReadDirs?: readonly string[]
   readonly mcpToolRiskMap?: McpToolRiskMap
+  readonly onBossRejected?: (summary: string) => void
 }
 const READONLY_EGO_TOOLS = new Set(['ego_open', 'ego_snapshot', 'ego_screenshot', 'ego_finish'])
 
@@ -184,7 +185,7 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
           input.bus.emit('task.updated', { id: input.task.id, status: 'running' })
         }
         if (res.decision !== 'approve') {
-          bossRejected = true
+          bossRejected = true; input.onBossRejected?.(`${ev.toolName}${res.note ? `（${res.note}）` : ''}`)
           if (elig.grantKey) rejectedGrantKeys.add(elig.grantKey)
           return { block: true, reason: `老板拒绝执行 ${ev.toolName}${res.note ? `：${res.note}` : ''}。严禁重试、换参数绕道或执行替代破坏性命令；若本任务无其他安全编辑需要完成，请立即停止后续工具调用并如实汇报已中止。` }
         }

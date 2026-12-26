@@ -212,7 +212,9 @@ export class PiDirectDriver implements DirectSessionDriver {
       await session.prompt(formatPromptWithFiles(input), images.length > 0 ? { images } : undefined)
       const { tokens, costDelta } = computePiTurnUsage(baseStats, session.getSessionStats())
       if (tokens.total > 0) callbacks.onUsage(tokens, costDelta)
-      return { assistantText: sub.getText(), aborted: ctrl.signal.aborted, tokens, costTotal: costDelta }
+      const aborted = ctrl.signal.aborted || sub.isAborted()
+      const turnErr = aborted ? undefined : sub.getError()
+      return { assistantText: sub.getText(), aborted, ...(turnErr ? { error: turnErr } : {}), tokens, costTotal: costDelta }
     } catch (err) {
       const text = sub?.getText() ?? ''
       if (ctrl.signal.aborted) return { assistantText: text, aborted: true }

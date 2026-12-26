@@ -442,3 +442,13 @@
 - **损害与代价**: 新增 `browser-check-annotate.ts`（286 行）；开启 `annotate` 时每次截图多一次轻量 `about:blank` Canvas 合成往返（通常 < 100ms）；`annotatedBoxes` 依赖 CSS 选择器在视口内可见，跨帧隐藏元素会诚实跳过标注而不虚构坐标。
 - **证伪单测**: `tests/v813-browser-check-annotate.spec.ts`, `tests/v4-s4-browser-check.spec.ts`
 - **淘汰条件**: 若未来接入服务端原生无头截图合成管线或标准视觉测试报告组件，可替换 `about:blank` Canvas 合成步骤并简化 CDP 切换逻辑（`Replace`）。
+
+## [MECH-045] 结单前模型错早退、拒批零改动诚实失败、直连流式错拦截与工作流评审角色路由收敛
+- **状态**: active
+- **动作**: Tighten
+- **来源**: Wave 17 纯国模全链路实测（Slots 1, 2, 4, 6）· `src/runtime/{worker-guard,worker-pi-exec,profiles}.ts` + `src/runtime/workflows/runner.ts` + `src/runtime/direct-threads/{pi-driver-helpers,pi-driver}.ts`
+- **根因契约**: ① `worker-guard.ts` 的 `agent_before_settle` 在上游返回 `stopReason === 'error'` 时仍照常执行 `verifyCommands`，导致每轮 429 后立即无退避补发一次请求并将 `turns` 推高至 `2`，破坏 `worker-pi-exec.ts` 的退避窗与 `turns <= 1` 备用触发条件；② `WorkflowRunner.runAgentBranch` 将默认解析模型作为显式 `initial.model` 传给 `tasks.start` 且 `profiles.ts` 未把 `reviewer` 预设映射至 `settings.models.reviewer`，导致未锁模工作流步骤无法触发 `[MECH-016]` `roleCfg.fallback` 且对抗评审误用 `fastWorker`；③ `PiDirectDriver` 忽略 `message_end` `stopReason === 'error'`/`errorMessage`，使流式 429 静默结单为 `idle / completed`；④ 老板拒绝 `tool_approval` 后模型若遵守指令停手零改码，`worker-pi-exec.ts` 仍调用 `finalizePiTaskDelivery` 结算为绿色 `completed`。现收敛四处边界：模型异常终止时跳过 `agent_before_settle` 校验；`ResolvedProfile` 区分显式 `pinnedModel` 以放行未锁模工作流按角色触发备用并令 `reviewer` 预设对齐 `settings.models.reviewer`；`attachPiTurnSubscription` 统一捕获 `stopReason === 'error'/'aborted'` 与 `auto_retry_end` 失败并返回给 `PiDirectDriver`；老板拒批且零文件补丁落盘时跳过无意义 Diff 复核并以 `finishFailed` 诚实结单。
+- **提升了什么**: 消除 429 并发翻倍雪崩、修复工作流评审角色错配与未锁模步骤备用失效、杜绝直连 Pi 与审批拒批任务的假绿 `completed` 幻觉。
+- **损害与代价**: `ResolvedProfile` 新增可选 `pinnedModel` 标记（向后兼容，对显式锁模预设保持 `0%` 代换）；编码任务在某次工具被拒后若未改任何代码则明确落为 `failed`（待老板看清原因后决定重派），仅当改用安全编辑产出补丁时才继续验收完成。
+- **证伪单测**: `tests/v814-w17-quota-and-profile-routing.spec.ts`, `tests/v814-w17-tristate-settle-honesty.spec.ts`
+- **淘汰条件**: 若未来 Pi 运行时在底层原生统一封装 `stopReason='error'` 异常抛出、审批中断终态码及角色备用调度，可简化对应扩展胶水（`Simplify`）。

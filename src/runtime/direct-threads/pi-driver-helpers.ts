@@ -37,8 +37,11 @@ export function loadPromptImages(attachments: DirectTurnInput['attachments']) {
   })
 }
 
-export function attachPiTurnSubscription(session: AgentSession, callbacks: DirectTurnCallbacks): { readonly unsub: () => void; readonly getText: () => string } {
-  let assistantText = '', needMessageGap = false
+export function attachPiTurnSubscription(session: AgentSession, callbacks: DirectTurnCallbacks): {
+  readonly unsub: () => void; readonly getText: () => string
+  readonly getError: () => string | undefined; readonly isAborted: () => boolean
+} {
+  let assistantText = '', needMessageGap = false, lastError: string | undefined, stopAborted = false
   const toolStartedAt = new Map<string, number>()
   const unsub = session.subscribe(ev => {
     if (ev.type === 'message_update') {
@@ -48,7 +51,19 @@ export function attachPiTurnSubscription(session: AgentSession, callbacks: Direc
         assistantText += ae.delta; callbacks.onAssistantDelta(ae.delta)
       } else if (ae.type === 'thinking_delta' && ae.delta) callbacks.onReasoningDelta(ae.delta)
     } else if (ev.type === 'message_end' && (ev as { message?: { role?: unknown } }).message?.role === 'assistant') {
+      const msg = (ev as { message?: { stopReason?: unknown; errorMessage?: unknown } }).message
+      if (msg?.stopReason === 'error') {
+        lastError = typeof msg.errorMessage === 'string' && msg.errorMessage.trim() ? msg.errorMessage.trim() : '模型请求异常中断'
+        stopAborted = false
+      } else if (msg?.stopReason === 'aborted') {
+        stopAborted = true; lastError = undefined
+      } else {
+        lastError = undefined; stopAborted = false
+      }
       callbacks.onAssistantMessageEnd?.(); needMessageGap = true
+    } else if (ev.type === 'auto_retry_end') {
+      const re = ev as { success?: unknown; finalError?: unknown }
+      if (!re.success && typeof re.finalError === 'string' && re.finalError.trim()) lastError = re.finalError.trim()
     } else if (ev.type === 'tool_execution_start') {
       const cid = ev.toolCallId || `tc-${Date.now()}`; toolStartedAt.set(cid, Date.now())
       callbacks.onToolStart({ callId: cid, name: ev.toolName, category: classifyToolCategory(ev.toolName), summary: summarizeToolArgs(ev.args), inputPreview: previewText(ev.args, 500) })
@@ -58,7 +73,7 @@ export function attachPiTurnSubscription(session: AgentSession, callbacks: Direc
       callbacks.onToolEnd({ callId: cid, name: ev.toolName, status: ev.isError ? 'failed' : 'completed', outputPreview: previewText(ev.result, 800), ...(diffPreview ? { diffPreview } : {}), ...(started ? { durationMs: Date.now() - started } : {}) })
     }
   })
-  return { unsub, getText: () => assistantText }
+  return { unsub, getText: () => assistantText, getError: () => lastError, isAborted: () => stopAborted }
 }
 
 type StatsSnap = ReturnType<AgentSession['getSessionStats']>
