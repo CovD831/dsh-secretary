@@ -303,4 +303,112 @@
 - **证伪单测**: `tests/v810-socket-ssrf-rebinding.spec.ts`, `tests/stage7-web-tools.spec.ts`
 - **淘汰条件**: 若未来所有出站流量均强制经带策略执行能力的用户态安全透明代理/eBPF 出口网关统一拦截并固定解析，可收敛应用层自定义 `Agent` 与 socket 钩子（`Simplify`）。
 
+## [MECH-031] 三桥截断前 Vault 明文统一脱敏与 M1/M4 记忆默认 `workspace` 收紧
+- **状态**: active
+- **动作**: Tighten
+- **来源**: Wave 15–16（`T2-A` + `T2-B` + `F1/F2/F4/B1`，未提交工作树） · `src/runtime/vault-scrub.ts` + `src/runtime/direct-threads/thread-briefing.ts` + `src/runtime/workflows/check-rework.ts` + `src/runtime/watch-probes.ts` + `src/server/app.ts` + `src/memory/proposal-check.ts` + `src/memory/dreamer-deep.ts` + `src/memory/user-crud.ts` + `src/server/memory-routes.ts` + `src/runtime/process-control.ts` + `src/server/http-server.ts` + `src/storage/thread-store.ts` + `src/runtime/sandbox-risk.ts` + `src/runtime/acceptance-freeze.ts`
+- **根因契约**: ① 新增共享脱敏原语 `scrubVaultAndRedact`（`src/runtime/vault-scrub.ts`），强制在**任何长度切片/截断前**先对全量 Vault 明文（含长度 4–5 的原文/URL 编码/Base64 变体）执行擦除并叠加 `redactValue`，`getVaultSecrets` 异常时 fail-closed 返回 `[REDACTED:VAULT_UNAVAILABLE]`；收口工位交接简报（`thread-briefing.ts`）、工作流 `check`/`gate` 返工摘要（`workflows/check-rework.ts`）与外部追踪探测结果（`watch-probes.ts`）三桥并通过 `app.ts` 注入 `connectors.vault.allValues()`；② 记忆 `buildMemoryEntry`（`proposal-check.ts`）与深度整理（`dreamer-deep.ts`）将 M1/M4 默认 `clearance` 由 `'public'` 收紧为 `'workspace'`，杜绝未显式标记公开的个人记忆外泄至 `PeerEnvoy` / `AgentPack`；③ 同步加固 `user-crud.ts` + `memory-routes.ts`（`pin/unpin` 字段契约一致）、`http-server.ts`（非法 URI 编码 / `NaN` 分页与坏 JSON 边界转 `400`、`PUT /api/workspaces` 拒数组防清空）、`sandbox-risk.ts`（`--dry-run=false` 与 `--no-dry-run` 否定旗标拦截）、`thread-store.ts`（重启中断态友好标识）与 `acceptance-freeze.ts` / `process-control.ts`。
+- **提升了什么**: 消除长文本截断劈开密钥导致的 Vault 明文漏网及短密钥编码逃逸，阻断私人记忆默认滑入对外 `public` 域，并补齐 HTTP/沙箱/记忆接口的边界防护与三态诚实。
+- **损害与代价**: 新增 `src/runtime/vault-scrub.ts`（27 行）；三桥文本在切片前多一次全量 Vault 字符串匹配与正则脱敏开销；需要对外共享的 M1/M4 记忆须显式声明 `clearance: 'public'`。
+- **证伪单测**: `tests/w16-t2ab-vault-clearance.spec.ts`, `tests/w15-http-sandbox-hygiene.spec.ts`, `tests/w15-fences-workflow-storage.spec.ts`
+- **淘汰条件**: 若未来全链路运行态文本与记忆库统一迁入带字段级密文/访问标签（MAC）的集中秘密代理与零明文内核边界，可移除应用层字符串预擦除胶水（`Simplify`）。
 
+## [MECH-032] 死进程精确接管状态目录锁、总秘动态日期注入、离线 CLI 快探与异步存储扫描
+- **状态**: active
+- **动作**: Tighten
+- **来源**: Wave 15–16（`T2-C` + `T2-D` + `T2-E` + `T2-F` + 325-msg INP，未提交工作树） · `src/runtime/host-lock.ts` + `src/runtime/secretary-host.ts` + `src/runtime/subagent-delegation.ts` + `src/runtime/secretary-context.ts` + `src/runtime/direct-threads/claude-driver.ts` + `src/runtime/storage-hygiene-external.ts` + `src/runtime/storage-hygiene.ts` + `src/server/storage-routes.ts` + `app/src/components/composer/RichComposer.tsx` + `app/src/components/timeline/TurnCollapseGroup.tsx`
+- **根因契约**: ① 新增 `acquireStateDirLock`（`src/runtime/host-lock.ts`），在 `proper-lockfile`（`stale: 30s`）之上写入含 `pid`/`lstart` 的 `owner.json` 并 `utimesSync` 恢复锁目录 `mtime` 保住 15s 心跳；遇到 `ELOCKED`/`ENOTEMPTY` 时仅在 `ESRCH` 或 `capturePgidIdentity(pid).lstart !== owner.lstart` 确证属主已死时清理并精确接管，既解除崩溃循环重启卡锁又杜绝误抢活锁；② `secretary-context.ts` 在相对时间词触发时动态注入本地日期/星期上下文，消除总秘日期盲区导致的无效子代理派发，并协同 `subagent-delegation.ts` 收紧委托边界；③ `claude-driver.ts` 冷启动前增加 2.5s `probeClaudeHttpEndpoint` 快探（脱敏报错）快速识别离线/鉴权异常端点；④ `storage-hygiene-external.ts` / `storage-hygiene.ts` 改为异步遍历扫描并在 `storage-routes.ts` 引入 `inFlightScans` 同参去重，消除同步盘扫阻塞 `/api/health` 事件循环；⑤ 前端 `RichComposer.tsx` 折叠粘贴原始 ANSI 转义长块，`TurnCollapseGroup.tsx` 优化长会话渲染降低 325-msg INP 抖动。
+- **提升了什么**: 消除崩溃重启 30s 假死锁、总秘日期盲派浪费、离线 Claude 端点盲等与大目录盘扫拖垮主事件循环问题，同时显著改善长会话输入与折叠渲染响应度。
+- **损害与代价**: 新增 `src/runtime/host-lock.ts`（77 行）；`acquireStateDirLock` 抢锁失败路径多一次 `ps` 身份核验；冷启动 Claude 直连多一次 ≤2.5s 探测请求（离线时反而缩短等待）；`storage-routes.ts` 并发同参扫描复用同一在途 Promise（瞬时并发读写可能略滞后于最后毫秒变动）。
+- **证伪单测**: `tests/w16-t2cef-lock-date-claude.spec.ts`, `tests/w16-t2d-async-storage-scan.spec.ts`, `tests/w15-frontend-inp-ansi.spec.ts`
+- **淘汰条件**: 若未来状态目录锁统一迁入操作系统 `flock`/内核租约服务、存储扫描交由独立 worker 进程维护增量索引，可收敛 `host-lock.ts` 与 `inFlightScans` 内存去重层（`Simplify`）。
+
+## [MECH-033] 物理回环门控 A2A 外交控制面、两步预览 `AgentPack` 与移动/工作流返工交互一致性
+- **状态**: active
+- **动作**: Add
+- **来源**: Wave 15–16（`H1-A/B` + `H2-1..4` + `w15-fix-4`，未提交工作树） · `src/server/interconnect-control-routes.ts` + `src/server/app-routes.ts` + `src/runtime/interconnect/index.ts` + `app/src/lib/api-interconnect.ts` + `app/src/components/governance/SettingsInterconnectCard.tsx` + `app/src/components/governance/GovernanceModal.tsx` + `app/src/components/timeline/ThreadErrorRescueBar.tsx` + `app/src/components/composer/RulingDock.tsx` + `app/src/components/dock/FocusWatchSection.tsx` + `src/runtime/workflows/runner.ts` + `src/runtime/rulings.ts`
+- **根因契约**: ① 新增 `src/server/interconnect-control-routes.ts` 并挂载至 `app-routes.ts`，所有 `/api/interconnect/*` 控制面端点强制 `isPhysicalLoopback` 拦截非本机访问；启停总开关联动 `server.rebind` 切换监听地址；签发 Bearer 令牌强制 `X-DSH-Human-Reveal` 头且明文仅一次性返回；`AgentPack` 导入强校验体积上限、`CODE_EXT_RE` 拒代码文件与 `timingSafeEqual` 完整性摘要，并落实 `dryRun: true` 预览与 `dryRun: false, confirm: true` 二次确认两步流；② 同步补齐 `interconnect/index.ts` 工具提示、`api-interconnect.ts` 与 `SettingsInterconnectCard.tsx`（挂入「设置 → 高级 → 运维与通知 → 外部智能体互联与能力包」）；③ `rulings.ts` 与 `workflows/runner.ts` 为可返工审批门透传 `canRework: true`，协同 `RulingDock.tsx`（准确呈现「打回返工」而非误导「取消」及拒批批注输入）、`ThreadErrorRescueBar.tsx`、`GovernanceModal.tsx`、`FocusWatchSection.tsx` 与移动样式完成 `>=44px` 触控热区、桌面起始卡片宽度、高级工具开关语义及狭屏标题防重叠一致性收口。
+- **提升了什么**: 闭环打通 `[MECH-025]` A2A 入站授权签发与 `AgentPack` 导入导出可视化控制面且守死物理回环安全边界；消除移动端触控过小、桌面空态卡片挤压、高级开关文案反转及可返工门提示失真等高频体验缺陷。
+- **损害与代价**: 新增 `src/server/interconnect-control-routes.ts`（254 行）、`app/src/lib/api-interconnect.ts` 与 `SettingsInterconnectCard.tsx`；`AgentPack` 导入操作需两次显式确认（预览→确认）；令牌签发仅限本机物理回环且明文只显示一次，丢失须吊销重签。
+- **证伪单测**: `tests/w16-h1-interconnect-agentpack-routes.spec.ts`, `tests/w16-h1h2-interconnect-ui-ux.spec.ts`, `tests/w15-frontend-parity-a11y-mobile.spec.ts`
+- **淘汰条件**: 若未来多机互联与能力分发改由带 OS Keychain/Passkey 签名与独立管理代理的统一控制面板承载，可收敛 `interconnect-control-routes.ts` 与 `SettingsInterconnectCard.tsx`（`Simplify`）。
+
+## [MECH-034] 物理回环门控群聊情报入站网关、`untrusted` 污点隔离与 `im-gateway` 双轨桥接
+- **状态**: active
+- **动作**: Add
+- **来源**: 方案 A（群聊情报闭环：`Downloads/监控` `im-gateway` 拉/推双轨接入，隔离外部群消息防提示注入） · `src/runtime/inbound-signals.ts` + `src/runtime/inbound-signal-parse.ts` + `src/server/inbound-signal-routes.ts` + `src/server/{mobile-net,mobile-auth,v4-mobile-routes,relay-hub,app,app-routes}.ts` + `src/runtime/{notification-types,notifications}.ts` + `app/src/lib/{api-inbound-signals,settings-catalog}.ts` + `app/src/components/governance/{SettingsInboundSignalsCard,GovernanceModal,McpServersPanel,SettingsNotificationsPanel}.tsx` + `app/src/components/timeline/{InboundSignalCard,DeliveryReceiptCard,SecretaryFeed}.tsx`
+- **根因契约**: ① `InboundSignalManager`（`inbound-signals.ts`）+ `parseInboundEnvelope`（`inbound-signal-parse.ts`）为外部群聊（微信/QQ/Telegram）入站提供独立数据面通道：SHA-256 `timingSafeEqual` 校验且库内零明文令牌、跨通道 IDOR 拦截、`signal_id`/`digest_id` 幂等去重、单日配额限流（`429`）、`test: true` 探针零污染旁路、先调 `scrubVaultAndRedact` 再切片防截断漏秘、所有 M0 `inbound.*` 事件强制标 `taint: 'untrusted'`，且仅通过带随机 `nonce` 的 `<untrusted_inbound_signals>` 边界（转义伪造闭合标签）注入总秘上下文并可单向回写关联长期事项 `matter` 笔记；② 控制面 `/api/inbound-signals/*` 强制 `isPhysicalLoopback`，签发/轮换令牌强制 `X-DSH-Human-Reveal: 1`，数据面 `/inbound/signals*`（限 `64KB` JSON）受 `allowRemote` 独立开关与 `mobileEnabled || a2aEnabled || allowRemote` 三路联动 `server.rebind` 保护；③ 内置 `im-gateway` `:8765/api/health` 连通探测（含本机受保护端口 SSRF 拦截）与一键 `McpRegistry` 挂载（`deferred` + `trigger_digest_now: 'ask'`），前端设置页与对话流分别提供闭环配置卡与带「外部不可信源」标记的 `InboundSignalCard`（支持一键交给总秘查证与 `P0` 可选推送）。
+- **提升了什么**: 在不把 Python `im-gateway` 采集器重造一遍、不破环 `Quiet Atelier` 单入口前提下，打通多群监控“拉（MCP 按需查）+ 推（Webhook 秒级告警与摘要）”双轨闭环，并封死群内恶意文本通过入站渠道穿透成系统指令的风险面。
+- **损害与代价**: 新增 `inbound-signals.ts`/`inbound-signal-parse.ts`/`inbound-signal-routes.ts` 及前端卡组件；开启 `allowRemote` 接收局域网小号推送时服务器会绑定至 `0.0.0.0`（其余 `/api/*` 与控制面仍受原有物理回环/移动端鉴权保护）；入站数据面单包限 `64KB`、单通道日配额默认 `200` 条。
+- **证伪单测**: `tests/v811-inbound-signals-gateway.spec.ts`, `tests/v811-inbound-signals-ui.spec.ts`
+- **淘汰条件**: 若未来多平台 IM 采集器统一收编为宿主机本地只读事件插件且内建原生信封签名，可简化 `inbound-signal-routes.ts` 局域网 Bearer 网关层（`Simplify`）。
+
+## [MECH-035] 内置原生群聊监控引擎（usernoted + OneBot 11 + trigram FTS5 直连）
+- **状态**: active
+- **动作**: Add
+- **来源**: 老板要求将 `/Users/abab/Downloads/监控` (`im-gateway`) 原生融入 `dsh-secretary`，消除双进程双击启动与多跳 MCP/HTTP 桥接复杂度。
+- **根因契约**: 原独立 Python 进程导致老板需维护第二个终端脚本且高优群消息多绕一层本地桥。现用 Node.js 26 内置 `node:sqlite` (`fts5 tokenize='trigram'`) 与纯 TS `bplist00` 解析器原生集成至主进程（`src/runtime/im-monitor/*` + `/api/im-monitor/*`），首次轮询以 `cursor = MAX(rec_id)` 防历史洪峰，复用 `[MECH-034]` `InboundSignalManager.ingestDirect` 直推入 M0 (`taint: 'untrusted'`) 与对话流。
+- **提升了什么**: 实现了「零额外进程 / 零双击启动」的本机微信/QQ/Telegram 群聊实时监控、0-Token 规则与脉冲突发降噪、中文子串 FTS5 归档检索，以及设置一级入口（「连接器与运营 → 群聊监控」）内免终端一键生成 macOS `总秘工作台.app` 桌面启动器、直达完全磁盘访问权限面板与界面内自动重连重启生效。
+- **损害与代价**: 新增 `src/runtime/im-monitor/*`、`src/runtime/mac-desktop-host.ts`、`/api/im-monitor/*` 与 `im_*` 4 个只读探员工具；`im-monitor.sqlite` 为可重建衍生投影（写入前强过 `scrubVaultAndRedact`），`usernoted` 仅通过复制 `-wal/-shm` 临时只读快照读取，在未授权「完全磁盘访问权限」时显式降级报错 `needsFda` 并引导界面三步闭环；`.app` 安装与自重启接口强制物理回环且校验 `X-DSH-Human-Reveal: 1`。
+- **证伪单测**: `tests/v811-native-im-monitor.spec.ts`, `tests/v811-ops-workbench-ui.spec.ts`, `tests/v811-zero-terminal-host.spec.ts`
+- **淘汰条件**: 若苹果后续版本彻底移除本地 `usernoted` SQLite 或即时通讯客户端提供官方本机订阅 API，可插拔替换 `UsernotedCollector` 保留规则引擎与检索库（`Replace`）。
+
+## [MECH-036] 持久浏览器账号工位与上架前预览拍板闸（ego_stage_publish）
+- **状态**: active
+- **动作**: Add
+- **来源**: `[MECH-024]` 后老板推进方案 B：将一次性浏览器工具升级为自媒体/运营可持续复用的持久账号空间与可视化发布确认流。
+- **根因契约**: 原 `ego-browser` 绑定一次性任务空间 (`dsh:<taskId>:<slug>`) 并在任务终态销毁，导致小红书/抖音/闲鱼/Muse 每次重登；同时点击发布前缺乏可视化实景核对。现新增 `EgoAccountRegistry` 维护命名持久空间 `dsh:acct:<id>` 与单账号内存互斥租约（`409` 防并发抢号，任务销毁只清理非 `acct` 空间并自动释放租约），并新增 `ego_stage_publish` 在发布前抓拍 `ops-*.png` 推送 `OpsDraftCard` 强制走单次 `'once'` 审批（批即自动点发布，拒并含 `"微调"` 即移交真浏览器人工调整）。
+- **提升了什么**: 平台登录态跨任务持久免重复扫码，并发多任务不会互相顶号触发平台风控；老板在工作台时间线即可结合标题、文案、素材列表与页面实景截图一目了然拍板。
+- **损害与代价**: 新增 `accounts.ts`、`stage-publish.ts`、`ego-account-routes.ts`、`EgoAccountsPanel.tsx` 与 `OpsDraftCard.tsx`；占用少量 `KV` 状态与 `<stateDir>/browser-checks/ops-*.png` 截图磁盘空间，且坚持发布动作强制 `'once'` 单次审批不可记忆跳过。
+- **证伪单测**: `tests/v811-ego-accounts-publish.spec.ts`, `tests/v811-ops-workbench-ui.spec.ts`, `tests/v88-ego-browser-bridge.spec.ts`
+- **淘汰条件**: 若后续 `ego-browser` 宿主原生支持服务端账号容器及发布沙盒回放协议，可收敛本地 `KV` 租约状态至宿主原生 API（`Simplify`）。
+
+## [MECH-037] 群聊情报三级注意力分流、同群滚动连发聚合与分群盯防状态机
+- **状态**: active
+- **动作**: Tighten
+- **来源**: `[MECH-035]` 联调通过后按 Calm Technology 优化信息过载 · `src/runtime/im-monitor/{rule-engine,store,aggregator,service}.ts` + `src/runtime/inbound-signals.ts` + `src/server/{app,ops-wiring,im-monitor-routes}.ts` + `app/src/hooks/useImInbox.ts` + `app/src/lib/{focus-count,topbar-island,api-inbound-signals}.ts` + `app/src/components/dock/{FocusInboxPanel,FocusImSignalsSection}.tsx` + `app/src/components/governance/{SettingsInboundSignalsCard,ImMonitorChatsSection,ImMonitorRulesSection}.tsx`
+- **根因契约**: 此前命中规则或时段摘要一律直接调用 `appendFeed` 插入总秘主对话流并注入 `consumePendingPrompt`，在老板专注处理其他工作时会打断心流、污染模型上下文且无法销账；单条命中即推卡在群内连续发言场景下易碎片刷屏，且全群共用一套词表。现改为三级注意力分流：① 默认 `deliveryMode='inbox'` 跳过 `appendFeed`/`enqueuePending`（保留 M0 `taint: 'untrusted'` 事件、事项笔记与 Bus 事件），归集进 SQLite `signals.read_at IS NULL` 待阅收件箱与顶栏铃铛未读角标（`TopbarFocusPopover` / `FocusImSignalsSection` 支持「交给总秘跟进 / 稍后提醒我 / 归入事项 / 已读忽略」闭环），`inbox_notify` 仅在 `P0` 时经参数化 `osascript` argv（零命令拼接）配合每群冷却发系统横幅，同时在总秘工具表挂载只读 `im_*` 查群工具支持随问随答；② `ImIncidentAggregator` 在 `mergeWindowSeconds`（默认 12s）内将同群连发上下文与媒体/截断标记就地合并至同一未读 `signal_id`（`message_count++`、升级高优先级与多行摘录）；③ 规则引擎新增 `selfAliases`（`@我` 直提）与时间/DDL `action_cue` 正则提权，以及 `chatTiers` 按群覆盖 `watch / digest_only / ignore`（`digest_only` 静默留库汇总进摘要而不弹单条告警）。
+- **提升了什么**: 消除主聊天框刷屏与无关上下文污染，同群连发收拢为单张完整事件卡并可按群定级与一键销账/转追踪/归档事项，同时诚实标注 `usernoted` ~190B 截断与图片占位边界。
+- **损害与代价**: 新增 `src/runtime/im-monitor/aggregator.ts`、`app/src/hooks/useImInbox.ts`、`FocusImSignalsSection.tsx` 与 `ImMonitorChatsSection.tsx`；旧版 `signals`/`digests` SQLite 表通过 `PRAGMA table_info` 自动追加 `read_at`/`updated_at` 等衍生列（依然保持可删可重建只读投影）；需用户习惯在右上角铃铛/「待处理」而非主聊天流查收群信号（可随时一键切回 `直推对话流`）。
+- **证伪单测**: `tests/v811-im-attention-routing.spec.ts`, `tests/v811-native-im-monitor.spec.ts`
+- **淘汰条件**: 若未来平台官方提供完整会话级消息订阅接口并由统一桌面通知中心原生承载已读同步与线程聚合，可简化 `ImIncidentAggregator` 本地时间窗合并与 `usernoted` 截断提示胶水（`Simplify`）。
+
+## [MECH-038] 前端快照-实时流单调对账账本（WorkbenchStateLedger）
+- **状态**: active
+- **动作**: Add
+- **来源**: 吸收 Alma `threadStateLedger` · `app/src/lib/state-ledger.ts` + `app/src/hooks/{useWorkbenchData,workbench-bus-events,useSecretarySend}.ts` + `app/src/App.tsx`
+- **根因契约**: 此前 `bootstrap()` 与断线重连 `handleReconnect()` 在 HTTP 请求返回后对 `threads`/`feed`/`timeline` 直接执行整表 `setState` 覆盖；手机弱网高延迟下重连成功后，新连接先推入的 `thread.delta`、`thread.item`、`feed.appended`、乐观发送及 `thread.deleted` 会在毫秒级后被迟到的 HTTP 快照冲掉或复活。现以 `WorkbenchStateLedger` 记录每条 `feed`/`timeline`/`thread` 实体的最后实时写入与墓碑时间戳：仅当某条目未在请求发出后被实时流更新、或处于显式墓碑后发起的新权威拉取，才允许由快照替换或移除，否则严格走单调合并。
+- **提升了什么**: 消除弱网/中继重连瞬间流式回复闪退丢失、乐观消息闪烁与已删工位短暂复活问题，且在 `resetSecretaryChat` 等权威清空时仍能正确收敛。
+- **损害与代价**: 新增 `app/src/lib/state-ledger.ts`（约 127 行）及按 `MAX_ENTRIES=1024` 截断的内存时间戳映射；对依赖后端时间同步的极端时钟回拨无影响（完全基于客户端单次会话 `Date.now()` 相对序比较）。
+- **证伪单测**: `tests/v812-state-ledger-and-framer.spec.ts`
+- **淘汰条件**: 若未来前端全面改为基于服务端统一单调游标（如全体状态单一事务版本号）的增量 Patch 状态机而不再存在全量 HTTP 快照覆盖路径，可收敛此合并账本（`Simplify`）。
+
+## [MECH-039] 同构 WebCrypto 零知识端到端加密中继隧道（RelayE2E）
+- **状态**: active
+- **动作**: Add
+- **来源**: 吸收 Alma `relayE2E` 与 CodexHost `Relay v2` · `src/server/{relay-e2e,relay-hub,relay-client,mobile-wan,mobile-auth,v4-mobile-routes}.ts` + `app/src/lib/{relay-e2e,fleet-store,sse,api*}.ts` + `app/src/hooks/useMobileAccess.ts` + `app/src/components/{MobileFleetDrawer,MobileFleetAddForm}.tsx` + `app/src/components/governance/MobileWanControls.tsx`
+- **根因契约**: 此前公网 `RelayHub`（`/d/<nodeId>/`）在中继节点明文终结 HTTP 与 WebSocket 业务流，第三方/自建公网中继可直接窥见代码 Diff、对话正文与 `sessionToken`。现由桌面宿主在 `ConnectorVault` 托管 256-bit 随机主密钥 `mobile:relay-e2e-key`，仅通过扫码链接 `#fragment`（`&e2e=...`，浏览器绝不发送给中继服务端）下发给客户端；客户端与宿主经 `RelayHub` 透传 `/api/e2e/ws` 完成临时 P-256 ECDH + HKDF-SHA256 + 双向 HMAC 确认，建立严格递增序号防重放的 AES-256-GCM 密文复用隧道（支持 256KB 分片大载荷与实时事件流订阅），同时提供 `e2eOnly` 开关以 `426` 阻断明文访问；宿主向 `127.0.0.1` 回环转发继续硬注入 `x-dsh-relay-hop: 1`，守死本机回环高危控制面 `403` 防线不降级。
+- **提升了什么**: 零第三方依赖使中继服务器退化为零知识盲转发管道，兼具前向安全性、抗中继主动 MITM 与免装手机 App 的 PWA 体验，同时保持对未携带 `e2eKey` 的局域网/Cloudflare 隧道与旧版通道零破坏兼容。
+- **损害与代价**: 新增 `src/server/relay-e2e.ts` 与 `app/src/lib/relay-e2e.ts`；首次切换至中继加密通道多一次 1-RTT ECDH+HMAC 握手开销；若桌面端轮换 `e2eKey`（`rotateE2eKey`）或启用 `e2eOnly`，旧手机端必须重新扫码同步新密钥（明确报 `E2E_AUTH_FAILED` 而非静默降级）。
+- **证伪单测**: `tests/v812-relay-e2e-and-sidechat.spec.ts`, `tests/v4-wan-multidevice.spec.ts`
+- **淘汰条件**: 若未来多设备传输全部迁移至具备端到端内建身份密钥的 P2P Mesh（如 WireGuard/QUIC 直连）且废除中心化 WebSocket 中继，可整体淘汰 `relay-e2e`（`Prune`）。
+
+## [MECH-040] 直连工位旁路只读快问（Side Chat）
+- **状态**: active
+- **动作**: Add
+- **来源**: 吸收 CodexHost `external-thread-side-chats` · `src/runtime/direct-threads/side-chat.ts` + `src/server/{v4-side-chat-routes,app-routes,app}.ts` + `app/src/lib/api.ts` + `app/src/components/dock/{ThreadSideChatBox,DiffDockThreadPane}.tsx` + `app/src/components/mobile/MobileSourceSheet.tsx`
+- **根因契约**: 用户在直连工位（尤其代码变更审阅态）想就某个改动文件或细节快速核实疑问时，此前只能发消息给主工位执行器（打断执行流并永久污染主线程历史及上下文预算）。现新增 `POST /api/threads/:id/side-chat` 挂载 `runThreadSideChat`：复用 `handoff-pack.ts` 采集的 Live Diff 与工位上下文经 `scrubVaultAndRedact` 脱敏后，使用 `SessionManager.inMemory` 拉起仅含只读工具（`read/grep/find/ls/git_readonly` + `checkReadonlyToolGuard`）的瞬时只读问答会话，受 45s/6 轮/60K Token 硬上限约束，零写入 `ThreadStore` 也不触碰主线程 Driver，仅将实际消耗记入 `usage.recorded`（`role: 'side_chat'`）。
+- **提升了什么**: 桌面 Diff 审阅栏与移动端「变更」页均支持随时折叠展开就地核实改动原因，不打断正在运行的后台任务也不膨胀主线程上下文。
+- **损害与代价**: 新增 `side-chat.ts`、`v4-side-chat-routes.ts` 与 `ThreadSideChatBox.tsx`；旁路快问的短期多轮上下文仅保存在前端内存（切出刷新后不持久化），且每次提问消耗独立一次性只读模型预算（受硬上限保护）。
+- **证伪单测**: `tests/v812-relay-e2e-and-sidechat.spec.ts`
+- **淘汰条件**: 若未来底层直连 Driver 普遍原生支持无副作用临时分支只读快问且无需独立上下文组装胶水，可将执行内核切换为 Driver 原生 ephemeral fork（`Simplify`）。
+
+## [MECH-041] 活跃任务宿主机防休眠（`caffeinate` 租约）与分块零重扫有界 UTF-8 行帧器
+- **状态**: active
+- **动作**: Add
+- **来源**: 吸收 Alma `PM-520` 活跃唤醒锁与 CodexHost `jsonl.ts` 帧切分 · `src/runtime/host-wakelock.ts` + `src/runtime/cli-adapters/line-reader.ts` + `src/runtime/cli-adapters/sandbox-cli.ts` + `src/server/{ops-wiring,app}.ts`
+- **根因契约**: ① macOS 离席远程派活场景下，后台运行长耗时任务或直连工位期间宿主机进入空闲休眠会直接挂起进程并掐断 Relay 连接；现新增 `HostWakeLockManager` 监听 Bus 忙态与临时租约（如旁路快问），仅在 `darwin` 活跃期间按需派生 `/usr/bin/caffeinate -i -w <pid>`（借内核 `-w` 绑定宿主 PID 防强杀遗留孤儿），归零防抖 1.5s 自动退出；② 原 `sandbox-cli.ts` `attachLineReader` 在每次 `data` 事件对 `Buffer` 切片提前 `toString('utf8')` 并整串正则 `split`，存在跨 chunk 截断 3 字节中文 UTF-8 乱码、$O(N^2)$ 重扫以及超大无换行输出撑爆 V8 内存的风险；现替换为 `attachBoundedLineReader`，仅在当前新块用 `Buffer.indexOf(0x0a)` 切分并在 `maxLineBytes`（默认 64MB）溢出时安全丢弃至下一换行恢复。
+- **提升了什么**: 保障离席手机控电脑长跑任务不因 Mac 休眠断联，同时消灭子进程管道跨块中文乱码与大帧扫描性能/内存隐患。
+- **损害与代价**: 新增 `host-wakelock.ts` 与 `line-reader.ts`；活跃期间在 macOS 多 1 个极轻量 `caffeinate -i -w` 系统子进程；超过 64MB 的单行畸形输出会被丢弃并触发 `onOverflow` 保护内存。
+- **证伪单测**: `tests/v812-state-ledger-and-framer.spec.ts`
+- **淘汰条件**: 当后端常驻宿主转为独立服务端守护模式（如 macOS LaunchDaemon 原生 Power Assertion API 绑进系统级壳）或节点升级提供原生有界行流转换器时可替换或简化对应模块（`Simplify`）。

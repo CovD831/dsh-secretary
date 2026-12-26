@@ -1,25 +1,25 @@
-# STATUS — dsh-secretary (`v3-pi-core` · v8.10 `[MECH-028]` + `[MECH-029]` + `[MECH-030]`)
+# STATUS — dsh-secretary (`v3-pi-core` · v8.12 `[MECH-031]`–`[MECH-041]` 已落盘)
 
-> 更新日期：2026-12-26 ｜ 基线提交：`d388567`（`v3-pi-core`）｜ 产物：`app/dist/` 与 `lib/` 已最新构建
+> 更新日期：2026-12-27 ｜ 基线代码提交：`031d315`（`v3-pi-core`）｜ 产物：`app/dist/` 与 `lib/` 已构建
 
-## 当前基线
-- **v8.9 基线（`fa67c1d`）**：命名非 Git 事务空间 / `WorkItem(matter)` 与 `Watch` 收敛（`[MECH-026]`）+ Worktree 安全回收与存储瘦身（`[MECH-027]`）。
-- **`[MECH-028]` 跨沙箱外部写门禁与工作流 `check` 门返工（`0c72823`）**：
-  - `src/runtime/sandbox-risk.ts`, `src/runtime/sandbox.ts`, `src/runtime/capabilities.ts`：分段补齐 HTTP 写请求、`* publish`/`twine`/`gem`/`docker push`/`kubectl`/`helm`/`terraform` 外部写 `ask` 门，并修复串联命令 `readonly` 洗白 `spend` 绕过。
-  - `src/runtime/workflows/{types,check-rework,runner,store,index}.ts` + 前端工作流 rail/编辑器：零 Token 沙箱脚本门 `check`（三态诚实 + 硬红线）与有界打回 `reworkToStep`（`maxReworks <= 2` 原地复用 `worktree`/`taskId`）。
-- **`[MECH-029]` 租约级越组子进程与双 Fork 孤儿树收割（`cdde4af`）**：
-  - `src/runtime/process-reaper.ts`, `src/runtime/process-control.ts`, `src/runtime/sandbox.ts`, `src/runtime/cli-adapters/sandbox-cli.ts`, `src/runtime/long-run-control.ts`：`buildSandboxChildEnv` 注入 `DSH_PROC_LEASE`；`killProcessGroup` -> `reapProcessTree` 于发 `SIGTERM` 前采样 `ps eww` 快照捕获 `setsid` / `ppid=1` 逃逸子树（严格保护 `0/1`、`selfPid` 与全量祖先 `protectedPids`/`protectedPgids`），宽限窗后再采快照补发 `SIGKILL`。
-- **`[MECH-030]` 出站固定 DNS 与 Connected-Socket 远端 IP 防重绑定门禁（`d388567`）**：
-  - `src/runtime/outbound-http.ts`, `src/runtime/web-ssrf.ts`, `src/runtime/connectors/{mtls-fetch,gateway}.ts`, `src/runtime/notifications.ts`, `src/runtime/interconnect/a2a-client.ts`：非复用独立 `Agent`（`keepAlive: false`）在 `connectValidatedTcp`（TLS 握手与 HTTP 首字节流出前）校验 `wrapLookup` + socket `'lookup'`/`'connectionAttempt'`/`'connect'`/`remoteAddress`；收口全量默认出站传输（含 `a2a-client` `allowPrivateHost + selfPort` 域名回环解析拦截）。
+## 当前基线（`[MECH-031]`–`[MECH-041]`）
+- **v8.11 运行面加固与原生长驻运营（`[MECH-031]`–`[MECH-037]`）**：
+  - **`[MECH-031]`/`[MECH-032]`/`[MECH-033]`**：三桥截断前 `scrubVaultAndRedact` 统一脱敏 + M1/M4 默认 `workspace` 隔离；`pid/lstart` 状态目录精确接管锁、动态日期注入、2.5s Claude 快探与异步存储扫描去重；物理回环 A2A 外交控制面（`X-DSH-Human-Reveal`）+ 两步确认 `AgentPack` 导入 + 可返工门与移动端/桌面排版一致化收口。
+  - **`[MECH-034]`/`[MECH-035]`/`[MECH-036]`/`[MECH-037]`**：物理回环门控入站情报网关（`taint: 'untrusted'`）+ 内置原生 `usernoted` / OneBot 11 群聊监控引擎（`trigram` FTS5 检索与 macOS `.app` 一键启动器）+ 三级注意力分流（Inbox 收件箱/铃铛角标、12s 连发聚合、`chatTiers` 分群盯防）；持久浏览器账号租约空间与 `ego_stage_publish` 截图预览单次拍板闸。
+- **v8.12 吸收机制（对标 `yetone/alma` & `BytePioneer-AI/codex-host` 落地，`[MECH-038]`–`[MECH-041]`）**：
+  - **`[MECH-038]`**：`WorkbenchStateLedger`（`app/src/lib/state-ledger.ts`）以实时写入与墓碑时间戳单调保护重连与快照合并，防慢快照回写抹除流式 Delta、乐观发送或复活已删工位。
+  - **`[MECH-039]`**：同构 WebCrypto 零知识 E2EE 中继隧道（`src/server/relay-e2e.ts` + `app/src/lib/relay-e2e*.ts`）：`#fragment` `&e2e=` 下发密钥、P-256 ECDH + HKDF + 双向 HMAC + 递增 `seq` AES-256-GCM 复用信道、`ev_ready` 订阅确认、`e2eOnly`（`426`）在线热切换，回环代理硬注入 `x-dsh-relay-hop: 1` 保持高危控制面 `403`。
+  - **`[MECH-040]`**：直连工位旁路只读快问（`POST /api/threads/:id/side-chat`、`ThreadSideChatBox.tsx`），基于脱敏 Diff 快照在内存 `SessionManager.inMemory` 执行只读问答（45s/6 轮/60K Token 上限），零污染 `ThreadStore`/`TaskRunner` 且真实用量记入 M0 `usage.recorded`。
+  - **`[MECH-041]`**：`HostWakeLockManager`（`caffeinate -i -w <pid>` 活跃期防休眠、归零 1.5s 防抖释放）与分块零重扫 `attachBoundedLineReader`（`Buffer.indexOf(0x0a)` 合并跨块字节防中文 UTF-8 乱码及 64MB 单行 OOM）。
 
-## 未提交状态与明确不做项
-- **未提交状态**：无未提交业务改动（`docs/MECHANISM-LEDGER.md` 与 `STATUS.md` 随本基线同步提交，`app/dist/` 与 `lib/` 已按需重新构建）。
-- **明确不做**：严禁引入重型 DAG 画布/MySQL 状态表/双 LLM 互审放行，严禁触碰 `~/.dsh` 或 `.env`。
+## 未提交状态与实证真值（隔离 `DSH_HOME=$(mktemp -d)`）
+- **代码提交状态**：功能、脚本与测试改动已落盘至 `031d315`；本文件与 `docs/MECHANISM-LEDGER.md` 紧随提交后工作树归零。
+- **仓规 / 类型 / 构建**：`pnpm check:guards && pnpm typecheck && pnpm build:app` 退出码 `0`（`prodFiles=532 (89158 lines) | test+scripts=192 (52311 lines, 58.7%)`；`vite build` `1854 modules` `1.32s`）；`pnpm build`（`tsdown`）于 `src/` 末次修改后通过（`lib/relay.js` `27.00 kB` + `lib/cli.js` + `lib/index.js`）。
+- **全量 Vitest**：精简 `app/src/components/timeline/SecretaryFeed.tsx` 行数上限后全仓复跑 **Test Files 181 passed (181) / Tests 899 passed (899)**（60.10s，零失败、零跳过）。
 
-## 实测验证真值（隔离 `DSH_HOME`，未触 `~/.dsh` / `.env`）
-- **仓规与全构建**：`pnpm check:guards && pnpm typecheck && pnpm build:app && pnpm build` 退出码 `0`（`prodFiles=487 (81168 lines) | test+scripts=174 (47571 lines, 58.6%)`；`vite build` `1836 modules` `1.42s`；`tsdown` 双目标完成）。
-- **核心与回归单测（13 套件）**：`DSH_HOME=$(mktemp -d) pnpm vitest run tests/v810-loopforge-guards-workflow-check.spec.ts tests/v810-process-tree-reaper.spec.ts tests/v810-socket-ssrf-rebinding.spec.ts tests/v4-workflows.spec.ts tests/v80-workflow-stage-rail.spec.ts tests/v4-phase3-connectors.spec.ts tests/v4-profiles-gateways.spec.ts tests/stage5a-sandbox-watchdog.spec.ts tests/w2-followup-backend.spec.ts tests/stage7-web-tools.spec.ts tests/v4-p1-notifications.spec.ts tests/v86-vault-mtls-mcp.spec.ts tests/v88-a2a-interconnect.spec.ts` → **13/13 文件、73/73 用例 PASS**（`7.15s`）。
+## 已证伪 / 明确不做项
+- **拒收重壳与重复造轮子**：不引入 Electron / xterm.js / Monaco（保持极薄 Vite + React 静态构建，遵循 `DESIGN.md`）；零复制 `codex-host` LGPL 代码，全部清白室 MIT 自研；中继不引入中心化云账号锁定。
 
-## 下一步（≤ 2 条）
-1. 按需执行全仓回归：`DSH_HOME=$(mktemp -d) pnpm test`，或直接开展下一轮隔离 Swarm 真机压测（`node scripts/swarm-dogfood-harness.ts provision ...`）。
-2. 收尾清理并归档本轮临时 worktree / 分支引用（确认无需回溯对比后执行）。
+## 下一步（≤ 3 条）
+1. 在真机 macOS + 手机 4G/5G 下实测自建 `RelayHub` E2EE 扫码配对与 `e2eOnly` 模式全链路手感。
+2. 按需启动 Wave 17 隔离 Swarm dogfooding 压测，并酌情清理 `.artifacts/swarm/` 历史归档。
