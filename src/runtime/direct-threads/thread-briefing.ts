@@ -3,6 +3,7 @@ import type { TextCompletionFn } from '../../memory/dreamer-llm.ts'
 import type { SpineAppender } from '../../spine/types.ts'
 import type { StateStore } from '../../storage/state-store.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
+import { isSilentNoReply } from '../briefing-prompts.ts'
 import { needsDistillation } from '../task-distiller.ts'
 import type { OwedThreadBriefingItem } from '../task-briefing.ts'
 import { scrubVaultAndRedact } from '../vault-scrub.ts'
@@ -105,7 +106,8 @@ function detectNeedsBoss(outcome: DirectTurnOutcome, cleanReply: string): boolea
 export function buildDeterministicThreadBrief(outcome: DirectTurnOutcome, getVaultSecrets?: () => readonly string[]): string {
   if (outcome.error) return clip(`执行出错：${scrub(outcome.error, getVaultSecrets)}`, MAX_FALLBACK_BRIEF_CHARS)
   if (outcome.aborted) return '本轮执行已被中止。'
-  const clean = scrub(outcome.assistantText, getVaultSecrets)
+  const raw = scrub(outcome.assistantText, getVaultSecrets)
+  const clean = isSilentNoReply(raw) ? '' : raw
   if (!clean) {
     return outcome.toolSummaries.length
       ? clip(`已完成工具操作：${scrub(outcome.toolSummaries.slice(0, 5).join('、'), getVaultSecrets)}`, MAX_FALLBACK_BRIEF_CHARS)
@@ -164,6 +166,10 @@ export class ThreadSupervisorBridge {
     if (this.deps.isClosed?.()) return Promise.resolve()
     const status: ThreadSupervisorReport['status'] = outcome.error ? 'error' : outcome.aborted ? 'aborted' : 'completed'
     const cleanReply = scrub(outcome.assistantText, this.deps.getVaultSecrets)
+    const silentSelfWake = (outcome.origin === 'persistent' || outcome.origin === 'swarm')
+      && status === 'completed' && outcome.toolSummaries.length === 0
+      && (!cleanReply || isSilentNoReply(cleanReply))
+    if (silentSelfWake) return Promise.resolve()
     const needsBoss = detectNeedsBoss(outcome, cleanReply)
     const promptPreview = clip(scrub(outcome.prompt, this.deps.getVaultSecrets).replace(/\s+/g, ' '), MAX_PROMPT_PREVIEW_CHARS)
     const fallbackBrief = buildDeterministicThreadBrief(outcome, this.deps.getVaultSecrets)

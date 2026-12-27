@@ -42,12 +42,13 @@ export function buildSwarmWorkerTools(
       parameters: Type.Object({
         text: Type.String({ description: '看板消息正文（支持 @成员名、@all、@coordinator、#seq 引用与 [done]）' }),
         channel: Type.Optional(Type.String({ description: '可选频道名（默认 general）' })),
+        kind: Type.Optional(Type.Union([Type.Literal('message'), Type.Literal('status')], { description: '设为 status 时仅记录看板进度而不唤醒被提及成员' })),
       }),
       execute: async (_id, params) => {
         const orch = getOrchestrator()
         if (!orch) return fail('蜂群引擎未就绪')
         try {
-          const res = await orch.postFromWorkerTool(taskId, params.text, params.channel)
+          const res = await orch.postFromWorkerTool(taskId, params.text, params.channel, params.kind === 'status')
           return { content: [{ type: 'text' as const, text: JSON.stringify(res) }], details: res as Record<string, unknown> }
         } catch (err) {
           return fail(err instanceof Error ? err.message : String(err))

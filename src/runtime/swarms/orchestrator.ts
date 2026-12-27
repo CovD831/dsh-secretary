@@ -4,7 +4,7 @@ import type { DirectTurnOutcome, ThreadRecord, ThreadTurnOrigin } from '../direc
 import { cleanupWorktreeTask } from '../worktree-delivery.ts'
 import {
   buildStallAlertText, buildSwarmTurnPrompt, buildWakeTimelineText, DEFAULT_STALL_THRESHOLD_MS, evaluateStallCandidate,
-  extractBoardMessages, hasDoneTag, parseCitedSeqs, parseMentions, parseMemberSpec, scrubBoardText,
+  extractBoardMessages, hasDoneTag, hasStatusTag, parseCitedSeqs, parseMentions, parseMemberSpec, scrubBoardText,
   threadAsTask, toSwarmMemberRecord, validateSwarmInput, type ParsedMemberSpec,
 } from './helpers.ts'
 import { SwarmStore } from './store.ts'
@@ -137,7 +137,7 @@ export class SwarmOrchestrator {
     return { ok: true, swarm: this.emitSwarmUpdated(swarmId) }
   }
 
-  async postToBoard(swarmId: string, input: { readonly text: string; readonly channel?: string; readonly sender?: string; readonly isStall?: boolean }): Promise<{ readonly post: SwarmPost; readonly swarm: SwarmSummaryView }> {
+  async postToBoard(swarmId: string, input: { readonly text: string; readonly channel?: string; readonly sender?: string; readonly isStall?: boolean; readonly isStatus?: boolean }): Promise<{ readonly post: SwarmPost; readonly swarm: SwarmSummaryView }> {
     const cur = this.store.getSwarm(swarmId)
     if (!cur) throw httpErr(404, `未找到蜂群: ${swarmId}`)
     const cleanText = scrubBoardText(typeof input.text === 'string' ? input.text : '')
@@ -145,10 +145,10 @@ export class SwarmOrchestrator {
     const sender = input.sender?.trim() || 'boss', isHuman = sender === 'boss' || sender === 'coordinator'
     const members = this.store.listMembers(swarmId)
     const mentions = parseMentions(cleanText, new Set(members.filter(m => m.state !== 'killed').map(m => m.name)))
-    const isDone = hasDoneTag(cleanText), nowIso = this.now().toISOString()
+    const isDone = hasDoneTag(cleanText), isStatus = !isDone && Boolean(input.isStatus || hasStatusTag(cleanText)), nowIso = this.now().toISOString()
     const { post, swarm: afterAppend } = this.store.appendPost(swarmId, {
       channel: input.channel?.trim() || 'general', sender, text: cleanText, mentions,
-      ...(isDone ? { isDone: true } : {}), ...(input.isStall ? { isStall: true } : {}), createdAt: nowIso,
+      ...(isDone ? { isDone: true } : {}), ...(isStatus ? { isStatus: true } : {}), ...(input.isStall ? { isStall: true } : {}), createdAt: nowIso,
     })
     let nextSwarm = afterAppend
     if (isHuman) {
@@ -157,17 +157,17 @@ export class SwarmOrchestrator {
       const sm = members.find(m => m.name === sender)
       if (sm) this.store.upsertMember({ ...sm, lastPostSeq: post.seq, stallNudges: 0, updatedAt: nowIso })
     }
-    this.appendSpine(swarmId, 'swarm.posted', { swarmId, seq: post.seq, sender, mentions, ...(isDone ? { isDone: true } : {}), ...(input.isStall ? { isStall: true } : {}), text: cleanText })
+    this.appendSpine(swarmId, 'swarm.posted', { swarmId, seq: post.seq, sender, mentions, ...(isDone ? { isDone: true } : {}), ...(isStatus ? { isStatus: true } : {}), ...(input.isStall ? { isStall: true } : {}), text: cleanText })
     let summary = this.emitSwarmUpdated(swarmId)
     this.deps.bus.emit('swarm.posted', { swarmId, post, swarm: summary }, nowIso)
 
-    if (!isHuman && (mentions.includes('coordinator') || (isDone && (mentions.includes('boss') || mentions.length === 0)))) {
+    if (!isHuman && !isStatus && (mentions.includes('coordinator') || (isDone && (mentions.includes('boss') || mentions.length === 0)))) {
       this.deps.appendFeed({
         id: `sw-feed-${swarmId}-${post.seq}`, at: nowIso, role: 'system', kind: 'delivery',
         text: `【蜂群进展】${nextSwarm.title} · @${sender} (#${post.seq})：${cleanText.slice(0, 220)}`, meta: { swarmId, seq: post.seq, sender, isDone },
       })
     }
-    if (nextSwarm.status === 'active' && !this.closed) {
+    if (nextSwarm.status === 'active' && !this.closed && !isStatus) {
       const targets = mentions.includes('all') ? members.filter(m => m.state !== 'killed' && m.name !== sender) : members.filter(m => m.state !== 'killed' && m.name !== sender && mentions.includes(m.name))
       for (const t of targets) await this.tryWakeMember(swarmId, t.name, isHuman ? 'human' : 'agent')
       summary = this.store.getSummaryView(swarmId) ?? summary
@@ -233,12 +233,12 @@ export class SwarmOrchestrator {
     return { rec, prompt }
   }
 
-  async postFromWorkerTool(threadId: string, text: string, channel?: string) {
+  async postFromWorkerTool(threadId: string, text: string, channel?: string, isStatus?: boolean) {
     const member = this.store.getMemberByThreadId(threadId)
     if (!member) return { ok: false, error: '当前线程不属于任何蜂群' }
     if (member.state === 'killed') return { ok: false, error: '当前成员已被撤除' }
     this.toolPostedTurns.add(threadId)
-    const res = await this.postToBoard(member.swarmId, { text, channel, sender: member.name })
+    const res = await this.postToBoard(member.swarmId, { text, channel, sender: member.name, ...(isStatus ? { isStatus: true } : {}) })
     return { ok: true, seq: res.post.seq, mentions: res.post.mentions }
   }
 
@@ -302,7 +302,8 @@ export class SwarmOrchestrator {
     const nowMs = (nowOverride ?? this.now()).getTime()
     for (const swarm of this.store.listSwarms()) {
       if (swarm.status !== 'active') continue
-      const evalRes = evaluateStallCandidate({ swarm, members: this.store.listMembers(swarm.id), posts: this.store.listPosts(swarm.id, { sinceSeq: 0, limit: 200 }), nowMs, stallThresholdMs: this.stallThresholdMs })
+      const members = this.store.listMembers(swarm.id)
+      const evalRes = evaluateStallCandidate({ swarm, members, posts: this.store.listPosts(swarm.id, { sinceSeq: 0, limit: 200 }), nowMs, stallThresholdMs: this.stallThresholdMs, hasPendingHumanHold: members.some(m => m.state !== 'killed' && this.deps.threads.get(m.threadId)?.status === 'waiting_approval') })
       if (!evalRes) continue
       if (evalRes.kind === 'nudge') {
         this.store.upsertMember({ ...evalRes.member, stallNudges: (evalRes.member.stallNudges ?? 0) + 1, updatedAt: new Date(nowMs).toISOString() })

@@ -57,6 +57,7 @@ export interface SwarmPost {
   readonly text: string
   readonly mentions: readonly string[]
   readonly isDone?: boolean
+  readonly isStatus?: boolean
   readonly isStall?: boolean
   readonly createdAt: string
 }

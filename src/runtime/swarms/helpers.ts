@@ -16,6 +16,7 @@ const MENTION_RE = /(?<![a-z0-9_.-])@([a-z0-9_-]+)/gi
 const CITED_SEQ_RE = /(?<![a-z0-9_])#(\d{1,6})\b/g
 const BOARD_TAG_RE = /<dsh-board>([\s\S]*?)<\/dsh-board>/gi
 const DONE_TAG_RE = /\[done\]/i
+const STATUS_TAG_RE = /\[status\]/i
 
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
 
@@ -105,6 +106,7 @@ export function parseCitedSeqs(text: string): number[] {
 }
 
 export const hasDoneTag = (text: string): boolean => Boolean(text && DONE_TAG_RE.test(text))
+export const hasStatusTag = (text: string): boolean => Boolean(text && STATUS_TAG_RE.test(text))
 
 export function extractBoardMessages(assistantText: string, validMembers: ReadonlySet<string>): string[] {
   if (!assistantText?.trim()) return []
@@ -132,7 +134,7 @@ export function extractBoardMessages(assistantText: string, validMembers: Readon
 }
 
 function formatPostLine(p: SwarmPost): string {
-  const flags = [p.isDone ? '[done]' : '', p.isStall ? '[stall]' : ''].filter(Boolean).join('')
+  const flags = [p.isDone ? '[done]' : '', p.isStatus ? '[status]' : '', p.isStall ? '[stall]' : ''].filter(Boolean).join('')
   const flagPart = flags ? ` ${flags}` : ''
   return `#${p.seq} [@${p.sender}${flagPart} | ${p.createdAt}]: ${p.text}`
 }
@@ -180,7 +182,7 @@ export function buildSwarmTurnPrompt(opts: {
     '',
     '看板发帖协议：',
     `- ${toolHint}`,
-    '- 需要交接下游时点名 `@成员名 [ready] ...`；全链路完工汇报请以 `@coordinator [done] ...` 开头。',
+    '- 需要交接下游时点名 `@成员名 [ready] ...`；全链路完工汇报请以 `@coordinator [done] ...` 开头；仅同步进度无需唤醒他人时加 [status]。',
   )
   return lines.join('\n')
 }
@@ -196,10 +198,15 @@ export function evaluateStallCandidate(opts: {
   readonly posts: readonly SwarmPost[]
   readonly nowMs: number
   readonly stallThresholdMs: number
+  readonly hasPendingHumanHold?: boolean
 }): StallEvaluation | null {
   if (opts.swarm.status !== 'active') return null
   if (opts.members.some(m => m.state === 'working')) return null
+  if (opts.hasPendingHumanHold) return null
   const latestPost = opts.posts.at(-1)
+  if (latestPost && !latestPost.isDone && !latestPost.isStall && !latestPost.isStatus
+    && (latestPost.mentions.includes('coordinator') || latestPost.mentions.includes('boss'))
+    && opts.members.some(m => m.name === latestPost.sender)) return null
   if (latestPost?.isDone && (latestPost.mentions.includes('coordinator') || latestPost.mentions.includes('boss'))) return null
   const lastActivityMs = latestPost ? Date.parse(latestPost.createdAt) : Date.parse(opts.swarm.updatedAt)
   if (!Number.isFinite(lastActivityMs) || opts.nowMs - lastActivityMs < opts.stallThresholdMs) return null
@@ -211,6 +218,7 @@ export function evaluateStallCandidate(opts: {
     const unanswered = [...opts.posts].reverse().find(p =>
       p.seq > lastOwnSeq
       && !p.isStall
+      && !p.isStatus
       && p.sender !== m.name
       && !(p.sender === 'coordinator' && p.text.startsWith(briefPrefix))
       && p.mentions.includes(m.name),
@@ -220,7 +228,7 @@ export function evaluateStallCandidate(opts: {
     return { kind: 'pause_unanswered', member: m, unansweredSeq: unanswered.seq }
   }
 
-  if (latestPost && !latestPost.isStall && !latestPost.isDone && latestPost.mentions.length === 0) {
+  if (latestPost && !latestPost.isStall && !latestPost.isDone && !latestPost.isStatus && latestPost.mentions.length === 0) {
     const fromMember = opts.members.some(m => m.name === latestPost.sender)
     if (fromMember) return { kind: 'pause_silent_post', post: latestPost }
   }

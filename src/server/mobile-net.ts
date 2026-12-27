@@ -116,7 +116,8 @@ export function applyMobileCorsHeaders(req: IncomingMessage, res: ServerResponse
   if (!origin || isLoopbackOnlyPath(pathname)) return
   res.setHeader('access-control-allow-origin', origin)
   res.setHeader('access-control-allow-methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
-  res.setHeader('access-control-allow-headers', 'Content-Type, Authorization')
+  res.setHeader('access-control-allow-headers', 'Content-Type, Authorization, X-DSH-Operation-Id, Idempotency-Key')
+  res.setHeader('access-control-expose-headers', 'X-DSH-Idempotent-Replay')
   res.setHeader('access-control-max-age', '600')
   res.setHeader('vary', 'Origin')
 }

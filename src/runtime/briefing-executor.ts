@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import type { AgentSession } from '@earendil-works/pi-coding-agent'
 import {
-  buildRulingFollowupPrompt, buildTaskBriefingPrompt, promptSessionStreaming, toSourceTasks,
+  buildRulingFollowupPrompt, buildTaskBriefingPrompt, isSilentNoReply, promptSessionStreaming, toSourceTasks,
 } from './briefing-prompts.ts'
 import { buildThreadBriefingPrompt, toSourceThreads } from './briefing-thread-prompts.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
@@ -98,7 +98,8 @@ export class BriefingExecutor {
     return this.runInternal(
       buildTaskBriefingPrompt(records),
       (reply, attemptId) => {
-        const text = reply.trim() || `后台任务已完成（${records.map(r => r.title).join('、')}），详情见原始任务。`
+        const clean = isSilentNoReply(reply) ? '' : reply.trim()
+        const text = clean || `后台任务已完成（${records.map(r => r.title).join('、')}），详情见原始任务。`
         this.deps.appendFeed({
           id: `brf-${randomUUID().slice(0, 10)}`, at: this.deps.now().toISOString(), role: 'secretary', kind: 'message', text,
           meta: {
@@ -116,7 +117,8 @@ export class BriefingExecutor {
     return this.runInternal(
       buildThreadBriefingPrompt(items),
       (reply, attemptId) => {
-        const text = reply.trim() || `子会话已完成（${items.map(i => i.title).join('、')}），详情见子会话回执。`
+        const clean = isSilentNoReply(reply) ? '' : reply.trim()
+        const text = clean || `子会话已完成（${items.map(i => i.title).join('、')}），详情见子会话回执。`
         this.deps.appendFeed({
           id: `brf-${randomUUID().slice(0, 10)}`, at: this.deps.now().toISOString(), role: 'secretary', kind: 'message', text,
           meta: {
@@ -134,7 +136,10 @@ export class BriefingExecutor {
       buildRulingFollowupPrompt(ruling),
       (reply, attemptId) => {
         const text = reply.trim()
-        if (!text) return
+        if (!text || isSilentNoReply(text)) {
+          this.deps.bus.emit('chat.silent_done', { attemptId, source: 'briefing' })
+          return
+        }
         this.deps.appendFeed({
           id: `rlf-${randomUUID().slice(0, 10)}`, at: this.deps.now().toISOString(), role: 'secretary', kind: 'message', text,
           meta: { attemptId, rulingFollowup: true, rulingId: ruling.id },

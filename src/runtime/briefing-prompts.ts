@@ -70,7 +70,7 @@ export function buildRulingFollowupPrompt(ruling: RulingRecord): string {
     `原问题：${ruling.question}`,
     `老板决定：${choice}`,
     ...(ruling.note ? [`老板附言：${ruling.note}`] : []),
-    '要求：结论先行，直接确认收到决定并说明下一步动作（如需执行可立刻调用 run_readonly / run_task；篇幅简短）。',
+    '要求：结论先行，直接确认收到决定并说明下一步动作（如需执行可立刻调用 run_readonly / run_task；篇幅简短）；若已通过工具处理完毕或无需再发文字打扰老板，可仅输出 NO_REPLY 静默收口。',
   ].join('\n')
 }
 
@@ -85,6 +85,9 @@ const NATURAL_ACTION_INTENT_RE = /(?<![尚未没不要让叫别])我(?:这就|�
 const NATURAL_DEFERRED_PROMISE_RE = /(?<![没不别])(?:马上|回头|稍后|等会儿?|有结果|跑完|查完|看完).{0,10}(?:告诉|跟你说|汇报|发给?你|叫你|答复)/
 
 const HALLUCINATED_DISPATCH_CORRECTION = '[系统硬校验拦截：你刚才在文字中声称已派发或立即执行任务/子会话/规则/拍板，但本轮实际工具调用次数为 0。严禁口头假派发！请立即真实调用对应工具（thread_dispatch / run_task / run_readonly / module_deposit / ask_boss）；若确不需调用，请撤回并如实说明未执行。]'
+
+export const isSilentNoReply = (text?: string): boolean =>
+  Boolean(text && /^\s*\[?\s*NO_REPLY\s*\]?\s*$/i.test(text))
 
 /** 事后硬校验：识别秘书文字声称已派发/执行动作但当轮零动作工具调用的幻觉。 */
 export function detectHallucinatedDispatch(reply: string, executedTools: ReadonlySet<string>): boolean {

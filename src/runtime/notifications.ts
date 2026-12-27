@@ -7,6 +7,7 @@ import type {
   PublicNotificationChannel, UpsertNotificationPayload,
 } from './notification-types.ts'
 import type { StateStore } from '../storage/state-store.ts'
+import { isSilentNoReply } from './briefing-prompts.ts'
 import { ConnectorVault, scrubSecretsFromText } from './connectors/vault.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import { outboundHttpRequest, type LookupEntry } from './outbound-http.ts'
@@ -35,6 +36,7 @@ export interface NotificationDispatcherDeps {
 }
 
 const KV_NOTIFICATIONS = 'v4-notifications'
+const KV_NOTIFICATION_DEDUP = 'v4-notifications-dedup'
 const ID_RE = /^[a-z][a-z0-9_-]{1,31}$/
 const VALID_KINDS = new Set<NotificationChannelKind>(['feishu', 'telegram', 'generic'])
 const VALID_EVENTS = new Set<NotificationEventKind>(['ruling_queued', 'acceptance_halted', 'thread_needs_boss', 'watch_triggered', 'inbound_signal'])
@@ -124,12 +126,13 @@ export class NotificationDispatcher {
   private readonly lookupFn: LookupFn
   private readonly now: () => Date
   private readonly logs: NotificationDeliveryLog[] = []
-  private readonly dedupKeys = new Set<string>()
+  private readonly dedupKeys: Set<string>
 
   constructor(private readonly deps: NotificationDispatcherDeps) {
     this.customFetch = deps.fetchImpl
     this.lookupFn = deps.lookupFn ?? (h => dnsLookup(h, { all: true }))
     this.now = deps.now ?? (() => new Date())
+    this.dedupKeys = new Set((deps.store.getRaw<string[]>(KV_NOTIFICATION_DEDUP) ?? []).slice(-MAX_DEDUP))
   }
 
   private load(): StoredNotificationChannel[] { return this.deps.store.getRaw<StoredNotificationChannel[]>(KV_NOTIFICATIONS) ?? [] }
@@ -235,6 +238,7 @@ export class NotificationDispatcher {
   }
 
   async dispatch(payload: NotificationDispatchPayload): Promise<void> {
+    if (isSilentNoReply(payload.summary)) return
     if (payload.dedupKey) {
       if (this.dedupKeys.has(payload.dedupKey)) return
       this.dedupKeys.add(payload.dedupKey)
@@ -242,6 +246,7 @@ export class NotificationDispatcher {
         const oldest = this.dedupKeys.values().next().value
         if (oldest !== undefined) this.dedupKeys.delete(oldest)
       }
+      this.deps.store.setRaw(KV_NOTIFICATION_DEDUP, [...this.dedupKeys])
     }
     const targets = this.load().filter(c => c.enabled && c.events.includes(payload.event))
     await Promise.allSettled(targets.map(ch => this.deliverOne(ch, payload, payload.event)))

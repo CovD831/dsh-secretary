@@ -9,6 +9,7 @@ import { cleanupWorktreeTask, mergeWorktreeTask } from '../runtime/worktree-deli
 import { redactValue } from '../spine/redact.ts'
 import { createEventsWsController, type EventsWsController } from './events-ws.ts'
 import { readJsonBody, writeJson } from './http-helpers.ts'
+import { OperationIdempotencyGate } from './idempotency.ts'
 import { authorizeLoopbackFallback, type MobileAuthService } from './mobile-auth.ts'
 import { applyMobileCorsHeaders } from './mobile-net.ts'
 import { formatHttpError, normalizeAndValidateWorkspaces, pickDirectoryDialog } from './workspace-helper.ts'
@@ -41,6 +42,7 @@ export class SecretaryHttpServer {
   private readonly wsEvents: EventsWsController
   private readonly drainingServers = new Set<Server>()
   private rebindChain: Promise<void> = Promise.resolve()
+  private readonly idempotency = new OperationIdempotencyGate()
   private heartbeat?: ReturnType<typeof setInterval>
   private unsubBus?: () => void
 
@@ -150,12 +152,13 @@ export class SecretaryHttpServer {
     if (method === 'OPTIONS') { res.writeHead(204); res.end(); return }
     const host = this.opts.host
     const read = <T = Record<string, unknown>>() => readJsonBody<T>(req)
-    const send = (status: number, body: unknown) => {
+    const baseSend = (status: number, body: unknown) => {
       if (this.server !== serverAtStart && !res.headersSent) res.setHeader('connection', 'close')
       writeJson(res, status, body)
     }
 
     if (method === 'GET' && p === '/api/events/stream') { this.handleSse(req, res, url, gate.device?.id); return }
+    await this.idempotency.execute({ req, res, principal: gate.device?.id ? `dev:${gate.device.id}` : 'loopback', method, pathname: p, send: baseSend, runHandler: async send => {
     if (method === 'GET' && p === '/api/health') { send(200, { ok: true, latestSeq: host.bus.latestSeq(), providers: host.providers.listProviders().length, tasks: host.tasks.list().length, chatInFlight: host.isChatInFlight() }); return }
     if (method === 'POST' && p === '/api/chat/abort') { send(200, { ok: await host.abortChat() }); return }
     if (method === 'POST' && p === '/api/chat/reset') { send(200, await host.resetSecretarySession()); return }
@@ -300,5 +303,6 @@ export class SecretaryHttpServer {
       if (await extra(req, res, url, read, send)) return
     }
     send(404, { error: `Not Found: ${method} ${p}` })
+    } })
   }
 }
