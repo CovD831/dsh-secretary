@@ -3,7 +3,7 @@ const WORKFLOW_ID_RE = /^[a-z][a-z0-9-]{0,47}$/
 const STEP_ID_RE = /^[a-z][a-z0-9_-]{0,40}$/i
 const VALID_MODES = new Set(['readonly', 'coding'])
 const VALID_EDIT_MODES = new Set(['worktree', 'in-place'])
-const VALID_CAPS = new Set(['gflow', 'colab', 'web', 'github', 'cloudflare', 'ego'])
+const VALID_CAPS = new Set(['gflow', 'colab', 'web', 'github', 'cloudflare', 'ego', 'desktop'])
 
 export interface RecipeBranchPreview {
   readonly id: string

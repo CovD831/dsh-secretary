@@ -82,7 +82,7 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
         if (input.task.mode === 'readonly') {
           const blocked = checkReadonlyToolGuard(ev.toolName, ev.input, input.task.workDir, false, input.extraReadDirs)
           if (blocked) return wrapReadGuardBlock(blocked)
-          if (ev.toolName.startsWith('ego_') && !READONLY_EGO_TOOLS.has(ev.toolName)) return { block: true, reason: `只读模式禁止执行 ${ev.toolName}` }
+          if ((ev.toolName.startsWith('ego_') && !READONLY_EGO_TOOLS.has(ev.toolName)) || ev.toolName === 'desktop_act') return { block: true, reason: `只读模式禁止执行 ${ev.toolName}` }
           if (ev.toolName === 'peer_call' && (ev.input as { method?: unknown })?.method !== 'tasks/get') return { block: true, reason: '只读模式禁止通过 peer_call 外发消息或取消远端任务（仅放行 tasks/get）' }
           const mcpRisk = classifyMcpToolRisk(ev.toolName, input.mcpToolRiskMap)
           if (mcpRisk) return mcpRisk.allowedInReadonly ? undefined : { block: true, reason: mcpRisk.reason ?? `只读模式禁止执行 ${ev.toolName}` }
@@ -120,7 +120,7 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
           return undefined
         }
         // connector_* / ego_act / ego_upload / ego_handoff / thread_rest / post_message / read_board 内置校验，此处不重复弹审批
-        if (['connector_call', 'connector_ssh', 'connector_exec_env', 'ego_act', 'ego_upload', 'ego_handoff', 'thread_rest', 'post_message', 'read_board'].includes(ev.toolName)) return undefined
+        if (['connector_call', 'connector_ssh', 'connector_exec_env', 'ego_act', 'ego_upload', 'ego_handoff', 'desktop_observe', 'desktop_act', 'thread_rest', 'post_message', 'read_board'].includes(ev.toolName)) return undefined
         const peerRisk = ev.toolName === 'peer_call' ? ((ev.input as { method?: unknown })?.method === 'tasks/get' ? { risk: 'safe' as const, rawScore: 0.1 } : { risk: 'ask' as const, rawScore: 0.85, reason: '向外部互联节点发送请求需审批确认' }) : undefined
         const mcpRisk = classifyMcpToolRisk(ev.toolName, input.mcpToolRiskMap)
         const risk = peerRisk ?? (mcpRisk ? { risk: mcpRisk.risk, rawScore: mcpRisk.rawScore, ...(mcpRisk.reason ? { reason: mcpRisk.reason } : {}) } : classifyToolRisk(ev.toolName, ev.input, input.task.workDir))

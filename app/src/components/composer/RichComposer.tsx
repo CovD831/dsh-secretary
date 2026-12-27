@@ -5,6 +5,7 @@ import { api } from '../../lib/api'
 import { createHistoryState, mergeRecalledDraft, mergeUniqueAttachments, mergeUniqueFiles, pushSentHistory, recallNextPrompt, recallPrevPrompt } from '../../lib/composer-history'
 import { isImeComposing } from '../../lib/ruling-dock'
 import { getComposerPlaceholder, resolveComposerEnterDecision, useUiPrefs } from '../../lib/ui-prefs'
+import { useVoiceDictation } from '../../hooks/useVoiceDictation'
 import type { AppSettings, AttachmentRef, FeedEntry, HarnessProbe, ProviderSummary, QueuedMessage, ResolveRulingFn, RulingItem, ThreadRecord, ThreadTimelineItem, WorkflowRecipe } from '../../types'
 import { HASH_HARNESSES, matchSlashCommands, type PopoverOption } from './composer-commands'
 import { ComposerCapabilityMenu } from './ComposerCapabilityMenu'
@@ -16,8 +17,6 @@ import { RulingDock } from './RulingDock'
 import { COMPOSER_FILE_ACCEPT, isSupportedUploadFile, type ComposerCapabilitiesProps, type ComposerContextProps, type ComposerSendPayload } from './types'
 import { useRulingDockGuard } from './useRulingDockGuard'
 import { stripAnsi } from '../timeline/TurnCollapseGroup'
-
-interface SpeechRecLike { lang: string; interimResults: boolean; continuous: boolean; onresult: ((ev: { readonly results: ArrayLike<{ readonly isFinal: boolean; readonly 0: { readonly transcript: string } }> }) => void) | null; onerror: (() => void) | null; onend: (() => void) | null; start: () => void; stop: () => void; abort: () => void }
 
 export interface RichComposerProps {
   readonly mode: 'thread' | 'secretary'; readonly threadId?: string; readonly workspaceId?: string; readonly harnessId?: string; readonly harnessLabel: string
@@ -40,7 +39,6 @@ export function RichComposer(props: RichComposerProps) {
   const [files, setFiles] = useState<string[]>([])
   const [attachments, setAttachments] = useState<AttachmentRef[]>([])
   const [uploading, setUploading] = useState(false)
-  const [recording, setRecording] = useState(false)
   const [note, setNote] = useState('')
   const [popKind, setPopKind] = useState<'at' | 'slash' | 'hash' | null>(null)
   const [popItems, setPopItems] = useState<PopoverOption[]>([])
@@ -48,8 +46,6 @@ export function RichComposer(props: RichComposerProps) {
   const [triggerRange, setTriggerRange] = useState<[number, number] | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
-  const recRef = useRef<SpeechRecLike | null>(null)
-  const baseDraftRef = useRef('')
   const lastEnterClearAtRef = useRef(0)
   const searchSeqRef = useRef(0)
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -61,19 +57,33 @@ export function RichComposer(props: RichComposerProps) {
 
   const effectiveWsId = props.mode === 'thread' ? props.workspaceId : props.composerContext?.selectedWorkspaceId
   const closePopover = () => { setPopKind(null); setPopItems([]); setTriggerRange(null) }
-  const stopSpeech = (abort = false) => {
-    if (recRef.current) { try { if (abort) recRef.current.abort(); else recRef.current.stop() } catch { /* ignore */ } recRef.current = null }
-    setRecording(false)
+  const focusAtEnd = (len: number) => requestAnimationFrame(() => {
+    const ta = textareaRef.current; if (ta) { ta.focus(); ta.setSelectionRange(len, len) }
+  })
+
+  const uploadAttachmentFile = async (file: File) => {
+    if (!isSupportedUploadFile(file)) { setNote('仅支持图片与常见文本/代码文件'); return }
+    setUploading(true); setNote('')
+    try {
+      const b64 = await new Promise<string>((resolve, reject) => {
+        const r = new FileReader(); r.onload = () => resolve(String(r.result ?? '')); r.onerror = () => reject(new Error('文件读取失败')); r.readAsDataURL(file)
+      })
+      const att = await api.uploadAttachment({ name: file.name || 'paste.png', mimeType: file.type || 'text/plain', dataBase64: b64 })
+      setAttachments(prev => [...prev, att])
+    } catch (err) { setNote(err instanceof Error ? err.message : String(err)) }
+    finally { setUploading(false) }
   }
 
+  const voice = useVoiceDictation({ draftValue: props.draftValue, workspaceId: effectiveWsId, onDraftChange: props.onDraftChange, onUploadFile: uploadAttachmentFile, onNote: setNote, onFocusAtEnd: focusAtEnd })
+
   useEffect(() => {
-    setFiles([]); setAttachments([]); closePopover(); stopSpeech(true); setNote('')
+    setFiles([]); setAttachments([]); closePopover(); voice.stopVoice(true); setNote('')
     if (searchTimerRef.current) { clearTimeout(searchTimerRef.current); searchTimerRef.current = undefined }
     searchSeqRef.current += 1
   }, [props.threadId])
   useEffect(() => { setFiles([]) }, [effectiveWsId])
   useEffect(() => { if (props.lastUserPrompt?.trim()) pushSentHistory(historyRef.current, sessionKey, props.lastUserPrompt) }, [sessionKey, props.lastUserPrompt])
-  useEffect(() => () => { if (searchTimerRef.current) clearTimeout(searchTimerRef.current); stopSpeech(true) }, [])
+  useEffect(() => () => { if (searchTimerRef.current) clearTimeout(searchTimerRef.current); voice.stopVoice(true) }, [])
   useEffect(() => {
     const ta = textareaRef.current; if (!ta) return
     const val = props.draftValue, lines = val ? val.split('\n').length : 1, prev = sizeCacheRef.current
@@ -138,10 +148,6 @@ export function RichComposer(props: RichComposerProps) {
     textareaRef.current?.focus()
   }
 
-  const focusAtEnd = (len: number) => requestAnimationFrame(() => {
-    const ta = textareaRef.current; if (ta) { ta.focus(); ta.setSelectionRange(len, len) }
-  })
-
   const triggerAtButton = () => {
     let targetWs = effectiveWsId
     if (!targetWs && props.mode === 'secretary' && props.composerContext?.workspaces.length === 1) {
@@ -158,39 +164,6 @@ export function RichComposer(props: RichComposerProps) {
     if (popKind === 'slash') { closePopover(); return }
     const m = matchSlashCommands('', props.workflows, props.capabilities?.skills)
     setPopKind(m.length ? 'slash' : null); setPopItems(m); setPopIdx(0); setTriggerRange([0, 0]); textareaRef.current?.focus()
-  }
-
-  const toggleVoice = () => {
-    if (recording) { stopSpeech(false); return }
-    const w = window as unknown as { SpeechRecognition?: new () => SpeechRecLike; webkitSpeechRecognition?: new () => SpeechRecLike }
-    const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition
-    if (!Ctor) { setNote('当前浏览器内核暂不支持语音听写'); return }
-    try {
-      const rec = new Ctor()
-      rec.lang = navigator.language || 'zh-CN'; rec.interimResults = true; rec.continuous = true
-      baseDraftRef.current = props.draftValue; setNote('')
-      rec.onresult = ev => {
-        let finals = '', interim = ''
-        for (let i = 0; i < ev.results.length; i++) { const r = ev.results[i]!, t = r[0]?.transcript ?? ''; if (r.isFinal) finals += t; else interim += t }
-        const base = baseDraftRef.current, sep = base && !/\s$/.test(base) && (finals || interim) ? ' ' : ''
-        props.onDraftChange(`${base}${sep}${finals}${interim}`)
-      }
-      rec.onerror = rec.onend = () => { setRecording(false); recRef.current = null }
-      recRef.current = rec; rec.start(); setRecording(true)
-    } catch { setRecording(false); setNote('无法启动语音听写，请检查麦克风权限') }
-  }
-
-  const uploadAttachmentFile = async (file: File) => {
-    if (!isSupportedUploadFile(file)) { setNote('仅支持图片与常见文本/代码文件'); return }
-    setUploading(true); setNote('')
-    try {
-      const b64 = await new Promise<string>((resolve, reject) => {
-        const r = new FileReader(); r.onload = () => resolve(String(r.result ?? '')); r.onerror = () => reject(new Error('文件读取失败')); r.readAsDataURL(file)
-      })
-      const att = await api.uploadAttachment({ name: file.name || 'paste.png', mimeType: file.type || 'text/plain', dataBase64: b64 })
-      setAttachments(prev => [...prev, att])
-    } catch (err) { setNote(err instanceof Error ? err.message : String(err)) }
-    finally { setUploading(false) }
   }
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -214,7 +187,7 @@ export function RichComposer(props: RichComposerProps) {
   const submit = async (delivery: 'auto' | 'steer' | 'queue') => {
     const text = (textareaRef.current?.value ?? props.draftValue).trim()
     if (!text) return
-    if (recording) stopSpeech(false)
+    if (voice.recording) voice.stopVoice(false)
     closePopover(); setNote('')
     if (text.startsWith('/')) {
       const [cmd, ...rest] = text.split(/\s+/)
@@ -292,7 +265,7 @@ export function RichComposer(props: RichComposerProps) {
         </div>
         <div className="composer-foot">
           <div className="composer-foot-left">
-            <ComposerPlusMenu mode={props.mode} workspaceId={props.workspaceId} effectiveWsId={effectiveWsId} threadId={props.threadId} uploading={uploading} onPickFile={() => fileInputRef.current?.click()} onTriggerAt={triggerAtButton} onTriggerSlash={triggerSlashButton} onInsertDraft={t => { rulingGuard.markDraftCarried(); props.onDraftChange(t); focusAtEnd(t.length) }} onSendPrompt={t => props.onSend({ text: t, delivery: 'auto', files: [], attachmentIds: [], workspaceId: effectiveWsId })} onToast={props.onToast ?? setNote} />
+            <ComposerPlusMenu mode={props.mode} workspaceId={props.workspaceId} effectiveWsId={effectiveWsId} threadId={props.threadId} uploading={uploading} onPickFile={() => fileInputRef.current?.click()} onSnapAndDictate={() => void voice.snapScreenAndDictate()} onTriggerAt={triggerAtButton} onTriggerSlash={triggerSlashButton} onInsertDraft={t => { rulingGuard.markDraftCarried(); props.onDraftChange(t); focusAtEnd(t.length) }} onSendPrompt={t => props.onSend({ text: t, delivery: 'auto', files: [], attachmentIds: [], workspaceId: effectiveWsId })} onToast={props.onToast ?? setNote} />
             <input ref={fileInputRef} type="file" accept={COMPOSER_FILE_ACCEPT} hidden onChange={e => { const f = e.target.files?.[0]; if (f) void uploadAttachmentFile(f); e.target.value = '' }} />
             <ComposerContextBar mode={props.mode} context={props.composerContext} />
             {props.mode === 'thread' && <ComposerHarnessMenu harnessId={props.harnessId} harnessLabel={props.harnessLabel} thread={props.thread} busy={props.busy} hasHistory={props.hasHistory} harnesses={props.harnesses} providers={props.providers} settings={props.settings} onHashSwitch={props.onHashSwitch} onThreadUpdated={props.onThreadUpdated} onOpenSettings={props.onOpenSettings} onToast={props.onToast ?? setNote} />}
@@ -300,7 +273,7 @@ export function RichComposer(props: RichComposerProps) {
             {note && <span className="pill pill-rust">{note}</span>}
           </div>
           <div className="composer-foot-right">
-            <button type="button" className={`composer-tool-btn composer-mic-btn${recording ? ' is-recording' : ''}`} onClick={toggleVoice} title={recording ? '停止语音听写' : '语音听写'} aria-label="语音听写">{recording ? <MicOff size={14} /> : <Mic size={14} />}</button>
+            <button type="button" className={`composer-tool-btn composer-mic-btn${voice.recording ? ' is-recording' : voice.transcribing ? ' is-transcribing' : ''}`} data-testid="composer-mic-btn" disabled={voice.transcribing} onClick={() => void voice.toggleVoice()} title={voice.transcribing ? '正在转写语音…' : voice.recording ? '停止并转写语音' : '语音听写'} aria-label="语音听写">{voice.recording ? <MicOff size={14} /> : <Mic size={14} />}</button>
             {props.busy && <button type="button" className="composer-stop-btn" onClick={() => void props.onAbort()} title="停止生成 (Esc)"><Square size={11} /> 停止</button>}
             <button type="button" className="composer-send-btn" data-testid="composer-submit" disabled={!props.draftValue.trim() || uploading} title={props.busy ? (props.canSteer ? (uiPrefs.busyFollowUp === 'steer' ? '实时插队' : '排队发送') : '排队发送') : '发送'} aria-label="发送" onMouseDown={e => e.preventDefault()} onClick={() => void submit(props.busy ? (props.canSteer ? uiPrefs.busyFollowUp : 'queue') : 'auto')}>{props.busy && props.canSteer && uiPrefs.busyFollowUp === 'steer' ? <Zap size={14} /> : <ArrowUp size={15} />}</button>
           </div>

@@ -1,5 +1,5 @@
 /** 输入台左下角紧凑 + 菜单：收纳附件、@文件、/命令与快捷指令浮层。 */
-import { AtSign, Image as ImageIcon, Paperclip, Plus, Slash } from 'lucide-react'
+import { AtSign, Camera, Image as ImageIcon, Paperclip, Plus, Slash } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { DesktopQuickCommandsPopover } from './DesktopQuickCommandsPopover'
 
@@ -10,6 +10,7 @@ export interface ComposerPlusMenuProps {
   readonly threadId?: string
   readonly uploading: boolean
   readonly onPickFile: () => void
+  readonly onSnapAndDictate?: () => void
   readonly onTriggerAt: () => void
   readonly onTriggerSlash: () => void
   readonly onInsertDraft: (text: string) => void
@@ -65,6 +66,22 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
             添加图片或文件
           </span>
         </button>
+
+        {props.onSnapAndDictate && (
+          <button
+            type="button"
+            role="menuitem"
+            className="composer-pop-item"
+            data-testid="composer-snap-voice-btn"
+            disabled={props.uploading}
+            onClick={() => { setOpen(false); props.onSnapAndDictate?.() }}
+          >
+            <span className="composer-pop-title">
+              <Camera size={13} />
+              抓拍屏幕并口述
+            </span>
+          </button>
+        )}
 
         {(props.mode === 'secretary' || Boolean(props.workspaceId)) && (
           <button

@@ -16,6 +16,7 @@ const ENV_SHELL_TOKEN_RE = /(?:^|[\s"'=/>(<;|&])(\.env(?:rc|(?:\.[a-zA-Z0-9_-]+)
 const hasUnsafeEnvShellToken = (cmd: string): boolean => [...cmd.matchAll(ENV_SHELL_TOKEN_RE)].some(m => !SAFE_ENV_TEMPLATE_RE.test(m[1]!))
 const EGO_PATH_RE = /(?:\.local\/share\/ego\b|ego\s+lite\.app\b|com\.citrolabs\.ego\.)/i
 const EGO_SHELL_RE = /(?:\bego-browser\b|ego[\s\\]+lite\.app|\.local\/share\/ego\b|com\.citrolabs\.ego\.)/i
+const DESKTOP_SHELL_RE = /\b(?:deskdive|cliclick|ydotool|xdotool)\b/i
 const PROTECTED_PATH_RE = /(?:^|\/)(?:\.git|\.github|\.dsh|\.pi|\.ssh|\.env(?:\.[^/]+|rc)?|.*(?:secret|credential|private[_-]?key|id_rsa|id_ed25519|_ed25519).*|.*\.(?:pem|key))(?=$|\/)/i
 
 const PUBLISH_CMD_RE = /\b(?:npm|pnpm|yarn|bun|cargo|poetry|vsce|ovsx)\s+publish\b/i
@@ -114,6 +115,7 @@ export function isHardRedline(toolName: string, input: unknown, workDir: string)
   if (SHELL_TOOLS.has(toolName)) {
     const cmd = extractCommandArg(input)
     if (EGO_SHELL_RE.test(cmd)) return '禁止在 Worker 沙箱内调用 ego-browser / Ego Lite IPC（防沙箱逃逸与个人态泄露）'
+    if (DESKTOP_SHELL_RE.test(cmd)) return '禁止在 Worker 沙箱内直接调用桌面键鼠注入工具（须走受控 desktop_* 工具与事前审批闸）'
     if (hasUnsafeEnvShellToken(cmd)) return `命令触碰敏感 .env* 凭据文件: ${cmd.slice(0, 120)}`
     if (/(?:^|[\s"'=/>(<;|&])(?:~\/|\$HOME\/|\/[^\s"']*\/)?\.(?:dsh|pi|ssh|aws)(?=$|[\s/"';|&>)])/i.test(cmd)) return `命令触碰敏感宿主配置目录: ${cmd.slice(0, 120)}`
     if (/connectors\/vault\.(?:key|enc)\b/i.test(cmd)) return `命令触碰加密连接器凭据库: ${cmd.slice(0, 120)}`

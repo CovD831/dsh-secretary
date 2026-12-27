@@ -8,6 +8,7 @@ import type { PrivateVaultStore } from '../runtime/connectors/vault-items.ts'
 import type { DirectThreadManager, SideChatCompleteFn, ThreadRaceManager } from '../runtime/direct-threads/index.ts'
 import { runDoctorChecks } from '../runtime/doctor.ts'
 import { buildEgoBrowserWorkerTools, EgoBrowserRunner, type EgoAccountRegistry, type EgoRunScriptFn } from '../runtime/ego-browser/index.ts'
+import { buildDesktopWorkerTools, createNativeDesktopDriver, type DesktopDriver } from '../runtime/desktop/index.ts'
 import type { ImMonitorService } from '../runtime/im-monitor/index.ts'
 import {
   buildInterconnectSecretaryTools, type InterconnectToolDeps,
@@ -51,6 +52,7 @@ import { createV4Routes } from './v4-routes.ts'
 import { createV4SideChatRoutes } from './v4-side-chat-routes.ts'
 import { createV4SwarmRoutes } from './v4-swarm-routes.ts'
 import { createVaultRoutes } from './vault-routes.ts'
+import { createVoiceRoutes } from './voice-routes.ts'
 import { createWebStaticRoute } from './web-static.ts'
 import { createWorkflowRoutes } from './workflow-routes.ts'
 import { createWorkspaceExtrasRoutes } from './workspace-extras.ts'
@@ -79,6 +81,7 @@ export interface AppExtraRoutesDeps {
   readonly imMonitor: ImMonitorService
   readonly egoAccounts: EgoAccountRegistry
   readonly egoRunScript?: EgoRunScriptFn
+  readonly desktopDriver?: DesktopDriver
   readonly sideChatCompleteFn?: SideChatCompleteFn
   readonly acquireWakeLease?: (key: string) => () => void
   readonly getServer: () => SecretaryHttpServer
@@ -143,6 +146,25 @@ export function buildEgoToolsForTarget(input: {
   })
 }
 
+export function buildDesktopToolsForTarget(input: {
+  readonly target?: { readonly id: string; readonly title: string; readonly workspaceId?: string; readonly workDir: string; readonly mode: 'readonly' | 'coding'; readonly capabilities?: readonly CapabilityId[] }
+  readonly host: SecretaryHost
+  readonly driver?: DesktopDriver
+  readonly getVaultSecrets: () => readonly string[]
+  readonly onApprovalWait?: (waiting: boolean) => void
+}): ToolDefinition[] {
+  const { target } = input
+  if (!target || !target.capabilities?.includes('desktop')) return []
+  const settings = input.host.getSettings()
+  const approvalMode = (target.workspaceId ? settings.workspaces.find(w => w.id === target.workspaceId)?.approvalMode : undefined) ?? settings.approvalMode
+  return buildDesktopWorkerTools({
+    taskId: target.id, taskTitle: target.title, ...(target.workspaceId ? { workspaceId: target.workspaceId } : {}),
+    workDir: target.workDir, mode: target.mode, approvalMode, driver: input.driver ?? createNativeDesktopDriver(),
+    rulings: input.host.rulings, bus: input.host.bus,
+    ...(input.onApprovalWait ? { onApprovalWait: input.onApprovalWait } : {}), getVaultSecrets: input.getVaultSecrets,
+  })
+}
+
 export function buildWrappedInterconnectSecretaryTools(
   deps: InterconnectToolDeps,
   onToggleEnabled: () => Promise<void>,
@@ -173,8 +195,8 @@ export function buildAppExtraRoutes(deps: AppExtraRoutesDeps): ExtraRouteHandler
     createWorkspaceExtrasRoutes(host, { activeWorkDirs: () => threads.list({ includeArchived: false }).map(t => t.workDir) }),
     createStorageRoutes({ host, threads }),
     createModuleRoutes(modules),
-    createEvalRoutes(host, modules, threads),
-    createStage4Routes(host),
+    createEvalRoutes(host, modules, threads, { imMonitor, getVaultSecrets: () => connectors.vault.allValues() }),
+    createStage4Routes(host, watches),
     createStage6bRoutes(host, { modules }),
     createStage7Routes(host, modules, patrol),
     createV4PersistentRoutes(persistent),
@@ -193,6 +215,7 @@ export function buildAppExtraRoutes(deps: AppExtraRoutesDeps): ExtraRouteHandler
     createVaultRoutes({ items: vaultItems, appender: host.appender, ...(deps.now ? { now: deps.now } : {}) }),
     createBrowserCheckRoutes(host),
     createScreenRoutes(host),
+    createVoiceRoutes({ stateDir: deps.stateDir, host, getVaultSecrets: () => connectors.vault.allValues(), ...(host.webFetchImpl ? { fetchImpl: host.webFetchImpl } : {}), ...(deps.now ? { now: () => deps.now!().getTime() } : {}) }),
     createGitHubRoutes(host, threads, connectors),
     createNotificationRoutes(notifier),
     createRoutingRoutes(host),

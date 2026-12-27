@@ -105,6 +105,29 @@ export interface McpUpsertPayload {
   readonly exposure?: McpExposure
 }
 
+export interface VoiceStatusView {
+  readonly ok: true
+  readonly ready: boolean
+  readonly activeBackend: 'cloud' | 'local' | 'unconfigured'
+  readonly cloudAvailable: boolean
+  readonly cloudProviderId?: string
+  readonly cloudModel?: string
+  readonly localAvailable: boolean
+  readonly localEngine?: 'sherpa-onnx' | 'whisper-cli'
+  readonly refineTerms: boolean
+  readonly reason?: string
+}
+
+export interface VoiceTranscribeResult {
+  readonly ok: true
+  readonly text: string
+  readonly rawText: string
+  readonly backend: 'cloud' | 'local'
+  readonly model: string
+  readonly durationMs: number
+  readonly matchedTerms: readonly string[]
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = buildFleetHeaders(init?.headers as Record<string, string> | undefined)
   if (init?.body !== undefined && !headers['content-type']) headers['content-type'] = 'application/json'
@@ -149,4 +172,9 @@ export const apiExt = {
       headers: { 'x-dsh-human-reveal': '1' },
       body: JSON.stringify({ field }),
     }),
+  getVoiceStatus: () => req<VoiceStatusView>('/api/voice/status'),
+  saveVoiceConfig: (body: Record<string, unknown>) =>
+    req<{ ok: true; status: VoiceStatusView }>('/api/voice/config', { method: 'PUT', body: JSON.stringify(body) }),
+  transcribeVoice: (body: { audioBase64: string; mimeType: string; language?: string; workspaceId?: string }) =>
+    req<VoiceTranscribeResult>('/api/voice/transcribe', { method: 'POST', body: JSON.stringify(body) }),
 }

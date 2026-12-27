@@ -167,6 +167,14 @@ export function buildCapabilityPrompt(capabilities: readonly CapabilityId[] | un
       '- 仅操作 Agent 自创的 `dsh:<taskId>:<slug>` 或已登记账号空间，严禁读取、操作或关闭 `(user)` 用户标签页；高危点击、上传与人工接力须等待老板单次审批。',
     ].join('\n'))
   }
+  if (capabilities.includes('desktop')) {
+    parts.push([
+      '已挂载宿主受控桌面手眼能力（`desktop`）：',
+      '- 网页任务仍优先走 `ego_*` 隔离标签页，仅非网页原生桌面软件使用 `desktop_observe` / `desktop_act`；',
+      '- 先调 `desktop_observe` 读取前台窗口与无障碍控件坐标（AX 树优先），仅自绘画面再附带截图；',
+      '- 禁止在 `bash` 中直接调用 `osascript` / `cliclick` / `deskdive`；人手移动物理鼠标即刻熔断，敏感窗口（钥匙串/密码库/支付）硬拒绝。',
+    ].join('\n'))
+  }
   return parts.join('\n\n')
 }
 
@@ -174,12 +182,13 @@ export function assertEgoCapabilitySupportedOnHarness(
   harness: string,
   capabilities: readonly CapabilityId[] | undefined,
 ): { readonly ok: true } | { readonly ok: false; readonly status: 'unmeasured'; readonly reason: string } {
-  if (!capabilities?.includes('ego')) return { ok: true }
-  if (harness === 'pi') return { ok: true }
+  const needPi = (['ego', 'desktop'] as const).filter(c => capabilities?.includes(c))
+  if (needPi.length === 0 || harness === 'pi') return { ok: true }
+  const label = needPi.map(c => `${c}_*`).join(' / ')
   return {
     ok: false,
     status: 'unmeasured',
-    reason: `外部 CLI harness (${harness}) 不支持注入受控 ego_* 自定义工具；已拒绝静默放行，请改用 pi harness 或移除 ego 能力（严禁在 bash 中绕过调用 ego-browser）。`,
+    reason: `外部 CLI harness (${harness}) 不支持注入受控 ${label} 自定义工具；已拒绝静默放行，请改用 pi harness 或移除 ${needPi.join('/')} 能力（严禁在 bash 中绕过调用）。`,
   }
 }
 

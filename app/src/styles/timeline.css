@@ -225,6 +225,7 @@
 }
 .composer-effort-row { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .composer-mic-btn.is-recording { background: var(--rust-wash); color: var(--rust); }
+.composer-mic-btn.is-transcribing { background: var(--brass-wash); color: var(--brass); }
 .composer-stop-btn {
   height: 32px; padding: 0 10px; border: 1px solid var(--rust); border-radius: var(--r-pill);
   background: var(--rust-wash); color: var(--rust); font-size: var(--text-xs); font-weight: 500;

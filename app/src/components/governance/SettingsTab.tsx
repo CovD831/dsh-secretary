@@ -11,8 +11,8 @@ import { SettingsRoutingPanel } from './SettingsRoutingPanel'
 import { SettingsWorkspacesPanel } from './SettingsWorkspacesPanel'
 
 type SettingsSubTab = 'harnesses' | 'routing' | 'workspaces' | 'ops' | 'notifications'
-const CAP_OPTIONS: readonly CapabilityId[] = ['gflow', 'colab', 'web', 'github', 'cloudflare', 'ego']
-const CAP_LABELS: Partial<Record<CapabilityId, string>> = { ego: '受控浏览器' }
+const CAP_OPTIONS: readonly CapabilityId[] = ['gflow', 'colab', 'web', 'github', 'cloudflare', 'ego', 'desktop']
+const CAP_LABELS: Partial<Record<CapabilityId, string>> = { ego: '受控浏览器', desktop: '受控桌面' }
 const ROLE_PRESETS = ['lead', 'ideator', 'executor', 'reviewer'] as const
 const EFFORT_OPTIONS: readonly SegmentedOption<'' | 'low' | 'medium' | 'high' | 'xhigh'>[] = [
   { value: '', label: '默认' }, { value: 'low', label: 'low' }, { value: 'medium', label: 'medium' },

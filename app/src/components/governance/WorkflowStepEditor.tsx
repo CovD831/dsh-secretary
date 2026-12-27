@@ -8,8 +8,8 @@ import {
 } from '../../lib/workflow-rail'
 
 const PROFILE_PRESETS = ['ideator', 'lead', 'executor', 'reviewer'] as const
-const CAPABILITY_OPTIONS = ['gflow', 'colab', 'web', 'github', 'cloudflare', 'ego'] as const
-const CAPABILITY_LABELS: Partial<Record<(typeof CAPABILITY_OPTIONS)[number], string>> = { ego: '受控浏览器' }
+const CAPABILITY_OPTIONS = ['gflow', 'colab', 'web', 'github', 'cloudflare', 'ego', 'desktop'] as const
+const CAPABILITY_LABELS: Partial<Record<(typeof CAPABILITY_OPTIONS)[number], string>> = { ego: '受控浏览器', desktop: '受控桌面' }
 
 function BranchFieldsEditor(props: {
   readonly branch: EditableAgentBranch

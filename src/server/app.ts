@@ -13,6 +13,7 @@ import { PrivateVaultStore } from '../runtime/connectors/vault-items.ts'
 import { buildPersistentWorkerTools, buildThreadSecretaryTools, DirectThreadManager, PersistentThreadController, ThreadRaceManager, ThreadSupervisorBridge, type SideChatCompleteFn } from '../runtime/direct-threads/index.ts'
 import type { HostWakeLockManager } from '../runtime/host-wakelock.ts'
 import { cleanupEgoTaskSpaces, type EgoAccountRegistry, EgoBrowserRunner, type EgoRunScriptFn } from '../runtime/ego-browser/index.ts'
+import { createNativeDesktopDriver, type DesktopDriver } from '../runtime/desktop/index.ts'
 import { buildImMonitorWorkerTools, type ImMonitorService } from '../runtime/im-monitor/index.ts'
 import { buildInterconnectWorkerTools, PeerEnvoyRunner, PeerEnvoyStore, type EnvoyCompleteFn } from '../runtime/interconnect/index.ts'
 import { InboundSignalManager } from '../runtime/inbound-signals.ts'
@@ -27,7 +28,7 @@ import { buildSwarmSecretaryTools, buildSwarmWorkerTools, SwarmOrchestrator } fr
 import { WatchManager } from '../runtime/watches.ts'
 import { buildWatchSecretaryTools } from '../runtime/watch-tools.ts'
 import { buildWorkflowSecretaryTools, WorkflowRunner } from '../runtime/workflows/index.ts'
-import { buildAppExtraRoutes, buildEgoToolsForTarget, buildWrappedInterconnectSecretaryTools, collectBlockedLocalPorts } from './app-routes.ts'
+import { buildAppExtraRoutes, buildDesktopToolsForTarget, buildEgoToolsForTarget, buildWrappedInterconnectSecretaryTools, collectBlockedLocalPorts } from './app-routes.ts'
 import { SecretaryHttpServer } from './http-server.ts'
 import { MobileAuthService } from './mobile-auth.ts'
 import { MobileWanManager, type MobileWanTunnelOptions } from './mobile-wan.ts'
@@ -45,6 +46,7 @@ export interface BackendAppOptions {
   readonly tunnelOptions?: MobileWanTunnelOptions
   readonly envoyCompleteFn?: EnvoyCompleteFn
   readonly egoRunScript?: EgoRunScriptFn
+  readonly desktopDriver?: DesktopDriver
   readonly sideChatCompleteFn?: SideChatCompleteFn
   readonly enableWakeLock?: boolean
   readonly wakeLockSpawn?: typeof spawn
@@ -112,6 +114,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   })
   const getBlockedLocalPorts = () => collectBlockedLocalPorts(server?.port() ?? 0, host.providers.proxy.getOrigin())
   const getVaultSecrets = () => connectors?.vault.allValues() ?? host.vault.allValues()
+  const desktopDriver = options.desktopDriver ?? createNativeDesktopDriver()
 
   const host = await SecretaryHost.create({
     stateDir,
@@ -140,6 +143,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       return [
         ...buildConnectorWorkerTools(() => connectors, { ...ctx, ...(task ? { workDir: task.workDir } : {}) }),
         ...buildEgoToolsForTarget({ target: task, host, ...(egoAccountsRef ? { egoAccounts: egoAccountsRef } : {}), getBlockedLocalPorts, getVaultSecrets, ...(options.egoRunScript ? { egoRunScript: options.egoRunScript } : {}), ...(ctx?.onApprovalWait ? { onApprovalWait: ctx.onApprovalWait } : {}), onTrackEgoTask: id => { egoTaskIds.add(id) } }),
+        ...buildDesktopToolsForTarget({ target: task, host, driver: desktopDriver, getVaultSecrets, ...(ctx?.onApprovalWait ? { onApprovalWait: ctx.onApprovalWait } : {}) }),
         ...(envoyStoreRef && connectors && mobileAuthRef ? buildInterconnectWorkerTools(getInterconnectDeps()) : []),
         ...buildImMonitorWorkerTools(() => imMonitorRef, getVaultSecrets),
       ]
@@ -224,6 +228,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
         ...buildPersistentWorkerTools(() => persistent, ctx),
         ...buildSwarmWorkerTools(() => swarms, ctx),
         ...buildEgoToolsForTarget({ target: th ? { id: th.id, title: th.title, workspaceId: th.workspaceId, workDir: th.workDir, mode: 'coding', capabilities: th.capabilities } : undefined, host, ...(egoAccountsRef ? { egoAccounts: egoAccountsRef } : {}), getBlockedLocalPorts, getVaultSecrets, ...(options.egoRunScript ? { egoRunScript: options.egoRunScript } : {}), onTrackEgoTask: id => { egoTaskIds.add(id) } }),
+        ...buildDesktopToolsForTarget({ target: th ? { id: th.id, title: th.title, workspaceId: th.workspaceId, workDir: th.workDir, mode: 'coding', capabilities: th.capabilities } : undefined, host, driver: desktopDriver, getVaultSecrets }),
         ...(envoyStoreRef && connectors && mobileAuthRef ? buildInterconnectWorkerTools(getInterconnectDeps()) : []),
         ...buildImMonitorWorkerTools(() => imMonitorRef, getVaultSecrets),
       ]
@@ -273,7 +278,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   const mobileWan = new MobileWanManager({ store: host.store, vault: connectors.vault, mobileAuth, getLocalPort: () => server.port(), ...(options.tunnelOptions ? { tunnelOptions: options.tunnelOptions } : {}) })
   server = new SecretaryHttpServer({
     host, listenHost: desiredListenHost(), mobileAuth,
-    extraRoutes: buildAppExtraRoutes({ stateDir, host, modules, threads, persistent, races, swarms, watches, connectors, vaultItems, skills, mcp, notifier, workflows, patrol, mobileAuth, mobileWan, envoyStore, envoyRunner, inboundSignals, imMonitor, egoAccounts, ...(options.egoRunScript ? { egoRunScript: options.egoRunScript } : {}), ...(options.sideChatCompleteFn ? { sideChatCompleteFn: options.sideChatCompleteFn } : {}), acquireWakeLease: k => wakeLock.acquireLease(k), getServer: () => server, ...(options.webDir ? { webDir: options.webDir } : {}), ...(options.now ? { now: options.now } : {}) }),
+    extraRoutes: buildAppExtraRoutes({ stateDir, host, modules, threads, persistent, races, swarms, watches, connectors, vaultItems, skills, mcp, notifier, workflows, patrol, mobileAuth, mobileWan, envoyStore, envoyRunner, inboundSignals, imMonitor, egoAccounts, ...(options.egoRunScript ? { egoRunScript: options.egoRunScript } : {}), desktopDriver, ...(options.sideChatCompleteFn ? { sideChatCompleteFn: options.sideChatCompleteFn } : {}), acquireWakeLease: k => wakeLock.acquireLease(k), getServer: () => server, ...(options.webDir ? { webDir: options.webDir } : {}), ...(options.now ? { now: options.now } : {}) }),
     ...(options.onError ? { onError: options.onError } : {}),
   })
 
