@@ -5,8 +5,12 @@ import type { ModuleManager } from '../modules/loader.ts'
 import type { SidecarManifest } from '../modules/types.ts'
 import { buildWorkspaceOneHopGraph, clusterProblemEvents, readM0Events, routeProblemCluster } from '../rsi/index.ts'
 import type { DirectThreadManager } from '../runtime/direct-threads/manager.ts'
+import type { ImMonitorService } from '../runtime/im-monitor/service.ts'
 import type { SecretaryHost } from '../runtime/secretary-host.ts'
 import type { ExtraRouteHandler } from '../server/http-server.ts'
+import { isPhysicalLoopback } from '../server/mobile-net.ts'
+import { buildDailyWorkDigest, type DailyWorkDigestThread } from './daily-digest.ts'
+import { computeHumanInterventionTax } from './human-intervention.ts'
 import { computeModuleLedger } from './ledger.ts'
 import {
   captureTraceToReplayCase, createDepositReplayEvaluator, createSidecarReplayEvaluator, loadReplayCases, runPairedModuleReplay,
@@ -23,7 +27,12 @@ const PROPOSAL_CATEGORY_LABELS: Readonly<Record<string, string>> = {
   'authoring.admission_rejected': '规则准入拦截',
 }
 
-export function createEvalRoutes(host: SecretaryHost, modules: ModuleManager, threads?: Pick<DirectThreadManager, 'get'>): ExtraRouteHandler {
+export function createEvalRoutes(
+  host: SecretaryHost,
+  modules: ModuleManager,
+  threads?: Pick<DirectThreadManager, 'get'> & { readonly list?: (opts?: { readonly includeArchived?: boolean }) => readonly DailyWorkDigestThread[] },
+  extra?: { readonly imMonitor?: Pick<ImMonitorService, 'dbStore' | 'getPublicConfig'>; readonly getVaultSecrets?: () => readonly string[] },
+): ExtraRouteHandler {
   const evalDir = join(host.stateDir, 'eval')
 
   return async (req, _res, url, readJson, sendJson) => {
@@ -33,6 +42,39 @@ export function createEvalRoutes(host: SecretaryHost, modules: ModuleManager, th
     if (method === 'GET' && p === '/api/eval/ledger') {
       const report = await computeModuleLedger({ db: host.store.db, memoryDir: host.memoryDir })
       sendJson(200, report)
+      return true
+    }
+
+    if (method === 'GET' && p === '/api/eval/human-tax') {
+      const events = await readM0Events({ db: host.store.db, memoryDir: host.memoryDir })
+      sendJson(200, computeHumanInterventionTax(events))
+      return true
+    }
+
+    if (method === 'GET' && p === '/api/eval/daily-digest') {
+      const date = url.searchParams.get('date') || undefined
+      const since = url.searchParams.get('since') || undefined
+      const loopback = isPhysicalLoopback(req)
+      const imSignals = loopback && extra?.imMonitor ? extra.imMonitor.dbStore.listSignals({ limit: 200, sinceHours: 24 * 30 }) : undefined
+      const selfAliases = loopback && extra?.imMonitor ? extra.imMonitor.getPublicConfig().rules.selfAliases : undefined
+      const events = await readM0Events({ db: host.store.db, memoryDir: host.memoryDir })
+      try {
+        const digest = buildDailyWorkDigest({
+          ...(date ? { date } : {}),
+          ...(since ? { since } : {}),
+          events,
+          tasks: host.tasks.list(),
+          workItems: host.workItems.list(),
+          ...(threads?.list ? { threads: threads.list({ includeArchived: false }) } : {}),
+          ...(imSignals !== undefined ? { imSignals } : {}),
+          ...(selfAliases ? { selfAliases } : {}),
+          ...(extra?.getVaultSecrets ? { getVaultSecrets: extra.getVaultSecrets } : {}),
+        })
+        sendJson(200, digest)
+      } catch (err) {
+        const sc = (err as { statusCode?: number } | undefined)?.statusCode
+        sendJson(sc && sc >= 400 && sc < 500 ? sc : 500, { error: err instanceof Error ? err.message : String(err) })
+      }
       return true
     }
 

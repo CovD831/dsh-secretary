@@ -21,6 +21,7 @@ export interface WorkItemNote {
 
 export interface WatchLikeForSync {
   readonly id: string
+  readonly kind?: string
   readonly status: string
   readonly workItemId?: string
 }
@@ -119,4 +120,20 @@ export function deriveMatterAwareStatus(input: {
   if (hasFailedTask) return 'needs_you'
   if (hasUnmerged || allTasksDone) return 'ready_to_merge'
   return 'working'
+}
+
+export function collectActiveWatchBlockers(
+  itemId: string,
+  watchIds: readonly string[] | undefined,
+  watches: readonly WatchLikeForSync[],
+): string[] {
+  const blockers: string[] = []
+  for (const w of watches) {
+    if (w.kind === 'reminder') continue
+    const linked = Boolean(watchIds?.includes(w.id)) || w.workItemId === itemId
+    if (linked && (w.status === 'active' || w.status === 'triggered')) {
+      blockers.push(`关联追踪 ${w.id} 仍处于 ${w.status}`)
+    }
+  }
+  return blockers
 }

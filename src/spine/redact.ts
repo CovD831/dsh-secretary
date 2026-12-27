@@ -31,6 +31,13 @@ const COLON_SECRET_RE = new RegExp(
   'gi',
 )
 
+const CN_SAFE_KEY_RE = /(?:计数|统计|用量|预算|长度|强度|错误次数|重试次数|过期时间|状态|提示|策略|规则|开关|模式|类型|版本)$/
+const CN_SENSITIVE_KEY_RE = /(?:密码|密碼|口令|私钥|私鑰|密钥|密鑰|授权码|助记词|助記詞|访问令牌|刷新令牌|验证码|驗證碼|动态码|校验码|安全码)/
+const CN_MNEMONIC_RE = /((?:钱包|恢复|备份)?(?:助记词|助記詞))(\s*(?:[:：=]\s*|(?:是|为)\s*))(?!\[REDACTED\])([a-z]{3,12}(?:[ \t]+[a-z]{3,12}){3,23}|[^\s,，。；;！!？?'"`})\]（(]{6,})/gi
+const CN_CREDENTIAL_RE = /((?:登录|登陆|账户|账号|管理|管理员|初始|默认|新|原|旧|支付|交易|访问|接口|应用|服务|私有|数据库|服务器)?(?:密码|密碼|口令|动态口令|密钥|密鑰|私钥|私鑰|授权码|访问令牌|刷新令牌))(\s*(?:[:：=]\s*|(?:是|为)\s*))(?!(?:\[REDACTED\]|错误|不正确|无效|已过期|过期|不能为空|为空|正确|通过|一致|不一致|重置|修改|管理工具?|管理器|安全|设置|登录|强度))("[^"\n]+"|'[^'\n]+'|[^\s,，。；;！!？?'"`})\]（(]{3,})/g
+const CN_OTP_FWD_RE = /((?:短信|动态|安全|登录|身份|一次性|邮箱|手机|图形|语音)?(?:验证码|驗證碼|校验码|动态码|安全码|确认码)(?:[ \t]*[:：=][ \t]*|[ \t]+|[^\d\n:：=，,。；;]{0,6}?(?:[:：=]|是|为)[ \t]*))(?!\[REDACTED\])(\d{4,8})(?![\d.\-/]|\s*(?:年|月|日|号|万元|元|美元|人民币|小时|分钟|秒|毫秒|px|[xX×]))/g
+const CN_OTP_REV_RE = /(?<![\d.\-/:#A-Za-z])(\d{4,8})(?![\d.\-/])([ \t]*(?:是|为|[（(][ \t]*)?(?:(?:您的|本次)[ \t]*)?(?:短信|动态|安全|登录|一次性)?(?:验证码|驗證碼|校验码|动态码|安全码))/g
+
 function splitKeyWords(key: string): string[] {
   return key
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
@@ -41,6 +48,13 @@ function splitKeyWords(key: string): string[] {
 }
 
 function isSensitiveKey(key: string): { sensitive: boolean; forceSubtree: boolean } {
+  const trimmed = key.trim()
+  if (/[\u4e00-\u9fff]/.test(trimmed)) {
+    if (CN_SAFE_KEY_RE.test(trimmed)) return { sensitive: false, forceSubtree: false }
+    if (CN_SENSITIVE_KEY_RE.test(trimmed) || trimmed === '令牌') {
+      return { sensitive: true, forceSubtree: !/(?:验证码|驗證碼|动态码|校验码|安全码)/.test(trimmed) }
+    }
+  }
   const words = splitKeyWords(key)
   if (!words.length) return { sensitive: false, forceSubtree: false }
   const last = words[words.length - 1]!
@@ -55,8 +69,13 @@ function isSensitiveKey(key: string): { sensitive: boolean; forceSubtree: boolea
 function scrubString(text: string): string {
   let out = text
   for (const [pattern, replacement] of VALUE_RULES) out = out.replace(pattern, replacement)
-  return out.replace(COLON_SECRET_RE, (_m, q: string, key: string, sep: string, val: string) =>
+  out = out.replace(COLON_SECRET_RE, (_m, q: string, key: string, sep: string, val: string) =>
     `${q}${key}${q}${sep}${val.startsWith('"') ? `"${REDACTED}"` : val.startsWith("'") ? `'${REDACTED}'` : REDACTED}`)
+  out = out.replace(CN_MNEMONIC_RE, `$1$2${REDACTED}`)
+  out = out.replace(CN_CREDENTIAL_RE, (_m, label: string, sep: string, val: string) =>
+    `${label}${sep}${val.startsWith('"') ? `"${REDACTED}"` : val.startsWith("'") ? `'${REDACTED}'` : REDACTED}`)
+  out = out.replace(CN_OTP_FWD_RE, `$1${REDACTED}`)
+  return out.replace(CN_OTP_REV_RE, `${REDACTED}$2`)
 }
 
 function walk(val: unknown, path: string, force: boolean, redacted: string[], seen: WeakSet<object>): unknown {

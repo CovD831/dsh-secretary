@@ -5,7 +5,7 @@ import type { RuntimeEventBus } from './event-bus.ts'
 import type { RulingRecord } from './rulings.ts'
 import { normalizeAcceptanceInput, type AcceptanceContract, type AcceptanceInput, type AcceptanceReport } from './work-item-acceptance.ts'
 import {
-  appendBoundedNote, blocksMerge, DEFAULT_MATTER_TTL_MS, deriveMatterAwareStatus, isSupersededFailed,
+  appendBoundedNote, blocksMerge, collectActiveWatchBlockers, DEFAULT_MATTER_TTL_MS, deriveMatterAwareStatus, isSupersededFailed,
   isWorkItemTerminal, MAX_ACTIVE_MATTERS, MAX_MATTER_TTL_MS, resolveExpiryIso,
   type WatchLikeForSync, type WorkItemKind, type WorkItemNote, type WorkItemStatus,
 } from './work-item-matter.ts'
@@ -250,7 +250,12 @@ export class WorkItemManager {
     return next
   }
 
-  checkCloseGuard(item: WorkItemRecord, tasks: readonly TaskRecord[], rulings: readonly RulingRecord[]): WorkItemCloseBlockers {
+  checkCloseGuard(
+    item: WorkItemRecord,
+    tasks: readonly TaskRecord[],
+    rulings: readonly RulingRecord[],
+    watches: readonly WatchLikeForSync[] = [],
+  ): WorkItemCloseBlockers {
     const blockers: string[] = []
     const itemTasks = tasks.filter(t => item.taskIds.includes(t.id))
     const itemRulings = rulings.filter(r => item.rulingIds.includes(r.id) || (r.taskId !== undefined && item.taskIds.includes(r.taskId)))
@@ -267,6 +272,7 @@ export class WorkItemManager {
         blockers.push(`关联裁决 ${r.id} 仍处于 pending`)
       }
     }
+    blockers.push(...collectActiveWatchBlockers(item.id, item.watchIds, watches))
     return { ok: blockers.length === 0, blockers }
   }
 
@@ -275,8 +281,10 @@ export class WorkItemManager {
     opts: {
       readonly tasks: readonly TaskRecord[]
       readonly rulings: readonly RulingRecord[]
+      readonly watches?: readonly WatchLikeForSync[]
       readonly note?: string
       readonly cancel?: boolean
+      readonly force?: boolean
     },
   ): WorkItemRecord {
     const items = this.load()
@@ -285,12 +293,16 @@ export class WorkItemManager {
     const cur = items[idx]!
     if (isTerminal(cur.status)) return cur
     if (!opts.cancel) {
-      const guard = this.checkCloseGuard(cur, opts.tasks, opts.rulings)
-      if (!guard.ok) {
-        throw Object.assign(new Error(`无法关闭事项：${guard.blockers.join('；')}`), {
-          statusCode: 409,
-          blockers: guard.blockers,
-        })
+      if (opts.force) {
+        if (!opts.note?.trim()) throw Object.assign(new Error('强制关闭事项必须提供原因 note'), { statusCode: 400 })
+      } else {
+        const guard = this.checkCloseGuard(cur, opts.tasks, opts.rulings, opts.watches ?? [])
+        if (!guard.ok) {
+          throw Object.assign(new Error(`无法关闭事项：${guard.blockers.join('；')}`), {
+            statusCode: 409,
+            blockers: guard.blockers,
+          })
+        }
       }
     }
     const nowIso = this.now().toISOString()

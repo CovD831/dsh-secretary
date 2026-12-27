@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { captureEvidenceScreenshot } from './browser-check-annotate.ts'
+import { applyDeterministicBrowserMedia, delayWithSignal, settleBrowserPageForCapture } from './browser-check-settle.ts'
 import {
   normalizeBrowserCheckSpec, validateLocalhostBrowserUrl,
   type BrowserCheckAnnotatedBox, type BrowserCheckAnnotationSpec, type BrowserCheckAssertion,
@@ -164,16 +165,6 @@ function buildAssertionsExpression(assertions: readonly BrowserCheckAssertion[])
   } catch (e) { return { assertion: a, passed: false, detail: String(e && e.message ? e.message : e) }; } }))(${JSON.stringify(assertions)})`
 }
 
-function delayWithSignal(ms: number, signal: AbortSignal): Promise<void> {
-  if (ms <= 0) return Promise.resolve()
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) { reject(new Error('等待已中止')); return }
-    const t = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve() }, ms)
-    const onAbort = () => { clearTimeout(t); reject(new Error('等待已中止或超时')) }
-    signal.addEventListener('abort', onAbort, { once: true })
-  })
-}
-
 export async function runBrowserCheck(
   rawSpec: BrowserCheckSpec,
   opts?: { readonly stateDir?: string; readonly chromePath?: string; readonly signal?: AbortSignal; readonly now?: () => Date },
@@ -236,6 +227,7 @@ export async function runBrowserCheck(
     })
     const vpWidth = spec.viewport?.width ?? 1280, vpHeight = spec.viewport?.height ?? 800
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: vpWidth, height: vpHeight, deviceScaleFactor: 1, mobile: false })
+    await applyDeterministicBrowserMedia(cdp, spec.keepAnimations)
     for (const m of ['Runtime.enable', 'Log.enable', 'Network.enable', 'Page.enable']) await cdp.send(m)
 
     const loadPromise = cdp.waitForEvent('Page.loadEventFired')
@@ -246,6 +238,11 @@ export async function runBrowserCheck(
     }
     await loadPromise
     await delayWithSignal(spec.waitMs ?? 400, ac.signal)
+    await settleBrowserPageForCapture(cdp, {
+      ...(spec.keepAnimations !== undefined ? { keepAnimations: spec.keepAnimations } : {}),
+      timeoutMs: spec.settleTimeoutMs ?? 1200,
+      signal: ac.signal,
+    })
     const hrefRes = await cdp.send('Runtime.evaluate', { expression: 'window.location.href', returnByValue: true })
     const finalHref = typeof (hrefRes['result'] as { value?: unknown } | undefined)?.value === 'string'
       ? String((hrefRes['result'] as { value?: unknown }).value) : spec.url

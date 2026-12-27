@@ -4,6 +4,7 @@ import { testHarnessHandshake } from '../runtime/cli-adapters/handshake-probe.ts
 import { probeHarnesses } from '../runtime/cli-adapters/registry.ts'
 import type { AcceptanceInput } from '../runtime/work-item-acceptance.ts'
 import type { SecretaryHost } from '../runtime/secretary-host.ts'
+import type { WatchManager } from '../runtime/watches.ts'
 import type { ExtraRouteHandler } from './http-server.ts'
 
 function safeDecode(raw: string): string | undefined {
@@ -19,7 +20,7 @@ function readStatusError(err: unknown): { readonly status: number; readonly mess
   return { status, message, ...(blockers ? { blockers } : {}) }
 }
 
-export function createStage4Routes(host: SecretaryHost): ExtraRouteHandler {
+export function createStage4Routes(host: SecretaryHost, watches?: Pick<WatchManager, 'list'>): ExtraRouteHandler {
   return async (req, _res, url, readJson, sendJson) => {
     const path = url.pathname
     const method = req.method ?? 'GET'
@@ -77,12 +78,14 @@ export function createStage4Routes(host: SecretaryHost): ExtraRouteHandler {
       const id = safeDecode(closeMatch[1]!)
       if (!id) { sendJson(400, { error: 'URL 参数编码非法' }); return true }
       try {
-        const body = req.headers['content-length'] === '0' ? {} : await readJson<{ note?: unknown; cancel?: unknown }>()
+        const body = req.headers['content-length'] === '0' ? {} : await readJson<{ note?: unknown; cancel?: unknown; force?: unknown }>()
         const closed = host.workItems.close(id, {
           tasks: host.tasks.list(),
           rulings: host.rulings.list(),
+          ...(watches ? { watches: watches.list({ includeClosed: false }) } : {}),
           ...(typeof body.note === 'string' && body.note.trim() ? { note: body.note.trim() } : {}),
           ...(body.cancel === true ? { cancel: true } : {}),
+          ...(body.force === true ? { force: true } : {}),
         })
         sendJson(200, closed)
       } catch (err) {

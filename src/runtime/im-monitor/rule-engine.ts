@@ -3,6 +3,7 @@ import type { ImRawMessage } from './parsers.ts'
 
 export type ImRulePriority = 'P0' | 'P1' | 'P2' | 'DROP'
 export type ImChatTier = 'watch' | 'digest_only' | 'ignore'
+export type ImActionDirection = 'assign_in' | 'assign_out' | 'sync'
 
 export interface ImKeywordRule {
   readonly name: string
@@ -36,6 +37,7 @@ export interface ImRuleEvaluation {
   readonly suppressSignal: boolean
   readonly isSelfMention: boolean
   readonly hasActionCue: boolean
+  readonly actionDirection?: ImActionDirection
 }
 
 export const DEFAULT_IM_RULES: ImRulesConfig = {
@@ -56,6 +58,8 @@ export const DEFAULT_IM_RULES: ImRulesConfig = {
 }
 
 const ACTION_CUE_RE = /(?:今天|今晚|明天|明早|后天|本周|下周|周[一二三四五六日天末]|月底|\d{1,2}\s*[点时]|\d{1,2}:\d{2}|\d+\s*(?:分钟|小时|天)内|下班前|晚点|稍后|尽快).{0,14}(?:前|之前|发|回|确认|给|交|上线|同步|处理|看下|答复)|(?:截止|DDL|排期|报价单?|发我一份|催一下)/i
+const ASSIGN_IN_RE = /(?:请你|麻烦你|辛苦你|帮我看|帮看下|帮我查|请确认|请审批|发我一份|给我发|麻烦看下)/i
+const ASSIGN_OUT_RE = /(?:你跟进|你负责|你处理|交给\S+|派给\S+|弄完发我|搞定同步我)/i
 const PRIORITY_RANK: Record<ImRulePriority, number> = { P0: 0, P1: 1, P2: 2, DROP: 3 }
 const higherPriority = (a: ImRulePriority, b: ImRulePriority): ImRulePriority => (PRIORITY_RANK[a] <= PRIORITY_RANK[b] ? a : b)
 const matchesAny = (value: string, targets: readonly string[]): boolean => {
@@ -91,6 +95,21 @@ function detectSelfMention(text: string, aliases?: readonly string[]): boolean {
     if (low.includes(`@${cl}`) || low.includes(`＠${cl}`) || low.includes(cl)) return true
   }
   return false
+}
+
+export function inferImActionDirection(
+  msg: Pick<ImRawMessage, 'sender' | 'text'>,
+  opts: { readonly isSelfMention: boolean; readonly hasActionCue: boolean; readonly selfAliases?: readonly string[] },
+): ImActionDirection | undefined {
+  const clean = msg.text.trim()
+  if (!clean) return undefined
+  const senderClean = msg.sender.trim().toLowerCase()
+  const senderIsSelf = Boolean(senderClean && opts.selfAliases?.some(a => a.trim().toLowerCase() === senderClean))
+  if (senderIsSelf && (opts.hasActionCue || /[@＠]\S+/.test(clean) || ASSIGN_OUT_RE.test(clean))) return 'assign_out'
+  if (!opts.isSelfMention && ASSIGN_OUT_RE.test(clean)) return 'assign_out'
+  if (opts.isSelfMention || ASSIGN_IN_RE.test(clean)) return 'assign_in'
+  if (opts.hasActionCue) return 'sync'
+  return undefined
 }
 
 export class ImRuleEngine {
@@ -163,6 +182,9 @@ export class ImRuleEngine {
     if (hasActionCue) {
       matched.push('action_cue'); priority = higherPriority(priority, 'P1')
     }
+    const actionDirection = inferImActionDirection(msg, {
+      isSelfMention, hasActionCue, ...(this.config.selfAliases ? { selfAliases: this.config.selfAliases } : {}),
+    })
     if (msg.sender && matchesAny(msg.sender, this.config.vipSenders)) {
       matched.push('vip_sender'); priority = higherPriority(priority, 'P1')
     }
@@ -186,6 +208,7 @@ export class ImRuleEngine {
     return {
       priority, matchedRules: matched, isNoise: false, triggerImmediate, burstCount,
       chatTier: configuredTier, suppressSignal, isSelfMention, hasActionCue,
+      ...(actionDirection ? { actionDirection } : {}),
     }
   }
 }

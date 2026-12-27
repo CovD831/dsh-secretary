@@ -39,6 +39,8 @@ export interface BrowserCheckSpec {
   readonly viewport?: { readonly width: number; readonly height: number }
   readonly waitMs?: number
   readonly timeoutMs?: number
+  readonly keepAnimations?: boolean
+  readonly settleTimeoutMs?: number
   readonly assertions?: readonly BrowserCheckAssertion[]
   readonly captureScreenshot?: boolean
   readonly annotate?: boolean | BrowserCheckAnnotationSpec
@@ -184,6 +186,12 @@ export function normalizeBrowserCheckSpec(raw: unknown): BrowserCheckSpec {
   if (waitMs !== undefined && (!Number.isFinite(waitMs) || waitMs < 0 || waitMs > 10_000)) throw httpErr(400, 'waitMs 须在 0–10000 之间')
   const timeoutMs = o['timeoutMs'] === undefined ? undefined : Number(o['timeoutMs'])
   if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs < 1_000 || timeoutMs > 60_000)) throw httpErr(400, 'timeoutMs 须在 1000–60000 之间')
+  if (o['keepAnimations'] !== undefined && typeof o['keepAnimations'] !== 'boolean') throw httpErr(400, 'keepAnimations 必须为布尔值')
+  const keepAnimations = o['keepAnimations'] as boolean | undefined
+  const settleTimeoutMs = o['settleTimeoutMs'] === undefined ? undefined : Number(o['settleTimeoutMs'])
+  if (settleTimeoutMs !== undefined && (!Number.isFinite(settleTimeoutMs) || settleTimeoutMs < 0 || settleTimeoutMs > 10_000)) {
+    throw httpErr(400, 'settleTimeoutMs 须在 0–10000 之间')
+  }
   let assertions: BrowserCheckAssertion[] | undefined
   if (o['assertions'] !== undefined) {
     if (!Array.isArray(o['assertions']) || o['assertions'].length > 20) throw httpErr(400, 'assertions 必须为最多 20 条的数组')
@@ -196,6 +204,8 @@ export function normalizeBrowserCheckSpec(raw: unknown): BrowserCheckSpec {
     ...(viewport ? { viewport } : {}),
     ...(waitMs !== undefined ? { waitMs } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(keepAnimations !== undefined ? { keepAnimations } : {}),
+    ...(settleTimeoutMs !== undefined ? { settleTimeoutMs } : {}),
     ...(assertions ? { assertions } : {}),
     ...(captureScreenshot !== undefined ? { captureScreenshot } : {}),
     ...(annotate !== undefined ? { annotate } : {}),
