@@ -129,8 +129,8 @@ export class SwarmOrchestrator {
     const member = this.store.getMember(swarmId, name.trim())
     if (!member) throw httpErr(404, `未找到成员: @${name}`)
     if (member.state !== 'killed') {
-      await this.deps.threads.abort(member.threadId).catch(() => undefined)
       this.store.upsertMember({ ...member, state: 'killed', pendingWake: false, killedAt: this.now().toISOString(), updatedAt: this.now().toISOString() })
+      await this.deps.threads.abort(member.threadId).catch(() => undefined)
       this.appendSpine(swarmId, 'swarm.status_changed', { swarmId, memberName: member.name, memberState: 'killed' })
     }
     if (cleanupWorktree) await this.cleanupMemberWorktree(member, swarm.workspaceId)
@@ -287,12 +287,12 @@ export class SwarmOrchestrator {
       return this.store.getSummaryView(swarmId) ?? summary
     }
     if (input.action !== 'complete') throw httpErr(400, `非法状态操作: ${String(input.action)}`)
+    this.store.upsertSwarm({ ...cur, status: 'completed', ...(input.summary?.trim() ? { completedSummary: input.summary.trim() } : {}), updatedAt: nowIso })
     for (const m of this.store.listMembers(swarmId)) {
-      if (m.state === 'working') await this.deps.threads.abort(m.threadId).catch(() => undefined)
       if (m.state !== 'killed') this.store.upsertMember({ ...m, state: 'waiting', pendingWake: false, updatedAt: nowIso })
+      if (m.state === 'working') await this.deps.threads.abort(m.threadId).catch(() => undefined)
       if (input.cleanupWorktrees) await this.cleanupMemberWorktree(m, cur.workspaceId)
     }
-    this.store.upsertSwarm({ ...cur, status: 'completed', ...(input.summary?.trim() ? { completedSummary: input.summary.trim() } : {}), updatedAt: nowIso })
     this.appendSpine(swarmId, 'swarm.status_changed', { swarmId, status: 'completed', ...(input.summary?.trim() ? { summary: input.summary.trim() } : {}) })
     return this.emitSwarmUpdated(swarmId)
   }

@@ -175,6 +175,73 @@ describe('v8.16 [MECH-050] Orca Coordinator Hold, Silent NO_REPLY & Mutation Ide
     expect(afterTick.posts.some(p => p.isStall)).toBe(false)
   })
 
+  it('1b. complete and killMember persist terminal state before threads.abort so unread mentions never re-wake', async () => {
+    const repo = makeTemp('v816-abort-repo-')
+    initGitRepo(repo)
+    const stateDir = makeTemp('v816-abort-state-')
+    const store = new StateStore(join(stateDir, 'state.sqlite'))
+    ensureSpineSchema(store.db)
+    const flusher = createSpineFlusher(store.db, createGitShardSink({ dir: join(stateDir, 'mem'), lock: new GitRepoLock() }))
+    const appender = createSpineAppender(store, flusher)
+    const bus = new RuntimeEventBus()
+    const settings: Settings = {
+      approvalMode: 'smart-auto', briefingMode: 'auto', paused: false, models: {},
+      workspaces: [{ id: 'ws1', repository: repo, baseBranch: 'main', branchPrefix: 'dsh/', isolation: 'I2', editMode: 'worktree', cowPaths: [], verifyCommands: [] }],
+    }
+    const providers = await ProviderManager.create(stateDir)
+    const rulings = new RulingManager(store, appender, bus)
+    const attachments = new AttachmentStore(stateDir)
+    const resolvers = new Map<string, () => void>()
+    const turnCounts = new Map<string, number>()
+    let swarms!: SwarmOrchestrator
+    const threads: DirectThreadManager = new DirectThreadManager({
+      stateDir, sessionsDir: join(stateDir, 'sessions'), store, appender, bus, providers, rulings, attachments,
+      getSettings: () => settings,
+      createDriverOverride: rec => ({
+        harness: rec.harness, canSteer: true,
+        isBusy: () => resolvers.has(rec.id),
+        sendTurn: () => {
+          turnCounts.set(rec.id, (turnCounts.get(rec.id) ?? 0) + 1)
+          return new Promise<DirectTurnResult>(r => {
+            resolvers.set(rec.id, () => { resolvers.delete(rec.id); r({ assistantText: '', aborted: true }) })
+          })
+        },
+        abort: async () => { resolvers.get(rec.id)?.(); return true },
+        dispose: async () => { resolvers.get(rec.id)?.() },
+      }),
+      onPrepareTurn: (rec, text, origin) => swarms.prepareTurn(rec, text, origin),
+      onTurnEnded: (rec, outcome) => { void swarms.onThreadTurnEnded(rec, outcome) },
+    })
+    swarms = new SwarmOrchestrator({
+      store, appender, bus, getSettings: () => settings, threads, appendFeed: e => e, stallThresholdMs: 5_000,
+    })
+    cleanups.push(async () => { for (const fn of [...resolvers.values()]) fn(); swarms.close(); await threads.close(); store.close() })
+
+    const { swarm } = await swarms.createSwarm({
+      title: 'Abort Unwind 防重醒测试',
+      workspaceId: 'ws1',
+      members: [
+        { name: 'alpha', role: 'worker', harness: 'pi', editMode: 'in-place', brief: '持续工作中' },
+        { name: 'beta', role: 'worker', harness: 'pi', editMode: 'in-place', brief: '持续工作中' },
+      ],
+    })
+    const alpha = swarm.members.find(m => m.name === 'alpha')!
+    const beta = swarm.members.find(m => m.name === 'beta')!
+    await waitFor(() => resolvers.has(alpha.threadId) && resolvers.has(beta.threadId))
+
+    // Queue unread mentions to both working members while their turns are still in-flight
+    await swarms.postToBoard(swarm.id, { sender: 'boss', text: '@alpha @beta 新的未读指令' })
+    await swarms.killMember(swarm.id, 'beta', false)
+    await swarms.updateStatus(swarm.id, { action: 'complete', cleanupWorktrees: false })
+    await new Promise(r => setTimeout(r, 60))
+
+    expect(turnCounts.get(alpha.threadId)).toBe(1)
+    expect(turnCounts.get(beta.threadId)).toBe(1)
+    const ended = swarms.getSwarm(swarm.id).swarm
+    expect(ended.status).toBe('completed')
+    expect(ended.members.find(m => m.name === 'beta')?.state).toBe('killed')
+  })
+
   it('2. NO_REPLY sentinel silences followups, preserves needsBoss on empty wake turns, and persists NotificationDispatcher dedup', async () => {
     expect(isSilentNoReply('NO_REPLY')).toBe(true)
     expect(isSilentNoReply('[NO_REPLY]')).toBe(true)
