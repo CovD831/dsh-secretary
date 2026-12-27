@@ -1,5 +1,6 @@
 import { ArrowUp, AtSign, Camera, ChevronDown, FileCode2, FileText, FolderGit2, Laptop, Mic, MicOff, Plus, SlidersHorizontal, Square, X, Zap } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { useVoiceDictation } from '../../hooks/useVoiceDictation'
 import { api } from '../../lib/api'
 import type { ApprovalGrantScope, AttachmentRef, HarnessProbe, ProviderSummary, QueuedMessage, RulingItem, ThreadRecord, WorkflowRecipe } from '../../types'
 import { SLASH_COMMANDS } from '../composer/composer-commands'
@@ -7,9 +8,6 @@ import { RulingOptions } from '../composer/RulingOptions'
 import { COMPOSER_FILE_ACCEPT, isSupportedUploadFile, type ComposerContextProps, type ComposerSendPayload } from '../composer/types'
 import { MobileWorkspaceSheet } from './MobileComposerContextSheets'
 import { MobileAtFileSheet, MobileModelSheet, MobileQuickCommandsSheet } from './MobileComposerSheets'
-
-interface SpeechRecEventLike { readonly results: ArrayLike<{ readonly isFinal: boolean; readonly 0: { readonly transcript: string } }> }
-interface SpeechRecLike { lang: string; interimResults: boolean; continuous: boolean; onresult: ((ev: SpeechRecEventLike) => void) | null; onerror: (() => void) | null; onend: (() => void) | null; start: () => void; stop: () => void; abort: () => void }
 
 interface MobileComposerProps {
   readonly mode: 'thread' | 'secretary'
@@ -40,46 +38,9 @@ interface MobileComposerProps {
 export function MobileComposer(props: MobileComposerProps) {
   const [attachments, setAttachments] = useState<AttachmentRef[]>([])
   const [uploading, setUploading] = useState(false)
-  const [recording, setRecording] = useState(false)
   const [sheet, setSheet] = useState<'plus' | 'model' | 'quick' | 'at' | 'workspace' | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
-  const recRef = useRef<SpeechRecLike | null>(null)
-  const baseDraftRef = useRef('')
   const effectiveWsId = props.mode === 'thread' ? props.workspaceId : props.composerContext?.selectedWorkspaceId
-
-  useEffect(() => {
-    setAttachments([]); setSheet(null)
-    if (recRef.current) { try { recRef.current.abort() } catch { /* ignore */ } recRef.current = null; setRecording(false) }
-  }, [props.thread?.id])
-
-  useEffect(() => { props.onAttachedFilesChange(() => []) }, [effectiveWsId, props.onAttachedFilesChange])
-
-  useEffect(() => () => { if (recRef.current) { try { recRef.current.abort() } catch { /* ignore */ } recRef.current = null } }, [])
-
-  const toggleVoice = () => {
-    if (recording && recRef.current) { try { recRef.current.stop() } catch { /* ignore */ } setRecording(false); return }
-    const w = window as unknown as { SpeechRecognition?: new () => SpeechRecLike; webkitSpeechRecognition?: new () => SpeechRecLike }
-    const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition
-    if (!Ctor) { props.onToast('当前浏览器内核暂不支持端侧语音听写，可使用系统键盘麦克风'); return }
-    try {
-      const rec = new Ctor()
-      rec.lang = navigator.language || 'zh-CN'; rec.interimResults = true; rec.continuous = true
-      baseDraftRef.current = props.draftValue
-      rec.onresult = ev => {
-        let finals = '', interim = ''
-        for (let i = 0; i < ev.results.length; i++) {
-          const r = ev.results[i]!, t = r[0]?.transcript ?? ''
-          if (r.isFinal) finals += t; else interim += t
-        }
-        const base = baseDraftRef.current
-        const sep = base && !/\s$/.test(base) && (finals || interim) ? ' ' : ''
-        props.onDraftChange(`${base}${sep}${finals}${interim}`)
-      }
-      rec.onerror = () => { setRecording(false); recRef.current = null }
-      rec.onend = () => { setRecording(false); recRef.current = null }
-      recRef.current = rec; rec.start(); setRecording(true)
-    } catch { setRecording(false); props.onToast('无法启动语音听写，请检查麦克风权限') }
-  }
 
   const uploadAttachment = async (file: File) => {
     if (!isSupportedUploadFile(file)) { props.onToast('仅支持图片与常见文本/代码文件'); return }
@@ -97,10 +58,25 @@ export function MobileComposer(props: MobileComposerProps) {
     finally { setUploading(false) }
   }
 
+  const voice = useVoiceDictation({
+    draftValue: props.draftValue,
+    workspaceId: effectiveWsId ?? props.workspaceId,
+    onDraftChange: props.onDraftChange,
+    onUploadFile: uploadAttachment,
+    onNote: msg => { if (msg) props.onToast(msg) },
+    onFocusAtEnd: () => {},
+  })
+  const stopVoiceRef = useRef(voice.stopVoice)
+  stopVoiceRef.current = voice.stopVoice
+
+  useEffect(() => { setAttachments([]); setSheet(null); stopVoiceRef.current(true) }, [props.thread?.id])
+  useEffect(() => { props.onAttachedFilesChange(() => []) }, [effectiveWsId, props.onAttachedFilesChange])
+  useEffect(() => () => stopVoiceRef.current(true), [])
+
   const submit = async (textOverride?: string) => {
     const text = (textOverride ?? props.draftValue).trim()
     if (!text || uploading) return
-    if (recording && recRef.current) { try { recRef.current.stop() } catch { /* ignore */ } setRecording(false) }
+    if (voice.recording) voice.stopVoice(false)
     if (text.startsWith('/')) {
       const [cmd, ...rest] = text.split(/\s+/)
       if (!textOverride) props.onDraftChange('')
@@ -186,7 +162,7 @@ export function MobileComposer(props: MobileComposerProps) {
 
         <div className="mob-pod-toolbar">
           <div className="mob-pod-tools">
-            <button type="button" className="mob-pod-plus" aria-label="更多输入选项" onClick={() => setSheet('plus')}>
+            <button type="button" className="mob-pod-plus" data-testid="composer-plus-btn" aria-label="更多输入选项" onClick={() => setSheet('plus')}>
               <Plus size={18} />
             </button>
             {props.composerContext && (
@@ -220,15 +196,22 @@ export function MobileComposer(props: MobileComposerProps) {
           </div>
 
           <div className="mob-pod-actions">
-            <button type="button" className={`mob-pod-mic${recording ? ' is-recording' : ''}`} aria-label={recording ? '停止语音听写' : '语音听写'} onClick={toggleVoice}>
-              {recording ? <MicOff size={17} /> : <Mic size={17} />}
+            <button
+              type="button"
+              className={`mob-pod-mic${voice.recording ? ' is-recording' : voice.transcribing ? ' is-transcribing' : ''}`}
+              data-testid="composer-mic-btn"
+              disabled={voice.transcribing}
+              aria-label={voice.transcribing ? '正在转写语音…' : voice.recording ? '停止并转写语音' : '语音听写'}
+              onClick={() => void voice.toggleVoice()}
+            >
+              {voice.recording ? <MicOff size={17} /> : <Mic size={17} />}
             </button>
             {props.busy && !props.draftValue.trim() ? (
               <button type="button" className="mob-pod-send is-stop" aria-label="停止" onClick={() => void props.onAbort()}>
                 <Square size={14} />
               </button>
             ) : (
-              <button type="button" className="mob-pod-send" aria-label="发送" disabled={!props.draftValue.trim() || uploading} onClick={() => void submit()}>
+              <button type="button" className="mob-pod-send" data-testid="composer-submit" aria-label="发送" disabled={!props.draftValue.trim() || uploading} onClick={() => void submit()}>
                 <ArrowUp size={17} />
               </button>
             )}
@@ -244,6 +227,7 @@ export function MobileComposer(props: MobileComposerProps) {
             <div className="mob-sheet-head"><strong className="mob-sheet-title">快捷工具</strong><button type="button" className="btn btn-ghost mob-head-icon-btn" onClick={() => setSheet(null)}><X size={16} /></button></div>
             <div className="mob-sheet-body">
               <button type="button" className="mob-action-row" onClick={() => { setSheet(null); fileInputRef.current?.click() }}><Camera size={16} /> 上传图片或文本文件</button>
+              <button type="button" className="mob-action-row" data-testid="composer-snap-voice-btn" disabled={uploading} onClick={() => { setSheet(null); void voice.snapScreenAndDictate() }}><Camera size={16} /> 抓拍屏幕并口述</button>
               {effectiveWsId && <button type="button" className="mob-action-row" onClick={() => setSheet('at')}><AtSign size={16} /> 引用工作区文件</button>}
               <button type="button" className="mob-action-row" onClick={() => setSheet('quick')}><Zap size={16} /> 快捷指令与只读命令</button>
               <div className="mob-chip-wrap">

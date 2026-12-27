@@ -280,6 +280,84 @@ describe('[MECH-047] Voice ASR Backend, Term Alignment & Composer UI', () => {
     await React.act(async () => { micBtn.click() })
     expect(host.textContent).toContain('HTTPS')
   })
+
+  it('MobileComposer records via MediaRecorder, transcribes via API, snaps screen + dictates, and warns on insecure HTTP', async () => {
+    const { api } = await loadMod<{ api: { fetchScreenFrame: (w?: number) => Promise<unknown>; uploadAttachment: (b: unknown) => Promise<unknown> } }>('app/src/lib/api.ts')
+    const { apiExt } = await loadMod<{ apiExt: { transcribeVoice: (b: unknown) => Promise<unknown> } }>('app/src/lib/api-ext.ts')
+    const { MobileComposer } = await loadMod<{ MobileComposer: (p: Record<string, unknown>) => unknown }>('app/src/components/mobile/MobileComposer.tsx')
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'content-type': 'application/json' } })))
+
+    const trackStop = vi.fn()
+    Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true })
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: trackStop }] })) },
+      configurable: true,
+    })
+    class MockRecorder {
+      state = 'inactive'
+      mimeType = 'audio/webm'
+      ondataavailable: ((e: { data: Blob }) => void) | null = null
+      onstop: (() => void) | null = null
+      onerror: (() => void) | null = null
+      static isTypeSupported = () => true
+      start() { this.state = 'recording' }
+      stop() {
+        this.state = 'inactive'
+        this.ondataavailable?.({ data: new Blob([new Uint8Array(128)], { type: 'audio/webm' }) })
+        this.onstop?.()
+      }
+    }
+    ;(globalThis as { MediaRecorder?: unknown }).MediaRecorder = MockRecorder
+
+    vi.spyOn(apiExt, 'transcribeVoice').mockResolvedValue({
+      ok: true, text: '修复 MobileComposer 语音按钮', rawText: '修复 mobile composer 语音按钮',
+      backend: 'cloud', model: 'SenseVoiceSmall', durationMs: 35, matchedTerms: ['MobileComposer'],
+    })
+    vi.spyOn(api, 'fetchScreenFrame').mockResolvedValue({
+      ok: true, blob: new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'image/jpeg' }), capturedAt: '2026-12-27T15:00:00Z',
+    })
+    vi.spyOn(api, 'uploadAttachment').mockResolvedValue({
+      id: 'att-mob-1', name: 'screen-test.jpg', mimeType: 'image/jpeg', size: 4, url: '/api/attachments/att-mob-1',
+    })
+
+    let draft = ''
+    const toasts: string[] = []
+    function Harness() {
+      const [v, setV] = React.useState('')
+      const [files, setFiles] = React.useState<string[]>([])
+      draft = v
+      return React.createElement(MobileComposer, {
+        mode: 'secretary', workspaceId: 'ws-1', harnesses: [], providers: [], workflows: [],
+        busy: false, canSteer: false, queuedMessages: [], pendingRulings: [],
+        draftValue: v, attachedFiles: files, onAttachedFilesChange: setFiles, onDraftChange: setV,
+        onSend: vi.fn(async () => undefined), onAbort: vi.fn(async () => undefined),
+        onSlashAction: vi.fn(async () => false), onResolveRuling: vi.fn(async () => undefined),
+        onThreadUpdated: vi.fn(), onToast: (msg: string) => { toasts.push(msg) },
+      })
+    }
+    const { host } = await mountEl(React.createElement(Harness))
+    const micBtn = host.querySelector('[data-testid="composer-mic-btn"]') as HTMLButtonElement
+    expect(micBtn).toBeTruthy()
+
+    await React.act(async () => { micBtn.click() })
+    expect(micBtn.className).toContain('is-recording')
+
+    await React.act(async () => { micBtn.click(); await new Promise(r => setTimeout(r, 40)) })
+    expect(trackStop).toHaveBeenCalled()
+    expect(draft).toBe('修复 MobileComposer 语音按钮')
+
+    await React.act(async () => { (host.querySelector('[data-testid="composer-plus-btn"]') as HTMLButtonElement).click() })
+    const snapBtn = host.querySelector('[data-testid="composer-snap-voice-btn"]') as HTMLButtonElement
+    expect(snapBtn).toBeTruthy()
+    await React.act(async () => { snapBtn.click(); await new Promise(r => setTimeout(r, 30)) })
+    expect(host.textContent).toContain('screen-test.jpg')
+    expect(micBtn.className).toContain('is-recording')
+    await React.act(async () => { micBtn.click(); await new Promise(r => setTimeout(r, 40)) })
+
+    Object.defineProperty(window, 'isSecureContext', { value: false, configurable: true })
+    await React.act(async () => { micBtn.click() })
+    expect(toasts.some(m => m.includes('HTTPS'))).toBe(true)
+  })
 })
 
 describe('[MECH-048] Controlled Desktop Hand-Eye & 4-Gate Safety', () => {
