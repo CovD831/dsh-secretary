@@ -19,6 +19,7 @@ import {
   formatSecretMask, runEnvConnectorCall, runSshConnectorCall,
   testNonHttpConnector, wrapUntrusted, type ExecOutputResult, type ExecToolContext, type SpawnLike,
 } from './ssh-exec.ts'
+import { validateConnectorHttpPayload } from './response-guard.ts'
 import { ConnectorVault, scrubSecretsFromText } from './vault.ts'
 
 export interface ConnectorCallContext {
@@ -287,11 +288,12 @@ export class ConnectorGateway {
         this.audit(cfg.id, method, normalizedPath, resp.status, false, err)
         return { ok: false, connectorId: cfg.id, method, path: normalizedPath, status: resp.status, latencyMs: Date.now() - t0, body: '', wrapped: wrapUntrusted(cfg.id, err), error: err }
       }
-      const { body: streamedBody } = await readStreamWithCap(resp, MAX_BODY_READ_BYTES)
+      const { body: streamedBody, truncated } = await readStreamWithCap(resp, MAX_BODY_READ_BYTES)
+      const contentType = resp.headers.get('content-type') ?? undefined
+      const verdict = validateConnectorHttpPayload({ method, status: resp.status, ...(contentType ? { contentType } : {}), body: streamedBody, truncated })
       const cleanBody = scrubSecretsFromText(streamedBody, allSecrets).slice(0, MAX_RETURN_CHARS)
-      const ok = resp.status >= 200 && resp.status < 300
-      this.audit(cfg.id, method, normalizedPath, resp.status, ok)
-      return { ok, connectorId: cfg.id, method, path: normalizedPath, status: resp.status, contentType: resp.headers.get('content-type') ?? undefined, latencyMs: Date.now() - t0, body: cleanBody, wrapped: wrapUntrusted(cfg.id, cleanBody), ...(!ok ? { error: `HTTP ${resp.status}` } : {}) }
+      this.audit(cfg.id, method, normalizedPath, resp.status, verdict.ok, verdict.error)
+      return { ok: verdict.ok, connectorId: cfg.id, method, path: normalizedPath, status: resp.status, contentType, latencyMs: Date.now() - t0, body: cleanBody, wrapped: wrapUntrusted(cfg.id, cleanBody), ...(verdict.error ? { error: verdict.error } : {}) }
     } catch (err) {
       const msg = scrubSecretsFromText(err instanceof Error ? err.message : String(err), allSecrets)
       this.audit(cfg.id, method, normalizedPath, undefined, false, msg)

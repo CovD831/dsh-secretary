@@ -22,11 +22,11 @@ import { startSecretaryTurnTelemetry } from './turn-telemetry.ts'
 import { ProviderManager } from './providers.ts'
 import { RulingManager } from './rulings.ts'
 import { attachSecretaryUsageTracker, buildStaticSecretaryAppendPrompt, createSecretaryMemoryExtension, executeSecretarySteer, formatWorkspaceSnapshot, runBossChatWithQueueDrain } from './secretary-context.ts'
-import { buildPiSessionSettings, formatPersonalizationPrompt } from './settings-runtime.ts'
+import { buildPiSessionSettings, formatPersonalizationPrompt, mergeSettingsPatch } from './settings-runtime.ts'
 import { checkBootCrashLoopGuard, formatSubagentDispatchPolicyLine, markCleanHostShutdown } from './subagent-delegation.ts'
 import { buildSecretaryTools } from './secretary-tools.ts'
 import { SECRETARY_SYSTEM, type OwedThreadBriefingItem, type TaskBriefingScheduler } from './task-briefing.ts'
-import { prepareSecretaryChatTurn, type SecretaryChatOptions } from './secretary-chat-context.ts'
+import { buildSecretaryErrorFeedEntry, prepareSecretaryChatTurn, type SecretaryChatOptions } from './secretary-chat-context.ts'
 import { AttachmentStore } from './workspace-files.ts'
 import type { TaskBriefDistiller } from './task-distiller.ts'
 import { WorkItemManager } from './work-items.ts'
@@ -151,7 +151,7 @@ export class SecretaryHost {
     return buildWebTools({ configStore: this.webSearch, appender: this.appender, now: this.now, ...(this.webFetchImpl ? { fetchImpl: this.webFetchImpl } : {}), ...(ctx?.taskId ? { taskId: ctx.taskId } : {}), getSessionId: ctx?.getSessionId ?? (() => this.getActiveSecretarySessionId()), getContextText: () => this.lastBossText })
   }
   updateSettings(patch: Partial<Settings>): Settings {
-    const merged = SettingsSchema.parse({ ...this.getSettings(), ...patch }); this.store.setRaw(KV_SETTINGS, merged); this.secretaryPiSettings?.applyOverrides(buildPiSessionSettings(merged, 'secretary')); this.bus.emit('settings.updated', merged); return merged
+    const merged = SettingsSchema.parse(mergeSettingsPatch(this.getSettings(), patch)); this.store.setRaw(KV_SETTINGS, merged); this.secretaryPiSettings?.applyOverrides(buildPiSessionSettings(merged, 'secretary')); this.bus.emit('settings.updated', merged); return merged
   }
 
   getFeed(limit = 100): FeedEntry[] { const list = this.store.getRaw<FeedEntry[]>(KV_FEED) ?? []; return limit > 0 ? list.slice(-limit) : list }
@@ -268,39 +268,31 @@ export class SecretaryHost {
     if (!this.providers.resolveRoleModel('secretary', this.getSettings())) throw Object.assign(new Error('尚未配置可用模型，请先通过「设置」或 PUT /api/providers/:id 添加 BYOK 模型接口'), { statusCode: 400 })
     this.bossChatInFlight = true; this.bossChatAborted = false; this.lastTurnRecalled = []
     this.activeTurnDispatchedIds.clear(); this.activeTurnStatusPolls = 0
-    const attemptId = `att-${randomUUID().slice(0, 8)}`
-    this.activeTurnId = `turn-${randomUUID().slice(0, 8)}`; this.activeTurnWorkspaceId = prep.workspaceId
+    const attemptId = `att-${randomUUID().slice(0, 8)}`; this.activeTurnId = `turn-${randomUUID().slice(0, 8)}`; this.activeTurnWorkspaceId = prep.workspaceId
     try {
       this.lastBossText = prep.cleanText
       const bossEntry = this.appendFeed({ id: `boss-${randomUUID().slice(0, 10)}`, at: this.now().toISOString(), role: 'boss', kind: 'message', text: prep.cleanText, ...(prep.bossMeta ? { meta: prep.bossMeta } : {}) })
       await this.briefingExec.preempt()
+      const emitChatErr = (errVal: unknown) => { const { safeError, ...entry } = buildSecretaryErrorFeedEntry({ attemptId, at: this.now().toISOString(), err: errVal, secretValues: this.providers.vault.allValues() }); this.bus.emit('chat.error', { attemptId, error: safeError }); this.appendFeed(entry) }
       let session: AgentSession
-      try { session = await this.ensureSecretarySession() } catch (err) { this.bus.emit('chat.error', { attemptId, error: err instanceof Error ? err.message : String(err) }); throw err }
+      try { session = await this.ensureSecretarySession() } catch (err) { emitChatErr(err); throw err }
       this.bus.emit('chat.started', { attemptId, bossEntryId: bossEntry.id, source: 'boss' })
       let reply = ''; const tel = startSecretaryTurnTelemetry(session, this.bus, attemptId, this.now)
-      try {
-        reply = await runBossChatWithQueueDrain(session, prep.promptText, this.bus, attemptId, () => this.bossChatAborted, prep.images)
-      } catch (err) {
+      try { reply = await runBossChatWithQueueDrain(session, prep.promptText, this.bus, attemptId, () => this.bossChatAborted, prep.images) }
+      catch (err) {
         const msg = err instanceof Error ? err.message : String(err), curId = session.model ? `${session.model.provider}/${session.model.id}` : undefined
         const fb = !this.bossChatAborted && !tel.hasStreamed() && isRoleFallbackError(msg) ? this.providers.resolveRoleFallbackModel('secretary', this.getSettings(), curId) : undefined
         if (fb) {
           await session.setModel(fb); this.secretaryModelKey = ''; tel.reset()
           try { reply = await runBossChatWithQueueDrain(session, prep.promptText, this.bus, attemptId, () => this.bossChatAborted, prep.images) }
-          catch (err2) { if (!this.bossChatAborted) { this.bus.emit('chat.error', { attemptId, error: err2 instanceof Error ? err2.message : String(err2) }); throw err2 } }
-        } else if (!this.bossChatAborted) { this.bus.emit('chat.error', { attemptId, error: msg }); throw err }
+          catch (err2) { if (!this.bossChatAborted) { emitChatErr(err2); throw err2 } }
+        } else if (!this.bossChatAborted) { emitChatErr(err); throw err }
       } finally { tel.dispose() }
-      const aborted = this.bossChatAborted, sessionId = this.secretarySessionManager?.getSessionId() ?? 'secretary', trimmed = reply.trim()
-      const recalled = this.lastTurnRecalled; this.lastTurnRecalled = []
+      const aborted = this.bossChatAborted, sessionId = this.secretarySessionManager?.getSessionId() ?? 'secretary', trimmed = reply.trim(), recalled = this.lastTurnRecalled; this.lastTurnRecalled = []
       const finalText = aborted ? (trimmed ? `${trimmed}\n\n（已中止）` : '（已中止）') : (trimmed || '（无回复内容）')
       const replyEntry = this.appendFeed({ id: `sec-${randomUUID().slice(0, 10)}`, at: this.now().toISOString(), role: 'secretary', kind: 'message', text: finalText, meta: { attemptId, sessionId, ...(aborted ? { aborted: true } : {}), ...(recalled.length > 0 ? { recalledMemories: recalled } : {}), ...tel.finish(aborted) } })
       return { bossEntry, replyEntry, sessionId, ...(aborted ? { aborted: true } : {}) }
-    } finally {
-      this.activeTurnId = undefined; this.activeTurnWorkspaceId = undefined; this.bossChatInFlight = false; this.bossChatAborted = false; this.lastTurnRecalled = []
-      this.activeTurnDispatchedIds.clear(); this.activeTurnStatusPolls = 0
-      this.briefing.onBossTurnFinished()
-      const sid = this.getActiveSecretarySessionId()
-      if (!this.closed && sid && this.providers.resolveRoleModel('dreamer', this.getSettings())) this.emitDreamIfUpdated(this.dreamer.onSessionIdle(sid))
-    }
+    } finally { this.activeTurnId = undefined; this.activeTurnWorkspaceId = undefined; this.bossChatInFlight = false; this.bossChatAborted = false; this.lastTurnRecalled = []; this.activeTurnDispatchedIds.clear(); this.activeTurnStatusPolls = 0; this.briefing.onBossTurnFinished(); const sid = this.getActiveSecretarySessionId(); if (!this.closed && sid && this.providers.resolveRoleModel('dreamer', this.getSettings())) this.emitDreamIfUpdated(this.dreamer.onSessionIdle(sid)) }
   }
 
   private emitDreamIfUpdated(p: Promise<{ trigger: string; accepted: number; conflicted: number }>): void {

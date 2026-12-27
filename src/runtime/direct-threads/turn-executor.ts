@@ -74,7 +74,7 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
   let reasoningItem: ReasoningItem | undefined, reasoningStartMs = 0
   const toolItems = new Map<string, ToolCallItem>()
   const toolSummaries: string[] = []
-  let streamedAssistant = ''
+  let streamedAssistant = '', sealedLen = 0
   let deltaBuf = '', reasonBuf = '', flushTimer: ReturnType<typeof setTimeout> | undefined
   let lastAssistantDbMs = 0, lastReasoningDbMs = 0, assistantDirty = false, reasoningDirty = false
   let lastAppendedItemId: string | undefined
@@ -114,12 +114,9 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
     if (!assistantItem) return
     assistantDirty = false
     const finalItem: AssistantMessageItem = { ...assistantItem, streaming: false, updatedAt: deps.now().toISOString() }
-    deps.threadStore.updateItem(threadId, finalItem)
-    deps.bus.emit('thread.item', { threadId, seq: 0, item: finalItem })
-    lastSealedAssistant = finalItem
-    assistantItem = undefined
-    assistantId = `a-${randomUUID().slice(0, 10)}`
-    lastAssistantDbMs = 0
+    deps.threadStore.updateItem(threadId, finalItem); deps.bus.emit('thread.item', { threadId, seq: 0, item: finalItem })
+    lastSealedAssistant = finalItem; sealedLen = streamedAssistant.length
+    assistantItem = undefined; assistantId = `a-${randomUUID().slice(0, 10)}`; lastAssistantDbMs = 0
   }
 
   const flushDeltas = () => {
@@ -203,6 +200,13 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
         streamedAssistant += d; deltaBuf += d; scheduleFlush()
       },
       onAssistantMessageEnd: () => { if (deps.isClosed()) return; flushDeltas(); sealActiveAssistant() },
+      onAssistantRetryReset: () => {
+        if (deps.isClosed()) return
+        if (flushTimer) { clearTimeout(flushTimer); flushTimer = undefined }
+        deltaBuf = ''; reasonBuf = ''; streamedAssistant = streamedAssistant.slice(0, sealedLen); assistantDirty = false; reasoningDirty = false
+        if (assistantItem) { assistantItem = { ...assistantItem, text: '' }; deps.threadStore.updateItem(threadId, assistantItem); deps.bus.emit('thread.item', { threadId, seq: 0, item: assistantItem }) }
+        if (reasoningItem) { reasoningItem = { ...reasoningItem, text: '' }; deps.threadStore.updateItem(threadId, reasoningItem); deps.bus.emit('thread.item', { threadId, seq: 0, item: reasoningItem }) }
+      },
       onReasoningDelta: d => { telemetryClock.onChunk(d); reasonBuf += d; scheduleFlush() },
       onToolStart: t => {
         flushDeltas()
@@ -255,7 +259,7 @@ export async function executeDirectTurn(deps: ExecuteDirectTurnDeps): Promise<vo
   sealActiveAssistant()
   flushDirtyItems()
   const turnTelemetry = telemetryClock.finalize({ model: deps.getThread(threadId)?.model, tokens: turnTokens, costTotal: turnCostTotal })
-  if (!result.aborted && lastSealedAssistant) {
+  if (!result.aborted && lastSealedAssistant && lastSealedAssistant.text.trim()) {
     const stamped: AssistantMessageItem = { ...lastSealedAssistant, telemetry: turnTelemetry }
     deps.threadStore.updateItem(threadId, stamped)
     deps.bus.emit('thread.item', { threadId, seq: 0, item: stamped })

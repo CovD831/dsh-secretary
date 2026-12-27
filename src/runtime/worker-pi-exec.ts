@@ -144,9 +144,11 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       const readonlyGitTool = initial.mode === 'readonly' && !isGeneral ? [createGitReadonlyToolDefinition(initial.workDir) as unknown as ToolDefinition] : []
       const customTools = [createBudgetedReadToolDefinition(initial.workDir, initial.mode) as unknown as ToolDefinition, ...createBudgetedSearchToolDefinitions(initial.workDir, initial.mode), ...readonlyGitTool, ...(sandbox ? [createBashToolDefinition(initial.workDir, { operations: sandbox.operations }) as unknown as ToolDefinition] : []), ...subagentTools, ...extraTools]
       const thinkingLevel = resolveAdaptiveThinkingLevel({ mode: initial.mode, prompt: initial.prompt, ...(initial.effort ? { effort: initial.effort } : {}), ...('roleConfig' in resolved && resolved.roleConfig?.thinkingLevel ? { roleThinkingLevel: resolved.roleConfig.thinkingLevel } : {}), ...(ctx.declaredPaths ? { declaredPaths: ctx.declaredPaths } : {}) })
+      const sessionTools = [...(initial.mode === 'readonly' ? ['read', 'grep', 'find', 'ls', ...(!isGeneral ? ['git_readonly'] : []), ...(sandbox ? ['bash'] : [])] : ['read', 'edit', 'write', 'grep', 'find', 'ls', 'bash']), ...subagentTools.map(t => t.name), ...extraTools.map(t => t.name), ...mcp.extraToolNames]
+      const knownToolNames = new Set(sessionTools)
       const { session } = await createAgentSession({
         cwd: initial.workDir, agentDir, modelRuntime: ctx.providers.runtime, model: activeModel, thinkingLevel,
-        tools: [...(initial.mode === 'readonly' ? ['read', 'grep', 'find', 'ls', ...(!isGeneral ? ['git_readonly'] : []), ...(sandbox ? ['bash'] : [])] : ['read', 'edit', 'write', 'grep', 'find', 'ls', 'bash']), ...subagentTools.map(t => t.name), ...extraTools.map(t => t.name), ...mcp.extraToolNames],
+        tools: sessionTools,
         customTools, resourceLoader: loader, sessionManager: sm, settingsManager: piSettings,
       })
       if (mcp.enabledCount > 0) await session.bindExtensions({})
@@ -155,7 +157,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       syncUsage = () => { const st = session.getSessionStats(); totUsage = computeDeltaTokens(st?.tokens ?? ZERO_STATS, baseTokens, priorUsage); totCost = priorCost + Math.max(0, (st?.cost ?? 0) - baseCost) }
       ctx.registerPiSession(initial.id, { steer: async m => { await session.steer(m) }, followUp: async m => { await session.followUp(m) }, isStreaming: () => Boolean(session.isStreaming && promptActive) })
       const onAbort = () => { void session.abort() }; ctx.signal.addEventListener('abort', onAbort, { once: true })
-      let turns = 0, consecutiveErrors = 0, breakerReason: string | undefined, lastModelError: string | undefined, disposed = false, toolCalled = false
+      let turns = 0, consecutiveErrors = 0, breakerReason: string | undefined, lastModelError: string | undefined, disposed = false, toolCalled = false, validToolCalled = false, unknownToolStrikes = 0
       const idleMs = ctx.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS[initial.mode]
       const watchdog = activeWatchdog = createInactivityWatchdog({ idleMs, onTimeout: () => { if (!breakerReason && !ctx.signal.aborted) { breakerReason = `任务静默无进展超过 ${idleMs}ms（inactivity timeout），已自动中止`; void session.abort() } } })
       session.subscribe(ev => {
@@ -165,6 +167,8 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
         else if (ev.type === 'auto_retry_end' && !ev.success && ev.finalError) lastModelError = ev.finalError.trim()
         else if (ev.type === 'tool_execution_start') {
           toolCalled = true
+          if (knownToolNames.has(ev.toolName)) validToolCalled = true
+          else unknownToolStrikes += 1
           const summary = summarizePiToolArgs(ev.toolName, ev.args, initial.workDir)
           ctx.bus.emit('task.tool', { id: initial.id, phase: 'start', toolName: ev.toolName, toolCallId: ev.toolCallId, ...(summary ? { summary } : {}) })
         }
@@ -192,9 +196,11 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       } catch (err) { thrownErr = err } finally { promptActive = false }
       syncUsage()
       const errText = lastModelError ?? (thrownErr ? (thrownErr instanceof Error ? thrownErr.message : String(thrownErr)) : undefined)
-      if (!initial.model && !usedRoleFallback && !breakerReason && !ctx.signal.aborted && !ctx.isClosed() && errText && !toolCalled && !assistantText && patches.length === 0 && isRoleFallbackError(errText)) {
+      const canUnknownFallback = Boolean(breakerReason) && !validToolCalled && unknownToolStrikes >= MAX_CONSECUTIVE_TOOL_ERRORS
+      const canNormalFallback = !breakerReason && !toolCalled && !assistantText && Boolean(errText && isRoleFallbackError(errText))
+      if (!initial.model && !usedRoleFallback && !ctx.signal.aborted && !ctx.isClosed() && patches.length === 0 && (canNormalFallback || canUnknownFallback)) {
         const fb = ctx.providers.resolveRoleFallbackModel(role, ctx.getSettings(), modelId())
-        if (fb) { usedRoleFallback = true; activeModel = fb; cleanupSession(); if (mcpShutdownPromise) await mcpShutdownPromise; priorUsage = totUsage; priorCost = totCost; continue }
+        if (fb) { usedRoleFallback = true; activeModel = fb; assistantText = ''; cleanupSession(); if (mcpShutdownPromise) await mcpShutdownPromise; priorUsage = totUsage; priorCost = totCost; continue }
       }
       if (!breakerReason && !ctx.signal.aborted && !ctx.isClosed() && errText && isQuotaRateLimitError(errText) && quotaRetryCount < MAX_QUOTA_RETRIES) {
         cleanupSession(); if (mcpShutdownPromise) await mcpShutdownPromise; stream.flushText()

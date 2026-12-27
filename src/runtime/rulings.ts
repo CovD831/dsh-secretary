@@ -144,10 +144,15 @@ export class RulingManager {
       ...(input.grantLabel ? { grantLabel: input.grantLabel } : {}),
       ...(input.maxGrantScope ? { maxGrantScope: input.maxGrantScope } : {}),
       ...(input.canRework ? { canRework: true } : {}),
-      options: [
-        { id: 'approve', label: '允许本次', consequence: `放行 ${input.toolName} 执行`, recommended: false },
-        { id: 'reject', label: '拒绝拦截', consequence: '阻止该动作并通知执行器改道', recommended: true },
-      ],
+      options: input.toolName === 'workflow.gate'
+        ? [
+            { id: 'approve', label: '拍板通过', consequence: '确认当前阶段产出并推进下一步', recommended: true },
+            { id: 'reject', label: input.canRework ? '打回修改' : '中止流程', consequence: input.canRework ? '退回上一步按意见返修' : '中止当前工作流运行', recommended: false },
+          ]
+        : [
+            { id: 'approve', label: '允许本次', consequence: `放行 ${input.toolName} 执行`, recommended: false },
+            { id: 'reject', label: '拒绝拦截', consequence: '阻止该动作并通知执行器改道', recommended: true },
+          ],
       createdAt,
     }
     this.save([...this.load(), item])

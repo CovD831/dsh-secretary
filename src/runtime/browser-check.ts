@@ -27,6 +27,17 @@ const CHROME_CANDIDATES = [
 ] as const
 const MAX_ITEMS = 20
 
+export function isBenignFavicon404(reqUrl: string | undefined, status: number, resourceType: string | undefined, pageUrl: string): boolean {
+  if (resourceType === 'Document' || status !== 404 || !reqUrl) return false
+  try {
+    const reqPath = new URL(reqUrl, pageUrl).pathname
+    const pagePath = new URL(pageUrl).pathname
+    return reqPath === '/favicon.ico' && pagePath !== '/favicon.ico'
+  } catch {
+    return /\/favicon\.ico(?:$|[?#])/i.test(reqUrl)
+  }
+}
+
 export function findChromiumBinary(overridePath?: string): string | undefined {
   if (overridePath !== undefined) return overridePath && existsSync(overridePath) ? overridePath : undefined
   const envPath = process.env['DSH_CHROME_PATH']?.trim()
@@ -205,16 +216,22 @@ export async function runBrowserCheck(
         const args = Array.isArray(params['args']) ? params['args'] as Array<{ value?: unknown; description?: string; type?: string }> : []
         consoleErrors.push(args.map((a) => (a.value !== undefined ? String(a.value) : (a.description ?? a.type ?? ''))).join(' ').trim() || 'console.error')
       } else if (method === 'Log.entryAdded') {
-        const entry = params['entry'] as { level?: string; text?: string } | undefined
-        if (entry?.level === 'error' && entry.text && !consoleErrors.includes(entry.text) && consoleErrors.length < MAX_ITEMS) consoleErrors.push(entry.text)
+        const entry = params['entry'] as { level?: string; text?: string; source?: string; url?: string } | undefined
+        if (entry?.level === 'error' && entry.text) {
+          const favicon404 = entry.source === 'network' && /\b404\b/.test(entry.text) && isBenignFavicon404(entry.url, 404, undefined, spec.url)
+          if (!favicon404 && !consoleErrors.includes(entry.text) && consoleErrors.length < MAX_ITEMS) consoleErrors.push(entry.text)
+        }
       } else if (method === 'Runtime.exceptionThrown' && pageErrors.length < MAX_ITEMS) {
         const det = params['exceptionDetails'] as { text?: string; exception?: { description?: string } } | undefined
         pageErrors.push(det?.exception?.description ?? det?.text ?? 'Uncaught exception')
       } else if (method === 'Network.responseReceived') {
         const resp = params['response'] as { url?: string; status?: number } | undefined
         const status = typeof resp?.status === 'number' ? resp.status : 0
-        if (params['type'] === 'Document' && httpStatus === undefined && status > 0) httpStatus = status
-        if (status >= 400 && failedRequests.length < MAX_ITEMS) failedRequests.push({ url: resp?.url ?? '', status })
+        const rtype = typeof params['type'] === 'string' ? params['type'] : undefined
+        if (rtype === 'Document' && httpStatus === undefined && status > 0) httpStatus = status
+        if (status >= 400 && !isBenignFavicon404(resp?.url, status, rtype, spec.url) && failedRequests.length < MAX_ITEMS) {
+          failedRequests.push({ url: resp?.url ?? '', status })
+        }
       }
     })
     const vpWidth = spec.viewport?.width ?? 1280, vpHeight = spec.viewport?.height ?? 800

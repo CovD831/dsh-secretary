@@ -90,3 +90,15 @@ export function shouldRunSettleDiffPipeline(inp: {
   const rev = inp.settings?.review
   return rev?.deliveryMode === 'always' || rev?.advisorMode === 'pre-delivery'
 }
+
+export function mergeSettingsPatch(cur: Settings, patch: Partial<Settings>): Record<string, unknown> {
+  if (!patch.models || typeof patch.models !== 'object' || Array.isArray(patch.models)) {
+    return { ...cur, ...patch }
+  }
+  const nextModels: Record<string, unknown> = { ...(cur.models as Record<string, unknown>) }
+  for (const [k, v] of Object.entries(patch.models as Record<string, unknown>)) {
+    if (v === null) delete nextModels[k]
+    else if (v !== undefined) nextModels[k] = v
+  }
+  return { ...cur, ...patch, models: nextModels }
+}

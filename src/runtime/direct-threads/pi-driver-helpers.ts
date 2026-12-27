@@ -41,7 +41,7 @@ export function attachPiTurnSubscription(session: AgentSession, callbacks: Direc
   readonly unsub: () => void; readonly getText: () => string
   readonly getError: () => string | undefined; readonly isAborted: () => boolean
 } {
-  let assistantText = '', needMessageGap = false, lastError: string | undefined, stopAborted = false
+  let assistantText = '', committedLen = 0, needMessageGap = false, lastError: string | undefined, stopAborted = false
   const toolStartedAt = new Map<string, number>()
   const unsub = session.subscribe(ev => {
     if (ev.type === 'message_update') {
@@ -57,14 +57,20 @@ export function attachPiTurnSubscription(session: AgentSession, callbacks: Direc
         stopAborted = false
       } else if (msg?.stopReason === 'aborted') {
         stopAborted = true; lastError = undefined
+        committedLen = assistantText.length; callbacks.onAssistantMessageEnd?.(); needMessageGap = true
       } else {
         lastError = undefined; stopAborted = false
+        committedLen = assistantText.length; callbacks.onAssistantMessageEnd?.(); needMessageGap = true
       }
-      callbacks.onAssistantMessageEnd?.(); needMessageGap = true
+    } else if (ev.type === 'auto_retry_start') {
+      assistantText = assistantText.slice(0, committedLen)
+      needMessageGap = committedLen > 0
+      callbacks.onAssistantRetryReset?.()
     } else if (ev.type === 'auto_retry_end') {
       const re = ev as { success?: unknown; finalError?: unknown }
       if (!re.success && typeof re.finalError === 'string' && re.finalError.trim()) lastError = re.finalError.trim()
     } else if (ev.type === 'tool_execution_start') {
+      committedLen = assistantText.length
       const cid = ev.toolCallId || `tc-${Date.now()}`; toolStartedAt.set(cid, Date.now())
       callbacks.onToolStart({ callId: cid, name: ev.toolName, category: classifyToolCategory(ev.toolName), summary: summarizeToolArgs(ev.args), inputPreview: previewText(ev.args, 500) })
     } else if (ev.type === 'tool_execution_end') {

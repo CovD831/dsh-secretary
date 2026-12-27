@@ -9,6 +9,7 @@ import type { TextCompletionFn } from '../memory/dreamer-llm.ts'
 import type { RoleModel, Settings } from '../policy.ts'
 import { redactValue } from '../spine/redact.ts'
 import { hydrateByokModelMetadata } from './model-catalog.ts'
+import { installToolCallNameNormalizer } from './tool-name-normalizer.ts'
 import { ModelProxyServer, type ResolvedProxyTarget } from './model-proxy.ts'
 import { ModelRouter, type CandidateRuntimeState, type RouteCandidate, type RouteTraceEntry } from './model-router.ts'
 import {
@@ -60,6 +61,7 @@ export class ProviderManager {
     mkdirSync(modelsDir, { recursive: true, mode: 0o700 })
     const vault = opts?.vault ?? new ConnectorVault(stateDir)
     const runtime = await ModelRuntime.create({ authPath: join(modelsDir, 'auth.json'), modelsPath: join(modelsDir, 'models.json'), allowModelNetwork: false, refreshOnCreate: false })
+    installToolCallNameNormalizer(runtime)
     const mgr = new ProviderManager(runtime, modelsDir, vault)
     if (opts?.startProxy) await mgr.proxy.start()
     mgr.loadFromDisk()

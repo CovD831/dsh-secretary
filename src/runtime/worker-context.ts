@@ -187,8 +187,12 @@ export function maskOldToolOutputs<T extends { readonly role: string; readonly c
   })
 }
 
-/** 供后台 Worker 与直连 PiDriver 共用的上下文裁剪扩展（剥离静态 <docs> + 批量旧工具输出遮罩）。 */
+/** 供后台 Worker 与直连 PiDriver 共用的上下文裁剪扩展（剥离静态 <docs> + 有状态迟滞冻结旧工具输出遮罩）。 */
 export function createContextMaskExtension(opts?: MaskToolOutputsOptions): InlineExtension {
+  const softLimit = opts?.softLimitChars ?? DEFAULT_MASK_SOFT_CHARS, hardLimit = opts?.hardLimitChars ?? DEFAULT_MASK_HARD_CHARS
+  const defaultKeep = Math.max(1, opts?.keepRecentTurns ?? 6), targetChars = Math.floor(softLimit * 0.55)
+  const frozenByKey = new Map<string, string>()
+  let prevLen = 0
   return {
     name: 'v3-context-mask',
     hidden: true,
@@ -197,12 +201,35 @@ export function createContextMaskExtension(opts?: MaskToolOutputsOptions): Inlin
         const s = ev.systemPrompt.replace(/\n*<docs>\n[\s\S]*?<\/docs>\n*/g, '\n\n')
         return s !== ev.systemPrompt ? { systemPrompt: s } : undefined
       })
-      pi.on('context', ev => ({
-        messages: maskOldToolOutputs(
-          ev.messages as unknown as Array<{ readonly role: string; readonly content: unknown; readonly toolName?: string }>,
-          opts,
-        ) as unknown as typeof ev.messages,
-      }))
+      pi.on('context', ev => {
+        type MaskMsg = { readonly role: string; readonly content: unknown; readonly toolName?: string; readonly toolCallId?: unknown }
+        const msgs = ev.messages as unknown as MaskMsg[]
+        if (msgs.length < prevLen) {
+          const liveCalls = new Set(msgs.flatMap(m => (typeof m.toolCallId === 'string' && m.toolCallId ? [`call:${m.toolCallId}`] : [])))
+          for (const k of frozenByKey.keys()) if (k.startsWith('idx:') || !liveCalls.has(k)) frozenByKey.delete(k)
+        }
+        prevLen = msgs.length
+        const keyOf = (m: MaskMsg, i: number) => (typeof m.toolCallId === 'string' && m.toolCallId ? `call:${m.toolCallId}` : `idx:${i}`)
+        let changed = false
+        const next = msgs.map((msg, idx) => {
+          if (msg.role !== 'toolResult' && msg.role !== 'tool') return msg
+          const frozen = frozenByKey.get(keyOf(msg, idx))
+          if (frozen === undefined || contentToText(msg.content) === frozen) return msg
+          changed = true; return { ...msg, content: typeof msg.content === 'string' ? frozen : [{ type: 'text', text: frozen }] }
+        })
+        const totalChars = measureMessagesChars(next)
+        if (totalChars >= softLimit) {
+          const isHard = totalChars >= hardLimit, cutoff = Math.max(0, next.length - (isHard ? 2 : defaultKeep))
+          for (let i = 0, remaining = totalChars; i < cutoff && (isHard || remaining > targetChars); i += 1) {
+            const msg = next[i]!, key = keyOf(msg, i), raw = (msg.role === 'toolResult' || msg.role === 'tool') ? contentToText(msg.content) : ''
+            if (!raw || frozenByKey.has(key) || raw.length <= 160 || raw.startsWith('[masked tool output:')) continue
+            const marker = formatMaskedMarker(msg.toolName, raw, false)
+            frozenByKey.set(key, marker); next[i] = { ...msg, content: typeof msg.content === 'string' ? marker : [{ type: 'text', text: marker }] }
+            changed = true; remaining -= Math.max(0, raw.length - marker.length)
+          }
+        }
+        return changed ? { messages: next as unknown as typeof ev.messages } : undefined
+      })
     },
   }
 }

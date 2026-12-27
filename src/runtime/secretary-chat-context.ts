@@ -2,6 +2,8 @@
 import { readFileSync } from 'node:fs'
 import type { WorkspaceDef } from '../workspaces/types.ts'
 import type { ThreadAttachmentRef } from './direct-threads/types.ts'
+import { scrubSecretsFromText } from './connectors/vault.ts'
+import { redactValue } from '../spine/redact.ts'
 import { formatTextAttachmentsExcerpt, type AttachmentStore } from './workspace-files.ts'
 
 export interface SecretaryChatOptions {
@@ -87,4 +89,15 @@ export function prepareSecretaryChatTurn(input: {
     : undefined
 
   return { cleanText, promptText, workspaceId: pinnedWs?.id, images, bossMeta }
+}
+
+export function buildSecretaryErrorFeedEntry(input: {
+  readonly attemptId: string; readonly at: string; readonly err: unknown; readonly secretValues?: readonly string[]
+}): {
+  readonly id: string; readonly at: string; readonly role: 'system'; readonly kind: 'delivery'
+  readonly text: string; readonly meta: Record<string, unknown>; readonly safeError: string
+} {
+  const raw = input.err instanceof Error ? input.err.message : String(input.err)
+  const safeError = scrubSecretsFromText(String(redactValue(raw).value), input.secretValues ?? [])
+  return { id: `err-${input.attemptId}`, at: input.at, role: 'system', kind: 'delivery', text: '总秘回复中断', meta: { status: 'error', attemptId: input.attemptId, error: safeError }, safeError }
 }

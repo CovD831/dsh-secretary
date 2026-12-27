@@ -132,6 +132,19 @@ function findCatalogModel(cfg: Pick<StoredProviderConfig, 'id' | 'api' | 'baseUr
 const isOpenRouterCfg = (cfg: Pick<StoredProviderConfig, 'id' | 'baseUrl'>): boolean =>
   /openrouter\.ai/i.test(cfg.baseUrl) || cfg.id.toLowerCase().includes('openrouter')
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]', '0.0.0.0'])
+
+export function isRemoteByokGateway(baseUrl: string): boolean {
+  try {
+    const u = new URL(baseUrl.trim())
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false
+    const host = u.hostname.toLowerCase().replace(/\.+$/, '')
+    return Boolean(host) && !LOOPBACK_HOSTS.has(host) && !host.endsWith('.localhost')
+  } catch {
+    return false
+  }
+}
+
 const isAnthropicModel = (modelId: string, matched?: Model<Api>): boolean =>
   matched?.provider === 'anthropic' || /^~?anthropic\//i.test(modelId.trim()) || /(?:^|\/)claude[-_.]/i.test(modelId.trim())
 
@@ -140,6 +153,7 @@ function resolveCompat(cfg: Pick<StoredProviderConfig, 'id' | 'api' | 'baseUrl'>
   if (cfg.api === 'openai-completions') {
     const base: OpenAICompletionsCompat = matched?.api === 'openai-completions' && matched.compat ? { ...(matched.compat as OpenAICompletionsCompat) } : {}
     if (isOR) { base.thinkingFormat ??= 'openrouter'; base.sendSessionAffinityHeaders ??= true; base.sessionAffinityFormat ??= 'openrouter' }
+    else if (isRemoteByokGateway(cfg.baseUrl)) { base.sendSessionAffinityHeaders ??= true }
     if (isAnthropicModel(modelId, matched)) base.cacheControlFormat = 'anthropic'
     return Object.keys(base).length > 0 ? base : undefined
   }

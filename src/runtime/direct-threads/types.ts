@@ -247,6 +247,7 @@ export interface DirectTurnCallbacks {
   readonly onPgid?: (pgid: number | null) => void
   readonly onAssistantDelta: (delta: string) => void
   readonly onAssistantMessageEnd?: () => void
+  readonly onAssistantRetryReset?: () => void
   readonly onReasoningDelta: (delta: string) => void
   readonly onToolStart: (tool: { readonly callId: string; readonly name: string; readonly category: ToolCallCategory; readonly summary?: string; readonly inputPreview?: string }) => void
   readonly onToolEnd: (tool: { readonly callId: string; readonly name: string; readonly status: ToolCallStatus; readonly outputPreview?: string; readonly diffPreview?: string; readonly durationMs?: number }) => void
