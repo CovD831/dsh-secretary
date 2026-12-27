@@ -129,6 +129,7 @@ export function GovernanceModal(props: {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing) return
       if (e.key === 'Escape') {
+        if (typeof document !== 'undefined' && document.querySelectorAll('.modal-backdrop').length > 1) return
         e.preventDefault()
         if (queryRef.current.trim()) { setQuery(''); setActiveHitIdx(0); return }
         onCloseRef.current()

@@ -164,7 +164,69 @@ const safeMarked = new Marked({
   },
 })
 
+function balanceTrailingInlineDelimiters(seg: string): string {
+  if (!seg) return seg
+  const boldPositions: number[] = []
+  let openTick: { idx: number; len: number } | null = null
+  for (let i = 0; i < seg.length;) {
+    if (seg[i] === '\\' && i + 1 < seg.length) { i += 2; continue }
+    const urlM = /^https?:\/\/\S+/.exec(seg.slice(i))
+    if (urlM) { i += urlM[0].length; continue }
+    if (seg[i] === '`') {
+      let k = 1
+      while (seg[i + k] === '`') k += 1
+      const closeRe = new RegExp('`'.repeat(k))
+      const afterIdx = i + k
+      const rest = seg.slice(afterIdx)
+      const cm = closeRe.exec(rest)
+      if (cm && seg.slice(afterIdx, afterIdx + cm.index).includes('\n') === false) {
+        i = afterIdx + cm.index + k; continue
+      }
+      openTick = { idx: i, len: k }; break
+    }
+    if (seg[i] === '*' && seg[i + 1] === '*' && seg[i + 2] !== '*') {
+      const isGlob = seg[i + 2] === '/' && (i === 0 || /[\s/]/.test(seg[i - 1]!))
+      if (!isGlob) boldPositions.push(i)
+      i += 2; continue
+    }
+    i += 1
+  }
+  if (openTick) {
+    const after = seg.slice(openTick.idx + openTick.len)
+    if (!after.trim()) return seg.slice(0, openTick.idx) + after
+    const te = seg.trimEnd()
+    return te + '`'.repeat(openTick.len) + seg.slice(te.length)
+  }
+  if (boldPositions.length % 2 === 1) {
+    const openIdx = boldPositions[boldPositions.length - 1]!
+    const after = seg.slice(openIdx + 2)
+    if (!after.trim()) return seg.slice(0, openIdx) + after
+    const te = seg.trimEnd()
+    return `${te}**${seg.slice(te.length)}`
+  }
+  return seg
+}
+
+export function repairDanglingMarkdown(md: string): string {
+  if (!md) return md
+  const lines = md.split('\n')
+  let openChar = '', openLen = 0, lastFenceCloseLine = -1
+  for (let i = 0; i < lines.length; i += 1) {
+    const fm = FENCE_RE.exec(lines[i]!)
+    if (!fm) continue
+    const marker = fm[1]!
+    if (!openChar) { openChar = marker[0]!; openLen = marker.length }
+    else if (marker[0] === openChar && marker.length >= openLen) { openChar = ''; openLen = 0; lastFenceCloseLine = i }
+  }
+  if (openChar) return `${md}\n${openChar.repeat(openLen)}`
+  const tailStart = lastFenceCloseLine >= 0 ? lines.slice(0, lastFenceCloseLine + 1).join('\n').length + 1 : 0
+  const paraSep = md.lastIndexOf('\n\n')
+  const segStart = Math.max(tailStart, paraSep >= 0 ? paraSep + 2 : 0)
+  const head = md.slice(0, segStart), tail = md.slice(segStart)
+  return `${head}${balanceTrailingInlineDelimiters(tail)}`
+}
+
 export function renderSafeMarkdown(md: string): string {
   if (!md) return ''
-  return safeMarked.parse(md) as string
+  return safeMarked.parse(repairDanglingMarkdown(md)) as string
 }

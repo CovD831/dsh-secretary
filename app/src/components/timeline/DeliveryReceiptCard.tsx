@@ -1,6 +1,6 @@
 /** 独立交付/异常回执卡渲染（支持追踪触发、子会话汇报、任务交付与统一错误摘要）。 */
 import { ChevronRight } from 'lucide-react'
-import { getDeliveryRawText, isErrorDelivery, summarizeErrorBrief } from '../../lib/feed-digest'
+import { getDeliveryRawText, isErrorDelivery, scrubErrorDetailText, summarizeErrorBrief } from '../../lib/feed-digest'
 import { extractL1Conclusion, formatDuration, formatTaskStatus } from '../../lib/summary-cleaner'
 import type { FeedEntry, TaskRecord, ThreadRecord } from '../../types'
 import { HarnessIcon } from '../HarnessIcon'
@@ -10,7 +10,7 @@ export function RawDetails({ label, raw }: { readonly label: string; readonly ra
   return (
     <details className="feed-raw-details">
       <summary>{label}</summary>
-      <pre className="tool-pre">{raw}</pre>
+      <pre className="tool-pre">{scrubErrorDetailText(raw)}</pre>
     </details>
   )
 }

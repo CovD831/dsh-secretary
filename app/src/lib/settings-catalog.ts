@@ -108,6 +108,7 @@ const CATALOG: readonly SettingsSearchEntry[] = [
   item('ops-storage', 'ops', '存储与瘦身', '扫描状态目录体积、安全回收托管缓存与二步确认清理陈旧外部历史', ['storage', 'worktree', 'cleanup', 'claude', 'codex', 'antigravity', '清理', '瘦身', '存储', '体积'], 'ccss ql ss cc tj', 'cunchu shoushen qingli tiji'),
   item('ops-inbound-signals', 'connectors', '本机群聊监控与通知库授权', '内置微信/QQ/Telegram 群聊监控、收件箱分级分流、分群档位与跨机推送', ['im-monitor', 'im-gateway', 'wechat', 'qq', 'telegram', 'onebot', 'usernoted', 'fda', 'webhook', 'signal', 'digest', '群聊', '监控', '群聊监控', '微信', '完全磁盘访问', '授权', '情报', '入站', '收件箱', '分群档位', '点名', '聚合'], 'qljb qljk wx fda sq sjx', 'qunliao jiankong weixin wanquan cipan fangwen shouquan qingbao ruzhan shoujianxiang fenqun dangwei dianming juhe'),
   item('ops-interconnect', 'ops', '外部智能体互联与能力包', '外部互联开关、外交访问令牌签发撤销与能力分享包导出预览安全导入', ['a2a', 'interconnect', 'agentpack', 'agent-pack', '互联', '能力包', '能力分享包', '令牌', '外交'], 'wbznt hl nlb lp', 'hulian nenglibao lingpai waibu zhinengti'),
+  item('ops-remote-access', 'ops', '手机配对与远程接入', '管理手机端扫码配对、公网隧道、多设备中继与局域网跨机组网', ['tailscale', 'remote', 'relay', 'tunnel', 'mobile', 'pairing', 'lan', '远程', '远程接入', '手机配对', '中继', '隧道', '内网穿透', '组网'], 'sjpd ycjr yc zj ts', 'shouji peidui yuancheng jieru zhongji suidao zuwang tailscale'),
 ]
 
 function normalizeQuery(raw: string): string {

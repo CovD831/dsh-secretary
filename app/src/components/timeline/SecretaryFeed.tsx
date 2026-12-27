@@ -2,7 +2,7 @@
 import { ChevronRight, Pin } from 'lucide-react'
 import { memo, useMemo, useState } from 'react'
 import { extractTurnTelemetry } from '../../lib/context-telemetry'
-import { cleanSystemFeedText, digestSecretaryFeed, getDeliveryRawText } from '../../lib/feed-digest'
+import { cleanSystemFeedText, digestSecretaryFeed, getDeliveryRawText, scrubErrorDetailText } from '../../lib/feed-digest'
 import { isSecretaryPlanMessage } from '../../lib/plan-sections'
 import { resolveSecretaryDispatchBatches, type ParallelPulseLike } from '../../lib/secretary-dispatch'
 import type { ConnectorPromptMeta, FeedEntry, PublicConnectorView, RecalledMemorySummary, RulingItem, TaskDetailTab, TaskRecord, ThreadRecord } from '../../types'
@@ -96,7 +96,7 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
                             <button type="button" className="btn btn-ghost btn-xs" onClick={() => (tid ? props.onOpenThread?.(tid) : props.onOpenTask?.(item.taskId))}>进入现场 <ChevronRight size={12} /></button>
                           )}
                         </div>
-                        <pre className="tool-pre">{getDeliveryRawText(item)}</pre>
+                        <pre className="tool-pre">{scrubErrorDetailText(getDeliveryRawText(item))}</pre>
                       </div>
                     )
                   })}

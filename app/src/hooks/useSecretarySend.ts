@@ -2,6 +2,7 @@
 import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import type { ComposerSendPayload } from '../components/composer/types'
 import { ApiHttpError, api } from '../lib/api'
+import { formatHumanError } from '../lib/feed-digest'
 import { insertOptimisticBossEntry, removeOptimisticBossEntry } from '../lib/feed-reducer'
 import type { WorkbenchStateLedger } from '../lib/state-ledger'
 import type { FeedEntry, ThreadRecord } from '../types'
@@ -86,7 +87,17 @@ export function useSecretarySend(deps: UseSecretarySendDeps) {
         setFeed(prev => removeOptimisticBossEntry(prev, clientMsgId))
         throw err
       }
-      flashToast(err instanceof Error ? err.message : '网络异常，请确认消息发送状态')
+      const safeErr = formatHumanError(err instanceof Error ? err.message : '网络异常，请确认消息发送状态')
+      if (err instanceof ApiHttpError) {
+        const errId = `cerr-${clientMsgId}`
+        const errEntry: FeedEntry = {
+          id: errId, at: new Date().toISOString(), role: 'system', kind: 'delivery',
+          text: '总秘回复中断', meta: { status: 'error', clientMsgId, error: safeErr },
+        }
+        ledger?.markFeedLiveWrite(errId)
+        setFeed(prev => prev.some(e => e.id === errId || (e.kind === 'delivery' && e.meta?.status === 'error' && e.at >= optimistic.at)) ? prev : [...prev, errEntry])
+      }
+      flashToast(safeErr)
     }
   }, [activeThread, selectedWorkspaceId, secBusyRef, bossTurnInFlightRef, setSecBusy, setSecStream, setSecTools, setFeed, ledger, flashToast])
 }

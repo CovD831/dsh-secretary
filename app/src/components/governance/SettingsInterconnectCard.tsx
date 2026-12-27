@@ -1,7 +1,8 @@
 /** 外部智能体互联与能力分享包控制卡：本机回环管理访问令牌与两步预览安全导入。 */
-import { Copy, KeyRound, Package, RefreshCw, ShieldCheck, X } from 'lucide-react'
+import { Copy, KeyRound, Package, RefreshCw, ShieldCheck, Smartphone, X } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { interconnectApi, type AgentPackSummary, type InterconnectOverview } from '../../lib/api-interconnect'
+import { MobilePairModal } from './MobilePairModal'
 
 async function copyText(text: string): Promise<boolean> {
   if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return false
@@ -18,6 +19,7 @@ export function SettingsInterconnectCard(props: { readonly onMessage: (msg: stri
   const [packName, setPackName] = useState('')
   const [packJson, setPackJson] = useState('')
   const [previewSummary, setPreviewSummary] = useState<AgentPackSummary | null>(null)
+  const [showPairModal, setShowPairModal] = useState(false)
 
   const reload = useCallback(async (silent = false) => {
     try {
@@ -112,7 +114,17 @@ export function SettingsInterconnectCard(props: { readonly onMessage: (msg: stri
   const enabled = Boolean(overview?.config.enabled)
 
   return (
-    <section className="gov-section" data-setting-id="ops-interconnect" data-testid="settings-interconnect-card">
+    <>
+      <section className="gov-section" data-setting-id="ops-remote-access" data-testid="settings-remote-access-card">
+        <div className="gov-section-head">
+          <h3 className="gov-section-title">手机配对与远程接入</h3>
+          <button type="button" className="btn btn-xs" onClick={() => setShowPairModal(true)}>
+            <Smartphone size={12} /> 打开配对与组网
+          </button>
+        </div>
+        <div className="gov-row-sub">统一管理手机扫码配对、公网隧道、多设备中继、局域网监听与 Tailscale 跨机 SSH/A2A 组网。</div>
+      </section>
+      <section className="gov-section" data-setting-id="ops-interconnect" data-testid="settings-interconnect-card">
       <div className="gov-section-head">
         <h3 className="gov-section-title">外部智能体互联与能力包</h3>
         <div className="topbar-group">
@@ -217,5 +229,7 @@ export function SettingsInterconnectCard(props: { readonly onMessage: (msg: stri
         )}
       </div>
     </section>
+    {showPairModal && <MobilePairModal onClose={() => setShowPairModal(false)} onToast={props.onMessage} />}
+    </>
   )
 }

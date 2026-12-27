@@ -2,6 +2,7 @@
 import { Check, Copy, Laptop, RefreshCw, Smartphone, Trash2, X } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../../lib/api'
+import { bindEscapeCapture } from '../../lib/gov-deep-link'
 import type { MobileStatusView } from '../../types'
 import { MobileWanControls } from './MobileWanControls'
 
@@ -50,11 +51,7 @@ export function MobilePairModal({ onClose, onToast }: MobilePairModalProps) {
 
   useEffect(() => { void load() }, [load])
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  useEffect(() => bindEscapeCapture(onClose), [onClose])
 
   const handleRenameNode = async () => {
     const clean = nodeName.trim()

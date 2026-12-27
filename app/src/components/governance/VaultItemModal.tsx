@@ -1,6 +1,7 @@
 import { Eye, EyeOff, FileText, Globe, Trash2, X } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { apiExt, type PrivateVaultKind, type PublicPrivateVaultItemView, type VaultUriMatchRule } from '../../lib/api-ext'
+import { bindEscapeCapture } from '../../lib/gov-deep-link'
 
 function extractDomain(raw: string): string {
   const trimmed = raw.trim()
@@ -42,6 +43,8 @@ export function VaultItemModal(props: {
   const [confirmDel, setConfirmDel] = useState(false)
   const [busy, setBusy] = useState(false)
   const [errMsg, setErrMsg] = useState('')
+
+  useEffect(() => bindEscapeCapture(props.onClose), [props.onClose])
 
   const handleUrlChange = (val: string) => {
     setUrl(val)

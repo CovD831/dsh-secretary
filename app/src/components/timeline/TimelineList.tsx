@@ -3,6 +3,7 @@ import { ArrowDown, ArrowRightLeft, FileCode2, ShieldAlert } from 'lucide-react'
 import { memo, useMemo, useState } from 'react'
 import type { LivePulseItem } from '../../hooks/useLiveActivityPulse'
 import { DisclosureProvider, useTimelineScrollController } from '../../hooks/useDisclosureHold'
+import { formatHumanError } from '../../lib/feed-digest'
 import { isAnnotatablePlan } from '../../lib/plan-sections'
 import type { ConnectorPromptMeta, FeedEntry, PublicConnectorView, RulingItem, TaskDetailTab, TaskRecord, ThreadRecord, ThreadTimelineItem } from '../../types'
 import type { DesktopSessionView } from '../DesktopSessionStage'
@@ -144,6 +145,7 @@ export const TimelineList = memo(function TimelineList(props: TimelineListProps)
               )
             }
             if (item.kind === 'assistant_message') {
+              if (!item.streaming && !item.text.trim()) return null
               const canAnnotate = Boolean(!item.streaming && props.onSendPlanFeedback && isAnnotatablePlan(item.text))
               const isAnnotating = canAnnotate && annotatingId === item.id
               return (
@@ -181,13 +183,13 @@ export const TimelineList = memo(function TimelineList(props: TimelineListProps)
                 </div>
               )
             }
-            if (item.kind === 'error') return <div key={item.id} className="banner-err">{item.message}</div>
+            if (item.kind === 'error') return <div key={item.id} className="banner-err">{formatHumanError(item.message)}</div>
             if (item.kind === 'notification') return <div key={item.id} className="banner-info">{item.message}</div>
             return <div key={item.id} className="banner-info"><ShieldAlert size={14} /> {item.question}</div>
           })}
 
           {props.mode === 'thread' && showIdleErr && (
-            <div className="handoff-divider" role="status"><ShieldAlert size={14} /><span>{idleErr}</span></div>
+            <div className="handoff-divider" role="status"><ShieldAlert size={14} /><span>{formatHumanError(idleErr ?? '')}</span></div>
           )}
 
           {props.mode === 'secretary' && (

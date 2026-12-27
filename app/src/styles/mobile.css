@@ -696,16 +696,16 @@
     background: var(--bg-sheet); box-shadow: var(--shadow-pod, none);
   }
   .mob-quick-plus {
-    flex: 0 0 34px; width: 34px; height: 34px; border-radius: 999px; border: none;
+    flex: 0 0 44px; width: 44px; height: 44px; min-width: 44px; min-height: 44px; border-radius: 999px; border: none;
     background: var(--bg-subtle, var(--bg-wash)); color: var(--ink-secondary);
     display: inline-flex; align-items: center; justify-content: center; cursor: pointer; position: relative;
   }
   .mob-quick-input {
     flex: 1 1 auto; min-width: 0; border: none; background: transparent; color: var(--ink);
-    font-size: 1rem; line-height: 1.4; min-height: 36px; padding: 4px; outline: none;
+    font-size: 1rem; line-height: 1.4; min-height: 44px; padding: 4px; outline: none;
   }
   .mob-quick-send {
-    flex: 0 0 34px; width: 34px; height: 34px; border-radius: 999px; border: none;
+    flex: 0 0 44px; width: 44px; height: 44px; min-width: 44px; min-height: 44px; border-radius: 999px; border: none;
     background: var(--cta-bg); color: var(--cta-ink);
     display: inline-flex; align-items: center; justify-content: center; cursor: pointer; position: relative;
     transition: opacity 140ms var(--ease);
@@ -940,7 +940,7 @@
   .mob-search-input { flex: 1 1 auto; min-width: 0; border: none; background: transparent; color: var(--ink); outline: none; }
   .mob-breadcrumbs { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: var(--text-xs); }
   .mob-crumb-wrap { display: inline-flex; align-items: center; gap: 4px; }
-  .mob-crumb { border: none; background: transparent; padding: 4px; color: var(--brass); font-size: var(--text-xs); cursor: pointer; }
+  .mob-crumb { border: none; background: transparent; padding: 4px 8px; min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; color: var(--brass); font-size: var(--text-xs); cursor: pointer; }
   .mob-file-list { display: flex; flex-direction: column; gap: 4px; }
   .mob-file-row {
     width: 100%; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: var(--r-md); background: var(--bg-sheet);
@@ -990,14 +990,26 @@
   .delivery-receipt .btn-xs,
   .delivery-receipt-head .btn-xs,
   .mob-inline-toolbar .btn,
-  .mob-sheet-head .btn {
+  .mob-sheet-head .btn,
+  .modal-head .btn-xs,
+  .modal-foot .btn,
+  .mob-head .btn-sm,
+  .mob-head .btn-xs,
+  .mob-card-row .btn-sm,
+  .mob-card-row .btn-xs,
+  .mob-worktree-actions .btn-sm,
+  .mob-worktree-actions .btn-xs,
+  .mob-error-rescue .btn-xs,
+  .mob-error-rescue .btn-sm,
+  .swarm-roster-toggle {
     min-height: 44px;
     height: auto;
   }
   .matter-card-actions .btn,
   .delivery-receipt .btn-xs,
   .delivery-receipt-head .btn-xs,
-  .mobile-install-close {
+  .mobile-install-close,
+  .modal-head .btn-xs {
     min-width: 44px;
   }
 }

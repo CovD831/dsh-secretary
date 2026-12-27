@@ -40,11 +40,11 @@ function buildModelsPayload(
   roleModels: Record<string, string>,
   roleFallbacks: Record<string, string>,
   roleThinking: Record<string, string>,
-): Record<string, { provider: string; model: string; thinkingLevel?: string; fallback?: RoleModelTarget }> {
-  const models: Record<string, { provider: string; model: string; thinkingLevel?: string; fallback?: RoleModelTarget }> = {}
+): Record<string, { provider: string; model: string; thinkingLevel?: string; fallback?: RoleModelTarget } | null> {
+  const models: Record<string, { provider: string; model: string; thinkingLevel?: string; fallback?: RoleModelTarget } | null> = {}
   for (const [k] of ROLES) {
     const primary = parseRolePair(roleModels[k] ?? '')
-    if (!primary) continue
+    if (!primary) { models[k] = null; continue }
     const fb = parseRolePair(roleFallbacks[k] ?? '')
     const thinking = roleThinking[k]?.trim()
     models[k] = {

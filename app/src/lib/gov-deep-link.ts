@@ -49,3 +49,11 @@ export function consumeGovSection(): GovSectionTarget | undefined {
   const section = normalizeGovSection(target.section)
   return target.highlightSettingId ? { section, highlightSettingId: target.highlightSettingId } : { section }
 }
+
+export function bindEscapeCapture(onClose: () => void): () => void {
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); onClose() }
+  }
+  window.addEventListener('keydown', onKey, true)
+  return () => window.removeEventListener('keydown', onKey, true)
+}

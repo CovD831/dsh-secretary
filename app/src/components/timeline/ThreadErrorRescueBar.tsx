@@ -2,6 +2,7 @@
 import { ArrowRightLeft, Play, RefreshCw, Settings, ShieldAlert } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api'
+import { formatHumanError } from '../../lib/feed-digest'
 import type { HarnessHandshakeResult, HarnessProbe, ThreadRecord, ThreadTimelineItem, WorkerHarnessId } from '../../types'
 import { harnessDisplayName } from '../HarnessIcon'
 
@@ -48,13 +49,14 @@ export function ThreadErrorRescueBar(props: ThreadErrorRescueBarProps) {
     }
   }, [candidates, handoffTarget])
 
-  const errorText = props.thread.lastError?.trim()
+  const rawErrorText = props.thread.lastError?.trim()
     || (latestItem?.kind === 'error' ? latestItem.message : '')
     || '当前执行器或通道异常'
   const isCleanRestart = props.thread.status === 'idle'
-    && (errorText.startsWith('服务重启，上轮执行已中断')
+    && (rawErrorText.startsWith('服务重启，上轮执行已中断')
       || (latestItem?.kind === 'error' && latestItem.id.startsWith('e-boot-')))
   if (!isErrorState || isCleanRestart) return null
+  const errorText = formatHumanError(rawErrorText, 96)
 
   const runProbe = async () => {
     setBusyAction('test')
@@ -62,7 +64,7 @@ export function ThreadErrorRescueBar(props: ThreadErrorRescueBarProps) {
       const res = await api.testHarness(props.thread.harness)
       setProbeRes(res)
     } catch (e) {
-      props.onToast(e instanceof Error ? e.message : String(e))
+      props.onToast(formatHumanError(e instanceof Error ? e.message : String(e)))
     } finally {
       setBusyAction(null)
     }
@@ -76,7 +78,7 @@ export function ThreadErrorRescueBar(props: ThreadErrorRescueBarProps) {
       props.onThreadUpdated(updated)
       props.onToast(`已带上下文交接给 ${harnessDisplayName(handoffTarget)}`)
     } catch (e) {
-      props.onToast(e instanceof Error ? e.message : String(e))
+      props.onToast(formatHumanError(e instanceof Error ? e.message : String(e)))
     } finally {
       setBusyAction(null)
     }
@@ -90,7 +92,7 @@ export function ThreadErrorRescueBar(props: ThreadErrorRescueBarProps) {
     try {
       await props.onRetry(text, files)
     } catch (e) {
-      props.onToast(e instanceof Error ? e.message : String(e))
+      props.onToast(formatHumanError(e instanceof Error ? e.message : String(e)))
     } finally {
       setBusyAction(null)
     }

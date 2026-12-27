@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import { applyConnectorUrlChange, initialConnectorForm, validateConnectorForm, type ConnectorFormState } from '../../lib/connector-form'
 import { deriveConnectorSlug, extractOrigin, inferConnectorFromUrl } from '../../lib/connector-url'
+import { bindEscapeCapture } from '../../lib/gov-deep-link'
 import type { ConnectorAuthKind, ConnectorKind, ConnectorPreset, ConnectorPromptMeta, PublicConnectorView } from '../../types'
 import { ConnectorShapeFields } from './ConnectorShapeFields'
 
@@ -36,6 +37,8 @@ export function ConnectorConnectModal(props: {
   const [okMsg, setOkMsg] = useState('')
   const [errMsg, setErrMsg] = useState('')
   const [needsPrivateRetry, setNeedsPrivateRetry] = useState(false)
+
+  useEffect(() => bindEscapeCapture(props.onClose), [props.onClose])
 
   useEffect(() => {
     if (props.vaultItems || props.vaultOnly) return

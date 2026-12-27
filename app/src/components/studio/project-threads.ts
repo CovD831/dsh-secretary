@@ -1,3 +1,4 @@
+import { formatHumanError } from '../../lib/feed-digest.ts'
 import { isThreadPendingReview } from '../../lib/thread-review-state.ts'
 import type { ApprovalGrantScope, RulingItem, TaskRecord, ThreadRecord } from '../../types.ts'
 import type { ActorStatus, StudioSnapshot, StudioWorkerItem } from './plans.ts'
@@ -75,7 +76,7 @@ function classifyThread(
   if (thread.status === 'waiting_approval' || Boolean(thread.lastReport?.needsBoss) || thread.status === 'error') {
     const isErr = thread.status === 'error'
     const subtitle = isErr
-      ? (thread.lastError?.slice(0, 48) || '执行异常，点击查看')
+      ? (thread.lastError ? formatHumanError(thread.lastError, 48) : '执行异常，点击查看')
       : (thread.lastReport?.brief?.slice(0, 48) || '等待老板拍板')
     return wrap(0, { ...base, status: 'needsDecision', tag: isErr ? '异常' : '拍板', subtitle })
   }

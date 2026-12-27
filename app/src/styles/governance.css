@@ -627,8 +627,12 @@
   .gov-pref-input, .gov-pref-input-wide { width: 100%; }
   .gov-inline-bar > .input, .gov-inline-bar > .select { flex: 1 1 100%; width: 100%; }
   .gov-seg { max-width: 100%; }
-  .gov-seg-btn { white-space: normal; text-align: center; height: auto; min-height: var(--ctrl-sm); padding: 4px 8px; }
-  .gov-seg-xs .gov-seg-btn { min-height: calc(var(--ctrl-sm) - 2px); padding: 3px 6px; }
+  .gov-seg-btn { white-space: normal; text-align: center; height: auto; min-height: 44px; padding: 6px 8px; }
+  .gov-seg-xs .gov-seg-btn { min-height: 44px; padding: 4px 6px; }
+  .gov-search-input { height: 44px; padding-right: 44px; }
+  .gov-search-clear { width: 44px; height: 44px; right: 0; }
+  .gov-main-actions .btn-xs { min-height: 44px; min-width: 44px; height: auto; }
+  .gov-sidebar > .btn-xs, .gov-main-body .btn-xs, .gov-main-body .btn-sm { min-height: 44px; height: auto; }
   .gov-seg-stack { justify-content: flex-start; }
   .gov-main-body .mp-anchor { flex: 1 1 100%; width: 100%; max-width: 100%; min-width: 0; }
   .gov-main-body .mp-trigger { width: 100%; max-width: 100%; justify-content: space-between; }
