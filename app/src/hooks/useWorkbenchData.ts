@@ -10,7 +10,7 @@ import type {
   MemoryAttentionView, ProviderSummary, PublicConnectorView, RulingItem, SwarmPostView, SwarmSummaryView,
   TaskRecord, ThreadRecord, ThreadTimelineItem, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord,
 } from '../types'
-import { createWorkbenchBusHandler } from './workbench-bus-events'
+import { createWorkbenchBusHandler, type PatrolAlertItem } from './workbench-bus-events'
 import { refreshImInbox, resetImInboxState } from './useImInbox'
 
 import type { ApprovalGrantScope } from '../types'
@@ -53,6 +53,7 @@ export function useWorkbenchData(
   const [doctor, setDoctor] = useState<DoctorReport | null>(null)
   const [skills, setSkills] = useState<DiscoveredSkillView[]>([])
   const [mcpServers, setMcpServers] = useState<PublicMcpServerView[]>([])
+  const [patrolAlerts, setPatrolAlerts] = useState<PatrolAlertItem[]>([])
 
   const activeIdRef = useRef(activeId)
   activeIdRef.current = activeId
@@ -72,7 +73,7 @@ export function useWorkbenchData(
     setFeed([]); setSecBusy(false); secBusyRef.current = false; bossTurnInFlightRef.current = false; activeAttemptIdRef.current = null; setSecStream(''); setSecTools([])
     setSseStartSeq(null); setTasks([]); setRulings([]); setGrants([]); setWatches([])
     setWorkflows([]); setWorkflowRuns([]); setWorkItems([]); setConnectors([]); setConnectorPresets([])
-    setSwarms([]); setRecentSwarmPosts([]); setMemoryAttention([]); setEvalProposals([]); setDreamerRunning(false); setDoctor(null); setSkills([]); setMcpServers([]); resetImInboxState()
+    setSwarms([]); setRecentSwarmPosts([]); setMemoryAttention([]); setEvalProposals([]); setDreamerRunning(false); setDoctor(null); setSkills([]); setMcpServers([]); setPatrolAlerts([]); resetImInboxState()
   }, [])
 
   const bootstrap = useCallback(async () => {
@@ -168,6 +169,10 @@ export function useWorkbenchData(
     }).catch(() => undefined)
   }, [bootstrap])
 
+  const handlePatrolAlert = useCallback((alert: PatrolAlertItem) => {
+    setPatrolAlerts(prev => [alert, ...prev.filter(x => (x.itemKey ?? x.jobId) !== (alert.itemKey ?? alert.jobId))].slice(0, 20))
+  }, [])
+
   useEffect(() => {
     if (!enabled || sseStartSeq === null) return
     return connectSse({
@@ -178,10 +183,10 @@ export function useWorkbenchData(
         activeIdRef, activeAttemptIdRef, secBusyRef, bossTurnInFlightRef, onPulseBusEventRef, ledger: ledgerRef.current ?? undefined,
         onSelectActiveId, setSecBusy, setSecStream, setSecTools, setFeed, setThreads, setTimeline,
         setRulings, setGrants, setWatches, setTasks, setWorkflows, setWorkflowRuns, setWorkItems,
-        setSettings, setConnectors, setSwarms, setRecentSwarmPosts, refreshMemoryInbox,
+        setSettings, setConnectors, setSwarms, setRecentSwarmPosts, setProviders, onPatrolAlert: handlePatrolAlert, refreshMemoryInbox,
       }),
     })
-  }, [enabled, fleetKey, sseStartSeq, onSelectActiveId, refreshMemoryInbox, handleReconnect])
+  }, [enabled, fleetKey, sseStartSeq, onSelectActiveId, refreshMemoryInbox, handleReconnect, handlePatrolAlert])
 
   const loadMoreTimeline = useCallback(async (threadId: string) => {
     if (!nextBeforeSeq || loadingMoreRef.current) return
@@ -208,9 +213,12 @@ export function useWorkbenchData(
     selectedOptionId?: string,
     note?: string,
   ) => {
-    await api.resolveRuling(id, decision, note, falseBlock, grantScope, selectedOptionId)
+    const res = await api.resolveRuling(id, decision, note, falseBlock, grantScope, selectedOptionId)
+    if (res?.decision && res.decision !== decision) {
+      flashToast(`已在另一台设备拍板：${res.decision === 'approve' ? '已允许' : '已拒绝'}`)
+    }
     setRulings(prev => prev.filter(r => r.id !== id))
-  }, [])
+  }, [flashToast])
 
   const revokeGrant = useCallback(async (id: string) => {
     const res = await api.revokeGrant(id)
@@ -276,7 +284,7 @@ export function useWorkbenchData(
     feed, setFeed, secBusy, setSecBusy, secBusyRef, bossTurnInFlightRef, secStream, setSecStream, secTools, setSecTools,
     tasks, setTasks, rulings, setRulings, grants, setGrants, watches, setWatches,
     workflows, setWorkflows, workflowRuns, setWorkflowRuns, workItems, connectors, setConnectors, connectorPresets,
-    swarms, setSwarms, recentSwarmPosts, memoryAttention, evalProposals, dreamerRunning, doctor, skills, mcpServers,
+    swarms, setSwarms, recentSwarmPosts, memoryAttention, evalProposals, dreamerRunning, doctor, skills, mcpServers, patrolAlerts,
     refreshTasks, refreshDoctor, refreshCapabilities, resolveRuling, revokeGrant, refreshFocus, refreshMemoryInbox, resolveMemoryAttention, tombstoneMemory, pinMemory, adoptProposal, bootstrap, loadMoreTimeline,
   }
 }

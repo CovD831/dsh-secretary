@@ -54,6 +54,7 @@ export function useLiveActivityPulse(tasks: readonly TaskRecord[], threads: read
   const hasOutputRef = useRef<Map<string, boolean>>(new Map())
   const secDispatchAtRef = useRef<Map<string, string>>(new Map())
   const prevThreadStatusRef = useRef<Map<string, string>>(new Map())
+  const patrolStaleRef = useRef<Map<string, number>>(new Map())
 
   const activeTasks = useMemo(
     () => tasks.filter(t => ACTIVE_TASK_STATUSES.has(t.status)),
@@ -76,6 +77,7 @@ export function useLiveActivityPulse(tasks: readonly TaskRecord[], threads: read
     for (const k of liveToolRef.current.keys()) if (!activeKeys.has(k)) liveToolRef.current.delete(k)
     for (const k of lastActivityRef.current.keys()) if (!activeKeys.has(k)) lastActivityRef.current.delete(k)
     for (const k of hasOutputRef.current.keys()) if (!activeKeys.has(k)) hasOutputRef.current.delete(k)
+    for (const k of patrolStaleRef.current.keys()) if (!activeKeys.has(k)) patrolStaleRef.current.delete(k)
     const activeThreadIds = new Set(activeThreads.map(th => th.id))
     for (const th of activeThreads) prevThreadStatusRef.current.set(th.id, th.status)
     for (const tid of prevThreadStatusRef.current.keys()) if (!activeThreadIds.has(tid)) prevThreadStatusRef.current.delete(tid)
@@ -94,17 +96,22 @@ export function useLiveActivityPulse(tasks: readonly TaskRecord[], threads: read
     const now = Date.now()
     if (ev.type === 'task.started' || ev.type === 'task.usage') {
       const id = typeof d.id === 'string' ? d.id : ''
-      if (id) lastActivityRef.current.set(`task:${id}`, now)
+      if (id) {
+        lastActivityRef.current.set(`task:${id}`, now)
+        if (patrolStaleRef.current.delete(`task:${id}`)) setBusTick(v => v + 1)
+      }
     } else if (ev.type === 'task.text') {
       const id = typeof d.id === 'string' ? d.id : ''
       if (id) {
         lastActivityRef.current.set(`task:${id}`, now)
         hasOutputRef.current.set(`task:${id}`, true)
+        if (patrolStaleRef.current.delete(`task:${id}`)) setBusTick(v => v + 1)
       }
     } else if (ev.type === 'task.phase') {
       const id = typeof d.id === 'string' ? d.id : ''
       const phase = typeof d.phase === 'string' ? d.phase : ''
       if (!id || !phase) return
+      patrolStaleRef.current.delete(`task:${id}`)
       lastActivityRef.current.set(`task:${id}`, now)
       livePhaseRef.current.set(`task:${id}`, PHASE_LABELS[phase] ?? phase)
       liveToolRef.current.delete(`task:${id}`)
@@ -112,6 +119,7 @@ export function useLiveActivityPulse(tasks: readonly TaskRecord[], threads: read
     } else if (ev.type === 'task.tool') {
       const id = typeof d.id === 'string' ? d.id : ''
       if (!id) return
+      patrolStaleRef.current.delete(`task:${id}`)
       lastActivityRef.current.set(`task:${id}`, now)
       const phase = typeof d.phase === 'string' ? d.phase : 'start'
       if (phase === 'end') {
@@ -167,6 +175,19 @@ export function useLiveActivityPulse(tasks: readonly TaskRecord[], threads: read
         }
         setBusTick(v => v + 1)
       }
+    } else if (ev.type === 'patrol.alert') {
+      const key = typeof d.itemKey === 'string' ? d.itemKey : ''
+      const mins = typeof d.staleMinutes === 'number' ? d.staleMinutes : 0
+      if (d.jobId === 'stale-ticket-patrol' && key.startsWith('task:') && mins > 0) {
+        patrolStaleRef.current.set(key, mins)
+        setBusTick(v => v + 1)
+      }
+    } else if (ev.type === 'thread.report_ready') {
+      const tid = typeof d.threadId === 'string' ? d.threadId : ''
+      if (tid) {
+        lastActivityRef.current.set(`thread:${tid}`, now)
+        setBusTick(v => v + 1)
+      }
     }
   }, [])
 
@@ -177,7 +198,9 @@ export function useLiveActivityPulse(tasks: readonly TaskRecord[], threads: read
       const k = `task:${t.id}`
       const startedMs = Date.parse(t.createdAt)
       const elapsedSec = Math.max(0, Math.floor((nowMs - (Number.isFinite(startedMs) ? startedMs : nowMs)) / 1000))
-      const quietSec = Math.max(0, Math.floor((nowMs - (lastActivityRef.current.get(k) ?? nowMs)) / 1000))
+      const rawQuietSec = Math.max(0, Math.floor((nowMs - (lastActivityRef.current.get(k) ?? nowMs)) / 1000))
+      const patrolMins = patrolStaleRef.current.get(k)
+      const quietSec = patrolMins ? Math.max(rawQuietSec, patrolMins * 60) : rawQuietSec
       const activeTool = liveToolRef.current.get(k)
       const stalled = computeStallDiagnostic({ status: t.status, quietSec, activeTool, hasTurnOutput: hasOutputRef.current.get(k) })
       const tone = t.status === 'waiting_approval' ? 'approval' : 'running'

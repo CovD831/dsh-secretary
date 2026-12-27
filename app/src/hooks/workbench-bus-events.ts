@@ -6,9 +6,22 @@ import { mergeFeedEntry, shouldClearSecBusyOnChatTerminal, shouldClearSecBusyOnF
 import type { WorkbenchStateLedger } from '../lib/state-ledger'
 import type { StreamEvent } from '../lib/sse'
 import type {
-  AppSettings, ApprovalGrant, FeedEntry, PublicConnectorView, RulingItem, SwarmPostView,
-  SwarmSummaryView, TaskRecord, ThreadRecord, ThreadTimelineItem, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord,
+  AppSettings, ApprovalGrant, FeedEntry, ProviderSummary, PublicConnectorView, RulingItem, SwarmPostView,
+  SwarmSummaryView, TaskRecord, ThreadRecord, ThreadSupervisorReport, ThreadTimelineItem, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord,
 } from '../types'
+
+export interface PatrolAlertItem {
+  readonly jobId: string
+  readonly at: string
+  readonly itemKey?: string
+  readonly ticketId?: string
+  readonly staleMinutes?: number
+  readonly name?: string
+  readonly workspaceId?: string
+  readonly exitCode?: number
+  readonly output?: string
+  readonly removed?: number
+}
 
 export interface WorkbenchBusDeps {
   readonly activeIdRef: MutableRefObject<string>
@@ -35,6 +48,8 @@ export interface WorkbenchBusDeps {
   readonly setConnectors: Dispatch<SetStateAction<PublicConnectorView[]>>
   readonly setSwarms: Dispatch<SetStateAction<SwarmSummaryView[]>>
   readonly setRecentSwarmPosts: Dispatch<SetStateAction<SwarmPostView[]>>
+  readonly setProviders?: Dispatch<SetStateAction<ProviderSummary[]>>
+  readonly onPatrolAlert?: (alert: PatrolAlertItem) => void
   readonly refreshMemoryInbox: () => Promise<void>
 }
 
@@ -157,6 +172,23 @@ export function createWorkbenchBusHandler(deps: WorkbenchBusDeps): (ev: StreamEv
       if (sw?.id) deps.setSwarms(prev => [sw, ...prev.filter(x => x.id !== sw.id)])
       else if (post?.swarmId) deps.setSwarms(prev => prev.map(x => x.id === post.swarmId ? { ...x, headSeq: Math.max(x.headSeq, post.seq) } : x))
       if (post?.swarmId && typeof post.seq === 'number') deps.setRecentSwarmPosts(prev => [...prev.slice(-39), post])
+    } else if (ev.type === 'thread.report_ready') {
+      deps.onPulseBusEventRef.current?.(ev)
+      const report = d.report as ThreadSupervisorReport | undefined
+      if (typeof d.threadId === 'string' && d.threadId && report && typeof report === 'object') {
+        const tid = d.threadId
+        deps.ledger?.markThreadMetaWrite(tid)
+        deps.setThreads(prev => prev.map(th => (th.id === tid
+          ? { ...th, lastReport: report, ...(typeof report.at === 'string' ? { updatedAt: report.at } : {}) }
+          : th)))
+      }
+    } else if (ev.type === 'patrol.alert') {
+      deps.onPulseBusEventRef.current?.(ev)
+      if (typeof d.jobId === 'string' && d.jobId) {
+        deps.onPatrolAlert?.({ ...(d as unknown as PatrolAlertItem), jobId: d.jobId, at: typeof d.at === 'string' ? d.at : ev.at })
+      }
+    } else if (ev.type === 'providers.updated') {
+      if (deps.setProviders) void api.listProviders().then(deps.setProviders).catch(() => undefined)
     } else if (ev.type === 'memory.updated' || ev.type === 'memory.dream.completed' || ev.type === 'memory.attention.updated') {
       void deps.refreshMemoryInbox()
     } else if (ev.type === 'inbound.signal' || ev.type === 'inbound.digest' || ev.type === 'im.inbox.updated') {

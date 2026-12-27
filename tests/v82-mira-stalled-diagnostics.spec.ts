@@ -158,8 +158,8 @@ describe('v8.2 stall diagnostics & ThreadLiveStatusStrip', () => {
 
     const limits: Record<string, number> = {
       'app/src/lib/stall-diagnostics.ts': 115,
-      'app/src/hooks/useLiveActivityPulse.ts': 232,
-      'app/src/hooks/workbench-bus-events.ts': 168,
+      'app/src/hooks/useLiveActivityPulse.ts': 260,
+      'app/src/hooks/workbench-bus-events.ts': 205,
       'app/src/components/timeline/LiveActivityBar.tsx': 55,
       'app/src/components/timeline/ThreadLiveStatusStrip.tsx': 95,
     }

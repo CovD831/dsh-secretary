@@ -13,12 +13,13 @@ export type ConnState = 'connecting' | 'open' | 'reconnecting'
 
 export const EVENT_TYPES = [
   'thread.updated', 'thread.item', 'thread.delta', 'thread.deleted', 'thread.report_ready',
-  'feed.appended', 'chat.started', 'chat.delta', 'chat.tool', 'chat.steered', 'chat.retry', 'chat.done', 'chat.error', 'chat.aborted',
-  'ruling.queued', 'ruling.decided', 'ruling.cancelled', 'grants.updated', 'watch.updated', 'workflow.updated', 'connectors.updated',
-  'workitem.updated', 'memory.updated',
+  'feed.appended', 'chat.started', 'chat.delta', 'chat.tool', 'chat.steered', 'chat.retry', 'chat.done', 'chat.silent_done', 'chat.error', 'chat.aborted',
+  'ruling.queued', 'ruling.decided', 'ruling.cancelled', 'grants.updated', 'watch.updated', 'workflow.updated', 'workflow.recipes.updated', 'connectors.updated',
+  'workitem.updated', 'memory.updated', 'memory.dream.completed', 'memory.attention.updated',
   'swarm.updated', 'swarm.posted',
-  'task.started', 'task.updated', 'task.completed', 'task.failed', 'task.cancelled', 'task.phase', 'task.tool', 'task.usage',
-  'settings.updated',
+  'task.started', 'task.updated', 'task.completed', 'task.failed', 'task.cancelled', 'task.phase', 'task.tool', 'task.text', 'task.usage',
+  'settings.updated', 'providers.updated', 'patrol.alert',
+  'inbound.signal', 'inbound.digest', 'inbound.ping', 'im.inbox.updated',
 ] as const
 
 export function connectSse(opts: {
