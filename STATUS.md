@@ -1,23 +1,23 @@
-# STATUS — dsh-secretary (`v3-pi-core` · v8.14 `[MECH-045]` 与 Wave 17–18 纯国模全链路已验证)
+# STATUS — dsh-secretary (`v3-pi-core` · v8.15 `[MECH-046]` 与 Wave 19–24 双轨浸泡验证收口)
 
-> 更新日期：2026-12-27 ｜ 基线提交：`096df62`（`v3-pi-core`，含 `e5077f0` + `096df62` `[MECH-045]`）｜ 产物：`lib/` 与 `app/dist/` 已构建
+> 更新日期：2026-12-27 ｜ 基线提交：`f7638a4`（`v3-pi-core`，含 `00ee0be` + `f7638a4` `[MECH-046]`）｜ 产物：`lib/` 与 `app/dist/` 已构建
 
-## 当前基线（`[MECH-042]`–`[MECH-045]`）
-- **`[MECH-042]`–`[MECH-044]`（`91e8894`）**：Tailscale 回环只读探针与跨机一键联动、Gitee/禅道连接器预设与 `ticket-to-pr` 配方、R0 防假绿沉淀与 `browser-check` 无损红框截图已并入主线。
-- **Wave 17 缺陷闭环簇 1（`e5077f0`）**：`worker-guard.ts` 在 `stopReason === 'error' | 'aborted'` 时跳过 `agent_before_settle` `verifyCommands` 消除 429 后伪 `verify_failed` 并发雪崩；`profiles.ts` 与 `workflows/runner.ts` 区分显式 `pinnedModel` 并令 `reviewer` 预设对齐 `settings.models.reviewer`；`worker-pi-exec.ts` 移除 `turns <= 1` 脆弱条件以稳健触发已配 `roleCfg.fallback`。
-- **`[MECH-045]` 三态诚实结单（`096df62`）**：`pi-driver-helpers.ts` / `pi-driver.ts` 捕获 `message_end` `stopReason === 'error'|'aborted'` 与 `auto_retry_end` 失败，杜绝 `PiDirectDriver` 流式出错假绿 `idle/completed`；`worker-guard.ts` / `worker-pi-exec.ts` 在老板拒绝 `tool_approval` 且零补丁落盘时跳过无意义复核，以 `finishFailed` 诚实结单。
+## 当前基线（`[MECH-045]`–`[MECH-046]`）
+- **KV-Cache 前缀稳态与网关亲和（`00ee0be`）**：`worker-context.ts` 对 `createContextMaskExtension` 引入有状态 `0.55*softLimit` 迟滞冻结表与固定 80 字符预览宽；`model-catalog.ts` 对远端 BYOK `openai-completions` 网关默认开启 `sendSessionAffinityHeaders`（保留 `127.0.0.1/localhost` 未列表模型 `compat=undefined`）。
+- **`client_*` 工具名兼容与后端四项缺陷闭环（`00ee0be`）**：`tool-name-normalizer.ts`（含 `collectDeclaredToolNames` 兼容 `normalizeContext()` 折叠后的 `messages[].toolsAdded/Removed`）与 `worker-pi-exec.ts` 透明剥离白名单前缀并补齐零进展未知工具 `roleFallback`；`response-guard.ts` + `gateway.ts` 拦截 HTTP 200 伪装错页与截断 JSON；`browser-check.ts` 豁免隐式 `/favicon.ico` 404；`rulings.ts` 修正 `workflow.gate` 为 `approve` 推荐；`settings-runtime.ts` 深合并 `models`；`secretary-host.ts` 502 终态失败落盘脱敏回执卡。
+- **前端错误脱敏、半包收敛与移动端热区（`f7638a4`）**：`feed-digest.ts` / `TimelineList` / `ThreadErrorRescueBar` / `project-threads` / `SecretaryFeed` / `useSecretarySend` 统一脱敏与 502 卡片防孤儿；`streaming-markdown.ts` 补齐 `**`/反引号闭合且 `turn-executor.ts` 重试原地覆写；`gov-deep-link.ts` 隔离嵌套 Esc；`settings-catalog.ts` 收录 Tailscale/远程接入；`governance.css` / `mobile.css` 收敛窄屏 `44px` 触控热区。
 
-## Wave 17–18 纯国模实测与仓门实证（隔离 `DSH_HOME=$(mktemp -d)`）
-- **Wave 17 全量 6 槽（`pinhaozhan` 国模 + 本机 CLI）**：510 M0 事件，全局缓存命中 **83.0%**，总费用 **\$0.5708**；除闭环修复 4 个 T1 根因外，2 项 T2（`cl-tool-blocked-ls`、`cl-tool-error-mini-app-bash`）经只读取证确认为预期护栏/TDD 正常行为；13 项单次 UI/边界问题按纪律留存 `Observing`。
-- **Wave 18 回归 4 槽（Slots 1, 2, 4, 6，零手动改配置）**：428 M0 事件，全局缓存命中 **85.9%**，总费用 **\$0.6677**，**4 个已修簇全部 0 复发（`reopenedCount = 0`）**；实证 `Doubao-Seed-2.0-Code`/`minimax-m4` 502/503 自动回落 `glm-5.4`/`kimi-k3.1-pro`、`adversarial_review` 准确路由 `deepseek-v4.1-flash`、`domestic-pi` 上游错诚实 `error`、拒批零改码诚实 `failed`、257 个脱敏面零明文泄露。
-- **仓规 / 构建 / 全量单测**：`pnpm build && pnpm build:app` 退出码 `0`；`pnpm check:guards` 退出码 `0`（`prodFiles=536 (90168 lines) | test+scripts=198 (53441 lines, 59.3%)`）；`pnpm typecheck` 退出码 `0`；`DSH_HOME=$(mktemp -d) npx vitest run` 退出码 `0` — **186/186 测试文件、915/915 用例全绿（65.15s）**。
-- **未提交脚手架**：工作树仅保留 Wave 17–18 准备文件 `scripts/swarm-dogfood-harness.ts`、`scripts/w17-sandbox-helpers.ts`、`scripts/eval-packs/w17-domestic-matrix.json`（含隔离 Vault 复制、`'manual'` 归一与 `MatrixRoleModel.fallback` 辅助支持）。
+## Wave 24 实测对比与仓门实证（隔离 `DSH_HOME=$(mktemp -d)`）
+- **Wave 24 Slot 1（`pinhaozhan` 真国模 + 前缀审计）**：`Doubao-Seed-2.0-Code` / `Doubao-Seed-Code` / `kimi-k2.6` 共 **104 次工具调用 0 次报 `Tool client_* not found`**（4/6 任务 `completed`）；全 11 会话 `toolDrift=0`、`sysDrift=0`，整体缓存命中 **73.6%**（回报缓存的 `glm-5.4`/`deepseek-v4.1-flash*` 5 会话达 **86.0%**，`glm-5.4` 15 轮工位 **86.4%**、尾轮 **97.5%–97.6%**，10 轮总秘 **85.4%**）；后端 4 项确定性回归全绿。
+- **Wave 24 Slot 2（Mock 混沌 + `ego-browser` UI）**：桌面 5 项与移动 `390×844` 双主题 **7/7 断言全绿 (`findingsCount=0`)**，关闭钮全 `44×44` 零溢出，`<44px` 唯一控件由 36 降至 15；报告见 `.artifacts/swarm/w24-verification-report.md`。
+- **仓规 / 构建 / 全量单测**：`pnpm build`、`pnpm build:app`、`pnpm check:guards`、`pnpm typecheck` 均退出码 `0`；`DSH_HOME="$(mktemp -d)" npx vitest run --maxWorkers=4` 退出码 `0` — **189/189 测试文件、934/934 用例全绿（85.65s）**。
+- **未提交工作树保留项**：Wave 17 准备脚本 3 件 + 另一并行会话待提交的 `v8.16` 语音与受控桌面手眼（`[MECH-047]`/`[MECH-048]`）改动。
 
 ## 已证伪 / 明确不做项
-- 拒绝将 `resolveRoleFallbackModel` 在未配置 `fallback` 时静默跨模型替代直接改码（违背 `[MECH-016]`，已整理为 `human_spec_ruling` 待拍板）。
-- 拒绝未经多轮复现对 Wave 17–18 单次 `Observing` 项（含 macOS Seatbelt `sun_path > 103B` 等）做表象修补；晨报见 `.artifacts/swarm/w17-overnight-summary.md`。
+- 拒绝因 Wave 19–23 单次 `Observing`（如 `qwen3.8-flash` Dreamer 脆性）或正常安全护栏误修 TCB 规则；高耗能/易卡模型按选型指引避开即可。
+- 拒绝提交他人并行中的 `v8.16`（`[MECH-047]`/`[MECH-048]`）与 Wave 17 未归口脚手架。
 
 ## 下一步（≤ 5 条）
-1. 审阅 `.artifacts/swarm/w17-overnight-summary.md`，就 3 项 `human_spec_ruling`（无配置 `fallback` 策略、只读 Auto-Think 升档阈值、`workflow.gate` 推荐极性）拍板定规。
-2. 决定是否将未提交的 3 个 Wave 17 harness 准备脚本按独立 commit 纳入仓内版本控制。
-3. 视 `Observing` 后续复现频率，优先排查高频卡点（macOS Seatbelt `taskTempDir` `sun_path` 103B 上限、`write` 工具覆盖已追踪文件的合成 diff、`secretary` 派发 `browserCheck` 与沙箱进程回收冲突）。
+1. 审阅或独立验收提交 worktree 中保留的 `v8.16` 语音与受控桌面手眼改动（`[MECH-047]`/`[MECH-048]`，含 `tests/v816-voice-and-desktop-control.spec.ts`）。
+2. 如需远端同步，审阅 `git log -n 3` 后再决定是否推送 `v3-pi-core`。
+3. 针对 `glm-5.4` 长会话偶发上游后缀缓存淘汰（`history_rewrite`），优先在主力路由推荐 `kimi-k3.1-pro` 或 `deepseek-v4.1-flash`。

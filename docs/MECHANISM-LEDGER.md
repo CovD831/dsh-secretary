@@ -452,3 +452,14 @@
 - **损害与代价**: `ResolvedProfile` 新增可选 `pinnedModel` 标记（向后兼容，对显式锁模预设保持 `0%` 代换）；编码任务在某次工具被拒后若未改任何代码则明确落为 `failed`（待老板看清原因后决定重派），仅当改用安全编辑产出补丁时才继续验收完成。
 - **证伪单测**: `tests/v814-w17-quota-and-profile-routing.spec.ts`, `tests/v814-w17-tristate-settle-honesty.spec.ts`
 - **淘汰条件**: 若未来 Pi 运行时在底层原生统一封装 `stopReason='error'` 异常抛出、审批中断终态码及角色备用调度，可简化对应扩展胶水（`Simplify`）。
+
+## [MECH-046] 有状态迟滞 KV-Cache 遮罩、远端网关会话亲和与 Wave 19–23 浸泡缺陷收敛
+- **状态**: active
+- **动作**: Tighten
+- **来源**: Wave 19–23 无人值守双轨长时浸泡与 KV-Cache 前缀稳定性调研 · `src/runtime/{worker-context,model-catalog,tool-name-normalizer,providers,worker-pi-exec,browser-check,rulings,settings-runtime,secretary-chat-context,secretary-host}.ts` + `src/runtime/connectors/{gateway,response-guard}.ts` + `src/runtime/direct-threads/{types,pi-driver-helpers,turn-executor}.ts` + `app/src/**`
+- **根因契约**: ① `createContextMaskExtension` 每轮无状态前推滑窗并在超 `hardLimit` 时把旧遮罩摘要由 `80` 改写为 `40` 字符，破坏前缀 KV-Cache 锚定；自定义远端 `openai-completions` BYOK 网关亦未默认开启 `sendSessionAffinityHeaders`；② 上游 `openai-responses` 路由注入 `client_*` 工具名前缀时在 `@earendil-works/pi-agent-core` 查找工具即报错且不触发零进展角色 `fallback`；③ HTTP 200 返回 HTML/XML 错页或残损 JSON 时 `ConnectorGateway` 误判 `ok: true`，`browser-check` 因隐式 `/favicon.ico` 404 判整页失败，`workflow.gate` 审批推荐「拒绝」，`PATCH /api/settings` 浅覆盖误清未传角色，`SecretaryHost.chat` 与前端 4 处报错通道泄露裸 JSON/IP/密钥及重复半包气泡、嵌套模态框 `Escape` 穿透、设置搜索漏收 `Tailscale/远程`、窄屏 `< 44px` 触控控件。现通过有状态 `targetChars=0.55*softLimit` 迟滞冻结表与远端亲和头保住 KV 前缀，并在 `ModelRuntime` 流入口透明还原白名单内 `client_*` 前缀 + 零进展未知工具回退；连接器校验正文语义、`browser-check` 精确豁免隐式 `/favicon.ico` 404、`workflow.gate` 正向推荐拍板、`PATCH /api/settings` 深度合并；前后端统一异常脱敏、半包重传原地覆写及断尾闭合、嵌套 Esc 捕获隔离与窄屏 `44px` 热区收敛。
+- **提升了什么**: 消除长会话超软水位后的滑窗缓存抖动并与多节点网关黏性对齐，彻底封堵 `client_*` 前缀死锁、假绿 HTTP 200 错页、`favicon` 误杀、裸 JSON/内网 IP 泄露、SSE 断流重复气泡及移动端触控短板。
+- **损害与代价**: 新增 `tool-name-normalizer.ts`（97 行，同步兼容 `TranscriptContext.messages[].toolsAdded/Removed` 与 `context.tools`）与 `connectors/response-guard.ts`（46 行）；流式事件转发包装在声明工具时增加一层极轻 `AssistantMessageEventStream` 异步迭代封装；非 `workflow.gate` 高危工具审批与本机 `127.0.0.1` 未知模型 `compat=undefined` 原契约 100% 保持不变。
+- **证伪单测**: `tests/v815-w19-w23-kv-cache-and-runtime.spec.ts`, `tests/v815-w19-w23-ui-soak-fixes.spec.ts`
+- **淘汰条件**: 若未来 `@earendil-works/pi-ai` / `pi-coding-agent` 原生支持自定义网关亲和头、工具名别名映射与有状态迟滞上下文裁剪，可渐进下线外围包装胶水（`Simplify`）。
+
