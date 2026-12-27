@@ -8,6 +8,7 @@ import { createServer } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { computeHumanInterventionTax } from '../src/eval/human-intervention.ts'
 import { computeModuleLedger } from '../src/eval/ledger.ts'
 import {
   buildWorkspaceOneHopGraph, clusterProblemEvents, formatTriageMarkdown,
@@ -15,11 +16,16 @@ import {
   type PartialResolutionSpec, type ProblemCluster, type ProblemRootKind,
 } from '../src/rsi/index.ts'
 import { archiveSandboxArtifacts } from './swarm-dogfood-archive.ts'
+import { loadMatrixSlot, seedMiniAppRepo, seedProviderVaultFromV3, spawnIsolatedRelay, spawnMockPlatforms, type MatrixRoleModel } from './w17-sandbox-helpers.ts'
 
 interface EnvState {
   readonly wave: number; readonly slot: number; readonly runDir: string; readonly stateDir: string
   readonly dshClone: string; readonly ohsClone: string; readonly currentBranch: string
   readonly port: number; readonly baseUrl: string; pid: number
+  readonly matrixSlotId?: string; readonly models?: Readonly<Record<string, MatrixRoleModel>>
+  readonly miniAppDir?: string; readonly hiddenOraclePath?: string
+  readonly relayPid?: number; readonly relayUrl?: string
+  readonly mockPid?: number; readonly giteeUrl?: string; readonly zentaoUrl?: string; readonly mockAuditPath?: string
 }
 interface UiFinding {
   readonly key: string; readonly rootKind: ProblemRootKind; readonly category: string
@@ -28,6 +34,7 @@ interface UiFinding {
 }
 
 const argOf = (k: string): string | undefined => process.argv.slice(2).find(a => a.startsWith(`--${k}=`))?.slice(k.length + 3)
+const hasFlag = (k: string): boolean => process.argv.slice(2).includes(`--${k}`) || argOf(k) === 'true'
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms))
 const freePort = (): Promise<number> => new Promise((res, rej) => {
   const s = createServer(); s.once('error', rej)
@@ -42,9 +49,20 @@ async function reqJson(baseUrl: string, path: string, opts: RequestInit = {}) {
   return { status: res.status, ok: res.ok, body }
 }
 
+async function reqJsonOk(baseUrl: string, path: string, opts: RequestInit = {}): Promise<Record<string, unknown>> {
+  const res = await reqJson(baseUrl, path, opts)
+  if (!res.ok) throw new Error(`${opts.method ?? 'GET'} ${path} failed (${res.status}): ${JSON.stringify(res.body)}`)
+  return res.body
+}
+
 async function spawnServer(repoRoot: string, port: number, stateDir: string, logPath: string): Promise<number> {
   const outFd = openSync(logPath, 'a', 0o600)
-  const child = spawn(process.execPath, ['lib/cli.js', 'serve', `--port=${port}`, `--state-dir=${stateDir}`], { cwd: repoRoot, detached: true, stdio: ['ignore', outFd, outFd] })
+  const child = spawn(process.execPath, ['lib/cli.js', 'serve', `--port=${port}`, `--state-dir=${stateDir}`], {
+    cwd: repoRoot,
+    detached: true,
+    stdio: ['ignore', outFd, outFd],
+    env: { ...process.env, DSH_HOME: stateDir },
+  })
   child.unref(); closeSync(outFd)
   const baseUrl = `http://127.0.0.1:${port}`
   for (let i = 0; i < 80; i++) {
@@ -105,11 +123,17 @@ const cmd = process.argv[2], repoRoot = resolve('.')
 
 if (cmd === 'provision') {
   const wave = Number(argOf('wave') ?? 1), slot = Number(argOf('slot') ?? 1), out = resolve(argOf('out') ?? `.artifacts/swarm/w${wave}-s${slot}-env.json`)
+  const matrixPath = argOf('matrix'), presetId = argOf('preset')
+  const matrixSlot = matrixPath ? loadMatrixSlot(matrixPath, wave, slot, presetId) : undefined
+  const withMiniApp = hasFlag('with-mini-app') || Boolean(matrixSlot?.flags?.withMiniApp)
+  const withRelay = hasFlag('with-relay') || Boolean(matrixSlot?.flags?.withRelay)
+  const withMockPlatforms = hasFlag('with-mock-platforms') || Boolean(matrixSlot?.flags?.withMockPlatforms)
   const modelsSrc = resolve(join(homedir(), '.dsh-secretary-v3', 'models')), ohsRepo = resolve(join(homedir(), 'Desktop', 'ohs-report'))
   const runDir = mkdtempSync(join(tmpdir(), `dsh-swarm-w${wave}-s${slot}-`))
   const stateDir = join(runDir, 'state'), dshClone = join(runDir, 'dsh-secretary'), ohsClone = join(runDir, 'ohs-report')
   mkdirSync(join(stateDir, 'models'), { recursive: true, mode: 0o700 })
   if (existsSync(modelsSrc)) cpSync(modelsSrc, join(stateDir, 'models'), { recursive: true })
+  await seedProviderVaultFromV3(resolve(join(homedir(), '.dsh-secretary-v3')), stateDir)
   execFileSync('git', ['clone', '--local', '--no-hardlinks', repoRoot, dshClone], { stdio: 'ignore' })
   const dirty = execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: repoRoot, encoding: 'utf8' })
   let syncedFiles = 0
@@ -130,16 +154,42 @@ if (cmd === 'provision') {
   if (existsSync(join(repoRoot, 'node_modules'))) execFileSync('cp', ['-cR', join(repoRoot, 'node_modules'), join(dshClone, 'node_modules')], { stdio: 'ignore' })
   if (existsSync(join(repoRoot, 'app', 'node_modules'))) execFileSync('cp', ['-cR', join(repoRoot, 'app', 'node_modules'), join(dshClone, 'app', 'node_modules')], { stdio: 'ignore' })
   if (existsSync(ohsRepo)) execFileSync('git', ['clone', '--local', '--no-hardlinks', ohsRepo, ohsClone], { stdio: 'ignore' })
+  const miniApp = withMiniApp ? seedMiniAppRepo(runDir) : undefined
+  const relayInfo = withRelay ? await spawnIsolatedRelay(repoRoot, await freePort(), join(runDir, 'relay.log')) : undefined
+  const mockAuditPath = join(runDir, 'mock-platforms.jsonl')
+  const mockInfo = withMockPlatforms ? await spawnMockPlatforms(await freePort(), mockAuditPath) : undefined
   const currentBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim() || 'v3-pi-core'
   const port = await freePort(), baseUrl = `http://127.0.0.1:${port}`
   const pid = await spawnServer(repoRoot, port, stateDir, join(runDir, 'server.log'))
   const wsList = [
     { id: 'dsh-secretary', repository: dshClone, baseBranch: currentBranch, branchPrefix: 'sec/', isolation: 'I2', editMode: 'worktree', cowPaths: ['node_modules', 'app/node_modules'], verifyCommands: ['pnpm typecheck', 'npx vitest run tests/v7-runtime-efficiency.spec.ts'], maxConcurrentCoding: 2 },
     ...(existsSync(ohsClone) ? [{ id: 'ohs-report', repository: ohsClone, baseBranch: 'main', branchPrefix: 'sec/', isolation: 'I2', editMode: 'worktree', maxConcurrentCoding: 2 }] : []),
+    ...(miniApp ? [{ id: 'mini-app', repository: miniApp.miniAppDir, baseBranch: 'main', branchPrefix: 'sec/', isolation: 'I2', editMode: 'worktree', verifyCommands: ['node --test'], maxConcurrentCoding: 2 }] : []),
   ]
-  await reqJson(baseUrl, '/api/workspaces', { method: 'PUT', body: JSON.stringify({ workspaces: wsList }) })
-  await reqJson(baseUrl, '/api/settings', { method: 'PATCH', body: JSON.stringify({ approvalMode: 'smart-auto', briefingMode: argOf('briefing') === 'receipt' ? 'receipt' : 'auto', models: { secretary: { provider: 'pinhaozhan', model: 'deepseek-v4.1-flash' }, fastWorker: { provider: 'pinhaozhan', model: 'deepseek-v4.1-flash' }, codingWorker: { provider: 'pinhaozhan', model: 'glm-5.3' }, dreamer: { provider: 'pinhaozhan', model: 'deepseek-v4.1-flash' } } }) })
-  const env: EnvState = { wave, slot, runDir, stateDir, dshClone, ohsClone, currentBranch, port, baseUrl, pid }
+  const appliedModels: Readonly<Record<string, MatrixRoleModel>> = matrixSlot?.models ?? {
+    secretary: { provider: 'pinhaozhan', model: 'deepseek-v4.1-flash' },
+    fastWorker: { provider: 'pinhaozhan', model: 'deepseek-v4.1-flash' },
+    codingWorker: { provider: 'pinhaozhan', model: 'glm-5.3' },
+    dreamer: { provider: 'pinhaozhan', model: 'deepseek-v4.1-flash' },
+  }
+  const briefingMode = argOf('briefing') === 'receipt' ? 'receipt' : (argOf('briefing') === 'auto' ? 'auto' : (matrixSlot?.flags?.briefingMode ?? 'auto'))
+  const rawApproval = argOf('approval') === 'manual' ? 'manual' : (argOf('approval') ?? matrixSlot?.flags?.approvalMode ?? 'smart-auto')
+  const approvalMode = rawApproval === 'manual' ? 'always-ask' : rawApproval
+  await reqJsonOk(baseUrl, '/api/workspaces', { method: 'PUT', body: JSON.stringify({ workspaces: wsList }) })
+  await reqJsonOk(baseUrl, '/api/settings', { method: 'PATCH', body: JSON.stringify({ approvalMode, briefingMode, models: appliedModels }) })
+  if (matrixSlot?.profiles) {
+    for (const [profileId, prof] of Object.entries(matrixSlot.profiles)) {
+      await reqJsonOk(baseUrl, `/api/profiles/${encodeURIComponent(profileId)}`, { method: 'PUT', body: JSON.stringify(prof) })
+    }
+  }
+  const env: EnvState = {
+    wave, slot, runDir, stateDir, dshClone, ohsClone, currentBranch, port, baseUrl, pid,
+    models: appliedModels,
+    ...(matrixSlot ? { matrixSlotId: matrixSlot.id } : {}),
+    ...(miniApp ? { miniAppDir: miniApp.miniAppDir, hiddenOraclePath: miniApp.hiddenOraclePath } : {}),
+    ...(relayInfo ? { relayPid: relayInfo.relayPid, relayUrl: relayInfo.relayUrl } : {}),
+    ...(mockInfo ? { mockPid: mockInfo.mockPid, giteeUrl: mockInfo.giteeUrl, zentaoUrl: mockInfo.zentaoUrl, mockAuditPath } : {}),
+  }
   mkdirSync(dirname(out), { recursive: true }); writeFileSync(out, `${JSON.stringify(env, null, 2)}\n`)
   console.log(JSON.stringify(env))
 } else if (cmd === 'restart') {
@@ -176,12 +226,18 @@ if (cmd === 'provision') {
     const cacheHitPct = totalIn + totalCache > 0 ? Math.round((totalCache / (totalIn + totalCache)) * 1000) / 10 : 0
     report = {
       wave: env.wave, slot: env.slot, runId: `wave${env.wave}-slot${env.slot}`, totalM0Events: events.length,
+      ...(env.matrixSlotId ? { matrixSlotId: env.matrixSlotId } : {}),
+      ...(env.models ? { models: env.models } : {}),
       clusters: [...m0Clusters, ...uiClusters], m0ClusterCount: m0Clusters.length, uiFindingCount: uiClusters.length,
-      findings, moduleLedger, sessions, totalCost, totalIn, totalCache, cacheHitPct,
+      findings, moduleLedger, humanTax: computeHumanInterventionTax(events), sessions, totalCost, totalIn, totalCache, cacheHitPct,
     }
   } finally {
     db?.close()
-    try { process.kill(env.pid, 'SIGTERM') } catch { /* ignore */ }
+    for (const targetPid of [env.pid, env.relayPid, env.mockPid]) {
+      if (typeof targetPid === 'number' && targetPid > 0) {
+        try { process.kill(targetPid, 'SIGTERM') } catch { /* ignore */ }
+      }
+    }
     await sleep(300)
     try {
       archiveDir = archiveSandboxArtifacts({ wave: env.wave, slot: env.slot, runDir: env.runDir, stateDir: env.stateDir, archiveRoot, keepWaves }).archiveDir
@@ -191,7 +247,7 @@ if (cmd === 'provision') {
     rmSync(env.runDir, { recursive: true, force: true })
   }
   if (report) {
-    const finalReport = { ...report, ...(archiveDir ? { archiveDir } : {}) }
+    const finalReport: Record<string, unknown> = { ...report, ...(archiveDir ? { archiveDir } : {}) }
     mkdirSync(dirname(out), { recursive: true }); writeFileSync(out, `${JSON.stringify(finalReport, null, 2)}\n`)
     console.log(JSON.stringify({ runId: finalReport['runId'], m0: finalReport['totalM0Events'], m0Clusters: finalReport['m0ClusterCount'], uiFindings: finalReport['uiFindingCount'], cacheHitPct: finalReport['cacheHitPct'], totalCost: finalReport['totalCost'], ...(archiveDir ? { archiveDir } : {}) }))
   }

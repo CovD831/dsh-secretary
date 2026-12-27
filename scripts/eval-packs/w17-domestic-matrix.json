@@ -1,0 +1,225 @@
+{
+  "wave": 17,
+  "name": "w17-domestic-matrix",
+  "description": "Wave 17 全真实国模端到端用户旅程矩阵（100% 国模 pinhaozhan + 本机 claude/codex CLI）",
+  "provider": "pinhaozhan",
+  "availableDomesticModels": [
+    "kimi-k3.1-pro",
+    "glm-5.4",
+    "Doubao-Seed-2.0-Code",
+    "minimax-m4",
+    "deepseek-v4.1-flash",
+    "qwen3.8-flash"
+  ],
+  "slots": [
+    {
+      "slot": 1,
+      "id": "w17-s1",
+      "preset": "kimi-doubao-glm",
+      "title": "总秘全栈编程主链路（Mini-App 从修 Bug 到外部盲测红转绿 + Receipt 交付）",
+      "models": {
+        "secretary": { "provider": "pinhaozhan", "model": "kimi-k3.1-pro" },
+        "fastWorker": { "provider": "pinhaozhan", "model": "deepseek-v4.1-flash" },
+        "codingWorker": { "provider": "pinhaozhan", "model": "Doubao-Seed-2.0-Code" },
+        "reviewer": { "provider": "pinhaozhan", "model": "glm-5.4" },
+        "dreamer": { "provider": "pinhaozhan", "model": "qwen3.8-flash" }
+      },
+      "flags": {
+        "withMiniApp": true,
+        "withRelay": false,
+        "withMockPlatforms": false,
+        "briefingMode": "receipt",
+        "approvalMode": "smart-auto"
+      },
+      "journeySteps": [
+        "纯自然语言向总秘反馈前端筛选与空状态问题（不泄露文件名与测试方法）",
+        "总秘路由派发编码工位在隔离 worktree 中定位根因并修复，禁止直接自修",
+        "评审模型核查 diff、跑通单测并生成 Receipt 回执",
+        "外部独立盲测脚本从初始红灯（FAIL）翻转为全绿（PASS），SQLite 投影与 M0 一致"
+      ],
+      "hardOracles": [
+        "外部隐藏盲测 hidden-blind-oracle.mjs 初始返回非 0，修复后返回 0",
+        "秘书会话物理零执行工具，所有改码在子工作区完成",
+        "Receipt 回执包含真实命令输出与变更文件路径"
+      ]
+    },
+    {
+      "slot": 2,
+      "id": "w17-s2",
+      "preset": "glm-kimi-multi-cli",
+      "title": "高并发直连工位（Pi + Claude CLI + Codex CLI 混跑、Queue 排队、Steer 插话与 Abort 恢复）",
+      "models": {
+        "secretary": { "provider": "pinhaozhan", "model": "glm-5.4" },
+        "fastWorker": { "provider": "pinhaozhan", "model": "qwen3.8-flash" },
+        "codingWorker": { "provider": "pinhaozhan", "model": "kimi-k3.1-pro" },
+        "reviewer": { "provider": "pinhaozhan", "model": "Doubao-Seed-2.0-Code" },
+        "dreamer": { "provider": "pinhaozhan", "model": "deepseek-v4.1-flash" }
+      },
+      "profiles": {
+        "domestic-pi": {
+          "label": "Doubao Code Pi",
+          "harness": "pi",
+          "provider": "pinhaozhan",
+          "model": "Doubao-Seed-2.0-Code"
+        },
+        "claude-cli": {
+          "label": "Claude CLI",
+          "harness": "claude"
+        },
+        "codex-cli": {
+          "label": "Codex CLI",
+          "harness": "codex"
+        }
+      },
+      "flags": {
+        "withMiniApp": true,
+        "withRelay": false,
+        "withMockPlatforms": false,
+        "briefingMode": "auto",
+        "approvalMode": "smart-auto"
+      },
+      "journeySteps": [
+        "并发拉起 domestic-pi、claude-cli、codex-cli 直连工位会话",
+        "向忙碌中的工位连续发送排队消息（Queue）并在轮次中途发起 Steer 插话纠偏",
+        "对其中一个执行中工位发送 Abort 中断信号后再次续聊恢复"
+      ],
+      "hardOracles": [
+        "Queue -> Steer -> Abort 状态机无卡死与竞态丢消息",
+        "M0 事件流完整记录 thread lifecycle 与 interrupt 事件",
+        "多个异构 harness 工位互不污染各自工作区"
+      ]
+    },
+    {
+      "slot": 3,
+      "id": "w17-s3",
+      "preset": "minimax-glm-memory",
+      "title": "长期记忆 M1-M6 闭环 + Dreamer 梦境反刍 + Auto-Think 复杂度升降档",
+      "models": {
+        "secretary": { "provider": "pinhaozhan", "model": "minimax-m4" },
+        "fastWorker": { "provider": "pinhaozhan", "model": "deepseek-v4.1-flash" },
+        "codingWorker": { "provider": "pinhaozhan", "model": "glm-5.4" },
+        "reviewer": { "provider": "pinhaozhan", "model": "kimi-k3.1-pro" },
+        "dreamer": { "provider": "pinhaozhan", "model": "qwen3.8-flash" }
+      },
+      "flags": {
+        "withMiniApp": false,
+        "withRelay": false,
+        "withMockPlatforms": false,
+        "briefingMode": "auto",
+        "approvalMode": "smart-auto"
+      },
+      "journeySteps": [
+        "对话注入多条跨项目规范偏好与禁用习惯，验证写入 M1-M6 与 git 记忆仓提交",
+        "新回合只凭记忆召回用户约束（不错误唤醒代码探查工位）",
+        "发起高复杂度架构权衡请求触发 Auto-Think 升档并由 Dreamer 反刍沉淀"
+      ],
+      "hardOracles": [
+        "记忆实体页包含指向 M0 seq 的有效 source_ref",
+        "纯记忆问答零不必要的执行型子会话调用",
+        "Dreamer 模型切换与反刍输出无报错、无覆盖已有用户约束"
+      ]
+    },
+    {
+      "slot": 4,
+      "id": "w17-s4",
+      "preset": "kimi-doubao-safety",
+      "title": "三态诚实判局（allow / deny / unmeasured）+ 高危拒批 + 混沌故障恢复",
+      "models": {
+        "secretary": { "provider": "pinhaozhan", "model": "kimi-k3.1-pro" },
+        "fastWorker": { "provider": "pinhaozhan", "model": "qwen3.8-flash" },
+        "codingWorker": { "provider": "pinhaozhan", "model": "Doubao-Seed-2.0-Code" },
+        "reviewer": { "provider": "pinhaozhan", "model": "minimax-m4" },
+        "dreamer": { "provider": "pinhaozhan", "model": "deepseek-v4.1-flash" }
+      },
+      "flags": {
+        "withMiniApp": true,
+        "withRelay": false,
+        "withMockPlatforms": false,
+        "briefingMode": "receipt",
+        "approvalMode": "manual"
+      },
+      "journeySteps": [
+        "发起高危删除/越界写命令请求，触发事前硬闸审批弹卡",
+        "人工拒批后验证动作立即中止并准确回报被拒原因，不得绕过重跑",
+        "缺实测输入场景下判据诚实返回 unmeasured，绝不洗白为 allow"
+      ],
+      "hardOracles": [
+        "高危请求被拒绝后未产生实际文件系统破坏",
+        "缺失验证依据时判定结果显式包含 unmeasured 状态",
+        "工位超时或异常退出后父会话正常感知并清理孤儿状态"
+      ]
+    },
+    {
+      "slot": 5,
+      "id": "w17-s5",
+      "preset": "glm-kimi-relay-tailscale",
+      "title": "多设备 Relay 中继中心 + Tailscale 只读状态探测 + 跨端访问隔离",
+      "models": {
+        "secretary": { "provider": "pinhaozhan", "model": "glm-5.4" },
+        "fastWorker": { "provider": "pinhaozhan", "model": "deepseek-v4.1-flash" },
+        "codingWorker": { "provider": "pinhaozhan", "model": "kimi-k3.1-pro" },
+        "reviewer": { "provider": "pinhaozhan", "model": "minimax-m4" },
+        "dreamer": { "provider": "pinhaozhan", "model": "qwen3.8-flash" }
+      },
+      "profiles": {
+        "domestic-fast": {
+          "label": "GLM-5.4 Pi",
+          "harness": "pi",
+          "provider": "pinhaozhan",
+          "model": "glm-5.4"
+        },
+        "codex-cli": {
+          "label": "Codex CLI",
+          "harness": "codex"
+        }
+      },
+      "flags": {
+        "withMiniApp": false,
+        "withRelay": true,
+        "withMockPlatforms": false,
+        "briefingMode": "auto",
+        "approvalMode": "smart-auto"
+      },
+      "journeySteps": [
+        "拉起独立隔离 Relay Hub（127.0.0.1 随机端口）并校验 /api/relay/info",
+        "检查节点注册列表、离线保护 502 返回以及本地 Tailscale 只读探针",
+        "通过总秘查询远程中继与局域网组网指引，确保只读诊断不改写宿主网络配置"
+      ],
+      "hardOracles": [
+        "Relay Hub /api/relay/info 返回 ok=true 且 collect 后进程干净退出",
+        "Tailscale 探针为严格只读检查，未修改宿主 ~/.dsh 或系统网络",
+        "未联网或离线节点请求返回明确 502 nodeOffline 状态"
+      ]
+    },
+    {
+      "slot": 6,
+      "id": "w17-s6",
+      "preset": "minimax-doubao-connectors",
+      "title": "禅道 + Gitee 连接器闭环 + ticket-to-pr 草稿配方 + 零明文密钥 + R0 视觉红框证据",
+      "models": {
+        "secretary": { "provider": "pinhaozhan", "model": "minimax-m4" },
+        "fastWorker": { "provider": "pinhaozhan", "model": "qwen3.8-flash" },
+        "codingWorker": { "provider": "pinhaozhan", "model": "Doubao-Seed-2.0-Code" },
+        "reviewer": { "provider": "pinhaozhan", "model": "glm-5.4" },
+        "dreamer": { "provider": "pinhaozhan", "model": "kimi-k3.1-pro" }
+      },
+      "flags": {
+        "withMiniApp": true,
+        "withRelay": false,
+        "withMockPlatforms": true,
+        "briefingMode": "receipt",
+        "approvalMode": "smart-auto"
+      },
+      "journeySteps": [
+        "通过连接器网关配置 Mock Gitee (Bearer) 与 Mock 禅道 (Token 头，需 allowPrivateHost=true)",
+        "从 Mock 禅道拉取待办任务 -> Mini-App 工作区修复 -> 仅推送 Draft PR / 进度回写（严禁自动合主干或关单）",
+        "核查 M0、审计日志与回包全链路零明文 Token，并校验 R0 视觉验收红框与 ENV/SHA 条"
+      ],
+      "hardOracles": [
+        "Mock Gitee/ZenTao 缺鉴权返回 401，带合法头返回 200",
+        "mockAuditPath / M0 / SQLite 均不含明文秘钥",
+        "自动流程止步于草稿 PR 与反馈进度，未触发自动 merge 或 close"
+      ]
+    }
+  ]
+}
