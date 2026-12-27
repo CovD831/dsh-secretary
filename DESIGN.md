@@ -1,244 +1,163 @@
-# DESIGN.md — dsh-secretary 产品设计与视觉规范（v7.0 · Quiet Atelier 静谧书房）
+# DESIGN.md — dsh-secretary 产品设计与视觉规范（v10.0 · 像素指挥室 · 注意力收束的个人 Agent）
 
-> **定位**：面向个人研发者的**归一化总秘工作台**——前景只有一扇安静的唯一对话入口，后台并发工位交由右侧常驻微缩像素工坊以余光（Calm Technology）低耗感知。
-> **审美方向**：**Quiet Atelier（静谧书房）**——彻底告别 v6 冷蓝死黑（`#0d0f12`）与拼装后台感。采用 **深夜胡桃炭灰（Warm Charcoal Dark，首次打开默认）** 与 **日光宣纸浅色（Atelier Paper Light，一键可切）** 同色温双模，融合 **Muse 的行内轻卡片温度**、**Orca 的利落工程留白**、**DSH Go 的简洁模式克制** 与 **桃木等距像素工坊的活物陪伴感**。
-> **技术栈**：独立 `app/` 目录极薄 Vite + React 19 + TypeScript，产物直出 `app/dist/` 由同端口 `http-server.ts` 托管；严格遵守 CSP `style-src 'self'`（零内联 `style=` / `style={{...}}` / `cssText`、零 Electron / Monaco / xterm）。
-
----
-
-## 一、核心产品哲学与 UX 公理（Invariant Axioms）
-
-1. **入口归一化优先，像素工坊承担余光感知**：
-   - 用户的核心交互永远收敛在**唯一的总秘主入口**——会话创建与命名默认由总秘统一派发，不把「手建 Session + 填标题」的表单成本转嫁给用户。
-   - 桌面宽屏（`≥ 1024px`）下，右侧 **360px 像素工坊默认常驻展开**，采用 **常驻小队工坊（Fixed Crew Studio）** 形式，像书桌一角的微缩木质生态箱：**不塞入静态项目新建列表**；空闲时安静呈现房间与静坐待命的常驻班底（总秘 + 调研探员 + 研发工程师，零 RAF 轮询耗电）；派发任务或存在活跃工位时就地激活对应席位与真实坐姿敲键盘动画，额外并发协作者从门口迈步入座，刚交卷或待审任务保留余温驻留态与下方「现场动态」统一列表，**点击即可走进现场贴身对话、查看任务详情或看 Diff**，聊完一键返回总秘。
-   - 传统左侧多 Session 列表**默认收起折叠**（`⌘B` 随时呼出），照顾旧习惯；点击侧栏 `+ 新建` 或仓库 `+` **一键直接创建并进入空白会话页（零弹窗、免填标题）**，发第一条消息后自动命名，仅在 `+ ▾` 下拉保留「自定义新建…」高级入口。
-   - 窄屏（`< 1024px`）与移动端自动退化为纯归一化单栏 + 顶栏轻状态微胶囊，绝不挤压打字区。
-2. **默认「简洁模式（Calm Mode）」与渐进式披露**：
-   - 参考 DSH Go 简洁模式：蜂群（Swarm）、赛马（Race）、工作流配方、RSI 评估台账、M1–M6 底层表与「远程屏幕」统统收纳进「设置 / 高级工具箱」，**默认关闭不露面**，需要时一键开启，日常视野零压迫。
-   - 顶栏严格收口（桌面总秘态 **≤ 4 个交互区**），消灭按钮墙与重复徽标。
-3. **Muse 风格行内轻卡片（Inline Safe & Decision Cards）**：
-   - 治理能力（4 形态安全卡连接、Deposit 阻断/审批裁决、记忆确认、任务交付摘要）不再靠重型弹窗和后台表格刷存在感，而是在**需要人的那一刻于对话流内自然浮出一张 12px 圆角轻卡片**：1 句人话结论 + 1–2 个明确按钮，点完即收敛。
-   - 对话流内彻底隐藏 `taskId`（`tk-xxxx`）、分支前缀（`sec/`）、`acceptanceItems` 与原始报错堆栈，统一折入默认收起的单行「查看详情」。
-4. **默认高级暖炭暗色 + 一键可选宣纸浅色**：
-   - 首次访问未显式选过主题时默认进入 **深夜胡桃炭灰（Warm Charcoal Dark）**（`#161514` → `#1C1A18` → `#23201D` + 顶缘暖微光 + 柔象牙字 `#EFECE6`），彻底消灭冷蓝黑与脏灰浑浊感，与 `#201a18` 桃木像素工坊色温同频；顶栏一键即可切换到通透温润的 **日光宣纸浅色（Atelier Paper Light）**。
-5. **只读投影诚实性与安全操作**：
-   - 前端一律是真源（Session Log / M0–M6）的只读投影，`unmeasured`、未授权、无连接或能力降级必须原样诚实告知。
-   - 严禁 `window.alert` / `window.confirm`；破坏性操作使用就地两步确认。
+> **定位**：一个入口派活，一眼看清全局在跑什么，只在需要你时打扰你。
+> **技术栈与硬边界**：独立 `app/` 目录极薄 Vite + React 19 + TypeScript，产物直出 `app/dist/` 由同端口 `http-server.ts` 托管；严守 CSP `style-src 'self'`（零内联样式、零 Electron / Monaco / xterm、禁止没有状态语义的装饰性角色、零跨工具爬虫）。
 
 ---
 
-## 二、信息架构与视图职责边界
+## 一、核心产品哲学与 6 条 UX 公理
 
-| 区域 / 视图 | 默认态 | 唯一职责 | 严禁放进去的内容 |
+1. **单一真相导航（Single-Source Navigation）**：
+   - 桌面宽屏（`≥ 1024px`）默认展开单根 `256px` 左栏，`⌘B` 或窄屏收缩为 `52px` 图标轨；手机端（`< 768px`）同构切换为底部 3-Tab（`简报 / 态势 / 对话`），设置与主题入口全局唯一置于左栏/深层页，彻底消灭双左栏与顶栏重复按钮。
+2. **壳框托画布与三阶表面（Shell Frame + Rounded Canvas）**：
+   - 左栏与底部 `26px` 状态条共用 `--bg-shell` 外框；右侧主画布以圆角细边（`10px`、`1px solid var(--line-soft)`）浮于外框之上。外框 / 画布 / 悬浮卡片保持清晰明度阶梯，严禁框套框。
+3. **雾蓝微染冷中性 + 像素状态签名（Mist Slate + State-Carrying Pixel Roster）**：
+   - 文字、按钮与表单保持低彩度 Mist Slate 现代清晰，不搞全像素 UI；语义状态色（绿 / 蓝 / 琥珀 / 红）与像素小人姿态严格承载真实状态，**禁止没有状态语义的装饰性角色**（零娱乐 Live2D / 陪伴桌宠）。
+4. **简报首屏与常驻派活（Briefing-First + Inline Dispatch Receipt）**：
+   - 默认首页为「简报 + 常驻输入台」。桌面端在简报发话后，输入台上方展开 `≤ 3` 行轻量「总秘派单回执条」，派单落卡后人留在简报不强跳（仅当总秘多轮澄清或用户点击「进入对话」时切往对话页）。仅在全系统零历史数据冷启动时才退化为极简引导；工作台底部常驻可折叠「活跃工位实时条」。
+5. **全局实时感知与三态诚实投影（Three-State Honesty）**：
+   - 底部 `26px` 状态条常驻展示今日用量、缓存命中率与活跃数（一键直达「态势」）。所有前端状态均为 Session Log / M0–M6 的只读投影，`unmeasured` / `unknown` 原样展示琥珀虚线判局芯片与问号姿态，严禁洗白为运行中、通过或 `$0.00`。
+6. **数据驱动显隐、短文案与安静退出（Data-Driven Disclosure）**：
+   - 废除蜂群 / 赛马的 `advancedMode` 硬门控，改为**有数据即在「态势」露出，无数据保持安静**；设置、配方、评估台账与高级实景工具收于深层，关键待办与剪枝/记忆事件冒泡至简报。取消 / 返回保持 ghost 安静态，按钮动词开头 2–4 字，副标题 `≤ 16` 字，杜绝 `中文（englishKey）` 黑话。
+
+---
+
+## 二、双对象模型与三个同构一级界面契约
+
+### 2.1 双对象真源映射
+- **联合收件流（简报主角，方案 B 零后端契约膨胀）**：合并 `Ruling`（待裁决/提问）+ `WorkItem`（事项/待验收）+ 需介入/待合入 `Thread`（`waiting_approval` / `lastReport.needsBoss` / `error` / 未合入 worktree diff）。有关联 `workItemId/taskIds` 的卡片双向互跳，无 `WorkItem` 的直连工位直接跳对应会话。
+- **工作单元投影（态势主角，`app/src/lib/work-unit-projection.ts`）**：从 `fleet-store.ts` 解耦，独立聚合 `project | session | subagent` 三层，统一推导 `running | waiting_you | stuck | done | failed | idle | unknown`（消费 `ruling.queued`、`thread.report_ready`、`patrol.alert`、`stall-diagnostics` 与蜂群熔断）。
+
+### 2.2 一级界面与空间职责表
+
+| 界面 / 区域 | 核心内容与默认态 | 数据源 | 严禁放进去的内容 |
 | :--- | :--- | :--- | :--- |
-| **极简顶栏（44px）** | 常驻 | 左：`[≡ 侧栏 ⌘B]`；中：极简当前位置标题（工位态居中 3 段 `对话 \| 变更 \| 文件`）；右：`[工坊开关]`、`[待处理铃铛（有事才亮）]`、`[设置/主题]` | 8 按钮杂项墙、空洞副标题、重复状态胶囊、调试指标 |
-| **归一化主工作台** | 主角（居中 `max-width: 720px`） | 总秘对话流、Muse 行内轻卡片（安全卡/审批卡/交付卡）、悬浮输入台；空态展示温暖简洁问候与轻起点提示词；进入具体工位时按需切换 `对话 / 变更 / 文件` | “Guard / Playbook / M1–M6”说明书墙、静态手建工位卡片墙、裸露 `tk-xxx` 调试日志、全宽 1200px 散落文本 |
-| **右侧常驻「实景视口 / 像素工坊」** | 宽屏默认展开（`360px`，可拖宽 `300–520px`）；窄屏自动收起 | 承载 1.4:1 桃木等距像素房间（`280px` 舞台 + zoom-2 全景），仅在存在活跃工位时展示「工位快捷入口」；开启高级工具箱后可切入「远程屏幕」（L1 只读看屏与浏览器快照） | 静态常驻项目新建列表、后台表单墙、内置 Monaco / xterm、静默后台抓屏 |
-| **左侧传统会话栏（`252px`）** | **默认折叠收起**（`⌘B` 随时呼出） | 兼容传统多 Session 习惯：`+ 新建` 一键直达空白新会话（零标题弹窗，首条消息自动命名；`+ ▾` 下拉保留「自定义新建…」）、快速搜索 `⌘K`、历史工位列表与底栏治理入口 | 强制弹窗填标题新建、首屏默认展开空列表制造荒凉感、双行哈希噪音 |
-| **高级工具箱 & 治理弹窗** | 默认隐藏 / 按需打开 | 高级模式开关下的蜂群、赛马、工作流配方、Deposit 模块台账、M1–M6 记忆明细、远程配对与模型路由设置 | 泄露到默认首屏或强迫每次对话前先配置 |
-| **移动端单手 PWA** | `< 768px` 自动启用 | 纯归一化单栏总秘对话 + 顶部轻状态胶囊 + `visualViewport` 锁屏输入台；点进工位支持 `对话 \| 变更 \| 文件` 与 `≥ 44px` 触控热区 | 在手机屏硬塞左右双栏像素工坊、键盘弹起漂移裁切 |
+| **简报（默认首页）** | 置顶「需要我」（1 指拍板审批卡，复用 `once / thread / persistent` 3 档授权、失速告警、待验收与网页图证交付卡）；中部「我不在时」（`daily-digest?since=`）；底部单行「省心度」（`human-tax`，样本不足写“样本不足”）；桌面配常驻输入台与 `≤ 3` 行派单回执条 | `rulings`、`work-items`、`threads`、`daily-digest`、`human-tax` | 多租户甘特图、数字仪表盘墙、三层大框说明墙 |
+| **态势** | 顶部全局摘要（`N 项目 · M 会话 · K 在跑 · 等你 · 卡住`）+ 近 1 小时脉冲条；**桌面默认「三项目分区像素指挥室 + Now 实时列表并排」**（活跃会话 `> 8` 自动退化列表）；**手机默认「Now 实时列表 + 顶部迷你像素状态条」**（点状态条展开全景像素房，`≥ 44×44px` 热区） | `WorkUnit` 投影、`threads`、`tasks`、`swarms`、`patrol.alert`、WS 事件 | 无状态语义的装饰动画、挤压手机热区的强制全屏像素图 |
+| **对话** | 总秘频道 + 直连工位线程；桌面左栏工位树 + 右侧按需 `DiffDock`（Diff 审阅、**网页速览 Web Peek**；高级工具箱内保留「实景视口（像素工坊 / 远程屏幕）」开关）；手机端 IM 式长会话（语音按住说话、拍照附件） | `threads`、`timeline`、`diff`、WS 事件 | 重复的待处理铃铛/设置图标、默认挤占首屏的右栏、重型 IDE 壳（Monaco/xterm） |
+| **底部状态条（`26px`，`--bg-shell`）** | 桌面全局常驻：左「今日用量 · 缓存 · 活跃工位」（点达「态势」）；右「主机在线态 · 轻量体检芯片」 | M0 用量投影、健康探测 | 弹窗警告横幅、多行调试指标 |
+
+- **空间让渡链**：`≥ 1280px` 左栏 `256px` 可与右栏并排；`1024px–1279px` 打开右栏自动将左栏折为 `52px` 图标轨，死保中央主舞台 `≥ 380px`；`< 1024px` 左栏默认 `52px` 且收起右栏；`< 768px` 切换移动端 3-Tab（`简报 / 态势 / 对话`）+ `visualViewport` 锁屏输入台。
 
 ---
 
-## 三、冻结设计令牌（Design Tokens · 全 7 叠加态 WCAG AA ≥ 4.5:1 实算）
+## 三、关键交互与微契约规范
 
-> **铁律**：所有前端样式必须引用 `app/src/styles/tokens.css` 令牌，严禁在组件或样式文件中散落硬编码十六进制色值（仅 `studio/palette.ts` Canvas2D 像素调色板受控例外）。严格遵守 CSP `style-src 'self'`：动态几何仅允许经 CSSOM `document.documentElement.style.setProperty(...)` 更新 `--composer-h`、`--dock-w`、`--vvh`、`--vv-top`。
+### 3.1 URL 高亮胶囊、网页速览（Web Peek）与查资料图证
+- **URL 高亮胶囊 + 悬停预览条**：`streaming-markdown.ts` 对外链输出 `.md-url-chip` 高亮胶囊，外层事件委托挂载全局单例 `LinkPreviewPopover`（不破坏 `2KB SealedHeadChunk` 冻结缓存，零内联样式）。桌面悬停 `180ms` 在上方浮出完整 URL、`[复制]` 与 `[↗ 外部打开]`；手机端点击弹出底部速览抽屉。
+- **右侧「网页速览 Web Peek」（替代易被 `X-Frame-Options` 拦截白屏的跨站 `<iframe>`）**：桌面点击 URL 胶囊时在右侧 `DiffDock` 打开「网页速览」，由后端受控浏览器抓拍**高清视口截图 + 页面标题 + 提炼正文摘要**（同源二进制流，桌面与手机 E2EE 中继同享，带短缓存）；仅本机桌面访问 `http://127.0.0.1:*` / `http://localhost:*` 时额外提供 `[实时交互预览]` 局部切换。一切后端抓拍前置复用 `assertAllowedEgoUrl` 双阶段 SSRF 与受保护本地端口拦截。
+- **AI 查资料自动回传同源图证**：打通 `ego_screenshot -> AttachmentStore`（自动写入同源 `/api/attachments/<id>` 并附 `sourceUrl / pageTitle`，严守 `img-src 'self' data: blob:` CSP），每轮查资料硬控 **1–3 张**核心结论页截图防刷屏；前端在简报交付卡与回复底部以紧凑横向「网页图证缩略条」展示，支持点击灯箱放大。
+
+### 3.2 全覆盖设置页（`.gov-page-shell`）
+- 从左栏或 `⌘,` 打开默认落点必为「通用」（严禁误跳模型路由）；唯一退出路径为左栏置顶 `← 返回工作台` 与 `Esc`（移除右栏重复 `×`）。
+- 左栏 `236px` 排布 4 组（基础 / 模型与工作区 / 连接与安全 / 默认折叠的高级）；右区页头标题与正文列共用居中限宽容器（常规 `max-width: 720px`；宽表 `1040px`），组外标题 + 组内 `1px` 分隔，即改即存。
+
+---
+
+## 四、冻结设计令牌 v10.0（实算 WCAG AA ≥ 4.5:1）
+
+> **铁律**：所有样式必须引用 `app/src/styles/tokens.css` 令牌，严禁组件或 CSS 散落十六进制硬编码（仅 `studio/palette.ts` Canvas2D 像素调色板受控例外）。严格遵守 CSP `style-src 'self'`：动态几何仅允许经 CSSOM 更新 `--composer-h`、`--dock-w`、`--vvh`、`--vv-top`。
 
 ```css
 :root {
-  /* 1. Atelier Paper Light（日光宣纸浅色 · 可选亮色，≥ 92% 暖中性表面） */
-  --bg-desk: #faf9f6;                    /* 底层柔宣纸画布（去刺眼惨白） */
-  --bg-panel: #f3f1ec;                   /* 右侧工坊 / 左侧栏暖石灰底面 */
-  --bg-sheet: #ffffff;                   /* 悬浮输入台 / Muse 轻卡片 / 弹层纯白浮面 */
-  --bg-subtle: #ece9e2;                  /* 用户气泡 / 轻内槽（无边框） */
-  --bg-wash: rgba(31, 30, 28, 0.04);
-  --bg-wash-hover: rgba(31, 30, 28, 0.075);
-  --bg-backdrop: rgba(24, 22, 20, 0.38);
+  /* Mist Slate Light（默认雾蓝冷中性浅色） */
+  --bg-shell: #edf0f7;
+  --bg-desk: #fafbfe;
+  --bg-panel: #f3f5fa;
+  --bg-sheet: #ffffff;
+  --bg-subtle: #e5e9f2;
+  --bg-wash: rgba(24, 28, 36, 0.04);
+  --bg-wash-hover: rgba(24, 28, 36, 0.075);
+  --bg-backdrop: rgba(18, 22, 30, 0.38);
 
-  /* 2. 极轻游丝边框（表面明度分层为主，线框退居其次） */
-  --line-soft: rgba(31, 30, 28, 0.065);
-  --line-mid: rgba(31, 30, 28, 0.12);
-  --line-strong: rgba(31, 30, 28, 0.22);
-  --highlight-top: rgba(255, 255, 255, 0.72);
+  --line-soft: rgba(24, 28, 36, 0.08);
+  --line-mid: rgba(24, 28, 36, 0.14);
+  --line-strong: rgba(24, 28, 36, 0.24);
+  --highlight-top: rgba(255, 255, 255, 0.78);
 
-  /* 3. 暖炭墨字阶（7 叠加态实算 WCAG AA ≥ 4.5:1，muted@hoverSubtle = 4.84:1） */
-  --ink: #1f1e1c;
-  --ink-secondary: #54514a;
-  --ink-muted: #5f5b53;
+  --ink: #181c24;
+  --ink-secondary: #475063;
+  --ink-muted: #525b70;
 
-  /* 4. 唯一克制主 CTA 与源自像素房的三原语义色（禁电蓝/霓虹紫） */
-  --cta-bg: #262421;
-  --cta-hover: #383530;
-  --cta-ink: #faf9f6;
+  --cta-bg: #4661ad;
+  --cta-hover: #3b5397;
+  --cta-ink: #ffffff;
 
-  --sage: #1a684e;                       /* 松针绿：在线 / 通过 / 静稳 */
-  --sage-hover: #14533e;
-  --sage-wash: rgba(26, 104, 78, 0.10);
-  --sage-ink: #faf9f6;
-  --slate-blue: #285aa2;                 /* 静墨蓝：仅限焦点环 / 链接 / Diff Hunk */
-  --slate-wash: rgba(40, 90, 162, 0.09);
-  --brass: #9a4a07;                      /* 暖琥珀：运行中 / 需关注 / 待拍板 */
-  --brass-bright: #d9822b;
-  --brass-wash: rgba(180, 96, 16, 0.10);
-  --brass-line: rgba(180, 96, 16, 0.24);
-  --rust: #b33326;                       /* 陶土红：阻断 / 报错 / 危险操作 */
-  --rust-wash: rgba(185, 56, 42, 0.10);
+  --sage: #18634a;
+  --slate-blue: #245499;
+  --brass: #924606;
+  --rust: #ae3023;
 
-  /* 5. Diff 与克制代码高亮 */
-  --diff-add-bg: rgba(26, 104, 78, 0.09);
-  --diff-add-word: rgba(26, 104, 78, 0.22);
-  --diff-del-bg: rgba(185, 56, 42, 0.09);
-  --diff-del-word: rgba(185, 56, 42, 0.22);
-  --diff-hunk-bg: rgba(40, 90, 162, 0.07);
-  --hl-keyword: #6d4c9e;
-  --hl-string: #1a684e;
-  --hl-number: #9a4a07;
-  --hl-title: #285aa2;
-  --hl-comment: #5f5b53;
-
-  /* 6. 字体与清晰阶梯（≤ 2 字体族；拉大主问候与正文级差；底线 ≥ 12px） */
-  --font-ui: "Inter", "SF Pro Text", "PingFang SC", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
-  --text-display: 1.375rem;              /* 22px：空态问候 / 主舞台锚点 */
-  --text-heading: 0.9375rem;             /* 15px：顶栏与卡片标题 */
-  --text-body: 0.90625rem;               /* 14.5px：对话正文（line-height 1.68） */
-  --text-sm: 0.8125rem;                  /* 13px：控件与列表项 */
-  --text-xs: 0.75rem;                    /* 12px：辅助标签底线（严禁更小） */
-
-  /* 7. 4px 网格、同心圆角（r_inner = max(6px, r_outer - pad)）与柔和漫反射影 */
-  --r-sm: 6px;
-  --r-md: 10px;
-  --r-lg: 16px;
-  --r-pill: 999px;
-  --shadow-pod: 0 2px 12px rgba(31, 30, 28, 0.055), 0 1px 2px rgba(31, 30, 28, 0.035);
-  --shadow-card: 0 1px 3px rgba(31, 30, 28, 0.045), 0 4px 14px rgba(31, 30, 28, 0.03);
-  --shadow-pop: 0 14px 36px rgba(31, 30, 28, 0.12), 0 2px 6px rgba(31, 30, 28, 0.05);
-
-  --sidebar-w: 252px;
+  --rail-w: 52px;
+  --sidebar-w: 256px;
+  --statusbar-h: 26px;
+  --shell-inset: 6px;
   --dock-w: clamp(320px, 31vw, 440px);
   --stage-max-w: 720px;
-  --composer-h: 44px;
-  --vvh: 100dvh;
-  --vv-top: 0px;
-  --ctrl-md: 34px;
-  --ctrl-sm: 28px;
-  --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 [data-theme="dark"] {
-  /* Warm Charcoal Dark（深夜胡桃炭灰 · 默认首开，彻底去冷蓝死黑，与 #201a18 桃木工坊同频） */
-  --bg-desk: #161514;
-  --bg-panel: #1c1a18;
-  --bg-sheet: #23201d;
-  --bg-subtle: #2a2723;
-  --bg-wash: rgba(247, 243, 235, 0.045);
-  --bg-wash-hover: rgba(247, 243, 235, 0.085);
-  --bg-backdrop: rgba(10, 9, 8, 0.64);
+  /* Mist Slate Dark（默认雾蓝冷中性深色） */
+  --bg-shell: #13161e;
+  --bg-desk: #1a1e28;
+  --bg-panel: #202532;
+  --bg-sheet: #232836;
+  --bg-subtle: #2b3142;
+  --bg-wash: rgba(238, 241, 247, 0.05);
+  --bg-wash-hover: rgba(238, 241, 247, 0.09);
+  --bg-backdrop: rgba(8, 10, 14, 0.66);
 
-  --line-soft: rgba(247, 243, 235, 0.07);
-  --line-mid: rgba(247, 243, 235, 0.13);
-  --line-strong: rgba(247, 243, 235, 0.24);
-  --highlight-top: rgba(255, 248, 236, 0.07);  /* 暗色抬升面顶缘微光，破除一坨黑 */
+  --line-soft: rgba(238, 241, 247, 0.08);
+  --line-mid: rgba(238, 241, 247, 0.14);
+  --line-strong: rgba(238, 241, 247, 0.25);
+  --highlight-top: rgba(238, 241, 247, 0.07);
 
-  /* 柔象牙字阶（7 叠加态实算 WCAG AA ≥ 4.5:1，muted@hoverSubtle = 4.82:1） */
-  --ink: #efece6;
-  --ink-secondary: #c2bcb2;
-  --ink-muted: #aca69b;
+  --ink: #eef1f7;
+  --ink-secondary: #b5bfd4;
+  --ink-muted: #a4afc6;
 
-  --cta-bg: #efece6;
-  --cta-hover: #e2ddd3;
-  --cta-ink: #161514;
+  --cta-bg: #8faaf0;
+  --cta-hover: #a6bdf4;
+  --cta-ink: #111827;
 
-  --sage: #52c79b;
-  --sage-hover: #3db588;
-  --sage-wash: rgba(82, 199, 155, 0.13);
-  --sage-ink: #0e241c;
-  --slate-blue: #7eaeeb;
-  --slate-wash: rgba(126, 174, 235, 0.13);
-  --brass: #e8ab4f;
-  --brass-bright: #f2be6b;
-  --brass-wash: rgba(232, 171, 79, 0.13);
-  --brass-line: rgba(232, 171, 79, 0.28);
-  --rust: #e8786d;
-  --rust-wash: rgba(232, 120, 109, 0.13);
-
-  --diff-add-bg: rgba(82, 199, 155, 0.12);
-  --diff-add-word: rgba(82, 199, 155, 0.26);
-  --diff-del-bg: rgba(232, 120, 109, 0.12);
-  --diff-del-word: rgba(232, 120, 109, 0.26);
-  --diff-hunk-bg: rgba(126, 174, 235, 0.11);
-  --hl-keyword: #bca3e8;
-  --hl-string: #52c79b;
-  --hl-number: #e8ab4f;
-  --hl-title: #7eaeeb;
-  --hl-comment: #aca69b;
-
-  --shadow-pod: 0 6px 24px rgba(0, 0, 0, 0.34), inset 0 1px 0 var(--highlight-top);
-  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.24), inset 0 1px 0 var(--highlight-top);
-  --shadow-pop: 0 18px 44px rgba(0, 0, 0, 0.52), inset 0 1px 0 var(--highlight-top);
+  --sage: #56cfa0;
+  --slate-blue: #85b2f2;
+  --brass: #edb255;
+  --rust: #f08078;
 }
 ```
 
----
-
-## 四、高级简洁的 6 条精细微工艺规范
-
-1. **表面分层先于线框（Surface-First, Hairline-Second）**：
-   - 主工作台（`--bg-desk`）、右侧工坊/侧栏（`--bg-panel`）与悬浮输入台/Muse 卡片（`--bg-sheet`）优先靠**明度阶梯 + 漫反射阴影（暗色叠加 `inset 0 1px 0 var(--highlight-top)`）**区分层次，削减全屏到处画 `1px` 硬边框的后台感；严禁边框卡片套边框卡片。
-2. **悬浮输入台 = 整屏唯一重心（Claude / Muse 手感）**：
-   - 采用 `16px` 外圆角（`--r-lg`）与同心 `10px` 内部控件圆角（`--r-md`），搭配 `--shadow-pod`；聚焦时柔和加深边缘至 `--line-strong` 而无刺眼蓝框外溢。
-   - 底部动作栏保持克制（总秘态显式呈现设备主机、工作区/快速加目录胶囊，以及附件 `📎`、`@` 文件引用、`/` 快捷指令、语音与 `32px` 圆形主发送键 `--cta-bg`；仅将 `#` 执行器切换收口在直连工位内）。
-3. **无边框对话流与单行静默轨迹**：
-   - 用户消息使用无边框 `--bg-subtle` 圆角气泡；总秘回复直接落在 `--bg-desk` 纸面上（居中 `max-width: 720px`，`line-height: 1.68`），营造书籍与书桌般的阅读呼吸感。
-   - 工具调用折叠态透明无框，仅在 `running` / `failed` 时亮状态微点；展开态以左侧 `2px solid var(--line-soft)` 引导线缩进，严禁盒套盒；全展开/折叠走 **Disclosure Hold** 零跳变。
-4. **字阶、对齐与零抖动微交互**：
-   - 同行 `<input>` / `<select>` / `<button>` 严格等高（`34px` / `28px`）；分段 Tab 切换锁定恒定字重 `500`（靠背景滑块与颜色区分，严禁粗细跳动）；所有计数器、耗时与 Diff 行号启用 `tabular-nums`；短导航标签一律 `white-space: nowrap`。
-   - 视图切换采用非对称动效（快隐 `70ms` / 慢现 `160ms var(--ease)`）；显式写明过渡属性，严禁 `transition: all`；点击/开关给 `0ms` 乐观反馈，并遵守 `prefers-reduced-motion`。
-5. **像素工坊无缝融入与点击即走进现场**：
-   - 亮色下桃木等距房以透明底自然浮雕于 `--bg-panel`（`#f3f1ec`）暖石灰面之上；暗色下桃木暗场（`#201a18`）与 `--bg-panel`（`#1c1a18`）色温同频、无冷暖割裂。
-   - 工坊只保留精炼的常驻小队房间，不放静态项目新建按钮；空闲时班底安静待命且零空转耗电；一旦总秘或用户拉起活跃工位或后台任务，对应席位即时活跃、刚交卷保留 25 秒余温驻留，并在下方统一浮出现场动态行（`Threads + Tasks`），点击画布小人或行项即切入现场或打开详情，顶栏一键「返回总秘」。
-6. **流式性能、Keyed 增量 DOM 与键盘一等公民**：
-   - 保留 Paced Text Reveal、Incremental Streaming Markdown Splitter 与 Queue/Steer 状态机；高频 SSE 严禁整容器重写导致选区、草稿或滚动位置丢失。
-   - 全浮层支持 `Escape` 关闭，`⌘K` 全局跳转、`⌘B` 收放传统侧栏、`⌘⇧D` 审 Diff、`F7 / Shift+F7` 跳 Hunk、`Enter` 发送/插队、`⌘Enter` 下轮排队、`Shift+Enter` 换行。
-
----
-
-## 五、硬约束与反模式清单（Guardrails & Don'ts）
-
-1. **禁止冷蓝死黑回归**：严禁在暗色或亮色中使用 `#0d0f12`、`#12151a`、`rgba(15, 23, 42, ...)`、`#3b82f6` 电蓝或 `#c084fc` 荧光紫等通用 AI 模板色。
-2. **禁止首屏倒置**：严禁默认敞开空的左侧 Session 栏而把像素工坊藏进角落；严禁在空态首屏堆砌 `Guard / Playbook / M1–M6` 等工程说明书文案。
-3. **禁止调试黑话与后台表单泄露**：严禁把 `tk-xxxx`、`sec/`、原始报错 JSON 栈平铺进主对话流；高级工具（蜂群、赛马、远程屏幕、配方、RSI 台账）默认退居折叠开关后，严禁铺满主顶栏。
-4. **文件体量与 CSP 红线**：所有 `app/src/**/*.{ts,tsx}` 产品代码单文件非空物理行 **≤ 300 行**，注释占比 **≤ 15%**；严格遵守 `style-src 'self'`，禁止任何内联 `style=` / `style={{...}}` / `cssText`。
-5. **交互与可访问性底线**：禁止 `window.alert` / `window.confirm`、禁止 `transition: all`、禁止 `< 12px` 文字、禁止 `< 15px` 文字加 `text-shadow`、禁止框套框、禁止内置 Monaco / xterm / Electron 重壳。
-6. **只读投影诚实性**：绝不把 `unmeasured`、缺失权限或未连通状态伪装成绿灯；任何后台静默抓屏一律禁止。
-
----
-
-## 六、受控个性化与四组设置工作台（v84 · Controlled Customization & Settings IA）
-
-> **边界**：所有外观与交互偏好仅通过 `document.documentElement.dataset.*` 投影到 `app/src/styles/tokens.css` 预审核令牌，**严禁任意自定义色值输入或内联样式**；每套色板与强调色双模均须实算 WCAG AA `≥ 4.5:1`。
+### 受控个性化投影表（`document.documentElement.dataset.*`）
 
 | 属性 (`dataset.*`) | 允许取值 | 默认 | 作用域 / 令牌映射 |
 | :--- | :--- | :--- | :--- |
 | `data-theme` | `dark` / `light`（偏好支持 `system`） | `dark` | 暗/亮双模基底与 `color-scheme` |
-| `data-palette` | 未设(`atelier`) / `graphite` / `terracotta` | `atelier` | 中性表面、边框、文字与基础 CTA |
-| `data-accent` | 未设(`ink`) / `sage` / `slate` / `brass` / `rust` | `ink` | 仅覆盖 `--cta-bg` / `--cta-hover` / `--cta-ink` |
+| `data-palette` | 未设(`mist` 雾蓝冷中性) / `graphite` / `atelier` / `terracotta` | `mist` | 外壳、圆角画布、文字与默认 CTA |
+| `data-accent` | 未设(`mist` / 色板默认) / `ink` / `sage` / `slate` / `brass` / `rust` | 色板默认 | 仅覆盖 `--cta-bg` / `--cta-hover` / `--cta-ink` |
 | `data-ui-size` | `sm` / `md` / `lg` | `md` | `--text-body` / `--text-sm` / `--text-heading` |
 | `data-code-size` | `sm` / `md` / `lg` | `md` | `--text-code`（作用于 `.code-pre` / `.tool-pre`） |
 | `data-density` | `comfortable` / `compact` | `comfortable` | `--ctrl-md`（34→30px）/ `--ctrl-sm`（28→26px） |
 | `data-chat-width` | `standard` / `wide` | `standard` | `--stage-max-w`（720→900px） |
 
-- **设置工作台导航结构（v8.7 扁平 8 主项 + 折叠高级区）**：主栏默认去分组头，仅呈现扁平 8 个高频主项（`通用 / 个性化 / 模型 / 工作区 / 连接器 / 安全存储 / 权限 / 记忆`，其中「通用」合并原外观与对话并兼容旧深链别名）；低频治理项（技能 / 护栏 / 配方 / 运维）收纳于左栏底部折叠「高级」区（待审配方草稿或高级模式自动展开），右上角仅保留关闭键 `×`。
-- **模态焦点隔离**：设置弹窗打开期间（`govTab !== null`），主背景壳容器挂 `inert` 与 `aria-hidden="true"`，防止后台裁决条抢占焦点；卸载时同步并经 `setTimeout(0)` 兜底归还触发元素焦点。
+---
 
-## 七、v85 遥测诚实性、分层模型选择器与低基数分段控件
-- **低基数 vs 长列表控件边界**：`<= 5` 项固定枚举一律采用可访问 `SegmentedControl`（`role="radiogroup"` / `radio`、roving `tabIndex`、方向键/`Home`/`End` 导航）；动态或长列表（模型、路由池、供应商过滤）统一采用 `ModelPickerPopover`（搜索直达、分组折叠、`.mp-popover` 容器级 `Escape` 阻断冒泡、桌面右对齐触发器 `right: 0` 防横向裁切）。
-- **双层诚实遥测**：输入台底栏 `ComposerTelemetryBar` 展示会话/线程累计 Token、首包延迟、帧速与缓存命中率（含详情浮层）；回复底栏 `MessageTelemetryFooter` 仅在存在真实遥测快照时展示 Mira 风格单行脚注，历史无遥测消息只留复制按钮。流式 `tokPerSec` 严格受防突发门槛（`chunkCount >= 2 && decodeMs >= 200 && outTok >= 10`）约束，缓冲式转储不伪造 `ttftMs`，零 Token 错误回合不覆写既有 `lastTelemetry`。
-- **模型策划偏好（`disabledModels` / 收藏 / 最近）**：`favoriteModels`、`recentModels`（上限 5）与按 `<providerId>::<modelId>` 隔离的 `disabledModels` 仅存于 `dsh.ui.prefs.v1`（重置外观时保留）；当前生效或已选中的模型永不因黑名单而失联成为孤儿。
+## 五、微工艺、遥测诚实性与反模式禁令
 
-## 八、设置工作台极简硬约束（Settings Grammar & Anti-Clutter Rules · v8.7）
-1. **单列内嵌分组律（Inset Grouped Only）**：设置与凭据/记忆列表统一采用单列内嵌行分组，**严禁**顶部多列说明大卡片墙（机检拦截 `conn-quick-grid` / `conn-quick-card`）。
-2. **单行信息熵硬上限**：单行 `.gov-row-title` 默认态徽标（`.pill`）**≤ 2 个**、行尾常驻动作 **≤ 2 个**；**严禁**同一页或跨面板重复渲染同一列表或配置项（机检跨 `governance/*.tsx` 强制 `data-setting-id` 唯一）。
-3. **即改即存律（Auto-Save & Single Source）**：开关、分段选择、模型选型与数字失焦（`onBlur`/`Enter`）**0 额外点击即时生效**并配失败乐观回滚与非法值 `role="alert"` 阻断；每项配置唯一主归属页，禁止退化回手动 `>保存` / `-dirty-pill` 按钮墙。
-4. **渐进式表单披露**：新建凭据/连接器弹窗首屏仅展示 **2–3 个必填框**，协议、匹配规则与校验等进阶细节一律折叠进「更多选项」抽屉。
-5. **去说明书黑话律**：默认 UI 标题与标签**严禁**出现 `中文（englishKey）` 工程标识符黑话（保留搜索索引 `keywords` 供直达）；左栏搜索框占位词 **≤ 8 字**（如「搜索设置」），严禁截断。
+1. **视觉与交互微工艺**：同排控件等高（桌面 `34px` / `28px`，手机端热区 `≥ 44×44px`），数字、百分比与耗时强制 `tabular-nums`，标签页切换锁死恒定字重；交互动效遵守 `70ms` / `160ms var(--ease)` 与 `prefers-reduced-motion`，严禁 `transition: all`；保留 Paced Text Reveal、Incremental Markdown Splitter、Queue / Steer 及热保活焦点隔离。
+2. **遥测与模型策划**：`ComposerTelemetryBar` 展示会话累计用量与首字 / 帧速（`tokPerSec` 受 `chunkCount >= 2 && decodeMs >= 200 && outTok >= 10` 约束）；`MessageTelemetryFooter` 仅在有真实遥测时渲染；`<= 5` 项枚举用 `SegmentedControl`，长列表模型用 `ModelPickerPopover`。
+3. **设置语义与机检约束**：`data-setting-id` 唯一；单行 `.gov-row-title` 默认徽标（`.pill`）≤ 2 个、行尾常驻动作 ≤ 2 个；禁止 `conn-quick-grid` / `conn-quick-card`；搜索框占位词 ≤ 8 字（`搜索设置`）。
+4. **反模式禁令**：
+   - 严禁模板冷蓝死黑 `#0d0f12` / `#12151a`、电蓝 `#3b82f6`、荧光紫 `#c084fc`；
+   - 严禁顶栏与左栏重复导航/设置/主题图标、首屏大框墙与跨站全网 `<iframe>`；
+   - 严禁 `< 12px` 字号、`< 15px` 文字加 `text-shadow`、`window.alert` / `window.confirm`；
+   - 严禁产品 TS/TSX 单文件超过 **300 非空物理行**或注释占比超过 **15%**。
+
+---
+
+## 六、v10 分阶段实施与多端只读安全边界
+
+- **P0 地基（已完成）**：`v3-pi-core` 基线落盘 + `feat/command-desk` 分支切出；补齐 `sse.ts` 白名单、`patrol.alert` / `thread.report_ready` / `providers.updated` 消费及跨端拍板冲突提示；输出 §8.1 安全影响面审批卡。
+- **P1 静态原型**：基于沙盒真实 JSON 构建 `390px` 手机优先与 `1280px` 桌面原型，经 `ego-browser` 实图验收。
+- **P2 简报 + `WorkUnit` 投影 + URL 胶囊 + §8.1 只读放开**：以手机为先落地简报页与态势 `Now` 实时列表，上线 `.md-url-chip` 悬停预览；在获批三要素判据（有效可吊销配对设备 + 物理回环 / Tailscale `100.64.0.0/10` / 本机进程内密钥验真 `relay-e2e` + 精确 `GET` 只读白名单）后放开「收到」档跨端摘要与信号。
+- **P3 像素指挥室三分区 + 网页速览 Web Peek + 查资料图证**：改造 `studio/` 为三项目分区与子代理跟班（`> 8` 切列表），打通 `ego_screenshot -> AttachmentStore` 1–3 张图证卡与右侧网页速览。
+- **P4 打磨与终审**：`unslop` + `make-interfaces-feel-better` 审计打磨，全量单测与守卫门禁全绿收口。
