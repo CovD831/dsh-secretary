@@ -96,7 +96,8 @@ describe('v84 settings IA, fuzzy/pinyin search, and appearance workbench', () =>
     })
 
     const groups = [...host.querySelectorAll('.gov-nav-group-label')].map(n => n.textContent)
-    expect(groups).toEqual([])
+    expect(groups).toEqual(['基础', '模型与工作区', '连接与安全'])
+    expect(host.querySelector('[data-testid="gov-nav-general"]')?.getAttribute('aria-current')).toBe('page')
     const search = host.querySelector('[data-testid="gov-settings-search"]') as HTMLInputElement
     expect(search.placeholder).toBe('搜索设置')
     expect(search.placeholder.length).toBeLessThanOrEqual(8)
@@ -177,6 +178,7 @@ describe('v84 settings IA, fuzzy/pinyin search, and appearance workbench', () =>
     const deep = consumeGovSection()
     expect(deep).toEqual({ section: 'compaction', highlightSettingId: 'review-advisor' })
     expect(consumeGovSection()).toBeUndefined()
+    expect(resolveInitialSection('settings', {})).toBe('general')
     expect(resolveInitialSection('settings', { explicit: 'appearance' })).toBe('general')
     expect(resolveInitialSection('settings', { explicit: 'interaction' })).toBe('general')
     expect(resolveInitialSection('modules', { subModules: 'skills' })).toBe('skills')

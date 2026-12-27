@@ -465,7 +465,14 @@ describe('v7.9 Packet 3: UI polish, diff nav, rework snapshots & mobile parity',
       if ([...appMount.host.querySelectorAll('button')].some(b => b.textContent?.includes('审阅变更'))) break
     }
     const dock = appMount.host.querySelector('aside.right-dock')!
+    expect(dock.classList.contains('is-closed')).toBe(true)
+
+    // Click [审阅变更] -> opens DiffDock on 代码变更 tab
+    const deskReviewBtn = [...appMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('审阅变更'))!
+    await React.act(async () => { deskReviewBtn.click() })
     expect(dock.classList.contains('is-closed')).toBe(false)
+    const deskDiffTab = [...dock.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].find(b => b.textContent?.includes('代码变更'))
+    expect(deskDiffTab?.getAttribute('aria-selected')).toBe('true')
 
     // Resize narrow (<1024) twice -> closes dock & keeps flag; resize wide (>=1024) -> restores dock open
     await React.act(async () => { env.setWidth(900) })
@@ -482,15 +489,10 @@ describe('v7.9 Packet 3: UI polish, diff nav, rework snapshots & mobile parity',
     await React.act(async () => { env.setWidth(1200) })
     expect(dock.classList.contains('is-closed')).toBe(true)
 
-    // Click [审阅变更] -> opens DiffDock on 代码变更 tab; click [查看详情] -> switches to 精炼简报
-    const deskReviewBtn = [...appMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('审阅变更'))!
-    await React.act(async () => { deskReviewBtn.click() })
-    expect(dock.classList.contains('is-closed')).toBe(false)
-    const deskDiffTab = [...dock.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].find(b => b.textContent?.includes('代码变更'))
-    expect(deskDiffTab?.getAttribute('aria-selected')).toBe('true')
-
+    // Click [查看详情] -> opens DiffDock & switches to 精炼简报
     const deskBriefBtn = [...appMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('查看详情'))!
     await React.act(async () => { deskBriefBtn.click() })
+    expect(dock.classList.contains('is-closed')).toBe(false)
     const deskBriefTab = [...dock.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].find(b => b.textContent?.includes('精炼简报'))
     expect(deskBriefTab?.getAttribute('aria-selected')).toBe('true')
   })

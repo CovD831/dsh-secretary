@@ -30,7 +30,7 @@ export interface RichComposerProps {
   readonly onDraftChange: (v: string) => void; readonly onSend: (payload: ComposerSendPayload) => Promise<void>; readonly onAbort: () => Promise<void>
   readonly onPromoteQueue?: (qid: string) => Promise<void>; readonly onRemoveQueue?: (qid: string) => Promise<void>
   readonly onSlashAction: (cmd: string, arg: string) => Promise<boolean>; readonly onHashSwitch: (target: string) => Promise<void>
-  readonly onThreadUpdated?: (th?: ThreadRecord) => void; readonly onOpenSettings?: () => void; readonly onToast?: (msg: string) => void
+  readonly onThreadUpdated?: (th?: ThreadRecord) => void; readonly onOpenSettings?: () => void; readonly onOpenObservability?: () => void; readonly onToast?: (msg: string) => void
   readonly onResolveRuling: ResolveRulingFn
 }
 
@@ -282,6 +282,7 @@ export function RichComposer(props: RichComposerProps) {
       {uiPrefs.showContextTelemetry && (
         <ComposerTelemetryBar
           mode={props.mode} thread={props.thread} timeline={props.timeline} feed={props.feed} maxTaskTokens={props.settings?.maxTaskTokens}
+          onOpenObservability={props.onOpenObservability}
           onSuggestHandoff={props.mode === 'thread' ? () => { props.onDraftChange('/handoff '); focusAtEnd(9); (props.onToast ?? setNote)('接近上下文或预算上限，可选择 /handoff 交接或新开工位') } : undefined}
         />
       )}

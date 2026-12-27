@@ -2,10 +2,18 @@ import type { GovTabId } from '../components/governance/GovernanceModal'
 import { normalizeGovSection, type GovSectionId } from './gov-deep-link'
 
 export type SettingsGroupId = 'primary' | 'advanced'
+export type SettingsNavGroupId = 'basic' | 'workspace' | 'security'
+
+export const SETTINGS_NAV_GROUPS: readonly { readonly id: SettingsNavGroupId; readonly label: string }[] = [
+  { id: 'basic', label: '基础' },
+  { id: 'workspace', label: '模型与工作区' },
+  { id: 'security', label: '连接与安全' },
+]
 
 export interface SettingsSectionDef {
   readonly id: GovSectionId
   readonly group: SettingsGroupId
+  readonly navGroup?: SettingsNavGroupId
   readonly label: string
   readonly desc: string
   readonly conditional?: boolean
@@ -28,14 +36,14 @@ export interface SettingsSearchHit extends SettingsSearchEntry {
 }
 
 export const SETTINGS_PRIMARY_SECTIONS: readonly SettingsSectionDef[] = [
-  { id: 'general', group: 'primary', label: '通用', desc: '主题、排版、发送快捷键、跟进策略与完工汇报。' },
-  { id: 'personalization', group: 'primary', label: '个性化', desc: '关于你、全局协作规则与代码审查准则。' },
-  { id: 'routing', group: 'primary', label: '模型', desc: '子代理并发与递归深度、五角色模型、思考深度与路由池。' },
-  { id: 'workspaces', group: 'primary', label: '工作区', desc: '仓库路径、默认 Worktree 隔离与单仓高级配置。' },
-  { id: 'connectors', group: 'primary', label: '连接器', desc: '接口、远端主机、外部软件服务、账号工位与群聊监控。' },
-  { id: 'vault', group: 'primary', label: '安全存储', desc: '本地加密凭据箱、证书对与托管密钥总览。' },
-  { id: 'permissions', group: 'primary', label: '权限', desc: '全局审批档位、熔断预算与四执行面授权管理。' },
-  { id: 'memory', group: 'primary', label: '记忆', desc: '待确认记忆、自动整理与历史回滚。' },
+  { id: 'general', group: 'primary', navGroup: 'basic', label: '通用', desc: '外观色板、字号密度与快捷键' },
+  { id: 'personalization', group: 'primary', navGroup: 'basic', label: '个性化', desc: '称呼、全局规则与审查准则' },
+  { id: 'routing', group: 'primary', navGroup: 'workspace', label: '模型', desc: '五角色主备模型与子代理并发' },
+  { id: 'workspaces', group: 'primary', navGroup: 'workspace', label: '工作区', desc: '仓库目录与 Worktree 隔离' },
+  { id: 'connectors', group: 'primary', navGroup: 'security', label: '连接器', desc: '接口、远端主机与外部服务' },
+  { id: 'vault', group: 'primary', navGroup: 'security', label: '安全存储', desc: '加密凭据箱、证书与托管密钥' },
+  { id: 'permissions', group: 'primary', navGroup: 'security', label: '权限', desc: '审批档位、熔断预算与授权' },
+  { id: 'memory', group: 'primary', navGroup: 'security', label: '记忆', desc: '待确认记忆、整理与回滚' },
 ]
 
 export const SETTINGS_ADVANCED_SECTIONS: readonly SettingsSectionDef[] = [
@@ -75,8 +83,8 @@ function item(
 
 const CATALOG: readonly SettingsSearchEntry[] = [
   item('appearance-theme', 'general', '明暗模式', '切换深夜胡桃暗色、日光宣纸浅色或跟随系统', ['theme', 'dark', 'light', 'system', '主题', '暗色', '亮色', '夜间', '外观'], 'mmms zt ah wgypp', 'waiguan mingan zhuti moshi anse liangse yejian'),
-  item('appearance-palette', 'general', '精选主题包', '静谧书房、石墨灰或暖陶配色方案', ['palette', 'atelier', 'graphite', 'terracotta', '色板', '主题包', '外观'], 'jxztb ztb wgypp', 'waiguan zhuti seban zhutibao peise'),
-  item('appearance-accent', 'general', '强调色', '主按钮与焦点强调色', ['accent', 'color', 'sage', 'slate', 'brass', 'rust', '颜色', '按钮色'], 'qds ys', 'waiguan qiangdiaose yanse anniu'),
+  item('appearance-palette', 'general', '界面色板', '雾蓝冷灰、纯粹石墨、胡桃书房或暖陶方案', ['palette', 'mist', 'atelier', 'graphite', 'terracotta', '色板', '主题包', '雾蓝', '外观'], 'jxztb ztb wl wgypp', 'waiguan zhuti seban zhutibao peise wulan'),
+  item('appearance-accent', 'general', '强调色', '主按钮与焦点强调色', ['accent', 'mist', 'color', 'ink', 'sage', 'slate', 'brass', 'rust', '颜色', '按钮色'], 'qds ys', 'waiguan qiangdiaose yanse anniu'),
   item('appearance-font', 'general', '界面与代码字号', '独立调节对话正文和代码输出字号比例', ['font', 'size', 'code', '字体', '字号', '排版'], 'jmdmzh zh zt pb', 'waiguan ziti zihao paiban daima'),
   item('appearance-layout', 'general', '界面密度与列宽', '控制按钮行高密度及对话居中最大列宽', ['density', 'width', 'compact', 'comfortable', 'wide', '密度', '列宽', '布局'], 'jmmdylk md lk bj', 'waiguan midu liekuan buju'),
   item('interaction-sendkey', 'general', '发送快捷键', '按 Enter 发送、多行时 ⌘Enter 或总是 ⌘Enter 发送', ['send', 'enter', 'hotkey', 'shortcut', '回车', '发送'], 'fskjj kj kjj hc', 'tongyong fasong kuaijiejian huiche'),
@@ -184,5 +192,5 @@ export function resolveInitialSection(
   if (initialTab === 'modules') return opts.subModules === 'skills' ? 'skills' : 'modules'
   if (initialTab === 'recipes') return 'recipes'
   if (initialTab === 'connectors') return 'connectors'
-  return opts.subSettings === 'ops' ? 'ops' : 'routing'
+  return opts.subSettings === 'ops' ? 'ops' : 'general'
 }

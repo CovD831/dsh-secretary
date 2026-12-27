@@ -398,18 +398,18 @@ describe('W2 frontend bugfixes', () => {
       if (host.querySelector('aside.right-dock')) break
     }
     const dock = host.querySelector('aside.right-dock')!
-    expect(dock.classList.contains('is-closed')).toBe(false)
+    expect(dock.classList.contains('is-closed')).toBe(true)
 
-    // Switch dock to focus -> 后台动态 (tasks)
-    const bellBtn = [...host.querySelectorAll('.topbar-right button')].find(b => b.getAttribute('aria-label')?.includes('待办')) as HTMLButtonElement
-    await React.act(async () => { bellBtn.click() })
+    // Open dock via canonical sidebar 待处理 button (topbar hides idle bell on v9 desktop), then switch to 后台动态 (tasks)
+    const inboxBtn = [...host.querySelectorAll('aside.sidebar button.nav-row')].find(b => b.textContent?.includes('待处理')) as HTMLButtonElement
+    await React.act(async () => { inboxBtn.click() })
+    expect(dock.classList.contains('is-closed')).toBe(false)
     const bgBtn = [...dock.querySelectorAll('button.dock-tab')].find(b => b.textContent?.includes('后台动态')) as HTMLButtonElement
     await React.act(async () => { bgBtn.click() })
     expect(dock.classList.contains('is-closed')).toBe(false)
     expect(dock.querySelector('.dock-subpill.is-active')?.textContent).toContain('任务')
 
     // Now click sidebar 待处理: MUST stay open and switch back to focus (not close dock!)
-    const inboxBtn = [...host.querySelectorAll('aside.sidebar button.nav-row')].find(b => b.textContent?.includes('待处理')) as HTMLButtonElement
     await React.act(async () => { inboxBtn.click() })
     expect(dock.classList.contains('is-closed')).toBe(false)
     expect(dock.querySelector('button.dock-tab.is-active')?.textContent).toContain('待你处理')

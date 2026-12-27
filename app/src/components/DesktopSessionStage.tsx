@@ -25,6 +25,7 @@ export type DesktopSessionView = 'chat' | 'changes' | 'files' | 'persist'
 
 interface DesktopSessionStageProps {
   readonly desktopView: DesktopSessionView
+  readonly hideInlineDoctor?: boolean
   readonly activeThread?: ThreadRecord
   readonly threads: readonly ThreadRecord[]
   readonly timeline: readonly ThreadTimelineItem[]
@@ -59,6 +60,7 @@ interface DesktopSessionStageProps {
   readonly onTaskUpdated?: () => void
   readonly onThreadUpdated: (th?: ThreadRecord) => void
   readonly onOpenSettings?: () => void
+  readonly onOpenObservability?: () => void
   readonly onInsertFileRef: (path: string) => void
   readonly onOpenMemory?: () => void
   readonly onTombstoneMemory?: (id: string) => Promise<void>
@@ -170,7 +172,7 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
             connectors={props.connectors} onConnectPrompt={props.onConnectPrompt} onOpenMemory={props.onOpenMemory}
             onTombstoneMemory={props.onTombstoneMemory} onPinMemory={props.onPinMemory} onTaskUpdated={props.onTaskUpdated} onThreadUpdated={props.onThreadUpdated} livePulseItems={props.livePulseItems} rulings={props.rulings} onToast={props.onToast}
           />
-          {!th && <DoctorHealthStrip doctor={props.doctor ?? null} onOpenSettings={props.onOpenSettings} onRecheck={props.onRefreshDoctor} />}
+          {!th && !props.hideInlineDoctor && <DoctorHealthStrip doctor={props.doctor ?? null} onOpenSettings={props.onOpenSettings} onRecheck={props.onRefreshDoctor} />}
           {!th && props.onResolveMemoryAttention && <MemoryConflictBanner items={props.memoryAttention ?? []} secBusy={props.secBusy} onResolve={props.onResolveMemoryAttention} onToast={props.onToast} />}
           {!th && <WorkflowDraftBanner workflows={props.workflows} onEnabled={props.onWorkflowUpdated} onOpenRecipe={props.onOpenWorkflowRecipe} onToast={props.onToast} />}
           {!th && <LiveActivityBar items={props.livePulseItems ?? []} onOpenTask={props.onOpenTask} onOpenThread={props.onOpenThread} />}
@@ -184,7 +186,7 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
             harnessId={th?.harness} harnessLabel={th ? `${th.harness} · ${th.editMode}` : '总秘 (零执行)'}
             thread={th} timeline={props.timeline} feed={props.feed} hasHistory={props.timeline.length > 0} harnesses={props.harnesses} providers={props.providers} settings={props.settings}
             busy={th ? (th.status === 'running' || th.status === 'waiting_approval') : props.secBusy}
-            onThreadUpdated={props.onThreadUpdated} onOpenSettings={props.onOpenSettings} onToast={props.onToast}
+            onThreadUpdated={props.onThreadUpdated} onOpenSettings={props.onOpenSettings} onOpenObservability={props.onOpenObservability} onToast={props.onToast}
             canSteer={th ? th.canSteer : true} queuedMessages={th?.queuedMessages ?? []} queueHeld={th?.queueHeld}
             pendingRulings={props.rulings} workflows={props.workflows} draftValue={props.draftValue} lastUserPrompt={lastUserPrompt}
             onDraftChange={props.onDraftChange} onSend={handleSend} onAbort={props.onAbort}

@@ -1,4 +1,4 @@
-/** dsh-secretary v5 主指挥台组合根：Orca 现代 ADE 桌面三栏工作台、系统级双主题、移动端与按需右栏。 */
+/** dsh-secretary v9.0 主指挥台组合根：单一可折叠左栏、壳框圆角画布、底部状态条、全页态势与设置。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { DesktopSessionStage, type DesktopSessionView } from './components/DesktopSessionStage'
 import { DiffDock, type DockTabId } from './components/dock/DiffDock'
@@ -6,7 +6,9 @@ import { type GovTabId } from './components/governance/GovernanceModal'
 import { MobileFleetDrawer } from './components/MobileFleetDrawer'
 import { MobileLockScreen } from './components/MobileLockScreen'
 import { MobileWorkbenchShell, type MobileL1Tab } from './components/mobile/MobileWorkbenchShell'
+import { ObservabilityPage } from './components/observability/ObservabilityPage'
 import { ThreadSidebar } from './components/sidebar/ThreadSidebar'
+import { StatusBar } from './components/StatusBar'
 import { Topbar } from './components/Topbar'
 import { WorkbenchModals } from './components/WorkbenchModals'
 import { useComposerWorkspace } from './hooks/useComposerWorkspace'
@@ -29,17 +31,17 @@ import type { ConnectorPromptMeta, SwarmSummaryView, TaskDetailTab, WorkflowReci
 
 const VIEWPORT_MODES = ['studio', 'screen'] as const
 const THEME_MODES = ['dark', 'light'] as const
-const isWideDesktop = () => (typeof window === 'undefined' ? true : window.innerWidth >= 1024)
 
 export function App() {
   const isMobile = useIsMobile()
   const [theme, setTheme] = usePersistentChoice<'dark' | 'light'>('dsh_theme', THEME_MODES, 'dark')
   const uiPrefs = useUiPrefs(); const prefersDark = usePrefersDark()
   const effectiveTheme = resolveEffectiveTheme(uiPrefs.prefs.themeMode, prefersDark)
-  const [sidebarCollapsed, setSidebarCollapsed] = usePersistentFlag('dsh.sidebar.collapsed', true)
+  const [sidebarCollapsed, setSidebarCollapsed] = usePersistentFlag('dsh.sidebar.collapsed', () => typeof window !== 'undefined' && window.innerWidth < 1024)
   const [advancedMode, setAdvancedMode] = usePersistentFlag('dsh.ui.advanced', false)
-  const [dockOpen, setDockOpen] = useState<boolean>(isWideDesktop)
-  const [dockTab, setDockTab] = useState<DockTabId>('studio')
+  const [appPage, setAppPage] = useState<'workspace' | 'observability'>('workspace')
+  const [dockOpen, setDockOpen] = useState<boolean>(false)
+  const [dockTab, setDockTab] = useState<DockTabId>('focus')
   const [viewportMode, setViewportMode] = usePersistentChoice<'studio' | 'screen'>('dsh.viewport.mode', VIEWPORT_MODES, 'studio')
   const [desktopView, setDesktopView] = useState<DesktopSessionView>('chat')
   const [mobileL1Tab, setMobileL1Tab] = useState<MobileL1Tab>('agents')
@@ -56,11 +58,11 @@ export function App() {
   const autoClosedDockRef = useRef(false); const shellBgRef = useRef<HTMLDivElement | null>(null)
   useEffect(() => { applyUiPrefsToDom(uiPrefs.prefs, effectiveTheme); if (theme !== effectiveTheme) setTheme(effectiveTheme) }, [uiPrefs.prefs, effectiveTheme, theme, setTheme])
   useEffect(() => { if (shellBgRef.current) shellBgRef.current.inert = Boolean(govTab) }, [govTab])
-  useEffect(() => { if (!advancedMode && dockTab === 'screen') setDockTab('studio') }, [advancedMode, dockTab])
+  useEffect(() => { if (!advancedMode && dockTab === 'screen') setDockTab('focus') }, [advancedMode, dockTab])
   useEffect(() => {
     const onResize = () => {
       if (window.innerWidth < 1024) setDockOpen(open => { if (open) autoClosedDockRef.current = true; return false })
-      else if (autoClosedDockRef.current) { autoClosedDockRef.current = false; setDockOpen(true) }
+      else if (window.innerWidth >= 1024 && autoClosedDockRef.current) { autoClosedDockRef.current = false; setDockOpen(true) }
     }
     window.addEventListener('resize', onResize); return () => window.removeEventListener('resize', onResize)
   }, [])
@@ -78,40 +80,46 @@ export function App() {
   useEffect(() => { localStorage.setItem('dsh.activeThreadId', activeId) }, [activeId])
   useEffect(() => { if (wb.bootstrapped && activeId !== 'secretary' && !wb.threads.some(t => t.id === activeId)) setActiveId('secretary') }, [wb.bootstrapped, wb.threads, activeId])
 
-  useWorkbenchHotkeys({ cmdK: () => setShowCmdK(v => !v), sidebar: () => setSidebarCollapsed(v => !v), dock: () => { setDockTab(activeIdRef.current === 'secretary' ? 'focus' : 'diff'); setDockOpen(v => !v) } })
+  const dockHotkeyRef = useRef<() => void>(() => {})
+  useWorkbenchHotkeys({ cmdK: () => setShowCmdK(v => !v), sidebar: () => setSidebarCollapsed(v => !v), dock: () => dockHotkeyRef.current(), settings: () => setGovTab(v => (v ? null : 'settings')) })
 
   const activeThread = useMemo(() => wb.threads.find(t => t.id === activeId), [wb.threads, activeId])
   const imInbox = useImInbox(false)
   const attentionTasks = useMemo(() => countUnruledAttentionTasks(wb.tasks, wb.rulings), [wb.tasks, wb.rulings])
   const activeSwarmsCount = useMemo(() => wb.swarms.filter(s => s.status === 'active').length, [wb.swarms])
+  const activeAgentsCount = useMemo(() => wb.threads.filter(t => t.status === 'running' || t.status === 'waiting_approval').length + wb.tasks.filter(t => t.status === 'running' || t.status === 'queued' || t.status === 'waiting_approval' || t.status === 'waiting_quota').length, [wb.threads, wb.tasks])
   const totalFocusBadge = useMemo(() => computeInboxTotalBadge({ rulings: wb.rulings, watches: wb.watches, threads: wb.threads, runs: wb.workflowRuns, attentionTasks, memoryAttention: wb.memoryAttention, evalProposals: wb.evalProposals, secBusy: wb.secBusy, imUnreadCount: imInbox.unreadCount }), [wb.rulings, wb.watches, wb.threads, wb.workflowRuns, attentionTasks, wb.memoryAttention, wb.evalProposals, wb.secBusy, imInbox.unreadCount])
 
+  const concedeLeftForDock = useCallback(() => { if (typeof window !== 'undefined' && window.innerWidth < 1280) setSidebarCollapsed(true) }, [setSidebarCollapsed])
+  const openObservability = useCallback(() => { setGovTab(null); setAppPage('observability') }, [])
   const selectChannel = useCallback((id: string, view?: DesktopSessionView) => {
-    setActiveId(id)
-    setDesktopView(id === 'secretary' ? 'chat' : (view ?? 'chat'))
-    setMobileSessionOpen(true)
+    setAppPage('workspace'); setActiveId(id); setDesktopView(id === 'secretary' ? 'chat' : (view ?? 'chat')); setMobileSessionOpen(true)
   }, [])
   const openDockPane = useCallback((tab: DockTabId) => {
-    autoClosedDockRef.current = false; setDockTab(tab); setDockOpen(true)
+    autoClosedDockRef.current = false; concedeLeftForDock(); setDockTab(tab); setDockOpen(true)
     if (tab === 'studio' || tab === 'screen') setViewportMode(tab)
     else if (tab === 'swarms') { setMobileL1Tab('swarms'); setMobileSessionOpen(false) }
     else if (tab === 'focus' || tab === 'tasks' || tab === 'workflows') { setMobileL1Tab('focus'); setMobileSessionOpen(false) }
-  }, [setViewportMode])
+  }, [concedeLeftForDock, setViewportMode])
   const toggleDockTab = useCallback((tab: DockTabId) => {
-    autoClosedDockRef.current = false; setDockOpen(open => (open && dockTab === tab ? false : true)); setDockTab(tab)
+    autoClosedDockRef.current = false; const willOpen = !(dockOpen && dockTab === tab)
+    if (willOpen) concedeLeftForDock(); setDockOpen(willOpen); setDockTab(tab)
     if (tab === 'studio' || tab === 'screen') setViewportMode(tab)
-  }, [dockTab, setViewportMode])
+  }, [concedeLeftForDock, dockOpen, dockTab, setViewportMode])
+  dockHotkeyRef.current = () => { setAppPage('workspace'); toggleDockTab(activeIdRef.current === 'secretary' ? 'focus' : 'diff') }
   const toggleVisualViewport = useCallback(() => {
     autoClosedDockRef.current = false; const target = advancedMode ? viewportMode : 'studio'
-    setDockOpen(open => { if (open && (dockTab === 'studio' || dockTab === 'screen')) return false; setDockTab(target); return true })
-  }, [advancedMode, dockTab, viewportMode])
+    const willOpen = !(dockOpen && (dockTab === 'studio' || dockTab === 'screen'))
+    if (willOpen) concedeLeftForDock(); setDockOpen(willOpen); if (willOpen) setDockTab(target)
+  }, [advancedMode, concedeLeftForDock, dockOpen, dockTab, setViewportMode])
   const toggleInboxDock = useCallback(() => {
-    autoClosedDockRef.current = false; setDockOpen(open => { if (open && dockTab === 'focus') return false; setDockTab('focus'); return true })
-  }, [dockTab])
+    autoClosedDockRef.current = false; const willOpen = !(dockOpen && dockTab === 'focus')
+    if (willOpen) concedeLeftForDock(); setDockOpen(willOpen); if (willOpen) setDockTab('focus')
+  }, [concedeLeftForDock, dockOpen, dockTab])
   const handleDockTabChange = useCallback((tab: DockTabId) => { setDockTab(tab); if (tab === 'studio' || tab === 'screen') setViewportMode(tab) }, [setViewportMode])
   const handleCloseDock = useCallback(() => { autoClosedDockRef.current = false; setDockOpen(false) }, [])
   const openTaskInspector = useCallback((taskId?: string, tab: TaskDetailTab = 'brief') => {
-    setSelectedTaskId(taskId ?? null); setTaskDetailTabReq(prev => ({ tab, seq: prev.seq + 1 })); openDockPane('tasks')
+    setAppPage('workspace'); setSelectedTaskId(taskId ?? null); setTaskDetailTabReq(prev => ({ tab, seq: prev.seq + 1 })); openDockPane('tasks')
   }, [openDockPane])
   const handleSelectTask = useCallback((id: string | null) => {
     setSelectedTaskId(id); setTaskDetailTabReq(prev => ({ tab: 'brief', seq: prev.seq + 1 }))
@@ -216,63 +224,41 @@ export function App() {
           onWorkflowUpdated={handleWorkflowUpdated} onOpenWorkflowRecipe={openPrecipitatedDraft} onToast={flashToast}
         />
       ) : (
-        <>
-          <Topbar
-            activeThread={activeThread} toast={toast} desktopView={desktopView} dockOpen={dockOpen} dockTab={dockTab}
-            theme={effectiveTheme} focusBadgeCount={totalFocusBadge} advancedMode={advancedMode} sidebarCollapsed={sidebarCollapsed}
-            onToggleViewport={toggleVisualViewport} onToggleSidebar={handleToggleSidebar} onChangeDesktopView={setDesktopView}
-            onToggleInspector={() => toggleDockTab(activeThread ? 'diff' : 'focus')} onOpenSwarms={() => openDockPane('swarms')}
-            onOpenRace={() => openRaceModal()} onOpenPersist={() => setDesktopView('persist')} onToggleTheme={toggleTheme}
-            onOpenGov={setGovTab} onBackToSecretary={() => selectChannel('secretary')}
-            onPrecipitateThread={activeThread ? () => void handlePrecipitateActiveThread() : undefined} onToast={flashToast}
-            rulings={wb.rulings} threads={wb.threads} tasks={wb.tasks} workflowRuns={wb.workflowRuns} livePulseItems={livePulse.items} imSignals={imInbox.signals}
-            onResolveRuling={wb.resolveRuling} onOpenFocusDock={toggleInboxDock} onOpenThread={selectChannel} onOpenTask={openTaskInspector} onOpenWorkflows={() => openDockPane('workflows')} onWorkflowRefresh={refreshWorkflows} onFocusRefresh={wb.refreshFocus}
-          />
-          <div className="workspace-body">
+        <div className="desktop-frame">
+          <div className="desktop-body">
             <ThreadSidebar
-              collapsed={sidebarCollapsed} activeId={activeId} dockOpen={dockOpen} dockTab={dockTab} theme={effectiveTheme}
-              advancedMode={advancedMode} conn={wb.conn} fleetLabel={fleetLabel} fleetCount={fleetCount} threads={wb.threads} reviewedThreads={reviewedThreads}
-              workspaces={wb.settings.workspaces} pendingRulingsCount={wb.rulings.length} focusBadgeCount={totalFocusBadge - attentionTasks}
-              attentionTasksCount={attentionTasks} activeSwarmsCount={activeSwarmsCount} secretaryBusy={wb.secBusy} creatingThread={creatingThread}
+              collapsed={sidebarCollapsed} activeId={activeId} appPage={appPage} settingsOpen={Boolean(govTab)} dockOpen={dockOpen} dockTab={dockTab}
+              theme={effectiveTheme} advancedMode={advancedMode} conn={wb.conn} fleetLabel={fleetLabel} fleetCount={fleetCount}
+              threads={wb.threads} reviewedThreads={reviewedThreads} workspaces={wb.settings.workspaces}
+              pendingRulingsCount={wb.rulings.length} focusBadgeCount={totalFocusBadge} attentionTasksCount={attentionTasks}
+              activeSwarmsCount={activeSwarmsCount} activeAgentsCount={activeAgentsCount} secretaryBusy={wb.secBusy} creatingThread={creatingThread}
               isLoopback={mobile.isLoopback} onOpenMobilePair={() => setShowMobilePair(true)} onMobileLogout={() => void mobile.logout()}
-              onOpenFleet={() => setShowFleetDrawer(true)} onSelect={selectChannel} onOpenFocus={toggleInboxDock} onOpenNew={quickCreateThread} onOpenCustomNew={openCustomNewThread}
+              onOpenFleet={() => setShowFleetDrawer(true)} onSelect={selectChannel} onSelectObservability={openObservability} onToggleCollapse={handleToggleSidebar}
+              onOpenFocus={() => { setAppPage('workspace'); toggleInboxDock() }} onOpenNew={quickCreateThread} onOpenCustomNew={openCustomNewThread}
               onOpenRace={() => openRaceModal()} onOpenSwarm={() => openSwarmModal()} onOpenImport={() => setShowImport(true)}
               onOpenGov={setGovTab} onOpenCmdK={() => setShowCmdK(true)} onToggleTheme={toggleTheme}
               onArchive={archiveThread} onRename={renameThread} onDelete={deleteThread}
             />
-            <DesktopSessionStage
-              desktopView={desktopView} activeThread={activeThread} threads={wb.threads} timeline={wb.timeline}
-              feed={wb.feed} tasks={wb.tasks} secBusy={wb.secBusy} secStream={wb.secStream} secTools={wb.secTools}
-              hasMore={wb.hasMore} rulings={wb.rulings} workflows={wb.workflows} connectors={wb.connectors} composerContext={composerContext}
-              harnesses={wb.harnesses} providers={wb.providers} settings={wb.settings} capabilities={composerCaps}
-              draftValue={drafts[activeId] ?? ''} onDraftChange={setActiveDraft} onLoadMore={loadMore} onSend={handleSend}
-              onAbort={handleAbort} onPromoteQueue={async qid => { if (activeThread) await api.promoteQueued(activeThread.id, qid) }}
-              onRemoveQueue={async qid => { if (activeThread) await api.removeQueued(activeThread.id, qid) }}
-              onSlashAction={handleSlash} onHashSwitch={handleHashSwitch} onResolveRuling={wb.resolveRuling}
-              onOpenTask={openTaskInspector} onOpenThread={selectChannel} onOpenFocus={() => openDockPane('focus')}
-              onConnectPrompt={setConnectPrompt} onTaskUpdated={wb.refreshTasks} onThreadUpdated={handleThreadUpdated} onOpenSettings={() => setGovTab('settings')} onInsertFileRef={insertFileRef}
-              onOpenMemory={() => setGovTab('memory')} onTombstoneMemory={wb.tombstoneMemory} onPinMemory={wb.pinMemory} memoryAttention={wb.memoryAttention} onResolveMemoryAttention={wb.resolveMemoryAttention} livePulseItems={livePulse.items}
-              doctor={wb.doctor} onRefreshDoctor={wb.refreshDoctor} onWorkflowUpdated={handleWorkflowUpdated} onOpenWorkflowRecipe={openPrecipitatedDraft} onToast={flashToast}
-            />
-            <DiffDock
-              open={dockOpen} activeTab={dockTab} theme={effectiveTheme} advancedMode={advancedMode} dreamerRunning={wb.dreamerRunning}
-              thread={activeThread} threads={wb.threads} reviewedThreads={reviewedThreads} tasks={wb.tasks} rulings={wb.rulings}
-              grants={wb.grants} watches={wb.watches} workspaces={wb.settings.workspaces} focusBadgeCount={totalFocusBadge}
-              memoryAttention={wb.memoryAttention} evalProposals={wb.evalProposals} secBusy={wb.secBusy}
-              onResolveMemoryAttention={wb.resolveMemoryAttention} onAdoptProposal={handleAdoptProposal} onOpenModules={() => setGovTab('modules')}
-              workflowRuns={wb.workflowRuns} workItems={wb.workItems} swarms={wb.swarms} recentSwarmPosts={wb.recentSwarmPosts}
-              selectedSwarmId={selectedSwarmId} harnesses={wb.harnesses} providers={wb.providers} selectedTaskId={selectedTaskId}
-              taskDetailTab={taskDetailTabReq.tab} taskDetailTabSeq={taskDetailTabReq.seq}
-              onSelectTask={handleSelectTask} onSelectSwarm={setSelectedSwarmId} onSwarmUpdated={handleSwarmUpdated}
-              onOpenNewSwarm={() => openSwarmModal()} onOpenThread={selectChannel} onResolveRuling={wb.resolveRuling}
-              onRevokeGrant={wb.revokeGrant} onTabChange={handleDockTabChange} onClose={handleCloseDock}
-              onThreadUpdated={() => handleThreadUpdated()} onTaskUpdated={wb.refreshTasks} onFocusRefresh={wb.refreshFocus}
-              onWorkflowRefresh={refreshWorkflows} onPrecipitateDraft={openPrecipitatedDraft} onOpenConnectors={() => setGovTab('connectors')}
-              onSpawnedThread={(th, prompt) => { wb.setThreads(prev => [th, ...prev.filter(x => x.id !== th.id)]); selectChannel(th.id); setDrafts(prev => ({ ...prev, [th.id]: prompt })) }}
-              onPrefillPrompt={setActiveDraft} onToast={flashToast}
-            />
+            <div className="desktop-canvas-wrap">
+              <div className="desktop-canvas">
+                {appPage === 'observability' ? (
+                  <ObservabilityPage theme={effectiveTheme} threads={wb.threads} reviewedThreads={reviewedThreads} tasks={wb.tasks} rulings={wb.rulings} secBusy={wb.secBusy} focusBadgeCount={totalFocusBadge} dreamerRunning={wb.dreamerRunning} onOpenThread={selectChannel} onOpenTask={id => openTaskInspector(id)} onOpenFocus={() => { setAppPage('workspace'); openDockPane('focus') }} onResolveRuling={wb.resolveRuling} onThreadUpdated={() => handleThreadUpdated()} onBackToWorkspace={() => setAppPage('workspace')} onOpenSettings={setGovTab} onToast={flashToast} />
+                ) : (
+                  <Topbar hideRailActions activeThread={activeThread} toast={toast} desktopView={desktopView} dockOpen={dockOpen} dockTab={dockTab} theme={effectiveTheme} focusBadgeCount={totalFocusBadge} advancedMode={advancedMode} sidebarCollapsed={sidebarCollapsed} onToggleViewport={toggleVisualViewport} onToggleSidebar={handleToggleSidebar} onChangeDesktopView={setDesktopView} onToggleInspector={() => toggleDockTab(activeThread ? 'diff' : 'focus')} onOpenSwarms={() => openDockPane('swarms')} onOpenRace={() => openRaceModal()} onOpenPersist={() => setDesktopView('persist')} onToggleTheme={toggleTheme} onOpenGov={setGovTab} onBackToSecretary={() => selectChannel('secretary')} onPrecipitateThread={activeThread ? () => void handlePrecipitateActiveThread() : undefined} onToast={flashToast} rulings={wb.rulings} threads={wb.threads} tasks={wb.tasks} workflowRuns={wb.workflowRuns} livePulseItems={livePulse.items} imSignals={imInbox.signals} onResolveRuling={wb.resolveRuling} onOpenFocusDock={toggleInboxDock} onOpenThread={selectChannel} onOpenTask={openTaskInspector} onOpenWorkflows={() => openDockPane('workflows')} onWorkflowRefresh={refreshWorkflows} onFocusRefresh={wb.refreshFocus} />
+                )}
+                <div className={`workspace-body${appPage === 'observability' ? ' is-hidden' : ''}`}>
+                  <DesktopSessionStage hideInlineDoctor desktopView={desktopView} activeThread={activeThread} threads={wb.threads} timeline={wb.timeline} feed={wb.feed} tasks={wb.tasks} secBusy={wb.secBusy} secStream={wb.secStream} secTools={wb.secTools} hasMore={wb.hasMore} rulings={wb.rulings} workflows={wb.workflows} connectors={wb.connectors} composerContext={composerContext} harnesses={wb.harnesses} providers={wb.providers} settings={wb.settings} capabilities={composerCaps} draftValue={drafts[activeId] ?? ''} onDraftChange={setActiveDraft} onLoadMore={loadMore} onSend={handleSend} onAbort={handleAbort} onPromoteQueue={async qid => { if (activeThread) await api.promoteQueued(activeThread.id, qid) }} onRemoveQueue={async qid => { if (activeThread) await api.removeQueued(activeThread.id, qid) }} onSlashAction={handleSlash} onHashSwitch={handleHashSwitch} onResolveRuling={wb.resolveRuling} onOpenTask={openTaskInspector} onOpenThread={selectChannel} onOpenFocus={() => openDockPane('focus')} onConnectPrompt={setConnectPrompt} onTaskUpdated={wb.refreshTasks} onThreadUpdated={handleThreadUpdated} onOpenSettings={() => setGovTab('settings')} onOpenObservability={openObservability} onInsertFileRef={insertFileRef} onOpenMemory={() => setGovTab('memory')} onTombstoneMemory={wb.tombstoneMemory} onPinMemory={wb.pinMemory} memoryAttention={wb.memoryAttention} onResolveMemoryAttention={wb.resolveMemoryAttention} livePulseItems={livePulse.items} doctor={wb.doctor} onRefreshDoctor={wb.refreshDoctor} onWorkflowUpdated={handleWorkflowUpdated} onOpenWorkflowRecipe={openPrecipitatedDraft} onToast={flashToast} />
+                  <DiffDock open={dockOpen} activeTab={dockTab} theme={effectiveTheme} advancedMode={advancedMode} dreamerRunning={wb.dreamerRunning} thread={activeThread} threads={wb.threads} reviewedThreads={reviewedThreads} tasks={wb.tasks} rulings={wb.rulings} grants={wb.grants} watches={wb.watches} workspaces={wb.settings.workspaces} focusBadgeCount={totalFocusBadge} memoryAttention={wb.memoryAttention} evalProposals={wb.evalProposals} secBusy={wb.secBusy} onResolveMemoryAttention={wb.resolveMemoryAttention} onAdoptProposal={handleAdoptProposal} onOpenModules={() => setGovTab('modules')} workflowRuns={wb.workflowRuns} workItems={wb.workItems} swarms={wb.swarms} recentSwarmPosts={wb.recentSwarmPosts} selectedSwarmId={selectedSwarmId} harnesses={wb.harnesses} providers={wb.providers} selectedTaskId={selectedTaskId} taskDetailTab={taskDetailTabReq.tab} taskDetailTabSeq={taskDetailTabReq.seq} onSelectTask={handleSelectTask} onSelectSwarm={setSelectedSwarmId} onSwarmUpdated={handleSwarmUpdated} onOpenNewSwarm={() => openSwarmModal()} onOpenThread={selectChannel} onResolveRuling={wb.resolveRuling} onRevokeGrant={wb.revokeGrant} onTabChange={handleDockTabChange} onClose={handleCloseDock} onThreadUpdated={() => handleThreadUpdated()} onTaskUpdated={wb.refreshTasks} onFocusRefresh={wb.refreshFocus} onWorkflowRefresh={refreshWorkflows} onPrecipitateDraft={openPrecipitatedDraft} onOpenConnectors={() => setGovTab('connectors')} onSpawnedThread={(th, prompt) => { wb.setThreads(prev => [th, ...prev.filter(x => x.id !== th.id)]); selectChannel(th.id); setDrafts(prev => ({ ...prev, [th.id]: prompt })) }} onPrefillPrompt={setActiveDraft} onToast={flashToast} />
+                </div>
+              </div>
+            </div>
           </div>
-        </>
+          <StatusBar
+            threads={wb.threads} tasks={wb.tasks} secBusy={wb.secBusy} doctor={wb.doctor}
+            conn={wb.conn} fleetLabel={fleetLabel} fleetCount={fleetCount}
+            onOpenObservability={openObservability} onOpenFleet={() => setShowFleetDrawer(true)} onOpenSettings={setGovTab}
+          />
+        </div>
       )}
       </div>
 
@@ -281,7 +267,7 @@ export function App() {
         providers={wb.providers} workflows={wb.workflows} connectors={wb.connectors} connectorPresets={wb.connectorPresets}
         advancedMode={advancedMode} onToggleAdvanced={() => setAdvancedMode(v => !v)}
         showNew={showNew} newWsId={newWsId} showImport={showImport} showRace={showRace} racePrefillPrompt={racePrefillPrompt}
-        showSwarm={showSwarm} swarmPrefillGoal={swarmPrefillGoal} showCmdK={showCmdK} govTab={govTab} draftRecipe={draftRecipe}
+        showSwarm={showSwarm} swarmPrefillGoal={swarmPrefillGoal} showCmdK={showCmdK} govTab={govTab} focusBadgeCount={totalFocusBadge} draftRecipe={draftRecipe}
         connectPrompt={connectPrompt} showMobilePair={showMobilePair} onCloseNew={() => setShowNew(false)}
         onCloseImport={() => setShowImport(false)} onCloseRace={() => setShowRace(false)} onCloseSwarm={() => setShowSwarm(false)}
         onCloseCmdK={() => setShowCmdK(false)} onCloseGov={() => setGovTab(null)} onCloseConnect={() => setConnectPrompt(null)}

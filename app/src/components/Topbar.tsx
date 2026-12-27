@@ -13,7 +13,7 @@ import { TopbarFocusPopover } from './TopbarFocusPopover'
 interface TopbarProps {
   readonly activeThread?: ThreadRecord; readonly toast: string; readonly desktopView: DesktopSessionView
   readonly dockOpen: boolean; readonly dockTab: DockTabId; readonly theme: 'light' | 'dark'
-  readonly focusBadgeCount: number; readonly advancedMode: boolean; readonly sidebarCollapsed?: boolean
+  readonly focusBadgeCount: number; readonly advancedMode: boolean; readonly sidebarCollapsed?: boolean; readonly hideRailActions?: boolean
   readonly rulings?: readonly RulingItem[]; readonly threads?: readonly ThreadRecord[]; readonly tasks?: readonly TaskRecord[]
   readonly workflowRuns?: readonly WorkflowRunRecord[]; readonly livePulseItems?: readonly IslandPulseLike[]
   readonly imSignals?: readonly IslandImSignalLike[]
@@ -102,9 +102,11 @@ export function Topbar(props: TopbarProps) {
   return (
     <header className="topbar">
       <div className="topbar-left">
-        <button type="button" className="btn btn-ghost btn-sm" onClick={props.onToggleSidebar} title="展开/收起会话列表 (⌘B)" aria-label="展开/收起左栏 (⌘B)">
-          <PanelLeft size={15} />
-        </button>
+        {!props.hideRailActions && (
+          <button type="button" className="btn btn-ghost btn-sm" onClick={props.onToggleSidebar} title="展开/收起会话列表 (⌘B)" aria-label="展开/收起左栏 (⌘B)">
+            <PanelLeft size={15} />
+          </button>
+        )}
         {th && (
           <button type="button" className="btn btn-ghost btn-sm topbar-back-btn" onClick={props.onBackToSecretary} title="返回总秘主入口">
             <ArrowLeft size={14} /><span>总秘</span>
@@ -143,14 +145,16 @@ export function Topbar(props: TopbarProps) {
       </div>
 
       <div className="topbar-right">
-        <button
-          type="button" className={`btn btn-ghost btn-sm${viewportActive ? ' is-active' : ''}`}
-          onClick={props.onToggleViewport} aria-pressed={viewportActive}
-          title={props.advancedMode ? '展开/收起实景视口（工坊 / 远程屏幕）' : '展开/收起像素工坊'}
-          aria-label="展开/收起实景视口（工作室 / 远程屏幕）"
-        >
-          <Monitor size={15} />
-        </button>
+        {(!props.hideRailActions || props.advancedMode) && (
+          <button
+            type="button" className={`btn btn-ghost btn-sm${viewportActive ? ' is-active' : ''}`}
+            onClick={props.onToggleViewport} aria-pressed={viewportActive}
+            title={props.advancedMode ? '展开/收起实景视口（工坊 / 远程屏幕）' : '展开/收起像素工坊'}
+            aria-label="展开/收起实景视口（工作室 / 远程屏幕）"
+          >
+            <Monitor size={15} />
+          </button>
+        )}
         {th && (
           <button
             type="button" className={`btn btn-ghost btn-sm topbar-badge-btn${inspectorActive ? ' is-active' : ''}`}
@@ -159,7 +163,7 @@ export function Topbar(props: TopbarProps) {
             <Columns2 size={15} />
           </button>
         )}
-        {(!th || props.focusBadgeCount > 0 || island.totalQuickCount > 0) && (
+        {((!th && !props.hideRailActions) || props.focusBadgeCount > 0 || island.totalQuickCount > 0) && (
           <div ref={focusRef} className="menu-wrap">
             <button
               type="button" className={`btn btn-ghost btn-sm topbar-badge-btn${focusDockOpen || focusOpen ? ' is-active' : ''}`}
@@ -172,7 +176,7 @@ export function Topbar(props: TopbarProps) {
           </div>
         )}
 
-        {!th && props.sidebarCollapsed !== false && (
+        {!props.hideRailActions && !th && props.sidebarCollapsed !== false && (
           <>
             <button type="button" className="btn btn-ghost btn-sm" onClick={props.onToggleTheme} title={props.theme === 'dark' ? '切换日光宣纸浅色' : '切换深夜胡桃暗色'} aria-label="切换主题">
               {props.theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 
 export type UiThemePref = 'dark' | 'light' | 'system'
-export type UiPaletteId = 'atelier' | 'graphite' | 'terracotta'
-export type UiAccentId = 'ink' | 'sage' | 'slate' | 'brass' | 'rust'
+export type UiPaletteId = 'mist' | 'graphite' | 'atelier' | 'terracotta'
+export type UiAccentId = 'mist' | 'ink' | 'sage' | 'slate' | 'brass' | 'rust'
 export type UiDensity = 'comfortable' | 'compact'
 export type UiChatWidth = 'standard' | 'wide'
 export type UiFontScale = 'sm' | 'md' | 'lg'
@@ -25,7 +25,7 @@ export const UI_PREFS_EVENT = 'dsh:ui-prefs'
 export const MAX_RECENT_MODELS = 5
 
 export const DEFAULT_UI_PREFS: UiPrefs = {
-  themeMode: 'dark', palette: 'atelier', accent: 'ink',
+  themeMode: 'dark', palette: 'mist', accent: 'mist',
   density: 'comfortable', chatWidth: 'standard',
   uiFontScale: 'md', codeFontScale: 'md',
   sendKey: 'enter', busyFollowUp: 'steer',
@@ -34,8 +34,8 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
 }
 
 const THEME_MODES: readonly UiThemePref[] = ['dark', 'light', 'system']
-const PALETTE_IDS: readonly UiPaletteId[] = ['atelier', 'graphite', 'terracotta']
-const ACCENT_IDS: readonly UiAccentId[] = ['ink', 'sage', 'slate', 'brass', 'rust']
+const PALETTE_IDS: readonly UiPaletteId[] = ['mist', 'graphite', 'atelier', 'terracotta']
+const ACCENT_IDS: readonly UiAccentId[] = ['mist', 'ink', 'sage', 'slate', 'brass', 'rust']
 const DENSITIES: readonly UiDensity[] = ['comfortable', 'compact']
 const CHAT_WIDTHS: readonly UiChatWidth[] = ['standard', 'wide']
 const FONT_SCALES: readonly UiFontScale[] = ['sm', 'md', 'lg']
@@ -159,9 +159,9 @@ export function applyUiPrefsToDom(prefs: UiPrefs, resolvedTheme: 'dark' | 'light
   if (typeof document === 'undefined') return
   const ds = document.documentElement.dataset
   ds.theme = resolvedTheme
-  if (prefs.palette === 'atelier') delete ds.palette
+  if (prefs.palette === 'mist') delete ds.palette
   else ds.palette = prefs.palette
-  if (prefs.accent === 'ink') delete ds.accent
+  if (prefs.accent === 'mist') delete ds.accent
   else ds.accent = prefs.accent
   ds.density = prefs.density
   ds.chatWidth = prefs.chatWidth

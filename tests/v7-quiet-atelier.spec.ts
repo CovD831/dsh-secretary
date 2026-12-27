@@ -67,7 +67,7 @@ describe('v7.0 Quiet Atelier: warm charcoal dark + daylight paper light + calm d
       expect(combined.toLowerCase(), `banned cold slate token ${banned}`).not.toContain(banned)
     }
     expect(readRel('app/index.html')).toContain('data-theme="dark"')
-    expect(readRel('app/index.html')).toContain('content="#161514"')
+    expect(readRel('app/index.html')).toContain('content="#1a1e28"')
     expect(tokensCss).toContain('--highlight-top:')
     expect(tokensCss).toContain('--text-display:')
     expect(tokensCss).toContain('--stage-max-w:')
@@ -122,9 +122,10 @@ describe('v7.0 Quiet Atelier: warm charcoal dark + daylight paper light + calm d
     const topbar = readRel('app/src/components/Topbar.tsx')
 
     expect(app).toContain("usePersistentChoice<'dark' | 'light'>('dsh_theme', THEME_MODES, 'dark')")
-    expect(app).toContain("usePersistentFlag('dsh.sidebar.collapsed', true)")
+    expect(app).toContain("usePersistentFlag('dsh.sidebar.collapsed', () => typeof window !== 'undefined' && window.innerWidth < 1024)")
     expect(app).toContain("usePersistentFlag('dsh.ui.advanced', false)")
-    expect(app).toContain("useState<DockTabId>('studio')")
+    expect(app).toContain('useState<boolean>(false)')
+    expect(app).toContain("useState<DockTabId>('focus')")
     expect(app).toContain('window.innerWidth >= 1024')
     expect(app).toContain('quickCreateThread')
     expect(app).toContain('api.createThread({ workspaceId: targetWsId })')

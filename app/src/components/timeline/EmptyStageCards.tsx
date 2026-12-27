@@ -101,25 +101,21 @@ export function EmptyStageCards(props: EmptyStageCardsProps) {
     <div className="starter-grid starter-card-list">
       {cards.map((s) => {
         const Icon = ICONS[s.id] ?? FileText
+        const tip = `${s.desc} · ${s.dest}`
         return (
           <div key={s.id} className="starter-card">
             <button
               type="button"
               className="starter-card-main"
               data-testid={`starter-run-${s.id}`}
+              title={tip}
               onClick={() => handlePrimary(s)}
             >
               <span className={`starter-card-ico is-${s.tone}`} aria-hidden="true">
-                <Icon size={16} />
+                <Icon size={14} />
               </span>
-              <span className="starter-card-body">
-                <span className="starter-card-head">
-                  <span className="starter-card-title">{s.label}</span>
-                  {s.action === 'edit' && <span className="starter-card-mode">先编辑</span>}
-                </span>
-                <span className="starter-card-desc">{s.desc}</span>
-                <span className="starter-card-dest">{s.dest}</span>
-              </span>
+              <span className="starter-card-title">{s.label}</span>
+              {s.action === 'edit' && <span className="starter-card-mode">先编辑</span>}
             </button>
             {s.action === 'send' && (
               <button
@@ -130,7 +126,7 @@ export function EmptyStageCards(props: EmptyStageCardsProps) {
                 aria-label={`先编辑「${s.label}」`}
                 onClick={() => props.onStarterPick?.(s.text)}
               >
-                <Pencil size={13} />
+                <Pencil size={12} />
               </button>
             )}
           </div>

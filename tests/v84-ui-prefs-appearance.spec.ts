@@ -119,8 +119,8 @@ describe('v84 ui-prefs, controlled palettes/accents, composer & timeline prefs',
     const onEvt = (e: Event) => events.push((e as CustomEvent).detail)
     window.addEventListener(UI_PREFS_EVENT, onEvt)
     try {
-      const updated = patchUiPrefs({ palette: 'graphite', accent: 'sage', density: 'compact' })
-      expect(updated.palette).toBe('graphite')
+      const updated = patchUiPrefs({ palette: 'atelier', accent: 'sage', density: 'compact' })
+      expect(updated.palette).toBe('atelier')
       expect(updated.accent).toBe('sage')
       expect(updated.density).toBe('compact')
       expect(updated.expandToolsByDefault).toBe(true)
@@ -172,12 +172,34 @@ describe('v84 ui-prefs, controlled palettes/accents, composer & timeline prefs',
     expect(document.documentElement.dataset.codeSize).toBe('md')
   })
 
-  it('passes WCAG AA >= 4.5:1 across graphite/terracotta palettes and all 4 accents in light and dark modes', () => {
+  it('passes WCAG AA >= 4.5:1 across mist default + graphite/atelier/terracotta palettes and all 5 accents in light and dark modes', () => {
     const tokensCss = readFileSync(join(process.cwd(), 'app/src/styles/tokens.css'), 'utf8')
     const baseLight = parseBlockTokens(tokensCss, ':root')
     const baseDark = parseBlockTokens(tokensCss, '[data-theme="dark"]')
 
-    for (const palette of ['graphite', 'terracotta'] as const) {
+    for (const [mode, t] of [['light', baseLight], ['dark', baseDark]] as const) {
+      const desk = parseHex(t['--bg-desk']!)
+      const panel = parseHex(t['--bg-panel']!)
+      const sheet = parseHex(t['--bg-sheet']!)
+      const subtle = parseHex(t['--bg-subtle']!)
+      const surfaces: ReadonlyArray<readonly [string, RGB]> = [
+        ['desk', desk], ['panel', panel], ['sheet', sheet], ['subtle', subtle],
+        ['wash@panel', compositeOver(t['--bg-wash']!, panel)],
+        ['hover@panel', compositeOver(t['--bg-wash-hover']!, panel)],
+        ['hover@subtle', compositeOver(t['--bg-wash-hover']!, subtle)],
+      ]
+      for (const inkKey of ['--ink', '--ink-secondary', '--ink-muted', '--hl-comment']) {
+        const fg = parseHex(t[inkKey]!)
+        for (const [sName, bg] of surfaces) {
+          const ratio = contrastRatio(fg, bg)
+          expect(ratio, `mist/${mode} ${inkKey}@${sName} (${ratio.toFixed(2)}:1)`).toBeGreaterThanOrEqual(4.5)
+        }
+      }
+      expect(contrastRatio(parseHex(t['--cta-ink']!), parseHex(t['--cta-bg']!)), `mist/${mode} CTA`).toBeGreaterThanOrEqual(4.5)
+      expect(contrastRatio(parseHex(t['--cta-ink']!), parseHex(t['--cta-hover']!)), `mist/${mode} CTA hover`).toBeGreaterThanOrEqual(4.5)
+    }
+
+    for (const palette of ['graphite', 'atelier', 'terracotta'] as const) {
       for (const [mode, base, sel] of [
         ['light', baseLight, `[data-palette="${palette}"]`],
         ['dark', baseDark, `[data-theme="dark"][data-palette="${palette}"]`],
@@ -217,7 +239,7 @@ describe('v84 ui-prefs, controlled palettes/accents, composer & timeline prefs',
       }
     }
 
-    for (const accent of ['sage', 'slate', 'brass', 'rust'] as const) {
+    for (const accent of ['ink', 'sage', 'slate', 'brass', 'rust'] as const) {
       for (const [mode, sel] of [
         ['light', `[data-accent="${accent}"]`],
         ['dark', `[data-theme="dark"][data-accent="${accent}"]`],

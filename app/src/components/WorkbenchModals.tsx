@@ -38,6 +38,7 @@ interface WorkbenchModalsProps {
   readonly swarmPrefillGoal: string
   readonly showCmdK: boolean
   readonly govTab: GovTabId | null
+  readonly focusBadgeCount?: number
   readonly draftRecipe: WorkflowRecipe | null
   readonly connectPrompt: ConnectorPromptMeta | null
   readonly showMobilePair: boolean
@@ -125,6 +126,7 @@ export function WorkbenchModals(props: WorkbenchModalsProps) {
           initialTab={props.govTab}
           advancedMode={props.advancedMode}
           onToggleAdvanced={props.onToggleAdvanced}
+          focusBadgeCount={props.focusBadgeCount}
           settings={props.settings}
           providers={props.providers}
           harnesses={props.harnesses}

@@ -10,15 +10,17 @@ import type { AppSettings } from '../../types'
 import { SegmentedControl, type SegmentedOption } from './SegmentedControl'
 
 const THEME_OPTIONS: readonly SegmentedOption<UiThemePref>[] = [
-  { value: 'dark', label: '深夜胡桃' }, { value: 'light', label: '日光宣纸' }, { value: 'system', label: '跟随系统' },
+  { value: 'dark', label: '深色' }, { value: 'light', label: '浅色' }, { value: 'system', label: '跟随系统' },
 ]
 const PALETTE_OPTIONS: readonly SegmentedOption<UiPaletteId>[] = [
-  { value: 'atelier', label: <><span className="swatch-dot is-atelier" aria-hidden="true" />静谧书房</> },
-  { value: 'graphite', label: <><span className="swatch-dot is-graphite" aria-hidden="true" />石墨灰</> },
+  { value: 'mist', label: <><span className="swatch-dot is-mist" aria-hidden="true" />雾蓝冷灰</> },
+  { value: 'graphite', label: <><span className="swatch-dot is-graphite" aria-hidden="true" />纯粹石墨</> },
+  { value: 'atelier', label: <><span className="swatch-dot is-atelier" aria-hidden="true" />胡桃书房</> },
   { value: 'terracotta', label: <><span className="swatch-dot is-terracotta" aria-hidden="true" />暖陶</> },
 ]
 const ACCENT_OPTIONS: readonly SegmentedOption<UiAccentId>[] = [
-  { value: 'ink', label: <><span className="swatch-dot is-accent-ink" aria-hidden="true" />默认墨色</> },
+  { value: 'mist', label: <><span className="swatch-dot is-accent-mist" aria-hidden="true" />跟随色板</> },
+  { value: 'ink', label: <><span className="swatch-dot is-accent-ink" aria-hidden="true" />纯墨</> },
   { value: 'sage', label: <><span className="swatch-dot is-accent-sage" aria-hidden="true" />松针绿</> },
   { value: 'slate', label: <><span className="swatch-dot is-accent-slate" aria-hidden="true" />静墨蓝</> },
   { value: 'brass', label: <><span className="swatch-dot is-accent-brass" aria-hidden="true" />暖琥珀</> },
@@ -110,22 +112,22 @@ export function SettingsAppearancePanel(props: {
 
   const appearanceBlock = (
     <div className="gov-pref-list">
-      <PrefRow id="appearance-theme" title="明暗模式" desc="即时切换暗色、亮色或跟随操作系统外观。">
+      <PrefRow id="appearance-theme" title="明暗模式" desc="暗色、浅色或跟随系统">
         <SegmentedControl testId="pref-theme" ariaLabel="明暗模式"
           options={THEME_OPTIONS} value={prefs.themeMode} onChange={v => update({ themeMode: v })} />
       </PrefRow>
 
-      <PrefRow id="appearance-palette" title="精选主题包" desc="默认静谧书房暖炭与宣纸，所有色板均通过 WCAG AA 对比度校验。">
-        <SegmentedControl testId="pref-palette" ariaLabel="精选主题包"
+      <PrefRow id="appearance-palette" title="界面色板" desc="默认雾蓝冷灰，全色板达 WCAG AA">
+        <SegmentedControl testId="pref-palette" ariaLabel="界面色板"
           options={PALETTE_OPTIONS} value={prefs.palette} onChange={v => update({ palette: v })} />
       </PrefRow>
 
-      <PrefRow id="appearance-accent" title="强调色" desc="仅作用于主操作按钮与高亮选中态，保持画面克制安静。">
+      <PrefRow id="appearance-accent" title="强调色" desc="用于主操作按钮与聚焦态">
         <SegmentedControl testId="pref-accent" ariaLabel="强调色"
           options={ACCENT_OPTIONS} value={prefs.accent} onChange={v => update({ accent: v })} />
       </PrefRow>
 
-      <PrefRow id="appearance-font" title="字号比例" desc="分别调节界面对话正文与代码输出字号。">
+      <PrefRow id="appearance-font" title="字号比例" desc="对话正文与代码输出字号">
         <div className="gov-seg-stack">
           <div className="gov-seg-labeled">
             <span className="gov-seg-label">界面</span>
@@ -140,7 +142,7 @@ export function SettingsAppearancePanel(props: {
         </div>
       </PrefRow>
 
-      <PrefRow id="appearance-layout" title="密度与对话列宽" desc="调整控件行高与主阅读列的最大宽度，支持一键恢复默认。">
+      <PrefRow id="appearance-layout" title="密度与对话列宽" desc="调整控件行高与阅读列宽">
         <div className="gov-seg-stack">
           <div className="gov-seg-labeled">
             <span className="gov-seg-label">密度</span>
@@ -162,27 +164,27 @@ export function SettingsAppearancePanel(props: {
 
   const interactionBlock = (
     <div className="gov-pref-list">
-      <PrefRow id="interaction-sendkey" title="发送快捷键" desc="Shift+Enter 始终换行；可按习惯切换单行或多行发送键。">
+      <PrefRow id="interaction-sendkey" title="发送快捷键" desc="Shift+Enter 换行，可切换发送键">
         <SegmentedControl size="xs" testId="pref-send-key" ariaLabel="发送快捷键"
           options={SEND_KEY_OPTIONS} value={prefs.sendKey} onChange={v => update({ sendKey: v })} />
       </PrefRow>
 
-      <PrefRow id="interaction-followup" title="运行中跟进消息默认动作" desc="模型输出期间发出的新消息是立即插队纠偏还是排入下一轮。">
+      <PrefRow id="interaction-followup" title="运行中跟进策略" desc="输出期间新消息插队或排队">
         <SegmentedControl testId="pref-followup" ariaLabel="运行中跟进策略"
           options={FOLLOW_UP_OPTIONS} value={prefs.busyFollowUp} onChange={v => update({ busyFollowUp: v })} />
       </PrefRow>
 
-      <PrefRow id="interaction-tools" title="工具与思考过程展示" desc="默认展开回合工具明细（关闭时保持静默折叠轨迹）。" asLabel>
+      <PrefRow id="interaction-tools" title="工具与思考展示" desc="默认展开或折叠工具调用明细" asLabel>
         <input type="checkbox" data-testid="pref-expand-tools" checked={prefs.expandToolsByDefault}
           onChange={e => update({ expandToolsByDefault: e.target.checked })} />
       </PrefRow>
 
-      <PrefRow id="interaction-telemetry" title="输入框上下文水位" desc="显示工位 Token 用量与缓存命中水位胶囊。" asLabel>
+      <PrefRow id="interaction-telemetry" title="输入框上下文水位" desc="展示会话用量与缓存命中率" asLabel>
         <input type="checkbox" data-testid="pref-context-telemetry" checked={prefs.showContextTelemetry}
           onChange={e => update({ showContextTelemetry: e.target.checked })} />
       </PrefRow>
 
-      <PrefRow id="interaction-briefing" title="子任务完工汇报方式" desc="影响后台工位完成后的总秘汇报行为，切换即生效。">
+      <PrefRow id="interaction-briefing" title="子任务完工汇报" desc="完工后总秘主述或仅展示回执">
         <SegmentedControl size="xs" testId="pref-briefing-mode" ariaLabel="子任务完工汇报方式"
           disabled={savingBriefing} options={BRIEFING_OPTIONS} value={briefingMode}
           onChange={v => void saveBriefingMode(v)} />

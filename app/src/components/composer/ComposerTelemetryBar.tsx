@@ -11,6 +11,7 @@ export interface ComposerTelemetryBarProps {
   readonly feed?: readonly FeedEntry[]
   readonly maxTaskTokens?: number | null
   readonly onSuggestHandoff?: () => void
+  readonly onOpenObservability?: () => void
 }
 
 export function ComposerTelemetryBar(props: ComposerTelemetryBarProps) {
@@ -88,15 +89,27 @@ export function ComposerTelemetryBar(props: ComposerTelemetryBarProps) {
               <span className="mono tabular">{val}</span>
             </div>
           ))}
-          {view.warn && props.onSuggestHandoff && (
+          {((view.warn && props.onSuggestHandoff) || props.onOpenObservability) && (
             <div className="composer-telemetry-pop-foot">
-              <button
-                type="button"
-                className="btn btn-ghost btn-xs"
-                onClick={() => { setOpen(false); props.onSuggestHandoff?.() }}
-              >
-                <ArrowRightLeft size={12} /> /handoff 交接会话
-              </button>
+              {props.onOpenObservability && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-xs"
+                  data-testid="telemetry-open-observability"
+                  onClick={() => { setOpen(false); props.onOpenObservability?.() }}
+                >
+                  态势与用量 →
+                </button>
+              )}
+              {view.warn && props.onSuggestHandoff && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-xs"
+                  onClick={() => { setOpen(false); props.onSuggestHandoff?.() }}
+                >
+                  <ArrowRightLeft size={12} /> /handoff 交接会话
+                </button>
+              )}
             </div>
           )}
         </div>
