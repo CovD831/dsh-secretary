@@ -463,3 +463,43 @@
 - **证伪单测**: `tests/v815-w19-w23-kv-cache-and-runtime.spec.ts`, `tests/v815-w19-w23-ui-soak-fixes.spec.ts`
 - **淘汰条件**: 若未来 `@earendil-works/pi-ai` / `pi-coding-agent` 原生支持自定义网关亲和头、工具名别名映射与有状态迟滞上下文裁剪，可渐进下线外围包装胶水（`Simplify`）。
 
+## [MECH-047] 应用内双模语音转写、工作区术语对齐与截屏口述联动
+- **状态**: active
+- **动作**: Add
+- **来源**: 吸收 `Blurt`（`AGIHunt/blurt`）多模态口述+截图派单工作流并规避纯浏览器 `webkitSpeechRecognition` 国内断网/PWA 失效缺陷 · `src/runtime/voice/voice-asr.ts` + `src/server/voice-routes.ts` + `app/src/hooks/useVoiceDictation.ts` + `app/src/components/composer/{RichComposer,ComposerPlusMenu}.tsx` + `app/src/lib/api-ext.ts`
+- **根因契约**: ① 原 `RichComposer` 仅依赖浏览器 `SpeechRecognition / webkitSpeechRecognition`，在 Chrome 强连不可达远端服务、在 Safari/移动端断句差且在局域网 HTTP 非安全上下文下静默失效；现改为 `useVoiceDictation` 通过 `MediaRecorder` 采集音频并提交 `POST /api/voice/transcribe`，对非 HTTPS 局域网与缺失录音权限给出明确引导而非假可用；② 后端 `voice-asr.ts` 支持复用 Vault BYOK 云端 `/audio/transcriptions`（自动优先 SiliconFlow `SenseVoiceSmall` / Groq / OpenAI 兼容接口）与本地离线 `sherpa-onnx-offline` / `whisper-cli` 双模路由（敏感配置路径直接 400 硬拦截，未配置诚实返回 503），并深度扫描活跃工作区目录词表注入 `prompt` 且对转写结果执行驼峰/连字符术语纠偏与 Vault 密钥脱敏；③ `+` 菜单新增「抓拍屏幕并口述」直接联动只读 `GET /api/screen/frame` 附件上传与即时录音，补齐「截图吐槽派活」闭环且零引入 Electron 或全局键鼠钩子。
+- **提升了什么**: 桌面 Web 与手机 HTTPS PWA 均具备可控可配的高精度应用内语音输入与代码术语纠偏，并可一键抓拍桌面画面同步口述派单，保持总秘入口归一化且 `RichComposer` 体量回落至 274 行以内。
+- **损害与代价**: 新增 `voice-asr.ts`、`voice-routes.ts` 与 `useVoiceDictation.ts`；单段音频上限 12MB（HTTP JSON 限制 18MB）；局域网裸 HTTP 访问受浏览器安全上下文物理限制仍需切换 HTTPS Tunnel/Relay 或使用系统键盘语音。
+- **证伪单测**: `tests/v816-voice-and-desktop-control.spec.ts`
+- **淘汰条件**: 若未来所有主流内置宿主均转为自带统一低延迟原生语音流协议或系统壳提供标准化输入通道，可将应用内录音与转写胶水简化为宿主桥接（`Simplify`）。
+
+## [MECH-048] 受控桌面手眼（`desktop` 能力包）AX 优先路由与四重物理安全闸
+- **状态**: active
+- **动作**: Add
+- **来源**: 吸收 `DeskDive`（`lymvista/DeskDive`）物理接管熔断与本地硬门思想，弥补 `ego-browser` 无法操作非网页原生桌面应用的盲区 · `src/runtime/desktop/{safety,driver,tools,index}.ts` + `src/runtime/{capabilities,sandbox-risk,worker-guard}.ts` + `src/policy.ts` + `src/server/{app,app-routes}.ts`
+- **根因契约**: ① `ego-browser` 仅覆盖隔离浏览器标签页，面对微信/飞书桌面端、系统弹窗与原生桌面软件缺乏受控手眼；现新增默认关闭的 `desktop` 能力包（仅受控 `pi` Worker 与编程态 `desktop_act` 可挂载，总秘保持物理零执行且外部 CLI harness 与 `bash` 直接调用 `deskdive`/`cliclick` 一律硬拦截或返回 `unmeasured`）；② 优先调用 macOS `System Events` AX 控件树 + `CoreGraphics` 精确坐标定位并辅以可选受限截图，非 macOS 或缺失辅助功能权限时诚实返回 `unmeasured` 而不伪装绿灯（同时兼容检测 `deskdive` MCP 预设）；③ 建立四重硬安全闸：敏感窗口黑名单（钥匙串 / 1Password / 系统权限框 / 支付 / `.env` 标题）硬拒绝读写、危险系统热键与越界/破坏性终端键入硬拒绝、基于 `desktop_observe` 鼠标锚点的人手 28px Deadband 偏移物理熔断，以及首次接管/通讯终端/高危关键词前挂起 `RulingManager` 单次人工审批，桌面观测输出经脱敏与随机 `nonce` 标签包裹防注入。
+- **提升了什么**: 为原生非网页桌面软件提供低延迟 AX 优先的可审计操控通路，同时与 `ego-browser` 严格分轨（网页任务继续走隔离标签页并发），并以代码级物理熔断与窗口黑名单兜底防止抢鼠标或误操作敏感凭据。
+- **损害与代价**: 新增 `src/runtime/desktop/*` 四个模块及对应 UI 能力枚举同步；原生驱动当前仅实作 macOS（`darwin`），Windows/Linux 诚实降级为 `unmeasured` 并引导通过 MCP 接入跨平台 `deskdive`；全系统物理键鼠独占导致含 `desktop` 能力的多工位无法真正无干扰并发操控同一前台桌面。
+- **证伪单测**: `tests/v816-voice-and-desktop-control.spec.ts`
+- **淘汰条件**: 若未来全平台统一采用内置跨平台 `DeskDive` MCP 守护进程且提供虚拟桌面/显示隔离，可淘汰原生 JXA 驱动并保留四重安全闸（`Replace`）。
+
+## [MECH-049] 浏览器稳帧去动画验真、中文凭据/动态码防误伤脱敏、人类介入税与日终多源对账
+- **状态**: active
+- **动作**: Tighten
+- **来源**: 吸收 `Terry1321/visible-reader` 与 `stablyai/orca` 精细机制 · `src/runtime/{browser-check,browser-check-types,browser-check-settle}.ts` + `src/spine/redact.ts` + `src/eval/{human-intervention,daily-digest,routes,index}.ts` + `src/runtime/im-monitor/{rule-engine,index}.ts` + `src/runtime/{work-item-matter,work-items}.ts` + `src/server/app-routes.ts` + `scripts/swarm-dogfood-harness.ts`
+- **根因契约**: ① 原 `browser-check` 仅依赖 `loadEventFired` + 固定 `waitMs`，在 CSS 过渡未落定、WebFont/图片未就绪时易出现截图残影或框选漂移；现拆出 `browser-check-settle.ts` 注入 CDP `prefers-reduced-motion: reduce`、用 Web Animations API 完结动画并等待 `document.fonts.ready`/视口图片/双 `rAF`（全程零 `<style>` 注入以兼容严格 CSP）；② `src/spine/redact.ts` 原仅覆盖英文键名与前缀令牌，中文口令/助记词/动态验证码可明文落入 SQLite 与 M0；现补齐中文凭据键值对、助记词与正向/反向 4–8 位验证码规则并严密放行日期/分辨率/金额/工单号及计数类安全键名；③ 从既有 M0 `ruling.queued`/`ruling.decided`/steer/结单事件纯只读派生 `HumanInterventionReport`（含 `null` 三态诚实自闭环率），并接入 `swarm-dogfood-harness` 与 `/api/eval/human-tax`；④ `im-monitor` 识别 `assign_in` / `assign_out` / `sync` 双向责任线索、`WorkItemManager.close` 阻断未完结的探测型 `active`/`triggered` 追踪（`thread`/`url`/`command`，豁免日历 `reminder` 以保留 `[MECH-026]` 联动关闭体验，并支持带必填 `note` 的 `force` 强制关闭），并新增零截屏 `/api/eval/daily-digest`（物理回环内合并 `imSignals`，非回环 `imIncluded: false`）。
+- **提升了什么**: 消除网页验收动画抖动与 CSP 误报错、堵住中文凭据与短信验证码入脊泄露面、量化真实“人类介入税”并补齐群聊双向跟进与日终多源复盘闭环，同时保持全部文件严守 `<= 300` 行与零额外守护进程。
+- **损害与代价**: 新增 `browser-check-settle.ts`、`human-intervention.ts` 与 `daily-digest.ts` 三个薄模块；`browser-check` 默认增加有界稳帧等待（`settleTimeoutMs=1200ms`，可配 `keepAnimations` 关闭）；带有 `force: true` 强关事项须显式填写原因 `note`；非物理回环调用 `/api/eval/daily-digest` 时有意隐藏群聊敏感摘要（`imIncluded: false`）。
+- **证伪单测**: `tests/v815-visible-orca-absorption.spec.ts`, `tests/v813-browser-check-annotate.spec.ts`, `tests/spine.spec.ts`, `tests/work-items-v3.spec.ts`
+- **淘汰条件**: 若未来上游 CDP 原生提供单指令页面稳帧抓拍、服务端 M0 脱敏迁入统一 DLP 引擎或日终摘要由独立离线归档索引承载，可对应简化 `browser-check-settle.ts` 与应用层聚合胶水（`Simplify`）。
+
+## [MECH-050] 蜂群总控问人挂起（Coordinator Hold）与零唤醒状态帖、自启动回合 NO_REPLY 静默防重播及弱网写操作幂等门
+- **状态**: active
+- **动作**: Tighten
+- **来源**: 吸收 `stablyai/orca` 最新协调与抗重放细节（`#85905` Coordinator Hold、`Status never wakes`、`#85824` 静默哨兵与按回复 ID 持久化去重、`#85816` 写操作幂等） · `src/runtime/swarms/{types,helpers,orchestrator,tools}.ts` + `src/runtime/{briefing-prompts,briefing-executor,notifications}.ts` + `src/runtime/direct-threads/thread-briefing.ts` + `src/server/{idempotency,mobile-net,http-server,stage4-routes,app-routes}.ts`
+- **根因契约**: ① 此前蜂群成员向 `@coordinator`/`@boss` 请示或底层线程处于 `waiting_approval` 等待老板拍板时，`evaluateStallCandidate` 仍可能在 `stallThresholdMs` 后误判停滞并向兄弟成员发 `[stall]` 或暂停蜂群；同时工蜂发同步状态贴也会不必要地唤醒目标成员并消耗 `autoTurnsSinceHuman` 配额。现为 `SwarmPost` 增设 `isStatus`（`[status]` 或 `post_message(kind='status')`）跳过唤醒、进流卡片与无人值守计数，并在成员向总控/老板请示或任意成员线程处于 `waiting_approval` 时由停滞巡检主动挂起等待（`Coordinator Hold`）；② 新增 `isSilentNoReply` 识别 `NO_REPLY` 哨兵：跟进回合静默收口并改发 `chat.silent_done`、自启动 `persistent`/`swarm` 空回合跳过 `upsertPending` 防止冲掉未处理 `needsBoss` 状态，并将 `NotificationDispatcher` `dedupKeys` 持久化进 `KV_NOTIFICATION_DEDUP` 杜绝服务重启后对已播报 `turnId` 重复推卡；③ 新增 `OperationIdempotencyGate`（`X-DSH-Operation-Id` / `Idempotency-Key`）按 `principal + method + pathname + opId` 隔离（`loopback` 与 `dev:<id>` 互不串扰），合并并发在途写请求并只缓存 `2xx` 成果供弱网重连幂等回放（返回 `X-DSH-Idempotent-Replay: 1`），同步接通 `POST /api/work-items/:id/close` 的 `watches` 活跃探测追踪阻断（豁免 `reminder`）与 `force + note` 强关契约。
+- **提升了什么**: 消除蜂群等待总控/人批期间的假停滞噪音与无效唤醒烧 Token，彻底封堵自启动空回合与重启导致手机端收到重复旧通知的问题，并在弱网或移动端中继丢包重试时防止重复创建事项/任务/外发操作。
+- **损害与代价**: 新增 `src/server/idempotency.ts`（109 非空行，内存缓存上限 512 条 / TTL 15 分钟，不跨服务端进程重启持久化）；`NotificationDispatcher` 每次新 `dedupKey` 触发一次轻量 `KV` 写入；HTTP 写接口携带非法幂等键时直接返回 `400`。
+- **证伪单测**: `tests/v816-orca-coordination-idempotency.spec.ts`, `tests/v4-native-swarm.spec.ts`, `tests/v4-p1-notifications.spec.ts`, `tests/v4-thread-supervisor-bridge.spec.ts`, `tests/v78-proactive-briefing.spec.ts`
+- **淘汰条件**: 若未来多代理总线全面迁入带原生持久化幂等键、状态信令信道与端到端事件序号游标的分布式消息层，可简化应用层 `OperationIdempotencyGate` 与 `KV_NOTIFICATION_DEDUP` 持久化胶水（`Simplify`）。
+

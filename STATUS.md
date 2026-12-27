@@ -1,23 +1,24 @@
-# STATUS — dsh-secretary (`v3-pi-core` · v8.15 `[MECH-046]` 与 Wave 19–24 双轨浸泡验证收口)
+# STATUS — dsh-secretary (`v3-pi-core` · v8.16 `[MECH-047]`–`[MECH-050]` 全量吸收与全局验收收口)
 
-> 更新日期：2026-12-27 ｜ 基线提交：`f7638a4`（`v3-pi-core`，含 `00ee0be` + `f7638a4` `[MECH-046]`）｜ 产物：`lib/` 与 `app/dist/` 已构建
+> 更新日期：2026-12-27 ｜ 基线提交：`4ff73a4`（`v3-pi-core`，含 `[MECH-046]`–`[MECH-050]`）｜ 产物：`lib/` 与 `app/dist/` 已构建
 
-## 当前基线（`[MECH-045]`–`[MECH-046]`）
-- **KV-Cache 前缀稳态与网关亲和（`00ee0be`）**：`worker-context.ts` 对 `createContextMaskExtension` 引入有状态 `0.55*softLimit` 迟滞冻结表与固定 80 字符预览宽；`model-catalog.ts` 对远端 BYOK `openai-completions` 网关默认开启 `sendSessionAffinityHeaders`（保留 `127.0.0.1/localhost` 未列表模型 `compat=undefined`）。
-- **`client_*` 工具名兼容与后端四项缺陷闭环（`00ee0be`）**：`tool-name-normalizer.ts`（含 `collectDeclaredToolNames` 兼容 `normalizeContext()` 折叠后的 `messages[].toolsAdded/Removed`）与 `worker-pi-exec.ts` 透明剥离白名单前缀并补齐零进展未知工具 `roleFallback`；`response-guard.ts` + `gateway.ts` 拦截 HTTP 200 伪装错页与截断 JSON；`browser-check.ts` 豁免隐式 `/favicon.ico` 404；`rulings.ts` 修正 `workflow.gate` 为 `approve` 推荐；`settings-runtime.ts` 深合并 `models`；`secretary-host.ts` 502 终态失败落盘脱敏回执卡。
-- **前端错误脱敏、半包收敛与移动端热区（`f7638a4`）**：`feed-digest.ts` / `TimelineList` / `ThreadErrorRescueBar` / `project-threads` / `SecretaryFeed` / `useSecretarySend` 统一脱敏与 502 卡片防孤儿；`streaming-markdown.ts` 补齐 `**`/反引号闭合且 `turn-executor.ts` 重试原地覆写；`gov-deep-link.ts` 隔离嵌套 Esc；`settings-catalog.ts` 收录 Tailscale/远程接入；`governance.css` / `mobile.css` 收敛窄屏 `44px` 触控热区。
+## 当前基线（`[MECH-046]`–`[MECH-050]`）
+- **KV-Cache 稳态与前后端收口（`00ee0be` / `f7638a4`，`[MECH-046]`）**：迟滞 `createContextMaskExtension`、`client_*` 工具名兼容、远端亲和头、前端错误脱敏、半包 Markdown 修复、嵌套 `Esc` 隔离与移动端 `44px` 热区。
+- **应用内双模语音与受控桌面手眼（`f535cb9`，`[MECH-047]`–`[MECH-048]`）**：`useVoiceDictation` + `voice-asr.ts` 云/本地双模转写与工作区术语纠偏，及「抓拍屏幕并口述」闭环；新增默认关闭的 `desktop` 能力包（macOS AX 优先、敏感窗口/危险热键黑名单、28px 鼠移熔断、首次接管 `RulingManager` 审批与 `nonce` 隔离）。
+- **VisibleReader & Orca 精细机制吸收（`f1d181c`，`[MECH-049]`）**：`browser-check-settle.ts` 无 `<style>` 注入 CSP 兼容稳帧、中文凭据/助记词/正反向 4–8 位验证码防误伤脱敏、`computeHumanInterventionTax` 人类介入税三态统计、`im-monitor` 双向指派识别（`assign_in`/`assign_out`/`sync`）、探测型活跃追踪关闭阻断（豁免日历 `reminder` 保留 `[MECH-026]` 联动关闭，支持 `force+note` 强关）与物理回环隔离的 `GET /api/eval/daily-digest`。
+- **蜂群协调挂起、静默防重播与 HTTP 幂等（`1ee562d` / `4ff73a4`，`[MECH-050]` + Harness）**：蜂群 `Coordinator Hold` 与零唤醒 `[status]` 帖、`NO_REPLY` 自启动回合静默收口不覆盖 `needsBoss`、通知 `dedupKeys` 持久化进 `KV_NOTIFICATION_DEDUP`、`OperationIdempotencyGate` 按主体隔离合并并发并仅缓存 `2xx`，以及 Wave 17 国内模型矩阵脚手架与 harness 纯子模块导入修复。
 
-## Wave 24 实测对比与仓门实证（隔离 `DSH_HOME=$(mktemp -d)`）
-- **Wave 24 Slot 1（`pinhaozhan` 真国模 + 前缀审计）**：`Doubao-Seed-2.0-Code` / `Doubao-Seed-Code` / `kimi-k2.6` 共 **104 次工具调用 0 次报 `Tool client_* not found`**（4/6 任务 `completed`）；全 11 会话 `toolDrift=0`、`sysDrift=0`，整体缓存命中 **73.6%**（回报缓存的 `glm-5.4`/`deepseek-v4.1-flash*` 5 会话达 **86.0%**，`glm-5.4` 15 轮工位 **86.4%**、尾轮 **97.5%–97.6%**，10 轮总秘 **85.4%**）；后端 4 项确定性回归全绿。
-- **Wave 24 Slot 2（Mock 混沌 + `ego-browser` UI）**：桌面 5 项与移动 `390×844` 双主题 **7/7 断言全绿 (`findingsCount=0`)**，关闭钮全 `44×44` 零溢出，`<44px` 唯一控件由 36 降至 15；报告见 `.artifacts/swarm/w24-verification-report.md`。
-- **仓规 / 构建 / 全量单测**：`pnpm build`、`pnpm build:app`、`pnpm check:guards`、`pnpm typecheck` 均退出码 `0`；`DSH_HOME="$(mktemp -d)" npx vitest run --maxWorkers=4` 退出码 `0` — **189/189 测试文件、934/934 用例全绿（85.65s）**。
-- **未提交工作树保留项**：Wave 17 准备脚本 3 件 + 另一并行会话待提交的 `v8.16` 语音与受控桌面手眼（`[MECH-047]`/`[MECH-048]`）改动。
+## 实证基线（隔离 `DSH_HOME=$(mktemp -d)`）
+- **全量单测**：`DSH_HOME="$(mktemp -d)" npx vitest run --maxWorkers=4` 退出码 `0` — **191/191 测试文件、942/942 用例全绿（86.50s）**。
+- **静态与构建**：`pnpm typecheck`、`pnpm build`、`pnpm build:app`、`pnpm check:guards` 均退出码 `0`；`[check-repo-guards] OK | prodFiles=549 (92290 lines) | test+scripts=203 (54971 lines, 59.6%)`。
+- **工作树**：功能分批提交已收口，`docs/MECHANISM-LEDGER.md` 与本文件随收口提交归档。
 
 ## 已证伪 / 明确不做项
-- 拒绝因 Wave 19–23 单次 `Observing`（如 `qwen3.8-flash` Dreamer 脆性）或正常安全护栏误修 TCB 规则；高耗能/易卡模型按选型指引避开即可。
-- 拒绝提交他人并行中的 `v8.16`（`[MECH-047]`/`[MECH-048]`）与 Wave 17 未归口脚手架。
+- 拒绝将单次 `Observing`（如部分模型长会话偶发脆性）误修进 TCB 规则；严格按选型指引路由模型。
+- 拒绝引入 `VisibleReader` 式后台全屏持续 OCR / 键鼠录屏员工监控守护进程，或全局静默自动执行 IM 信号（全部外呼/接管均受回环权限或 `Ruling` 约束）。
+- 拒绝在 `browser-check` 目标页注入 `<style>`（会在严格 `CSP default-src 'self'` 下触发控制台报错），改用 CDP `Emulation.setEmulatedMedia` 与 Web Animations API。
 
 ## 下一步（≤ 5 条）
-1. 审阅或独立验收提交 worktree 中保留的 `v8.16` 语音与受控桌面手眼改动（`[MECH-047]`/`[MECH-048]`，含 `tests/v816-voice-and-desktop-control.spec.ts`）。
-2. 如需远端同步，审阅 `git log -n 3` 后再决定是否推送 `v3-pi-core`。
-3. 针对 `glm-5.4` 长会话偶发上游后缀缓存淘汰（`history_rewrite`），优先在主力路由推荐 `kimi-k3.1-pro` 或 `deepseek-v4.1-flash`。
+1. 用 `scripts/swarm-dogfood-harness.ts` 搭配 `scripts/eval-packs/w17-domestic-matrix.json` 跑一轮真实多角色 Dogfood Wave，观测实网下 `humanInterventionTax`（`autonomousSettleRate` 与审批耗时 P50/P95）、`Coordinator Hold` 与 `daily-digest` 表现。
+2. 如需前端入口，可在治理页或总秘简报区挂载 `GET /api/eval/daily-digest` 与 `GET /api/eval/human-tax` 一键日报卡片。
+3. 如需同步远端，先复核 `git log -n 6` 再显式决定是否推送 `v3-pi-core`。
