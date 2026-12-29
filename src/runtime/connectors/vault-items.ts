@@ -1,7 +1,7 @@
 /** 私人密码与安全笔记存储库（物理隔离于 ConnectorGateway，固定 human_only，密文共享 ConnectorVault 脱敏池）。 */
 import type { StateStore } from '../../storage/state-store.ts'
 import { generateTotpCode, normalizeTotpSecret } from './totp.ts'
-import { ConnectorVault, maskSecret } from './vault.ts'
+import { ConnectorVault, maskSecret, VaultLockedError } from './vault.ts'
 
 export const KV_VAULT_ITEMS = 'v4-vault-items'
 export type PrivateVaultKind = 'login' | 'note'
@@ -108,11 +108,19 @@ export class PrivateVaultStore {
     this.store.setRaw(KV_VAULT_ITEMS, [...list])
   }
 
+  private safeVaultGet(id: string): string | undefined {
+    try { return this.vault.get(id) } catch (err) { if (err instanceof VaultLockedError) return undefined; throw err }
+  }
+
+  private safeVaultHas(id: string): boolean {
+    try { return this.vault.has(id) } catch (err) { if (err instanceof VaultLockedError) return false; throw err }
+  }
+
   private toPublic(item: StoredPrivateVaultItem): PublicPrivateVaultItemView {
-    const secret = this.vault.get(vaultItemSecretKey(item.id, 'secret'))
+    const secret = this.safeVaultGet(vaultItemSecretKey(item.id, 'secret'))
     const secretMasked = maskItemSecret(item.kind, secret)
-    const totpConfigured = this.vault.has(vaultItemSecretKey(item.id, 'totp'))
-    const notesConfigured = item.kind === 'login' ? this.vault.has(vaultItemSecretKey(item.id, 'notes')) : undefined
+    const totpConfigured = this.safeVaultHas(vaultItemSecretKey(item.id, 'totp'))
+    const notesConfigured = item.kind === 'login' ? this.safeVaultHas(vaultItemSecretKey(item.id, 'notes')) : undefined
     return {
       ...item,
       agentPolicy: 'human_only',

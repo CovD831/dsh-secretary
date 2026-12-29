@@ -61,9 +61,17 @@ export class ExternalDirectDriver implements DirectSessionDriver {
     const settings = this.deps.getSettings()
     const override = settings.harnesses?.overrides?.[this.harness]
     const providerId = this.deps.thread.provider || override?.providerId
-    const baseEnv = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, this.harness) : undefined
-    const strictIso = this.deps.thread.strictIsolation ?? Boolean(override?.strictIsolation)
     const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId })
+    let baseEnv: Record<string, string> | undefined
+    try {
+      baseEnv = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, this.harness, { token: lease?.token, threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId }) : undefined
+    } catch (err) {
+      if (this.activeCtrl === ctrl) this.activeCtrl = undefined
+      if (this.activeDone === donePromise) this.activeDone = undefined
+      resolveDone()
+      return { assistantText: '', error: err instanceof Error ? err.message : String(err) }
+    }
+    const strictIso = this.deps.thread.strictIsolation ?? Boolean(override?.strictIsolation)
     const env = mergeEnvWithProxyLease(baseEnv, lease)
     const capSandbox = resolveCapabilitySandboxOpts(this.deps.thread.capabilities)
     const normalizedModel = stripProviderModelPrefix(this.deps.thread.model, providerId)
@@ -173,5 +181,6 @@ export class ExternalDirectDriver implements DirectSessionDriver {
     this.disposed = true
     this.activeCtrl?.abort()
     this.proxyLease?.revoke(); this.proxyLease = undefined
+    this.deps.providers?.gateway.revokeByThread(this.deps.thread.id)
   }
 }

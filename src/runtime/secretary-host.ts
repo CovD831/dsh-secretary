@@ -87,12 +87,13 @@ export class SecretaryHost {
     this.gitLock = new GitRepoLock()
     this.flusher = createSpineFlusher(this.store.db, createGitShardSink({ dir: this.memoryDir, lock: this.gitLock }))
     this.appender = createSpineAppender(this.store, this.flusher)
+    providers.setAppender(this.appender)
     this.bootCrashLoopNotice = checkBootCrashLoopGuard({ store: this.store, appender: this.appender, nowMs: this.now().getTime() }).notice
     this.memory = new MemoryWriter({ dir: this.memoryDir, lock: this.gitLock, now: this.now })
     this.ftsIndex = new MemoryFtsIndex({ memoryDir: this.memoryDir, dbPath: join(stateDir, 'derived', 'memory-fts.sqlite'), now: this.now })
     this.transcriptFts = new TranscriptFtsIndex({ dbPath: join(stateDir, 'derived', 'transcript-fts.sqlite'), now: this.now })
     this.traceStore = new PiSessionTraceStore(this.sessionsDir)
-    this.vault = vault; this.providers = providers; this.webSearch = new WebSearchConfigStore(stateDir); this.webFetchImpl = opts.webFetchImpl; this.attachments = new AttachmentStore(stateDir)
+    this.vault = vault; this.providers = providers; this.webSearch = new WebSearchConfigStore(stateDir, vault); this.webSearch.getConfig(); this.webFetchImpl = opts.webFetchImpl; this.attachments = new AttachmentStore(stateDir)
     this.registry = createJudgementRegistry(); registerWorkspaceGcGate(this.registry, 'enforce')
 
     const masterPolicy = createSecretaryMemoryPolicy('secretary-main')

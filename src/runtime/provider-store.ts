@@ -2,11 +2,13 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ModelCost } from '@earendil-works/pi-ai'
-import { ConnectorVault, maskSecret } from './connectors/vault.ts'
+import { ConnectorVault, maskSecret, VaultLockedError } from './connectors/vault.ts'
 
 export type ProviderApiProtocol = 'openai-completions' | 'openai-responses' | 'anthropic-messages' | 'google-generative-ai'
 export type RoutingStrategy = 'order' | 'rotate' | 'fast' | 'least-used'
 export type AffinityMode = 'auto' | 'session' | 'turn' | 'off'
+export type AssetModality = 'text' | 'code' | 'image' | 'video' | 'audio' | 'embedding'
+export type ProviderAuthMode = 'api_key' | 'subscription'
 
 export interface StoredProviderModel {
   readonly id: string; readonly name: string; readonly reasoning?: boolean
@@ -29,6 +31,7 @@ export interface PublicProviderKeyView {
 export interface StoredProviderConfig {
   readonly id: string; readonly name: string; readonly api: ProviderApiProtocol; readonly baseUrl: string
   readonly apiKey?: string; readonly keys?: readonly UpsertProviderKeyInput[]; readonly models: readonly StoredProviderModel[]
+  readonly modalities?: readonly AssetModality[]; readonly authMode?: ProviderAuthMode
 }
 
 export interface PublicProviderView {
@@ -36,6 +39,7 @@ export interface PublicProviderView {
   readonly keyConfigured: boolean; readonly keyMasked?: string
   readonly keys?: readonly PublicProviderKeyView[]; readonly keyCount: number
   readonly models: readonly StoredProviderModel[]
+  readonly modalities?: readonly AssetModality[]; readonly authMode?: ProviderAuthMode
 }
 
 export interface RoutingPoolMember {
@@ -53,6 +57,7 @@ export interface RoutingPoolConfig {
 interface DiskProviderRecord {
   readonly id: string; readonly name: string; readonly api: ProviderApiProtocol
   readonly baseUrl: string; readonly keys?: readonly StoredProviderKey[]; readonly models: readonly StoredProviderModel[]
+  readonly modalities?: readonly AssetModality[]; readonly authMode?: ProviderAuthMode
 }
 
 export interface ResolvedProviderSecret {
@@ -62,6 +67,8 @@ export interface ResolvedProviderSecret {
 const VALID_APIS = new Set<ProviderApiProtocol>(['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai'])
 const VALID_STRATEGIES = new Set<RoutingStrategy>(['order', 'rotate', 'fast', 'least-used'])
 const VALID_AFFINITIES = new Set<AffinityMode>(['auto', 'session', 'turn', 'off'])
+const VALID_MODALITIES = new Set<AssetModality>(['text', 'code', 'image', 'video', 'audio', 'embedding'])
+const VALID_AUTH_MODES = new Set<ProviderAuthMode>(['api_key', 'subscription'])
 const ID_RE = /^[a-z][a-z0-9-]{0,40}$/
 const KEY_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/i
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
@@ -85,6 +92,8 @@ function toDiskRecord(cfg: StoredProviderConfig | DiskProviderRecord): DiskProvi
   return {
     id: cfg.id, name: cfg.name, api: cfg.api, baseUrl: normUrl(cfg.baseUrl),
     ...(cleanKeys && cleanKeys.length > 0 ? { keys: cleanKeys } : {}),
+    ...(cfg.modalities?.length ? { modalities: [...cfg.modalities] } : {}),
+    ...(cfg.authMode ? { authMode: cfg.authMode } : {}),
     models: cfg.models,
   }
 }
@@ -190,10 +199,16 @@ export class ProviderSecretStore {
     }
     for (const op of keyOps) op()
 
+    const modalities = Array.isArray(input.modalities)
+      ? [...new Set(input.modalities.filter((m): m is AssetModality => typeof m === 'string' && VALID_MODALITIES.has(m as AssetModality)))]
+      : prev?.modalities
+    const authMode = input.authMode && VALID_AUTH_MODES.has(input.authMode) ? input.authMode : prev?.authMode
     return {
       id: input.id, name: typeof input.name === 'string' && input.name.trim() ? input.name.trim() : input.id,
       api: input.api, baseUrl: normUrl(input.baseUrl),
       ...(nextKeys && nextKeys.length > 0 ? { keys: nextKeys } : {}),
+      ...(modalities?.length ? { modalities } : {}),
+      ...(authMode ? { authMode } : {}),
       models,
     }
   }
@@ -220,11 +235,20 @@ export class ProviderSecretStore {
     return out
   }
 
+  private safeVaultGet(id: string): string | undefined {
+    try { return this.vault.get(id)?.trim() || undefined } catch (err) { if (err instanceof VaultLockedError) return undefined; throw err }
+  }
+
+  hasAnyConfiguredKey(cfg: StoredProviderConfig): boolean {
+    if (this.getPrimaryKey(cfg.id)) return true
+    return (cfg.keys ?? []).some(k => k.enabled !== false && Boolean(this.vault.get(extraVaultKey(cfg.id, k.id))?.trim()))
+  }
+
   toPublicView(cfg: StoredProviderConfig): PublicProviderView {
-    const primary = this.getPrimaryKey(cfg.id)
+    const primary = this.safeVaultGet(primaryVaultKey(cfg.id))
     const masked = maskSecret(primary)
     const keyViews: PublicProviderKeyView[] = (cfg.keys ?? []).map(k => {
-      const sec = this.vault.get(extraVaultKey(cfg.id, k.id))?.trim()
+      const sec = this.safeVaultGet(extraVaultKey(cfg.id, k.id))
       return {
         id: k.id, ...(k.name ? { name: k.name } : {}), enabled: k.enabled !== false,
         keyConfigured: Boolean(sec), ...(sec ? { keyMasked: maskSecret(sec) } : {}),
@@ -237,6 +261,8 @@ export class ProviderSecretStore {
       ...(masked ? { keyMasked: masked } : {}),
       ...(keyViews.length > 0 ? { keys: keyViews } : {}),
       keyCount: configuredCount,
+      ...(cfg.modalities?.length ? { modalities: cfg.modalities } : {}),
+      ...(cfg.authMode ? { authMode: cfg.authMode } : {}),
       models: cfg.models,
     }
   }

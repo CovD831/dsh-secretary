@@ -433,6 +433,11 @@ describe('CodexAppServerDriver', () => {
     process.env.MOCK_RPC_LOG = rpcLogPath
     const driver = new CodexAppServerDriver({ thread, stateDir: dir, getSettings: () => settings, providers, rulings })
     try {
+      const blockedRes = await driver.sendTurn({ prompt: 'Hello BYOK' }, makeCallbacks().callbacks)
+      expect(blockedRes.error).toMatch(/回环代签网关未启动/)
+
+      const proxyOrigin = await providers.ensureProxyStarted()
+      const expectedBase = `${proxyOrigin}/m/pinhaozhan/v1`
       const res = await driver.sendTurn({ prompt: 'Hello BYOK' }, makeCallbacks().callbacks)
       expect(res.error).toBeUndefined()
       const entries = readFileSync(rpcLogPath, 'utf8').trim().split('\n')
@@ -442,12 +447,13 @@ describe('CodexAppServerDriver', () => {
       const startTurn = entries.find(e => e.method === 'turn/start')
       expect(startThread?.params?.model).toBe('deepseek-v4.1-flash')
       expect(startTurn?.params?.model).toBe('deepseek-v4.1-flash')
-      expect(initEntry?.envBase).toBe('https://pinhaozhan.vip/v1')
+      expect(initEntry?.envBase).toBe(expectedBase)
       expect(initEntry?.hasEnvKey).toBe(true)
       expect(initEntry?.argv).toContain('model_provider=dsh_byok')
-      expect(initEntry?.argv?.some(a => a.includes('model_providers.dsh_byok=') && a.includes('base_url="https://pinhaozhan.vip/v1"') && a.includes('wire_api="responses"'))).toBe(true)
+      expect(initEntry?.argv?.some(a => a.includes('model_providers.dsh_byok=') && a.includes(`base_url="${expectedBase}"`) && a.includes('wire_api="responses"'))).toBe(true)
     } finally {
       await driver.dispose()
+      await providers.close()
       store.close()
       if (origLog === undefined) delete process.env.MOCK_RPC_LOG
       else process.env.MOCK_RPC_LOG = origLog

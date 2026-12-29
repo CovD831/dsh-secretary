@@ -500,22 +500,26 @@ describe('cli-adapters v3', () => {
     expect(inspectLocalHarnessConfig('dsh', fakeHome)).toBeUndefined()
 
     const pm = await ProviderManager.create(join(dir, 'state'))
-    pm.upsertProvider({
-      id: 'pinhaozhan',
-      name: 'Pinhaozhan',
-      api: 'anthropic-messages',
-      baseUrl: 'https://pinhaozhan.vip/v1',
-      apiKey: 'sk-byok-overlay-test',
-      models: [{ id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' }],
-    })
-    const clEnv = pm.resolveExternalCliEnv('pinhaozhan', 'claude')
-    expect(clEnv).toEqual({ ANTHROPIC_BASE_URL: 'https://pinhaozhan.vip', ANTHROPIC_AUTH_TOKEN: 'sk-byok-overlay-test' })
+    try {
+      pm.upsertProvider({
+        id: 'pinhaozhan',
+        name: 'Pinhaozhan',
+        api: 'anthropic-messages',
+        baseUrl: 'https://pinhaozhan.vip/v1',
+        apiKey: 'sk-byok-overlay-test',
+        models: [{ id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' }],
+      })
+      expect(() => pm.resolveExternalCliEnv('pinhaozhan', 'claude')).toThrow(/回环代签网关未启动/)
+      await pm.ensureProxyStarted()
+      const clEnv = pm.resolveExternalCliEnv('pinhaozhan', 'claude')
+      expect(clEnv?.ANTHROPIC_BASE_URL).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/m\/pinhaozhan$/)
+      expect(clEnv?.ANTHROPIC_AUTH_TOKEN).toMatch(/^gw_/)
 
-    const workDir = join(dir, 'work')
-    const tmpDir = join(dir, 'tmp')
-    mkdirSync(workDir, { recursive: true })
-    let seenSettingsPath = ''
-    const mockClOverlay = writeMockCli(dir, 'mock-cl-overlay', `
+      const workDir = join(dir, 'work')
+      const tmpDir = join(dir, 'tmp')
+      mkdirSync(workDir, { recursive: true })
+      let seenSettingsPath = ''
+      const mockClOverlay = writeMockCli(dir, 'mock-cl-overlay', `
       const fs = require('node:fs');
       const args = process.argv.slice(2);
       const sIdx = args.indexOf('--settings');
@@ -525,38 +529,41 @@ describe('cli-adapters v3', () => {
       const sData = sPath ? JSON.parse(fs.readFileSync(sPath, 'utf8')) : {};
       console.log(JSON.stringify({ type: 'result', result: JSON.stringify({ model: args[mIdx + 1], effort: args[eIdx + 1], baseUrl: sData.env?.ANTHROPIC_BASE_URL, hasTok: Boolean(sData.env?.ANTHROPIC_AUTH_TOKEN), sPath }) }));
     `)
-    const clRun = await runExternalWorker({
-      harness: 'claude',
-      taskId: 't-overlay-cl',
-      mode: 'readonly',
-      workDir,
-      tempDir: tmpDir,
-      prompt: 'hi',
-      env: clEnv,
-      config: { command: mockClOverlay, model: 'deepseek-v4.1-flash', effort: 'medium' },
-    })
-    expect(clRun.exitCode).toBe(0)
-    const parsedCl = JSON.parse(clRun.summary) as { model: string; effort: string; baseUrl: string; hasTok: boolean; sPath: string }
-    seenSettingsPath = parsedCl.sPath
-    expect(parsedCl.model).toBe('deepseek-v4.1-flash')
-    expect(parsedCl.effort).toBe('medium')
-    expect(parsedCl.baseUrl).toBe('https://pinhaozhan.vip')
-    expect(parsedCl.hasTok).toBe(true)
-    expect(existsSync(seenSettingsPath)).toBe(false)
+      const clRun = await runExternalWorker({
+        harness: 'claude',
+        taskId: 't-overlay-cl',
+        mode: 'readonly',
+        workDir,
+        tempDir: tmpDir,
+        prompt: 'hi',
+        env: clEnv,
+        config: { command: mockClOverlay, model: 'deepseek-v4.1-flash', effort: 'medium' },
+      })
+      expect(clRun.exitCode).toBe(0)
+      const parsedCl = JSON.parse(clRun.summary) as { model: string; effort: string; baseUrl: string; hasTok: boolean; sPath: string }
+      seenSettingsPath = parsedCl.sPath
+      expect(parsedCl.model).toBe('deepseek-v4.1-flash')
+      expect(parsedCl.effort).toBe('medium')
+      expect(parsedCl.baseUrl).toBe(clEnv?.ANTHROPIC_BASE_URL)
+      expect(parsedCl.hasTok).toBe(true)
+      expect(existsSync(seenSettingsPath)).toBe(false)
 
-    const mockCxOverlay = writeMockCli(dir, 'mock-cx-overlay', `
+      const mockCxOverlay = writeMockCli(dir, 'mock-cx-overlay', `
       console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: process.argv.slice(2).join('|') } }));
     `)
-    const cxRun = await runExternalWorker({
-      harness: 'codex',
-      taskId: 't-overlay-cx',
-      mode: 'readonly',
-      workDir,
-      prompt: 'hi',
-      config: { command: mockCxOverlay, model: 'gpt-6.2-astra', effort: 'high' },
-    })
-    expect(cxRun.exitCode).toBe(0)
-    expect(cxRun.summary).toContain('-m|gpt-6.2-astra')
-    expect(cxRun.summary).toContain('-c|model_reasoning_effort=high')
+      const cxRun = await runExternalWorker({
+        harness: 'codex',
+        taskId: 't-overlay-cx',
+        mode: 'readonly',
+        workDir,
+        prompt: 'hi',
+        config: { command: mockCxOverlay, model: 'gpt-6.2-astra', effort: 'high' },
+      })
+      expect(cxRun.exitCode).toBe(0)
+      expect(cxRun.summary).toContain('-m|gpt-6.2-astra')
+      expect(cxRun.summary).toContain('-c|model_reasoning_effort=high')
+    } finally {
+      await pm.close()
+    }
   })
 })

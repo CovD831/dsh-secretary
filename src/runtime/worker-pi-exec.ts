@@ -94,7 +94,8 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
           })
         : undefined
       let activeWatchdog: InactivityWatchdog | undefined, rejectedSummary: string | undefined
-      const extraExtPaths = [...(ctx.getExtraExtensionPaths?.() ?? [])], mcp = resolveSessionMcpWiring(ctx.stateDir, initial.mode)
+      const extraExtPaths = [...(ctx.getExtraExtensionPaths?.() ?? [])]
+      const mcp = resolveSessionMcpWiring(ctx.stateDir, initial.mode, ctx.providers.vault, { appender: ctx.appender, taskId: initial.id, ...(initial.workspaceId ? { workspaceId: initial.workspaceId } : {}), now: ctx.now })
       const extraSkillPaths = filterSkillPathsForMode(ctx.getExtraSkillPaths?.({ workDir: initial.workDir, mode: initial.mode }) ?? [], initial.mode)
       const guardReadDirs = [...(taskTempDir ? [taskTempDir] : []), ...extraSkillPaths.map(p => (p.endsWith('.md') ? dirname(p) : p))]
       const setGuardStatus = (status: TaskRecord['status']) => { ctx.upsert({ ...curTask(), status }); if (status === 'waiting_approval') activeWatchdog?.pause(); else if (status === 'running') activeWatchdog?.touch() }

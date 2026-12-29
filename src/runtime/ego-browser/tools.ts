@@ -2,6 +2,7 @@ import { rmSync } from 'node:fs'
 import { defineTool, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import type { ApprovalMode } from '../../policy.ts'
+import type { SpineAppender } from '../../spine/types.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
 import type { RulingManager } from '../rulings.ts'
 import type { FeedEntry } from '../secretary-host.ts'
@@ -10,7 +11,7 @@ import {
   assertAllowedEgoUrl, assertSafeOutputPath, assertSafeUploadPath, buildEgoSpaceName, scrubEgoText,
   type EgoActionKind, type EgoBrowserRunner, type EgoElementMeta,
 } from './runner.ts'
-import { buildEgoStagePublishTool } from './stage-publish.ts'
+import { buildEgoStagePublishTool, createEgoAuditRecorder } from './stage-publish.ts'
 
 export const EGO_READONLY_TOOL_NAMES = new Set(['ego_open', 'ego_snapshot', 'ego_screenshot', 'ego_finish'])
 export const EGO_WRITE_TOOL_NAMES = new Set(['ego_act', 'ego_upload', 'ego_handoff', 'ego_stage_publish'])
@@ -34,6 +35,8 @@ export interface EgoBrowserWorkerToolsDeps {
   readonly getVaultSecrets?: () => readonly string[]
   readonly accounts?: EgoAccountRegistry
   readonly stateDir?: string
+  readonly appender?: SpineAppender
+  readonly now?: () => Date
   readonly appendFeed?: (entry: FeedEntry) => FeedEntry
   readonly signal?: AbortSignal
 }
@@ -111,6 +114,7 @@ export function buildEgoBrowserWorkerTools(deps: EgoBrowserWorkerToolsDeps): Too
   const noteAccount = (acct: PublicEgoAccountView | undefined, url: URL, title?: string) => {
     if (acct) deps.accounts?.patchRuntimeState(acct.id, { lastUrl: url.toString(), ...(title ? { lastTitle: scrub(title) } : {}), lastUsedAt: new Date().toISOString() })
   }
+  const recordAudit = createEgoAuditRecorder(deps, scrub)
 
   const readonlyTools: ToolDefinition[] = [
     defineTool({
@@ -212,7 +216,10 @@ export function buildEgoBrowserWorkerTools(deps: EgoBrowserWorkerToolsDeps): Too
               question: `任务「${deps.taskTitle}」请求在浏览器执行 ${params.action}(${params.target})：${reason}`,
               reason, inputSummary: `${params.action} ${params.target} @ ${inspected.url ?? ''}`, signal: sig,
             })
-            if (!approval.approved) return failJson(`老板拒绝了高危浏览器操作 ego_act(${params.action})${approval.note ? `：${scrub(approval.note)}` : ''}`)
+            if (!approval.approved) {
+              recordAudit({ toolName: 'ego_act', action: params.action, spaceName, accountId: target.account?.id, url: inspected.url, approved: false, ok: false, reason, error: approval.note ?? 'rejected' })
+              return failJson(`老板拒绝了高危浏览器操作 ego_act(${params.action})${approval.note ? `：${scrub(approval.note)}` : ''}`)
+            }
           }
           const res = await deps.runner.execute('act', {
             spaceName, action: params.action, target: params.target, ...(params.value !== undefined ? { value: params.value } : {}),
@@ -220,6 +227,7 @@ export function buildEgoBrowserWorkerTools(deps: EgoBrowserWorkerToolsDeps): Too
           }, sig)
           const checkedUrl = await deps.runner.enforceUrlSafety(spaceName, res.url, res.tab, sig)
           noteAccount(target.account, checkedUrl, res.title)
+          if (needApproval) recordAudit({ toolName: 'ego_act', action: params.action, spaceName, accountId: target.account?.id, url: checkedUrl.toString(), approved: true, ok: true, reason: assessment.reason })
           return okJson({ ok: true, spaceName, url: checkedUrl.toString(), title: scrub(res.title ?? ''), tab: res.tab, approved: needApproval }, deps.runner.formatSnapshot(String(res.data?.snapshot ?? '')))
         } catch (err) { return safeErr(err) }
       },
@@ -238,10 +246,14 @@ export function buildEgoBrowserWorkerTools(deps: EgoBrowserWorkerToolsDeps): Too
             question: `任务「${deps.taskTitle}」请求上传 ${safeFiles.length} 个本地文件至网页控件 ${params.target}`,
             reason: '向外部网页上传本地文件始终需要单次人工确认', inputSummary: safeFiles.join(', '), signal: sig,
           })
-          if (!approval.approved) return failJson(`老板拒绝了文件上传 ego_upload${approval.note ? `：${scrub(approval.note)}` : ''}`)
+          if (!approval.approved) {
+            recordAudit({ toolName: 'ego_upload', action: 'upload', spaceName, accountId: target.account?.id, approved: false, ok: false, reason: `${safeFiles.length} files`, error: approval.note ?? 'rejected' })
+            return failJson(`老板拒绝了文件上传 ego_upload${approval.note ? `：${scrub(approval.note)}` : ''}`)
+          }
           const res = await deps.runner.execute('upload', { spaceName, target: params.target, files: safeFiles, ...(params.tab ? { tab: params.tab } : {}) }, sig)
           const checkedUrl = await deps.runner.enforceUrlSafety(spaceName, res.url, res.tab, sig)
           noteAccount(target.account, checkedUrl)
+          recordAudit({ toolName: 'ego_upload', action: 'upload', spaceName, accountId: target.account?.id, url: checkedUrl.toString(), approved: true, ok: true, reason: `${safeFiles.length} files` })
           return okJson({ ok: true, spaceName, url: checkedUrl.toString(), tab: res.tab, uploadedCount: safeFiles.length }, deps.runner.formatSnapshot(String(res.data?.snapshot ?? '')))
         } catch (err) { return safeErr(err) }
       },
@@ -261,15 +273,19 @@ export function buildEgoBrowserWorkerTools(deps: EgoBrowserWorkerToolsDeps): Too
             question: `任务「${deps.taskTitle}」需要你在浏览器空间 ${spaceName} 人工操作：${scrub(params.reason)}`,
             reason: '人工接力（登录/扫码/滑块/确认）', inputSummary: scrub(params.reason), signal: sig,
           })
-          if (!approval.approved) return failJson(`老板取消或拒绝了人工接力 ego_handoff${approval.note ? `：${scrub(approval.note)}` : ''}`)
+          if (!approval.approved) {
+            recordAudit({ toolName: 'ego_handoff', action: 'handoff', spaceName, accountId: target.account?.id, approved: false, ok: false, reason: params.reason, error: approval.note ?? 'rejected' })
+            return failJson(`老板取消或拒绝了人工接力 ego_handoff${approval.note ? `：${scrub(approval.note)}` : ''}`)
+          }
           const res = await deps.runner.execute('takeover', { spaceName, ...(params.tab ? { tab: params.tab } : {}) }, sig)
           const checkedUrl = await deps.runner.enforceUrlSafety(spaceName, res.url, res.tab, sig)
           if (target.account) deps.accounts?.patchRuntimeState(target.account.id, { health: 'ready', lastUrl: checkedUrl.toString(), ...(res.title ? { lastTitle: scrub(res.title) } : {}), lastUsedAt: new Date().toISOString() })
+          recordAudit({ toolName: 'ego_handoff', action: 'handoff', spaceName, accountId: target.account?.id, url: checkedUrl.toString(), approved: true, ok: true, reason: params.reason })
           return okJson({ ok: true, spaceName, url: checkedUrl.toString(), title: scrub(res.title ?? ''), tab: res.tab, resumed: true }, deps.runner.formatSnapshot(String(res.data?.snapshot ?? '')))
         } catch (err) { return safeErr(err) }
       },
     }),
-    buildEgoStagePublishTool(deps, { resolveSpaceTarget, scrub, safeErr, okJson, failJson, runWithSingleApproval }),
+    buildEgoStagePublishTool(deps, { resolveSpaceTarget, scrub, safeErr, okJson, failJson, runWithSingleApproval, recordAudit }),
   ]
   return [...readonlyTools, ...writeTools]
 }

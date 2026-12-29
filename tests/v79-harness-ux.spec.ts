@@ -167,9 +167,14 @@ describe('v7.9.6 harness UX: readiness, handshake probe, settings & composer swi
     expect(piRes.status).toBe('unreachable')
 
     const mcodeRes = await postJson('/api/harnesses/mcode/test', { override: { command: mockAcp, providerId: 'online-gw' } }).then(r => r.json()) as { ok: boolean; status: string; summary: string }
-    expect(mcodeRes.ok).toBe(true)
-    expect(mcodeRes.status).toBe('ok')
-    expect(mcodeRes.summary).toContain('暖会话')
+    expect(mcodeRes.ok).toBe(false)
+    expect(mcodeRes.status).toBe('error')
+    expect(mcodeRes.summary).toContain('mcode')
+
+    const ompRes = await postJson('/api/harnesses/omp/test', { override: { command: mockAcp, providerId: 'online-gw' } }).then(r => r.json()) as { ok: boolean; status: string; summary: string }
+    expect(ompRes.ok).toBe(true)
+    expect(ompRes.status).toBe('ok')
+    expect(ompRes.summary).toContain('暖会话')
 
     const codexRes = await postJson('/api/harnesses/codex/test', { override: { command: mockCodex, providerId: 'online-gw' } }).then(r => r.json()) as { ok: boolean; status: string; version?: string }
     expect(codexRes.ok).toBe(true)

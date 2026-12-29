@@ -97,7 +97,11 @@ describe('v7.9.10 Vault 存储迁移、同协议路由与防膨胀回环代理',
 
     const pm2 = await ProviderManager.create(dir)
     cleanups.push(() => pm2.close())
-    expect(pm2.resolveExternalCliEnv('relay-a', 'codex')?.OPENAI_API_KEY).toBe(legacySecret)
+    expect(() => pm2.resolveExternalCliEnv('relay-a', 'codex')).toThrow(/回环代签网关未启动/)
+    await pm2.ensureProxyStarted()
+    const codexEnv = pm2.resolveExternalCliEnv('relay-a', 'codex')
+    expect(codexEnv?.OPENAI_API_KEY).toMatch(/^gw_/)
+    expect(codexEnv?.OPENAI_BASE_URL).toContain('/m/relay-a/v1')
     const updated = pm2.upsertProvider({
       id: 'relay-a', name: 'Relay A', api: 'openai-completions', baseUrl: 'https://a.example/v1',
       keys: [{ id: 'b1', name: 'Backup 1', apiKey: 'sk-backup-1111' }, { id: 'b2', name: 'Backup 2', apiKey: 'sk-backup-2222' }],
@@ -224,7 +228,7 @@ describe('v7.9.10 Vault 存储迁移、同协议路由与防膨胀回环代理',
     })
 
     const cliEnv = pm.resolveExternalCliEnv('anth-pool', 'claude')!
-    expect(cliEnv.ANTHROPIC_AUTH_TOKEN).toMatch(/^mp_/)
+    expect(cliEnv.ANTHROPIC_AUTH_TOKEN).toMatch(/^gw_/)
     const badTok = await fetch(`${cliEnv.ANTHROPIC_BASE_URL}/v1/messages`, { method: 'POST', headers: { 'x-api-key': 'wrong-token' }, body: '{}' })
     expect(badTok.status).toBe(401)
 

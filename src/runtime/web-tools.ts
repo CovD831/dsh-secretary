@@ -1,16 +1,19 @@
-/** 安全只读网络搜索与网页抓取工具（含配置存储、多搜索源适配、密钥脱敏与 M0 审计）。 */
+/** 安全只读网络搜索与网页抓取工具（多搜索源适配、密钥脱敏与 M0 审计）。 */
 import { randomBytes, randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { defineTool, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { redactValue } from '../spine/redact.ts'
 import type { SpineAppender } from '../spine/types.ts'
+import {
+  normalizeWebSearchBaseUrl, WEB_SEARCH_VAULT_KEY, WebSearchConfigStore,
+  type PublicWebSearchConfig, type StoredWebSearchConfig, type WebSearchProvider,
+} from './web-search-store.ts'
 import { decodeHtmlEntities, extractReadableText, parseBingHtmlResults, readStreamWithCap, safePublicFetch, type LookupFn } from './web-ssrf.ts'
 
-export type WebSearchProvider = 'auto' | 'bing-rss' | 'tavily' | 'brave' | 'bocha' | 'searxng'
-export interface StoredWebSearchConfig { readonly enabled: boolean; readonly provider: WebSearchProvider; readonly baseUrl?: string; readonly apiKey?: string }
-export interface PublicWebSearchConfig { readonly enabled: boolean; readonly provider: WebSearchProvider; readonly baseUrl?: string; readonly keyConfigured: boolean; readonly keyMasked?: string }
+export {
+  normalizeWebSearchBaseUrl, WEB_SEARCH_VAULT_KEY, WebSearchConfigStore,
+  type PublicWebSearchConfig, type StoredWebSearchConfig, type WebSearchProvider,
+}
 export interface WebSearchItem { readonly title: string; readonly url: string; readonly snippet: string }
 export interface WebSearchResult { readonly ok: boolean; readonly provider: WebSearchProvider; readonly results: readonly WebSearchItem[]; readonly text: string; readonly error?: string }
 export interface WebFetchResult { readonly ok: boolean; readonly url: string; readonly status?: number; readonly bytes: number; readonly text: string; readonly error?: string }
@@ -26,21 +29,7 @@ export interface WebFetchOptions extends WebToolsDeps {
   readonly signal?: AbortSignal; readonly allowedUrls?: readonly string[]; readonly isUrlAllowed?: (url: string) => boolean
 }
 
-const VALID_PROVIDERS = new Set<WebSearchProvider>(['auto', 'bing-rss', 'tavily', 'brave', 'bocha', 'searxng'])
 const DEFAULT_CONFIG: StoredWebSearchConfig = { enabled: true, provider: 'auto' }
-
-function maskKey(key?: string): string | undefined {
-  const s = key?.trim() ?? ''
-  return !s ? undefined : s.length <= 8 ? '***' : `${s.slice(0, 4)}***${s.slice(-4)}`
-}
-
-function normalizeBaseUrl(raw: string): string {
-  let u: URL
-  try { u = new URL(raw) } catch { throw new Error(`Invalid baseUrl: ${raw}`) }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error(`baseUrl must use http or https: ${raw}`)
-  if (u.username || u.password) throw new Error('baseUrl must not embed credentials')
-  return `${u.origin}${u.pathname.replace(/\/+$/, '')}`
-}
 
 function scrubText(text: string, secret?: string): string {
   const s = secret?.trim()
@@ -71,46 +60,6 @@ function extractUrlsFromText(text?: string): Set<string> {
     if (norm) out.add(norm)
   }
   return out
-}
-
-export class WebSearchConfigStore {
-  private readonly dir: string
-  private readonly filePath: string
-  constructor(stateDir: string) { this.dir = join(stateDir, 'models'); this.filePath = join(this.dir, 'web-search.json') }
-
-  getConfig(): StoredWebSearchConfig {
-    if (!existsSync(this.filePath)) return { ...DEFAULT_CONFIG }
-    try {
-      const p = JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<StoredWebSearchConfig>
-      const provider = p.provider && VALID_PROVIDERS.has(p.provider) ? p.provider : 'auto'
-      const baseUrl = typeof p.baseUrl === 'string' && p.baseUrl.trim() ? p.baseUrl.trim() : undefined
-      const apiKey = typeof p.apiKey === 'string' && p.apiKey.trim() ? p.apiKey.trim() : undefined
-      return { enabled: p.enabled !== false, provider, ...(baseUrl ? { baseUrl } : {}), ...(apiKey ? { apiKey } : {}) }
-    } catch { return { ...DEFAULT_CONFIG } }
-  }
-
-  getPublicView(): PublicWebSearchConfig {
-    const cfg = this.getConfig(), keyMasked = maskKey(cfg.apiKey)
-    return { enabled: cfg.enabled, provider: cfg.provider, ...(cfg.baseUrl ? { baseUrl: cfg.baseUrl } : {}), keyConfigured: Boolean(cfg.apiKey), ...(keyMasked ? { keyMasked } : {}) }
-  }
-
-  update(patch: Partial<StoredWebSearchConfig> & { clearApiKey?: boolean }): PublicWebSearchConfig {
-    const cur = this.getConfig()
-    if (patch.provider !== undefined && !VALID_PROVIDERS.has(patch.provider)) throw new Error(`Unsupported web search provider: ${String(patch.provider)}`)
-    let baseUrl = cur.baseUrl
-    if (patch.baseUrl !== undefined) baseUrl = patch.baseUrl.trim() ? normalizeBaseUrl(patch.baseUrl.trim()) : undefined
-    let apiKey = cur.apiKey
-    if (patch.clearApiKey) apiKey = undefined
-    else if (patch.apiKey !== undefined && patch.apiKey.trim() !== '') apiKey = patch.apiKey.trim()
-    const next: StoredWebSearchConfig = {
-      enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : cur.enabled,
-      provider: patch.provider ?? cur.provider, ...(baseUrl ? { baseUrl } : {}), ...(apiKey ? { apiKey } : {}),
-    }
-    if (next.provider === 'searxng' && !baseUrl) throw Object.assign(new Error('SearXNG 模式必须填写有效的 http(s) Base URL'), { statusCode: 400 })
-    mkdirSync(this.dir, { recursive: true, mode: 0o700 }); chmodSync(this.dir, 0o700)
-    writeFileSync(this.filePath, JSON.stringify(next, null, 2), { encoding: 'utf8', mode: 0o600 }); chmodSync(this.filePath, 0o600)
-    return this.getPublicView()
-  }
 }
 
 function resolveProvider(cfg: StoredWebSearchConfig): Exclude<WebSearchProvider, 'auto'> {
@@ -181,7 +130,7 @@ async function queryProvider(provider: Exclude<WebSearchProvider, 'auto'>, query
   }
   if (provider === 'searxng') {
     if (!cfg.baseUrl?.trim()) throw new Error('SearXNG requires baseUrl')
-    const target = `${normalizeBaseUrl(cfg.baseUrl.trim())}/search?format=json&q=${encodeURIComponent(query)}`
+    const target = `${normalizeWebSearchBaseUrl(cfg.baseUrl.trim())}/search?format=json&q=${encodeURIComponent(query)}`
     const res = await safePublicFetch(target, {
       headers: { accept: 'application/json' }, timeoutMs: opts.timeoutMs, signal: opts.signal, fetchImpl: opts.fetchImpl, lookupFn: opts.lookupFn,
     })

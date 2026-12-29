@@ -71,9 +71,9 @@ export class CodexAppServerDriver implements DirectSessionDriver {
     const settings = this.deps.getSettings()
     const override = settings.harnesses?.overrides?.codex
     const providerId = this.deps.thread.provider || override?.providerId
-    const overrideEnv = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, 'codex') : undefined
-    const strictIso = this.deps.thread.strictIsolation ?? Boolean(override?.strictIsolation)
     const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId })
+    const overrideEnv = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, 'codex', { token: lease?.token, threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId }) : undefined
+    const strictIso = this.deps.thread.strictIsolation ?? Boolean(override?.strictIsolation)
     const cliEnv = mergeEnvWithProxyLease(overrideEnv, lease)
     const capSandbox = resolveCapabilitySandboxOpts(this.deps.thread.capabilities)
     let procRef: SandboxedCliHandle | undefined
@@ -314,6 +314,7 @@ export class CodexAppServerDriver implements DirectSessionDriver {
     this.disposed = true
     await this.abort()
     this.proxyLease?.revoke(); this.proxyLease = undefined
+    this.deps.providers?.gateway.revokeByThread(this.deps.thread.id)
     this.resetProcess(this.proc, true)
   }
 }

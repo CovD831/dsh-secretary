@@ -7,6 +7,28 @@ import { Type } from 'typebox'
 import type { PublicEgoAccountView } from './accounts.ts'
 import type { EgoBrowserWorkerToolsDeps } from './tools.ts'
 
+export interface EgoAuditEntry {
+  readonly toolName: string; readonly action: string; readonly spaceName: string
+  readonly accountId?: string; readonly url?: string; readonly approved: boolean; readonly ok: boolean
+  readonly reason?: string; readonly error?: string
+}
+
+export function createEgoAuditRecorder(deps: Pick<EgoBrowserWorkerToolsDeps, 'appender' | 'now' | 'taskId' | 'workspaceId'>, scrub: (s: string) => string) {
+  return (entry: EgoAuditEntry) => {
+    deps.appender?.append({
+      id: `ego:${entry.toolName}:${randomUUID().slice(0, 10)}`, at: (deps.now?.() ?? new Date()).toISOString(),
+      stream: `ticket:${deps.taskId}`, type: 'ego.high_risk_action', source: { kind: 'system', ref: 'ego-browser' },
+      evidence: [], taint: 'untrusted',
+      payload: {
+        taskId: deps.taskId, ...(deps.workspaceId ? { workspaceId: deps.workspaceId } : {}),
+        toolName: entry.toolName, action: entry.action, spaceName: entry.spaceName,
+        ...(entry.accountId ? { accountId: entry.accountId } : {}), ...(entry.url ? { url: scrub(entry.url) } : {}),
+        approved: entry.approved, ok: entry.ok, ...(entry.reason ? { reason: scrub(entry.reason) } : {}), ...(entry.error ? { error: scrub(entry.error) } : {}),
+      },
+    })
+  }
+}
+
 export interface EgoStageHelpers {
   readonly resolveSpaceTarget: (p: { readonly account?: string; readonly slug?: string }) => { readonly spaceName: string; readonly account?: PublicEgoAccountView }
   readonly scrub: (text: string) => string
@@ -16,6 +38,7 @@ export interface EgoStageHelpers {
   readonly runWithSingleApproval: (deps: EgoBrowserWorkerToolsDeps, input: {
     readonly toolName: string; readonly question: string; readonly reason: string; readonly inputSummary?: string; readonly signal?: AbortSignal
   }) => Promise<{ readonly approved: boolean; readonly note?: string }>
+  readonly recordAudit?: (entry: EgoAuditEntry) => void
 }
 
 export function buildEgoStagePublishTool(deps: EgoBrowserWorkerToolsDeps, h: EgoStageHelpers): ToolDefinition {
@@ -85,8 +108,10 @@ export function buildEgoStagePublishTool(deps: EgoBrowserWorkerToolsDeps, h: Ego
         if (!approval.approved) {
           if (approval.note && /微调|接管|手动|handoff/i.test(approval.note)) {
             await deps.runner.execute('handoff', { spaceName: target.spaceName }, sig)
+            h.recordAudit?.({ toolName: 'ego_stage_publish', action: 'handoff', spaceName: target.spaceName, accountId: target.account?.id, url: checkedUrl.toString(), approved: false, ok: false, reason: cleanTitle, error: 'handoff' })
             return h.failJson('老板选择在真实浏览器窗口人工微调草稿，已移交控制权')
           }
+          h.recordAudit?.({ toolName: 'ego_stage_publish', action: 'stage_publish', spaceName: target.spaceName, accountId: target.account?.id, url: checkedUrl.toString(), approved: false, ok: false, reason: cleanTitle, error: approval.note ?? 'rejected' })
           return h.failJson(`老板暂缓或拒绝了本次上架发布${approval.note ? `：${h.scrub(approval.note)}` : ''}`)
         }
 
@@ -97,11 +122,13 @@ export function buildEgoStagePublishTool(deps: EgoBrowserWorkerToolsDeps, h: Ego
           }, sig)
           const postUrl = await deps.runner.enforceUrlSafety(target.spaceName, actRes.url, actRes.tab, sig)
           if (target.account) deps.accounts?.patchRuntimeState(target.account.id, { lastUrl: postUrl.toString(), lastUsedAt: new Date().toISOString() })
+          h.recordAudit?.({ toolName: 'ego_stage_publish', action: 'publish', spaceName: target.spaceName, accountId: target.account?.id, url: postUrl.toString(), approved: true, ok: true, reason: cleanTitle })
           return h.okJson({
             ok: true, spaceName: target.spaceName, published: true, url: postUrl.toString(),
             ...(shotFile ? { screenshotFile: shotFile } : {}),
           }, deps.runner.formatSnapshot(String(actRes.data?.snapshot ?? '')))
         }
+        h.recordAudit?.({ toolName: 'ego_stage_publish', action: 'stage_publish', spaceName: target.spaceName, accountId: target.account?.id, url: checkedUrl.toString(), approved: true, ok: true, reason: cleanTitle })
         return h.okJson({
           ok: true, spaceName: target.spaceName, stagedApproved: true, url: checkedUrl.toString(),
           ...(shotFile ? { screenshotFile: shotFile } : {}),

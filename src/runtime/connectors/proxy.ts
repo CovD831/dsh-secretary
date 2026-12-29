@@ -1,34 +1,29 @@
-/** 本机回环连接器凭据代签网关：工位短效令牌鉴权、流式文本脱敏/二进制直传、即席安全卡与 M0 审计。 */
-import { createHash, randomBytes } from 'node:crypto'
-import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+/** 本机回环连接器凭据代签网关：统一托管于 LoopbackGatewayServer，单卡流式脱敏、即席安全卡与 M0 审计。 */
+import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { HOP_HEADERS, tokensEqual } from '../model-proxy-http.ts'
+import { LoopbackGatewayServer, type GatewayLeaseScope } from '../loopback-gateway.ts'
+import { HOP_HEADERS } from '../model-proxy-http.ts'
 import type { ConnectorGateway, PreparedConnectorHttpCall } from './gateway.ts'
 import type { ConnectorHttpMethod } from './presets.ts'
 import {
-  createSecretScrubStream, dispatchPreparedHttp, extractProxyToken, filterAndScrubProxyRespHeaders,
+  createSecretScrubStream, dispatchPreparedHttp, filterAndScrubProxyRespHeaders,
   isTextualContentType, resolvePromptCard,
 } from './proxy-helpers.ts'
 import { scrubSecretsFromText } from './vault.ts'
 
-export interface ConnectorProxyScope {
-  readonly threadId?: string
-  readonly taskId?: string
-  readonly workspaceId?: string
-  readonly readOnlyOnly?: boolean
-}
+export type ConnectorProxyScope = GatewayLeaseScope
 
 export interface ConnectorProxyOptions {
   readonly gateway: ConnectorGateway
+  readonly server?: LoopbackGatewayServer
+  readonly now?: () => number
+  readonly slidingTtlMs?: number
+  readonly hardTtlMs?: number
   readonly onPromptCard?: (threadId: string, card: Record<string, unknown>, reason: string) => void
   readonly fetchImpl?: typeof fetch
   readonly maxBodyBytes?: number
   readonly requestTimeoutMs?: number
-}
-
-interface TokenEntry {
-  readonly scope: ConnectorProxyScope
 }
 
 const ALLOWED_METHODS = new Set<ConnectorHttpMethod>(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'])
@@ -38,8 +33,6 @@ const STRIP_CALLER_HEADERS = new Set([
 const DEFAULT_MAX_BODY = 20 * 1024 * 1024
 const PROMPT_MAX_BODY = 32 * 1024
 const DEFAULT_TIMEOUT_MS = 120_000
-
-const hashToken = (token: string): string => createHash('sha256').update(token, 'utf8').digest('hex')
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   if (res.headersSent || res.writableEnded) return
@@ -73,85 +66,40 @@ function extractCallerHeaders(headers: IncomingHttpHeaders): Record<string, stri
 }
 
 export class ConnectorProxyServer {
-  private server?: Server
-  private boundPort = 0
-  private readonly tokens = new Map<string, TokenEntry>()
-  private readonly rawByHash = new Map<string, string>()
+  readonly gatewayServer: LoopbackGatewayServer
+  private readonly ownsServer: boolean
 
-  constructor(private readonly opts: ConnectorProxyOptions) {}
-
-  getOrigin(): string | undefined { return this.boundPort > 0 ? `http://127.0.0.1:${this.boundPort}` : undefined }
-  isRunning(): boolean { return Boolean(this.server && this.boundPort > 0) }
-
-  async start(): Promise<string> {
-    if (this.server && this.boundPort > 0) return `http://127.0.0.1:${this.boundPort}`
-    const srv = createServer((req, res) => { void this.handleRequest(req, res) })
-    await new Promise<void>((resolve, reject) => {
-      srv.once('error', reject)
-      srv.listen(0, '127.0.0.1', () => { srv.removeListener('error', reject); resolve() })
+  constructor(private readonly opts: ConnectorProxyOptions) {
+    this.ownsServer = !opts.server
+    this.gatewayServer = opts.server ?? new LoopbackGatewayServer({
+      ...(opts.now ? { now: opts.now } : {}),
+      ...(opts.slidingTtlMs !== undefined ? { slidingTtlMs: opts.slidingTtlMs } : {}),
+      ...(opts.hardTtlMs !== undefined ? { hardTtlMs: opts.hardTtlMs } : {}),
     })
-    srv.unref()
-    const addr = srv.address()
-    this.boundPort = typeof addr === 'object' && addr ? addr.port : 0
-    this.server = srv
-    return `http://127.0.0.1:${this.boundPort}`
+    this.gatewayServer.setConnectorHandler((req, res, lease, pathname, rawSearch) => {
+      return this.handleConnectorRequest(req, res, lease.scope, pathname, rawSearch)
+    })
   }
+
+  getOrigin(): string | undefined { return this.gatewayServer.getOrigin() }
+  isRunning(): boolean { return this.gatewayServer.isRunning() }
+  async start(): Promise<string> { return this.gatewayServer.start() }
 
   async close(): Promise<void> {
-    const srv = this.server
-    this.server = undefined
-    this.boundPort = 0
-    this.tokens.clear()
-    this.rawByHash.clear()
-    if (srv) await new Promise<void>(resolve => srv.close(() => resolve()))
+    this.gatewayServer.setConnectorHandler(undefined)
+    if (this.ownsServer) await this.gatewayServer.close()
   }
 
-  issueToken(scope: ConnectorProxyScope): string {
-    const token = `cp_${randomBytes(24).toString('hex')}`
-    const digest = hashToken(token)
-    this.tokens.set(digest, { scope })
-    this.rawByHash.set(digest, token)
-    return token
+  issueToken(scope: ConnectorProxyScope, opts?: { readonly slidingTtlMs?: number; readonly hardTtlMs?: number }): string {
+    return this.gatewayServer.issueToken(scope, opts)
   }
+  revokeToken(token: string): boolean { return this.gatewayServer.revokeToken(token) }
+  revokeByThread(threadId: string): number { return this.gatewayServer.revokeByThread(threadId) }
 
-  revokeToken(token: string): boolean {
-    const digest = hashToken(token)
-    this.rawByHash.delete(digest)
-    return this.tokens.delete(digest)
-  }
-
-  revokeByThread(threadId: string): number {
-    let removed = 0
-    for (const [digest, entry] of this.tokens) {
-      if (entry.scope.threadId === threadId) {
-        this.tokens.delete(digest)
-        this.rawByHash.delete(digest)
-        removed += 1
-      }
-    }
-    return removed
-  }
-
-  private authenticate(headers: IncomingHttpHeaders): ConnectorProxyScope | undefined {
-    const presented = extractProxyToken(headers)
-    if (!presented) return undefined
-    const digest = hashToken(presented)
-    const entry = this.tokens.get(digest)
-    const expected = this.rawByHash.get(digest)
-    if (!entry || !expected || !tokensEqual(presented, expected)) return undefined
-    return entry.scope
-  }
-
-  private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const scope = this.authenticate(req.headers)
-    if (!scope) { sendJson(res, 401, { error: 'Unauthorized connector proxy token' }); return }
-
-    const rawUrl = req.url ?? '/'
-    const qIdx = rawUrl.indexOf('?')
-    const pathname = qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl
-    const rawSearch = qIdx >= 0 ? rawUrl.slice(qIdx + 1) : ''
+  private async handleConnectorRequest(
+    req: IncomingMessage, res: ServerResponse, scope: ConnectorProxyScope, pathname: string, rawSearch: string,
+  ): Promise<void> {
     const method = (req.method ?? 'GET').toUpperCase()
-
     if (method === 'GET' && pathname === '/c') {
       const origin = this.getOrigin() ?? ''
       const connectors = this.opts.gateway.listPublic()
@@ -165,18 +113,15 @@ export class ConnectorProxyServer {
       sendJson(res, 200, { connectors })
       return
     }
-
     if (method === 'POST' && pathname === '/c-prompt') {
       await this.handlePromptCard(req, res, scope)
       return
     }
-
     const match = /^\/c\/([^/]+)(\/.*)?$/.exec(pathname)
     if (!match) { sendJson(res, 404, { error: 'Invalid connector proxy route' }); return }
     const connectorId = safeDecode(match[1]!)
     if (!connectorId) { sendJson(res, 400, { error: 'Invalid connector id encoding' }); return }
     if (!ALLOWED_METHODS.has(method as ConnectorHttpMethod)) { sendJson(res, 405, { error: `不支持的 HTTP 方法: ${method}` }); return }
-
     const subPath = match[2] && match[2].length > 0 ? match[2] : '/'
     await this.handleForward(req, res, scope, connectorId, method as ConnectorHttpMethod, subPath, rawSearch)
   }
@@ -224,7 +169,7 @@ export class ConnectorProxyServer {
       const reason = typeof rawReason === 'string' && rawReason.trim() ? rawReason.trim().slice(0, 200) : undefined
       prep = await this.opts.gateway.prepareHttpCall(
         { connectorId, method, path: subPath, ...(Object.keys(query).length ? { query } : {}), headers: extractCallerHeaders(req.headers), ...(reason ? { reason } : {}) },
-        { taskId: scope.threadId ?? scope.taskId, workspaceId: scope.workspaceId, readOnlyOnly: scope.readOnlyOnly, signal: ctrl.signal },
+        { taskId: scope.threadId ?? scope.taskId, workspaceId: scope.workspaceId, readOnlyOnly: scope.readOnlyOnly, scopedSecretsOnly: true, signal: ctrl.signal },
       )
       prep.headers['accept-encoding'] = 'identity'
       const reqBody = method !== 'GET' && method !== 'HEAD' && bodyBuf.length > 0 ? bodyBuf : undefined
@@ -238,18 +183,17 @@ export class ConnectorProxyServer {
         return
       }
       const streamingText = isTextualContentType(resp.headers.get('content-type') ?? undefined, resp.status)
-      res.writeHead(resp.status, filterAndScrubProxyRespHeaders(resp.headers, prep.allSecrets, streamingText))
+      res.writeHead(resp.status, filterAndScrubProxyRespHeaders(resp.headers, prep.connectorSecrets, streamingText))
       if (!resp.body) {
         res.end()
       } else {
         const src = Readable.fromWeb(resp.body as unknown as import('node:stream/web').ReadableStream<Uint8Array>)
-        if (streamingText) await pipeline(src, createSecretScrubStream(prep.allSecrets), res, { signal: ctrl.signal })
+        if (streamingText) await pipeline(src, createSecretScrubStream(prep.connectorSecrets), res, { signal: ctrl.signal })
         else await pipeline(src, res, { signal: ctrl.signal })
       }
       this.opts.gateway.recordAudit(prep.cfg.id, prep.method, prep.normalizedPath, resp.status, resp.status >= 200 && resp.status < 400, undefined, auditExtra)
     } catch (err) {
-      const secrets = prep?.allSecrets ?? this.opts.gateway.vault.allValues()
-      const msg = scrubSecretsFromText(err instanceof Error ? err.message : String(err), secrets)
+      const msg = scrubSecretsFromText(err instanceof Error ? err.message : String(err), prep?.connectorSecrets ?? [])
       if (prep) this.opts.gateway.recordAudit(prep.cfg.id, prep.method, prep.normalizedPath, undefined, false, msg, auditExtra)
       if (!res.headersSent) {
         const code = typeof (err as { statusCode?: unknown })?.statusCode === 'number' ? (err as { statusCode: number }).statusCode : 502

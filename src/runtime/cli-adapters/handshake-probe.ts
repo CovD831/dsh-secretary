@@ -108,7 +108,11 @@ export async function testHarnessHandshake(input: {
 
   const extId = h as ExternalHarnessId
   if (providerId && !input.providers.hasTarget(providerId)) return finish({ ok: false, status: 'needs_auth', summary: `未找到自定义接口 ${providerId}` })
-  const overrideEnv = providerId ? input.providers.resolveExternalCliEnv(providerId, extId) : undefined
+  let overrideEnv: Record<string, string> | undefined
+  if (providerId) {
+    try { overrideEnv = input.providers.resolveExternalCliEnv(providerId, extId) }
+    catch (err) { return finish({ ok: false, status: 'error', summary: safeMsg(err) }) }
+  }
   const command = override?.command?.trim() || h
   const ver = await probeBinaryVersion(command, Math.min(timeoutMs, 2500))
   if (!ver.ok) return finish({ ok: false, status: ver.notFound ? 'uninstalled' : 'error', summary: ver.error ?? `无法启动 ${command}`, ...(ver.version ? { version: ver.version } : {}) })

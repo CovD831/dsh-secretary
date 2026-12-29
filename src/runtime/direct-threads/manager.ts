@@ -96,7 +96,13 @@ export class DirectThreadManager {
 
   update(id: string, patch: ThreadUpdatePatch): ThreadRecord {
     const { next, shouldReleaseDriver } = applyThreadUpdatePatch(this.mustGet(id), patch, this.now().toISOString())
-    if (shouldReleaseDriver) void this.releaseDriver(id)
+    if (shouldReleaseDriver || next.archivedAt) {
+      void this.releaseDriver(id)
+      if (next.archivedAt) {
+        this.deps.connectorProxy?.revokeByThread(id)
+        this.deps.providers.gateway.revokeByThread(id)
+      }
+    }
     return this.emitUpdated(next)
   }
 
@@ -104,6 +110,7 @@ export class DirectThreadManager {
     const cur = this.get(id)
     await this.releaseDriver(id)
     this.deps.connectorProxy?.revokeByThread(id)
+    this.deps.providers.gateway.revokeByThread(id)
     const ok = this.threadStore.deleteThread(id)
     if (ok && cur) {
       await cleanupDeletedThreadArtifacts({

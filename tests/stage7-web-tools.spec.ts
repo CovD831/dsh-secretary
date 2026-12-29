@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -253,6 +253,7 @@ describe('Stage 7 Wave 1A · WebSearchConfigStore, providers, M0 audit & Pi tool
     expect(pub1.keyMasked).toBe('tvly***5678')
     expect('apiKey' in pub1).toBe(false)
     expect(pub1.baseUrl).toBe('https://api.tavily.com/sub')
+    expect(readFileSync(join(stateDir, 'models', 'web-search.json'), 'utf8')).not.toContain('tvly-secret-12345678')
 
     const dirMode = statSync(join(stateDir, 'models')).mode & 0o777
     const fileMode = statSync(join(stateDir, 'models', 'web-search.json')).mode & 0o777

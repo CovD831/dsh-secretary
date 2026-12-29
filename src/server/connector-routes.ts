@@ -1,18 +1,29 @@
 /** 连接器管理 HTTP 路由：预设清单、零明文列表、保存/删除配置、一键测试与托管凭据只读总览。 */
+import { buildAssetsSummary } from '../runtime/assets-summary.ts'
 import type {
   ConnectorAuthKind, ConnectorGateway, ConnectorKind, ConnectorPresetId, UpsertConnectorInput,
 } from '../runtime/connectors/index.ts'
 import { CONNECTOR_PRESETS } from '../runtime/connectors/index.ts'
 import { buildVaultOverview } from '../runtime/connectors/mtls-fetch.ts'
 import type { PrivateVaultStore } from '../runtime/connectors/vault-items.ts'
+import type { EgoAccountRegistry } from '../runtime/ego-browser/accounts.ts'
+import type { PeerEnvoyStore } from '../runtime/interconnect/envoy-store.ts'
 import type { McpRegistry } from '../runtime/mcp-registry.ts'
 import type { ProviderManager } from '../runtime/providers.ts'
+import type { WebSearchConfigStore } from '../runtime/web-search-store.ts'
+import type { WorkspaceDef } from '../workspaces/index.ts'
 import type { ExtraRouteHandler } from './http-server.ts'
 
 export interface ConnectorRoutesExtras {
   readonly providers?: ProviderManager
   readonly mcp?: McpRegistry
   readonly vaultItems?: PrivateVaultStore
+  readonly webSearch?: WebSearchConfigStore
+  readonly egoAccounts?: EgoAccountRegistry
+  readonly envoyStore?: PeerEnvoyStore
+  readonly getWorkspaces?: () => readonly WorkspaceDef[]
+  readonly stateDir?: string
+  readonly now?: () => Date
 }
 
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
@@ -99,6 +110,25 @@ export function createConnectorRoutes(connectors: ConnectorGateway, extras?: Con
   return async (req, _res, url, readJson, sendJson) => {
     const method = (req.method ?? 'GET').toUpperCase(), path = url.pathname
     try {
+      if (method === 'GET' && path === '/api/assets/summary') {
+        sendJson(200, buildAssetsSummary({
+          stateDir: extras?.stateDir ?? connectors.vault.stateDir,
+          providers: extras?.providers, connectors, webSearch: extras?.webSearch,
+          egoAccounts: extras?.egoAccounts, mcp: extras?.mcp, envoyStore: extras?.envoyStore,
+          vaultItems: extras?.vaultItems, workspaces: extras?.getWorkspaces?.() ?? [], now: extras?.now,
+        }))
+        return true
+      }
+      if (method === 'GET' && path === '/api/vault/status') {
+        sendJson(200, { vault: connectors.vault.getLockState() })
+        return true
+      }
+      if (method === 'POST' && path === '/api/vault/migrate-keychain') {
+        const b = await readJson<Record<string, unknown>>()
+        const keepDiskBackup = b?.keepDiskBackup !== false
+        sendJson(200, connectors.vault.migrateToKeychain({ keepDiskBackup }))
+        return true
+      }
       if (method === 'GET' && path === '/api/vault/overview') {
         const entries = buildVaultOverview({
           vault: connectors.vault,

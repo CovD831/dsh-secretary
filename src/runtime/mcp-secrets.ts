@@ -1,6 +1,8 @@
 /** MCP 凭据与共享 ConnectorVault 的原子去明文迁移、运行时内存还原、secretRef 绑定与输出脱敏。 */
+import { randomUUID } from 'node:crypto'
 import type { InlineExtension } from '@earendil-works/pi-coding-agent'
-import { ConnectorVault, scrubSecretsFromText } from './connectors/vault.ts'
+import type { SpineAppender, StreamId } from '../spine/types.ts'
+import { ConnectorVault, scrubSecretsFromText, VaultLockedError } from './connectors/vault.ts'
 import type { ManagedMcpServerConfig } from './mcp-registry.ts'
 
 export const MASK_PLACEHOLDER_RE = /^\*{3,}/
@@ -22,8 +24,10 @@ function storePlainMap(keyFn: (k: string) => string, plainMap: Readonly<Record<s
     const v = String(rawVal).trim(), vk = keyFn(k)
     if (!v) { keys.delete(k); continue }
     if (MASK_PLACEHOLDER_RE.test(v)) { if (vault.has(vk)) keys.add(k); continue }
-    vault.set(vk, v)
-    if (vault.get(vk) !== v) stripOk = false; else keys.add(k)
+    try {
+      vault.set(vk, v)
+      if (vault.get(vk) !== v) stripOk = false; else keys.add(k)
+    } catch { stripOk = false }
   }
   const sorted = [...keys].sort()
   return { ...(sorted.length ? { keys: sorted } : {}), stripOk }
@@ -75,9 +79,18 @@ function readSecretMap(keyFn: (k: string) => string, keys: readonly string[] | u
   return out
 }
 
+function safeReadSecretMap(keyFn: (k: string) => string, keys: readonly string[] | undefined, plain: Readonly<Record<string, string>> | undefined, vault: ConnectorVault): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const k of keys ?? []) {
+    try { const v = vault.get(keyFn(k)); if (v !== undefined) out[k] = v } catch (err) { if (!(err instanceof VaultLockedError)) throw err }
+  }
+  for (const [k, v] of Object.entries(plain ?? {})) if (!(k in out)) out[k] = String(v)
+  return out
+}
+
 export function resolveMcpMaskedMaps(serverName: string, cfg: ManagedMcpServerConfig, vault: ConnectorVault): { readonly envMasked: Record<string, string>; readonly headersMasked: Record<string, string> } {
-  const env = readSecretMap(k => mcpEnvVaultKey(serverName, k), cfg.secretEnvKeys, cfg.env, vault)
-  const hdr = readSecretMap(k => mcpHdrVaultKey(serverName, k), cfg.secretHeaderKeys, cfg.headers, vault)
+  const env = safeReadSecretMap(k => mcpEnvVaultKey(serverName, k), cfg.secretEnvKeys, cfg.env, vault)
+  const hdr = safeReadSecretMap(k => mcpHdrVaultKey(serverName, k), cfg.secretHeaderKeys, cfg.headers, vault)
   return {
     envMasked: Object.fromEntries(Object.entries(env).map(([k, v]) => [k, maskMcpVal(v)])),
     headersMasked: Object.fromEntries(Object.entries(hdr).map(([k, v]) => [k, maskMcpVal(v)])),
@@ -106,7 +119,8 @@ export function createVaultScrubExtension(vault: ConnectorVault): InlineExtensio
     factory: pi => {
       pi.on('tool_result', ev => {
         if (!(ev.toolName.startsWith('mcp__') || ev.toolName === 'read_mcp_resource' || ev.toolName === 'codemode') || !Array.isArray(ev.content)) return undefined
-        const secrets = vault.allValues()
+        let secrets: string[] = []
+        try { secrets = vault.allValues() } catch (err) { if (!(err instanceof VaultLockedError)) throw err }
         if (secrets.length === 0) return undefined
         let changed = false
         const nextContent = ev.content.map(c => {
@@ -117,6 +131,55 @@ export function createVaultScrubExtension(vault: ConnectorVault): InlineExtensio
           return c
         })
         return changed ? { content: nextContent } : undefined
+      })
+    },
+  }
+}
+
+export interface McpAuditOptions {
+  readonly appender?: SpineAppender; readonly streamId?: StreamId; readonly taskId?: string
+  readonly threadId?: string; readonly workspaceId?: string; readonly now?: () => Date
+}
+
+function parseMcpServerName(toolName: string): string {
+  if (!toolName.startsWith('mcp__')) return toolName
+  const rest = toolName.slice(5), sep = rest.indexOf('__')
+  return sep > 0 ? rest.slice(0, sep) : rest
+}
+
+export function createMcpAuditExtension(vault: ConnectorVault, opts: McpAuditOptions): InlineExtension {
+  const startedAt = new Map<string, number>()
+  const isMcpTool = (name: string) => name.startsWith('mcp__') || name === 'read_mcp_resource' || name === 'codemode'
+  return {
+    name: 'v9-mcp-audit', hidden: true,
+    factory: pi => {
+      pi.on('tool_call', ev => { if (isMcpTool(ev.toolName)) startedAt.set(ev.toolCallId, Date.now()); return undefined })
+      pi.on('tool_result', ev => {
+        if (!opts.appender || !isMcpTool(ev.toolName)) return undefined
+        const t0 = startedAt.get(ev.toolCallId)
+        startedAt.delete(ev.toolCallId)
+        const durationMs = t0 !== undefined ? Math.max(0, Date.now() - t0) : 0
+        let errPreview: string | undefined
+        if (ev.isError && Array.isArray(ev.content)) {
+          const rawErr = ev.content.map(c => (c && c.type === 'text' && typeof c.text === 'string' ? c.text : '')).filter(Boolean).join('\n').trim()
+          if (rawErr) {
+            let secrets: string[] = []
+            try { secrets = vault.allValues() } catch { /* locked */ }
+            errPreview = scrubSecretsFromText(rawErr, secrets).slice(0, 180)
+          }
+        }
+        const stream: StreamId = opts.streamId ?? (opts.threadId ? `thread:${opts.threadId}` : opts.taskId ? `ticket:${opts.taskId}` : 'mcp:global')
+        opts.appender.append({
+          id: `mcp:${randomUUID().slice(0, 12)}`,
+          at: (opts.now?.() ?? new Date()).toISOString(),
+          stream, type: 'mcp.called', source: { kind: 'system', ref: 'mcp-registry' }, evidence: [], taint: 'untrusted',
+          payload: {
+            toolName: ev.toolName, server: parseMcpServerName(ev.toolName), ok: !ev.isError, durationMs,
+            ...(opts.taskId ? { taskId: opts.taskId } : {}), ...(opts.threadId ? { threadId: opts.threadId } : {}),
+            ...(opts.workspaceId ? { workspaceId: opts.workspaceId } : {}), ...(errPreview ? { error: errPreview } : {}),
+          },
+        })
+        return undefined
       })
     },
   }

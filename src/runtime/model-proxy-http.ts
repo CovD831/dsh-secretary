@@ -1,7 +1,30 @@
 /** 回环代理纯 HTTP/SSE 辅助：Token 恒定时间比对、/v1 路径去重、SSE 首内容分帧与尾部用量嗅探。 */
 import { timingSafeEqual } from 'node:crypto'
 import type { IncomingHttpHeaders } from 'node:http'
+import type { ExternalHarnessId } from './cli-adapters/types.ts'
 import type { ProviderApiProtocol } from './provider-store.ts'
+
+export interface ResolveExternalCliEnvOptions {
+  readonly token?: string
+  readonly threadId?: string
+  readonly taskId?: string
+  readonly workspaceId?: string
+}
+
+export function buildCliEnvForTarget(
+  harness: ExternalHarnessId, api: ProviderApiProtocol, base: string, anthBase: string, gemBase: string, tok?: string,
+): Record<string, string> | undefined {
+  if (harness === 'claude') return { ANTHROPIC_BASE_URL: anthBase, ...(tok ? { ANTHROPIC_AUTH_TOKEN: tok } : {}) }
+  if (harness === 'codex') return { OPENAI_BASE_URL: base, ...(tok ? { OPENAI_API_KEY: tok } : {}) }
+  if (harness === 'omp' || harness === 'opencode') return api === 'anthropic-messages' ? { ANTHROPIC_BASE_URL: anthBase, ...(tok ? { ANTHROPIC_API_KEY: tok } : {}) } : { OPENAI_BASE_URL: base, ...(tok ? { OPENAI_API_KEY: tok } : {}) }
+  if (harness === 'gemini') {
+    const out: Record<string, string> = {}
+    if (tok) out.GEMINI_API_KEY = tok
+    if (gemBase && (tok || !/generativelanguage\.googleapis\.com/i.test(gemBase))) out.GOOGLE_GEMINI_BASE_URL = gemBase
+    return Object.keys(out).length > 0 ? out : undefined
+  }
+  return undefined
+}
 
 export const HOP_HEADERS = new Set(['host', 'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailers', 'transfer-encoding', 'upgrade', 'content-length', 'authorization', 'x-api-key', 'x-goog-api-key', 'accept-encoding'])
 

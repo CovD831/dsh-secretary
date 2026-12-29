@@ -4,12 +4,15 @@ import { join } from 'node:path'
 import type { Api, Model } from '@earendil-works/pi-ai'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import type { ExternalHarnessId } from './cli-adapters/types.ts'
-import { ConnectorVault, scrubSecretsFromText } from './connectors/vault.ts'
+import { ConnectorVault, scrubSecretsFromText, VaultLockedError } from './connectors/vault.ts'
 import type { TextCompletionFn } from '../memory/dreamer-llm.ts'
 import type { RoleModel, Settings } from '../policy.ts'
 import { redactValue } from '../spine/redact.ts'
+import type { SpineAppender } from '../spine/types.ts'
 import { hydrateByokModelMetadata } from './model-catalog.ts'
+import type { LoopbackGatewayServer } from './loopback-gateway.ts'
 import { installToolCallNameNormalizer } from './tool-name-normalizer.ts'
+import { buildCliEnvForTarget, type ResolveExternalCliEnvOptions } from './model-proxy-http.ts'
 import { ModelProxyServer, type ResolvedProxyTarget } from './model-proxy.ts'
 import { ModelRouter, type CandidateRuntimeState, type RouteCandidate, type RouteTraceEntry } from './model-router.ts'
 import {
@@ -24,14 +27,16 @@ import {
 } from './provider-store.ts'
 
 export type {
-  AffinityMode, ProviderApiProtocol, PublicProviderKeyView, PublicProviderView,
+  AffinityMode, AssetModality, ProviderApiProtocol, ProviderAuthMode, PublicProviderKeyView, PublicProviderView,
   RoutingPoolConfig, RoutingPoolMember, RoutingStrategy, StoredProviderConfig, StoredProviderKey, StoredProviderModel,
   UpsertProviderKeyInput,
 } from './provider-store.ts'
 export { inferModelReasoning, type ModelTier, type ProbeResult, type ReadinessProbeResult, type ResolvedRoleModel } from './provider-role-resolver.ts'
 
+export type { ResolveExternalCliEnvOptions } from './model-proxy-http.ts'
+
 function proxyBaseFor(origin: string, targetId: string, api: ProviderApiProtocol): string {
-  return api === 'anthropic-messages' || api === 'google-generative-ai' ? `${origin}/r/${targetId}` : `${origin}/r/${targetId}/v1`
+  return api === 'anthropic-messages' || api === 'google-generative-ai' ? `${origin}/m/${targetId}` : `${origin}/m/${targetId}/v1`
 }
 
 export class ProviderManager {
@@ -45,7 +50,7 @@ export class ProviderManager {
   private revision = 0
 
   getRevision(): number { return this.revision }
-  private constructor(readonly runtime: ModelRuntime, modelsDir: string, vault: ConnectorVault) {
+  private constructor(readonly runtime: ModelRuntime, modelsDir: string, vault: ConnectorVault, appender?: SpineAppender) {
     this.modelsDir = modelsDir
     this.vault = vault
     this.secretStore = new ProviderSecretStore(modelsDir, vault)
@@ -53,23 +58,32 @@ export class ProviderManager {
       router: this.router,
       resolveTarget: (id, reqModel) => this.resolveProxyTarget(id, reqModel),
       scrubError: raw => this.scrubError(raw),
+      ...(appender ? { appender } : {}),
     })
   }
 
-  static async create(stateDir: string, opts?: { readonly vault?: ConnectorVault; readonly startProxy?: boolean }): Promise<ProviderManager> {
+  get gateway(): LoopbackGatewayServer { return this.proxy.gateway }
+  setAppender(appender: SpineAppender): void { this.proxy.setAppender(appender) }
+
+  static async create(stateDir: string, opts?: { readonly vault?: ConnectorVault; readonly startProxy?: boolean; readonly appender?: SpineAppender }): Promise<ProviderManager> {
     const modelsDir = join(stateDir, 'models')
     mkdirSync(modelsDir, { recursive: true, mode: 0o700 })
     const vault = opts?.vault ?? new ConnectorVault(stateDir)
     const runtime = await ModelRuntime.create({ authPath: join(modelsDir, 'auth.json'), modelsPath: join(modelsDir, 'models.json'), allowModelNetwork: false, refreshOnCreate: false })
     installToolCallNameNormalizer(runtime)
-    const mgr = new ProviderManager(runtime, modelsDir, vault)
+    const mgr = new ProviderManager(runtime, modelsDir, vault, opts?.appender)
     if (opts?.startProxy) await mgr.proxy.start()
     mgr.loadFromDisk()
     return mgr
   }
 
   private scrubError(raw: string): string {
-    return scrubSecretsFromText(String(redactValue(raw).value), this.vault.allValues())
+    try {
+      return scrubSecretsFromText(String(redactValue(raw).value), this.vault.allValues())
+    } catch (err) {
+      if (err instanceof VaultLockedError) return String(redactValue(raw).value)
+      throw err
+    }
   }
 
   private resolverCtx(): RoleResolverContext {
@@ -92,10 +106,21 @@ export class ProviderManager {
   async close(): Promise<void> { await this.proxy.close() }
 
   private loadFromDisk(): void {
-    for (const p of this.secretStore.loadProviders()) this.registerProviderRuntime(p)
+    let loadedProviders: StoredProviderConfig[] = []
+    try {
+      loadedProviders = this.secretStore.loadProviders()
+    } catch (err) {
+      if (!(err instanceof VaultLockedError)) throw err
+    }
+    for (const p of loadedProviders) {
+      this.providers.set(p.id, p)
+      try { this.registerProviderRuntime(p) } catch (err) { if (!(err instanceof VaultLockedError)) throw err }
+    }
     for (const pool of this.secretStore.loadPools()) {
       this.pools.set(pool.id, pool)
-      if (this.proxy.isRunning() || pool.members.length > 0) this.registerPoolRuntime(pool)
+      if (this.proxy.isRunning() || pool.members.length > 0) {
+        try { this.registerPoolRuntime(pool) } catch (err) { if (!(err instanceof VaultLockedError)) throw err }
+      }
     }
   }
 
@@ -256,27 +281,26 @@ export class ProviderManager {
     return createRoleTextCompletionFn(this.resolverCtx(), getSettings, role)
   }
 
-  resolveExternalCliEnv(targetId: string, harness: ExternalHarnessId): Record<string, string> | undefined {
+  resolveExternalCliEnv(targetId: string, harness: ExternalHarnessId, opts?: ResolveExternalCliEnvOptions): Record<string, string> | undefined {
     const pool = this.pools.get(targetId), p = this.providers.get(targetId)
     if (!pool && !p) return undefined
     const api = pool?.api ?? p!.api, origin = this.proxy.getOrigin()
-    if (origin && harness !== 'mcode') {
-      const tok = this.proxy.token, base = `${origin}/r/${targetId}/v1`, anthBase = `${origin}/r/${targetId}`
-      if (harness === 'claude') return { ANTHROPIC_BASE_URL: anthBase, ANTHROPIC_AUTH_TOKEN: tok }
-      if (harness === 'codex') return { OPENAI_BASE_URL: base, OPENAI_API_KEY: tok }
-      if (harness === 'omp' || harness === 'opencode') return api === 'anthropic-messages' ? { ANTHROPIC_BASE_URL: anthBase, ANTHROPIC_API_KEY: tok } : { OPENAI_BASE_URL: base, OPENAI_API_KEY: tok }
-      if (harness === 'gemini') return { GEMINI_API_KEY: tok, GOOGLE_GEMINI_BASE_URL: anthBase }
+    const memberProvs = pool ? pool.members.map(m => this.providers.get(m.providerId)).filter((x): x is StoredProviderConfig => Boolean(x)) : (p ? [p] : [])
+    const hasSecret = memberProvs.some(mp => this.secretStore.hasAnyConfiguredKey(mp))
+    if (harness === 'mcode') {
+      if (hasSecret) throw Object.assign(new Error('mcode 暂不支持回环代签网关，已拒绝明文注入 MINIMAX_API_KEY (unmeasured)；请使用原生 mcode login'), { statusCode: 400, code: 'PLAINTEXT_KEY_FORBIDDEN' })
       return undefined
     }
-    const directProv = p ?? pool?.members.map(m => this.providers.get(m.providerId)).find(Boolean)
+    if (origin) {
+      const tok = opts?.token ?? (opts?.threadId || opts?.taskId ? this.proxy.issueToken({ threadId: opts.threadId, taskId: opts.taskId, workspaceId: opts.workspaceId }) : this.proxy.token)
+      const anthBase = `${origin}/m/${targetId}`
+      return buildCliEnvForTarget(harness, api, `${anthBase}/v1`, anthBase, anthBase, tok)
+    }
+    if (hasSecret) throw Object.assign(new Error('本机回环代签网关未启动，已拒绝向外部执行器明文注入密钥 (unmeasured)'), { statusCode: 503, code: 'GATEWAY_UNAVAILABLE' })
+    const directProv = memberProvs[0]
     if (!directProv) return undefined
-    const key = this.secretStore.getPrimaryKey(directProv.id), base = normUrl(directProv.baseUrl), anthBase = base.replace(/\/v1(?:\/messages)?$/i, ''), gemBase = base.replace(/\/v\d+(?:alpha|beta)?$/i, '')
-    if (harness === 'claude') return { ANTHROPIC_BASE_URL: anthBase, ...(key ? { ANTHROPIC_AUTH_TOKEN: key } : {}) }
-    if (harness === 'codex') return { OPENAI_BASE_URL: base, ...(key ? { OPENAI_API_KEY: key } : {}) }
-    if (harness === 'omp' || harness === 'opencode') return api === 'anthropic-messages' ? { ANTHROPIC_BASE_URL: anthBase, ...(key ? { ANTHROPIC_API_KEY: key } : {}) } : { OPENAI_BASE_URL: base, ...(key ? { OPENAI_API_KEY: key } : {}) }
-    if (harness === 'mcode') return key ? { MINIMAX_API_KEY: key, MCODE_PROVIDER_API_KEY: key } : undefined
-    if (harness === 'gemini') { const out: Record<string, string> = {}; if (key) out.GEMINI_API_KEY = key; if (gemBase && !/generativelanguage\.googleapis\.com/i.test(gemBase)) out.GOOGLE_GEMINI_BASE_URL = gemBase; return Object.keys(out).length > 0 ? out : undefined }
-    return undefined
+    const base = normUrl(directProv.baseUrl)
+    return buildCliEnvForTarget(harness, api, base, base.replace(/\/v1(?:\/messages)?$/i, ''), base.replace(/\/v\d+(?:alpha|beta)?$/i, ''))
   }
 
   fetchModels(input: { readonly providerId?: string; readonly baseUrl: string; readonly apiKey?: string; readonly api?: ProviderApiProtocol }) {

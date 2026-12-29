@@ -1,6 +1,6 @@
 /** 连接器回环代签共享原语：安全卡解析、Token 提取、跨分包滑动窗口脱敏与静态提示词。 */
 import type { IncomingHttpHeaders, RequestOptions } from 'node:http'
-import { PassThrough, Transform, type TransformCallback } from 'node:stream'
+import { Transform, type TransformCallback } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 import { redactValue } from '../../spine/redact.ts'
 import { outboundHttpRequest, type LookupEntry } from '../outbound-http.ts'
@@ -116,6 +116,18 @@ export function isTextualContentType(ct: string | undefined, status: number): bo
     || base.endsWith('+json') || base.endsWith('+xml') || base === 'application/x-www-form-urlencoded'
 }
 
+export function collectConnectorSecrets(authKind: ConnectorAuthKind, secret?: string, key?: string, mtlsKey?: string): string[] {
+  const out: string[] = []
+  if (secret?.trim()) out.push(secret.trim())
+  if (key?.trim()) out.push(key.trim())
+  if (authKind === 'basic' && key?.trim() && secret?.trim()) {
+    const pair = `${key.trim()}:${secret.trim()}`
+    out.push(pair, Buffer.from(pair, 'utf8').toString('base64'))
+  }
+  if (mtlsKey?.trim()) out.push(mtlsKey.trim())
+  return out
+}
+
 export function createSecretScrubStream(secrets: readonly string[]): Transform {
   const variants = new Set<string>()
   for (const raw of secrets) {
@@ -125,9 +137,8 @@ export function createSecretScrubStream(secrets: readonly string[]): Transform {
       if (v.length >= 6) variants.add(v)
     }
   }
-  if (variants.size === 0) return new PassThrough()
   const sorted = [...variants].sort((a, b) => b.length - a.length)
-  const holdChars = Math.min(4096, Math.max(0, sorted[0]!.length - 1))
+  const holdChars = sorted.length > 0 ? Math.min(4096, Math.max(0, sorted[0]!.length - 1)) : 0
   const scrubExact = (text: string): string => {
     let out = text
     for (const v of sorted) if (out.includes(v)) out = out.split(v).join('[REDACTED_SECRET]')

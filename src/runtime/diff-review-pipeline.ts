@@ -178,13 +178,15 @@ function buildStage3Prompt(input: DiffReviewPipelineInput, stage0: Stage0DiffRes
 
 async function runDefaultExternalReview(input: ExternalDiffReviewExecInput, settings: Settings, stateDir: string, providers?: ProviderManager): Promise<ExternalDiffReviewExecOutput> {
   const override = settings.harnesses?.overrides?.[input.harness]
-  const env = override?.providerId ? providers?.resolveExternalCliEnv(override.providerId, input.harness) : undefined
-  const res = await runExternalWorker({
-    harness: input.harness, taskId: `diff-review-${Date.now()}`, mode: 'readonly', workDir: input.workDir,
-    prompt: `${input.systemPrompt}\n\n${input.prompt}`, tempDir: join(stateDir, 'diff-review-tmp'), timeoutMs: input.budget.timeoutMs,
-    ...(env ? { env } : {}), ...(override ? { config: override } : {}), ...(input.signal ? { signal: input.signal } : {}),
-  })
-  return { exitCode: res.exitCode, output: res.summary, ...(res.error ? { error: res.error } : {}), ...(res.error?.includes('超时') ? { timedOut: true } : {}) }
+  const gwToken = override?.providerId && providers?.gateway.isRunning() ? providers.gateway.issueToken({ taskId: 'diff-review' }) : undefined
+  try {
+    const env = override?.providerId ? providers?.resolveExternalCliEnv(override.providerId, input.harness, { ...(gwToken ? { token: gwToken } : {}), taskId: 'diff-review' }) : undefined
+    const res = await runExternalWorker({
+      harness: input.harness, taskId: `diff-review-${Date.now()}`, mode: 'readonly', workDir: input.workDir, prompt: `${input.systemPrompt}\n\n${input.prompt}`,
+      tempDir: join(stateDir, 'diff-review-tmp'), timeoutMs: input.budget.timeoutMs, ...(env ? { env } : {}), ...(override ? { config: override } : {}), ...(input.signal ? { signal: input.signal } : {}),
+    })
+    return { exitCode: res.exitCode, output: res.summary, ...(res.error ? { error: res.error } : {}), ...(res.error?.includes('超时') ? { timedOut: true } : {}) }
+  } finally { if (gwToken) providers?.gateway.revokeToken(gwToken) }
 }
 
 async function executeStage3Review(

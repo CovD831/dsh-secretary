@@ -382,6 +382,7 @@ rl.on('line', line => {
     const serverPort = await app.start(0)
     const proxyOrigin = app.connectorProxy.getOrigin()!
     expect(proxyOrigin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
+    expect(proxyOrigin).toBe(app.host.providers.proxy.getOrigin())
     const connProxyPort = Number(new URL(proxyOrigin).port)
     const blocked = collectBlockedLocalPorts(serverPort, app.host.providers.proxy.getOrigin(), proxyOrigin)
     expect(blocked).toContain(serverPort)
@@ -396,7 +397,7 @@ rl.on('line', line => {
     expect(clRes.error).toBeUndefined()
     const clSeen = JSON.parse(readFileSync(claudeLog, 'utf8')) as { argv: string[]; proxy: string; token: string; xdgCfg: string; xdgCache: string }
     expect(clSeen.proxy).toBe(proxyOrigin)
-    expect(clSeen.token).toMatch(/^cp_/)
+    expect(clSeen.token).toMatch(/^gw_/)
     expect(clSeen.xdgCfg).toBe(join(fakeHome, '.config'))
     expect(clSeen.xdgCache).toContain('pm-cache')
     expect(clSeen.argv).toContain('--append-system-prompt')
@@ -437,7 +438,7 @@ rl.on('line', line => {
     expect(cxRes.error).toBeUndefined()
     const cxSeen = JSON.parse(readFileSync(codexLog, 'utf8')) as { devInst: string; proxy: string; token: string; xdgCfg: string; xdgCache: string }
     expect(cxSeen.proxy).toBe(proxyOrigin)
-    expect(cxSeen.token).toMatch(/^cp_/)
+    expect(cxSeen.token).toMatch(/^gw_/)
     expect(cxSeen.xdgCfg).toBe(join(fakeHome, '.config'))
     expect(cxSeen.devInst).toContain('DSH_CONNECTOR_PROXY')
     await codexDriver.dispose()
@@ -450,7 +451,7 @@ rl.on('line', line => {
     const piSeen = JSON.parse(readFileSync(piLog, 'utf8')) as { proxy: string; token: string; xdgCfg: string; xdgCache: string }
     const piToken = piSeen.token
     expect(piSeen.proxy).toBe(proxyOrigin)
-    expect(piToken).toMatch(/^cp_/)
+    expect(piToken).toMatch(/^gw_/)
     expect(piSeen.xdgCfg).toBe(join(fakeHome, '.config'))
     expect(piSeen.xdgCache).toContain('pm-cache')
     expect((await fetch(`${proxyOrigin}/c`, { headers: { authorization: `Bearer ${piToken}` } })).status).toBe(200)

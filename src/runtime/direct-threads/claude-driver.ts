@@ -107,10 +107,10 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
     const settings = this.deps.getSettings()
     const override = settings.harnesses?.overrides?.claude
     const providerId = this.deps.thread.provider || override?.providerId
-    const overrideEnv = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, 'claude') : undefined
+    const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId })
+    const overrideEnv = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, 'claude', { token: lease?.token, threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId }) : undefined
     const command = override?.command ?? 'claude'
     const strictIso = this.deps.thread.strictIsolation ?? Boolean(override?.strictIsolation)
-    const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId })
     const args: string[] = [
       '--print', '--input-format', 'stream-json', '--output-format', 'stream-json',
       '--include-partial-messages', '--verbose', '--permission-mode', 'acceptEdits',
@@ -198,7 +198,13 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
     if (!this.proc) {
       const override = this.deps.getSettings().harnesses?.overrides?.claude
       const providerId = this.deps.thread.provider || override?.providerId
-      const overrideEnv = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, 'claude') : undefined
+      const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId })
+      let overrideEnv: Record<string, string> | undefined
+      try {
+        overrideEnv = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, 'claude', { token: lease?.token, threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId }) : undefined
+      } catch (err) {
+        return { assistantText: '', aborted: false, error: err instanceof Error ? err.message : String(err) }
+      }
       const baseUrl = providerId
         ? overrideEnv?.ANTHROPIC_BASE_URL
         : (override?.command ? undefined : inspectLocalHarnessConfig('claude')?.baseUrl)
@@ -266,6 +272,7 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
     this.disposed = true
     await this.abort()
     this.proxyLease?.revoke(); this.proxyLease = undefined
+    this.deps.providers?.gateway.revokeByThread(this.deps.thread.id)
     this.proc?.terminate()
     this.proc = undefined
     this.cleanupFiles()

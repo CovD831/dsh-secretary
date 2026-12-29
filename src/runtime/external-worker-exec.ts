@@ -70,7 +70,8 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
     ...(providerId ? { providerId } : {}),
     ...(ctx.task.strictIsolation !== undefined ? { strictIsolation: ctx.task.strictIsolation } : {}),
   }
-  const overrideEnv = providerId ? ctx.providers?.resolveExternalCliEnv(providerId, harness) : undefined
+  let overrideEnv: Record<string, string> | undefined
+  let gwToken: string | undefined
   const capSandbox = resolveCapabilitySandboxOpts(ctx.task.capabilities)
   const capPrompt = buildCapabilityPrompt(ctx.task.capabilities, ctx.task.workDir)
   const taskTempDir = join(ctx.stateDir, 'task-tmp', ctx.task.id)
@@ -146,6 +147,10 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
   }
 
   try {
+    if (providerId && ctx.providers) {
+      gwToken = ctx.providers.gateway.isRunning() ? ctx.providers.gateway.issueToken({ taskId: ctx.task.id, workspaceId: ctx.task.workspaceId }) : undefined
+      overrideEnv = ctx.providers.resolveExternalCliEnv(providerId, harness, { ...(gwToken ? { token: gwToken } : {}), taskId: ctx.task.id, workspaceId: ctx.task.workspaceId })
+    }
     const declaredPaths = ctx.declaredPaths?.length ? ctx.declaredPaths : ctx.task.declaredPaths
     if (harness === 'claude' && ctx.task.mode === 'coding') {
       const basePolicy = extractPreToolGuardPolicy(ctx.deposits)
@@ -291,6 +296,7 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
     clearPgid(); stream.flushText()
     return ctx.finishFailed(curTask(), err instanceof Error ? err.message : String(err), undefined, traceFile, toTaskTokenUsage(totalTokens))
   } finally {
+    if (gwToken) ctx.providers?.gateway.revokeToken(gwToken)
     clearPgid(); stream.dispose()
     if (preparedHook) cleanupClaudePreToolHook(preparedHook.hookDir)
     if (taskTempDir) { try { rmSync(taskTempDir, { recursive: true, force: true }) } catch { /* ignore */ } }

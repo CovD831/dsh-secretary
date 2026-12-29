@@ -7,8 +7,9 @@ import { redactValue } from '../spine/redact.ts'
 import type { ExternalVaultRef } from './connectors/mtls-fetch.ts'
 import { ConnectorVault } from './connectors/vault.ts'
 import {
-  createVaultScrubExtension, deleteMcpServerSecrets, materializeMcpRuntimeConfig,
+  createMcpAuditExtension, createVaultScrubExtension, deleteMcpServerSecrets, materializeMcpRuntimeConfig,
   mcpEnvVaultKey, mcpHdrVaultKey, migrateMcpSecretsToVault, resolveMcpMaskedMaps, upsertMcpSecretMap,
+  type McpAuditOptions,
 } from './mcp-secrets.ts'
 
 export type McpExposure = 'codemode' | 'deferred' | 'direct' | 'hidden'
@@ -250,7 +251,7 @@ function sanitizeToolRiskEntries(raw: Readonly<Record<string, McpToolRiskLevel>>
   return Object.keys(out).length ? out : undefined
 }
 
-export function resolveSessionMcpWiring(stateDir: string, mode: 'readonly' | 'coding', vault?: ConnectorVault): { readonly enabledCount: number; readonly extensions: readonly InlineExtension[]; readonly extraToolNames: readonly string[]; readonly toolRiskByServer: McpToolRiskMap } {
+export function resolveSessionMcpWiring(stateDir: string, mode: 'readonly' | 'coding', vault?: ConnectorVault, audit?: McpAuditOptions): { readonly enabledCount: number; readonly extensions: readonly InlineExtension[]; readonly extraToolNames: readonly string[]; readonly toolRiskByServer: McpToolRiskMap } {
   const v = vault ?? new ConnectorVault(stateDir), fp = join(stateDir, 'mcp.json'), { mcpServers, errors } = readAndMigrateMcpFile(fp, v)
   const enabled = Object.entries(mcpServers).filter(([, c]) => c.enabled !== false && (Boolean(c.command) || Boolean(c.url)) && (c as { type?: string }).type !== 'sse')
   if (enabled.length === 0) return { enabledCount: 0, extensions: [], extraToolNames: [], toolRiskByServer: {} }
@@ -267,6 +268,7 @@ export function resolveSessionMcpWiring(stateDir: string, mode: 'readonly' | 'co
   const extensions: InlineExtension[] = [
     { name: 'v4-mcp', hidden: true, factory: createMcpExtension({ loadConfig: () => loaded, logPath: join(stateDir, 'mcp.log'), startupWaitMs: 8000, credentials: NOOP_CREDS }) },
     createVaultScrubExtension(v),
+    ...(audit?.appender ? [createMcpAuditExtension(v, audit)] : []),
     ...(hasDeferred ? [{ name: 'v4-tool-search', hidden: true, factory: createToolSearchExtension() }] : []),
     ...(mode === 'coding' && hasCodemode ? [{ name: 'v4-codemode', hidden: true, factory: createCodemodeExtension({ mode: 'on' }) }] : []),
   ]

@@ -514,3 +514,13 @@
 - **淘汰条件**: 若未来所有受管外部 CLI 均原生支持标准化的宿主零明文凭据代签协议或统一的只读受控 MCP 传输层且不再需要本地 HTTP 代签通道，可将 `ConnectorProxyServer` 简化下线（`Simplify`）。
 
 
+
+## [MECH-052] 统一单端口回环代签网关、滑动租约令牌、金库密钥防降级锁与三处 M0 审计闭环
+- **状态**: active
+- **动作**: Tighten
+- **来源**: 架构定稿 v2.1 Phase 1（资产止血与统一网关） · `src/runtime/connectors/{vault-key-provider,vault,gateway,proxy,proxy-helpers,vault-items}.ts` + `src/runtime/{web-search-store,web-tools,loopback-gateway-leases,loopback-gateway,model-proxy,model-proxy-http,providers,provider-store,mcp-secrets,mcp-registry,assets-summary}.ts` + `src/runtime/ego-browser/{tools,stage-publish}.ts` + `src/server/{app,app-routes,connector-routes}.ts`
+- **根因契约**: ① 此前 `models/web-search.json` 明文存放检索 `apiKey`，`ModelProxyServer` 与 `ConnectorProxyServer` 各自监听独立端口且存在静态 `mp_*` 令牌、`providers.ts` 无代理明文环境变量回退、以及 `proxy.ts:76` 内存 `rawByHash` 明文表；② 合并为单端口 `127.0.0.1:0` `LoopbackGatewayServer`（`/m` 兼容 `/r` 超时放宽至 `300s` + `/c` 单卡流式脱敏 + `/c-prompt`），改用仅存 SHA-256 摘要的滑动租约令牌 `gw_*`（活跃顺延 1h、24h 硬上限、归档/删除/释放即吊销，内部 Pi 令牌禁访 `/c*`），移除含密接口明文环境变量回退；③ 新增 `VaultKeyProvider`（macOS Keychain `2s` 非交互超时 + `keyFingerprint` + 不可达即锁 `vault_locked` 禁跨源降级毁库，保留迁入备份开关）；④ 补齐 `model.proxied`、`ego.high_risk_action`、`mcp.called` 三处 M0 审计，并新增 `≤120` 行只读聚合视图 `GET /api/assets/summary`。
+- **提升了什么**: 消除 `web-search.json` 与子进程明文密钥泄漏通道，打通 60m+ 长会话滑动续租而不断流且降低单线程全库脱敏开销，堵住无头重启 Keychain 不可达降级毁库风险，实现模型/浏览器/MCP 全链路 M0 可审计。
+- **损害与代价**: 含密外部 CLI（除无密钥本地网关外）未启动回环网关时直接拒绝注入明文密钥（`GATEWAY_UNAVAILABLE`），且 `mcode` 含密 BYOK 直接报错提示改用原生登录；新增 `5` 个小模块以严守单文件 `≤300` 行红线。
+- **证伪单测**: `tests/v9-phase1-assets-gateway.spec.ts`, `tests/v817-connector-loopback-proxy.spec.ts`, `tests/v79-model-vault-routing.spec.ts`, `tests/v79-proxy-holdwriter-hardening.spec.ts`, `tests/stage7-web-tools.spec.ts`, `tests/cli-adapters-v3.spec.ts`
+- **淘汰条件**: 若未来所有受管外部执行器均原生支持标准化宿主零明文凭据代签协议且无需本地 HTTP 回环网关，可将 `LoopbackGatewayServer` 与相关兼容路由简化下线（`Simplify`）。

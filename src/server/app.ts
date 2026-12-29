@@ -214,7 +214,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   const emitThreadPromptCard = (tid: string, card: Record<string, unknown>, reason: string) => {
     threads?.appendAndEmit(tid, { id: `cp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`, kind: 'connector_prompt', createdAt: (options.now ?? (() => new Date()))().toISOString(), text: reason, prompt: card })
   }
-  connectorProxy = new ConnectorProxyServer({ gateway: connectors, onPromptCard: emitThreadPromptCard }); await connectorProxy.start()
+  connectorProxy = new ConnectorProxyServer({ gateway: connectors, onPromptCard: emitThreadPromptCard, server: host.providers.gateway }); await connectorProxy.start()
   const vaultItems = new PrivateVaultStore(host.store, host.vault, options.now ? { now: options.now } : undefined)
   threadBridge = new ThreadSupervisorBridge({
     store: host.store, appender: host.appender, bus: host.bus, enableLlmDistill: false, getVaultSecrets,

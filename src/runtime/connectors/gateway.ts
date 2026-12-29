@@ -11,7 +11,7 @@ import { createPinnedLookup, type LookupEntry } from '../outbound-http.ts'
 import type { RulingManager } from '../rulings.ts'
 import { isBlockedIp, readStreamWithCap, type LookupFn } from '../web-ssrf.ts'
 import { collectVaultReferences, type ExternalVaultRef, type MtlsCredentials } from './mtls-fetch.ts'
-import { dispatchPreparedHttp } from './proxy-helpers.ts'
+import { collectConnectorSecrets, dispatchPreparedHttp } from './proxy-helpers.ts'
 import {
   buildStoredConnector, type ConnectorCallInput, type ConnectorCallResult, type ConnectorHttpMethod,
   type ConnectorKind, type ConnectorRefTarget, type PublicConnectorView, type StoredConnectorConfig, type UpsertConnectorInput,
@@ -21,16 +21,16 @@ import {
   testNonHttpConnector, wrapUntrusted, type ExecOutputResult, type ExecToolContext, type SpawnLike,
 } from './ssh-exec.ts'
 import { validateConnectorHttpPayload } from './response-guard.ts'
-import { ConnectorVault, scrubSecretsFromText } from './vault.ts'
+import { ConnectorVault, scrubSecretsFromText, VaultLockedError } from './vault.ts'
 
 export interface ConnectorCallContext {
-  readonly readOnlyOnly?: boolean; readonly taskId?: string; readonly workspaceId?: string; readonly signal?: AbortSignal
+  readonly readOnlyOnly?: boolean; readonly taskId?: string; readonly workspaceId?: string; readonly signal?: AbortSignal; readonly scopedSecretsOnly?: boolean
 }
 
 export interface PreparedConnectorHttpCall {
   readonly cfg: StoredConnectorConfig; readonly method: ConnectorHttpMethod; readonly url: URL; readonly normalizedPath: string
   readonly addrs?: readonly LookupEntry[]; readonly mtls?: MtlsCredentials; readonly headers: Record<string, string>
-  readonly allSecrets: readonly string[]; readonly pinnedLookup?: RequestOptions['lookup']; readonly validateRemoteIp?: (ip: string) => void
+  readonly allSecrets: readonly string[]; readonly connectorSecrets: readonly string[]; readonly pinnedLookup?: RequestOptions['lookup']; readonly validateRemoteIp?: (ip: string) => void
 }
 
 export interface ConnectorGatewayDeps {
@@ -124,15 +124,19 @@ export class ConnectorGateway {
     return { key, cert, ...(ca ? { ca } : {}) }
   }
 
+  private safeVaultGet(id: string): string | undefined {
+    try { return this.vault.get(id) } catch (err) { if (err instanceof VaultLockedError) return undefined; throw err }
+  }
+
   private toPublic(c: StoredConnectorConfig, list: readonly StoredConnectorConfig[], refMap: Map<string, ConnectorRefTarget[]>): PublicConnectorView {
     const kind: ConnectorKind = c.kind ?? 'http'
-    const ownSec = this.vault.get(c.id)
+    const ownSec = this.safeVaultGet(c.id)
     const refTarget = !ownSec && c.secretRefId ? list.find(x => x.id === c.secretRefId && ((x.kind ?? 'http') === 'token' || (x.kind ?? 'http') === 'ssh')) : undefined
-    const refSec = refTarget ? this.vault.get(refTarget.id) : undefined
+    const refSec = refTarget ? this.safeVaultGet(refTarget.id) : undefined
     const sec = ownSec ?? refSec
     const baseMasked = formatSecretMask(sec, kind, { sshAuthType: c.sshAuthType })
     const masked = ownSec ? baseMasked : (refSec ? (baseMasked ? `${baseMasked} (ref:${c.secretRefId})` : `ref:${c.secretRefId}`) : undefined)
-    const keySec = this.vault.get(`${c.id}:key`), caSec = kind === 'tls' ? this.vault.get(`${c.id}:ca`) : undefined
+    const keySec = this.safeVaultGet(`${c.id}:key`), caSec = kind === 'tls' ? this.safeVaultGet(`${c.id}:ca`) : undefined
     const hasDual = kind === 'tls' || c.authKind === 'basic' || c.authKind === 'key_secret_headers' || Boolean(keySec)
     const keyMasked = hasDual ? formatSecretMask(keySec, kind, { isSecondary: true }) : undefined
     const caMasked = kind === 'tls' ? formatSecretMask(caSec, kind, { isCa: true }) : undefined
@@ -270,13 +274,14 @@ export class ConnectorGateway {
       else if (cfg.authKind === 'basic' && key) headers['Authorization'] = `Basic ${Buffer.from(`${key}:${secret}`).toString('base64')}`
       else if (cfg.authKind === 'key_secret_headers' && key) { headers[cfg.authKeyHeaderName || 'X-API-Key'] = key; headers[cfg.authSecretHeaderName || 'X-API-Secret'] = secret }
     }
-    const allSecrets = this.vault.allValues()
-    if (cfg.authKind === 'basic' && key && secret) allSecrets.push(`${key}:${secret}`, Buffer.from(`${key}:${secret}`).toString('base64'))
+    const connectorSecrets = collectConnectorSecrets(cfg.authKind, secret, key, mtls?.key)
+    const allSecrets = ctx.scopedSecretsOnly ? [...connectorSecrets] : this.vault.allValues()
+    if (!ctx.scopedSecretsOnly && cfg.authKind === 'basic' && key && secret) allSecrets.push(`${key}:${secret}`, Buffer.from(`${key}:${secret}`).toString('base64'))
     const pinnedLookup = addrs?.length ? (createPinnedLookup(addrs) as unknown as RequestOptions['lookup']) : undefined
     const validateRemoteIp = cfg.allowPrivateHost ? undefined : (ip: string) => {
       if (isBlockedIp(ip)) throw httpErr(403, `已拦截私网 IP ${ip}${isFakeIp(ip) ? FAKE_IP_HINT : ''}`)
     }
-    return { cfg, method, url, normalizedPath, addrs, mtls, headers, allSecrets, pinnedLookup, validateRemoteIp }
+    return { cfg, method, url, normalizedPath, addrs, mtls, headers, allSecrets, connectorSecrets, pinnedLookup, validateRemoteIp }
   }
 
   async call(input: ConnectorCallInput, ctx: ConnectorCallContext = {}): Promise<ConnectorCallResult> {

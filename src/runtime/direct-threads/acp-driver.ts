@@ -97,10 +97,10 @@ export class AcpDirectDriver implements DirectSessionDriver {
     const settings = this.deps.getSettings()
     const override = settings.harnesses?.overrides?.[this.harness]
     const providerId = this.deps.thread.provider || override?.providerId
-    const overrideEnv = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, this.harness) : undefined
+    const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId })
+    const overrideEnv = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, this.harness, { token: lease?.token, threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId }) : undefined
     const model = stripProviderModelPrefix(this.deps.thread.model || override?.model, providerId)
     const strictIso = this.deps.thread.strictIsolation ?? Boolean(override?.strictIsolation)
-    const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId })
     const cliEnv = mergeEnvWithProxyLease(overrideEnv, lease)
     const capSandbox = resolveCapabilitySandboxOpts(this.deps.thread.capabilities)
     let procRef: SandboxedCliHandle | undefined
@@ -298,6 +298,7 @@ export class AcpDirectDriver implements DirectSessionDriver {
     this.disposed = true
     await this.abort()
     this.proxyLease?.revoke(); this.proxyLease = undefined
+    this.deps.providers?.gateway.revokeByThread(this.deps.thread.id)
     this.resetProcess(this.proc, true)
   }
 }

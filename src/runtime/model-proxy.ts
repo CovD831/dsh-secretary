@@ -1,15 +1,15 @@
-/** 本机回环同协议字节透传代理服务器：临时 Token 鉴权、故障转移调度与 SSE 首内容前 holdWriter。 */
-import { randomBytes } from 'node:crypto'
-import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+/** 本机回环同协议字节透传代理服务器：统一网关托管、>=300s 长思考超时、故障转移调度与 M0 审计。 */
+import { request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from 'node:http'
 import { request as httpsRequest } from 'node:https'
+import type { SpineAppender, StreamId } from '../spine/types.ts'
+import { LoopbackGatewayServer, type GatewayLeaseInfo, type GatewayLeaseScope } from './loopback-gateway.ts'
 import type { AffinityMode, ProviderApiProtocol, RoutingStrategy } from './provider-store.ts'
 import {
   classifyUpstreamFailure, inspectRequestContext, mapModel, ModelRouter,
   type AffinityTrace, type RouteCandidate, type RouteTryTrace,
 } from './model-router.ts'
 import {
-  classifySseEvent, extractAuthToken, filterRespHeaders, findSseBoundary, HOP_HEADERS, joinUpstreamUrl,
-  parseStreamUsage, tokensEqual,
+  classifySseEvent, filterRespHeaders, findSseBoundary, HOP_HEADERS, joinUpstreamUrl, parseStreamUsage,
 } from './model-proxy-http.ts'
 
 export { classifySseEvent, parseUsageTail } from './model-proxy-http.ts'
@@ -22,56 +22,81 @@ export interface ResolvedProxyTarget {
 
 export interface ModelProxyOptions {
   readonly router: ModelRouter; readonly resolveTarget: (targetId: string, requestedModel?: string) => ResolvedProxyTarget | undefined
+  readonly server?: LoopbackGatewayServer; readonly appender?: SpineAppender
+  readonly slidingTtlMs?: number; readonly hardTtlMs?: number
   readonly holdTimeoutMs?: number; readonly requestTimeoutMs?: number; readonly now?: () => number
   readonly scrubError?: (raw: string) => string
 }
 
 const MAX_REQ_BYTES = 32 * 1024 * 1024, MAX_HOLD_BYTES = 1024 * 1024, MAX_ERR_BYTES = 64 * 1024
-const DEFAULT_HOLD_MS = 15_000, DEFAULT_REQ_MS = 120_000
+const DEFAULT_HOLD_MS = 15_000, DEFAULT_REQ_MS = 300_000
+const MODEL_ROUTE_RE = /^\/(?:m|r)\/([a-z0-9-]+)(\/.*)?$/i
 
 export class ModelProxyServer {
-  readonly token = `mp_${randomBytes(24).toString('hex')}`
-  private server?: Server
-  private boundPort = 0
+  readonly gateway: LoopbackGatewayServer
+  readonly token: string
+  private readonly ownsGateway: boolean
   private readonly now: () => number
   private readonly holdTimeoutMs: number
   private readonly requestTimeoutMs: number
+  private appender?: SpineAppender
 
   constructor(private readonly opts: ModelProxyOptions) {
     this.now = opts.now ?? (() => Date.now())
     this.holdTimeoutMs = opts.holdTimeoutMs ?? DEFAULT_HOLD_MS
     this.requestTimeoutMs = opts.requestTimeoutMs ?? DEFAULT_REQ_MS
-  }
-
-  getOrigin(): string | undefined { return this.boundPort > 0 ? `http://127.0.0.1:${this.boundPort}` : undefined }
-  isRunning(): boolean { return Boolean(this.server && this.boundPort > 0) }
-
-  async start(): Promise<string> {
-    if (this.server && this.boundPort > 0) return `http://127.0.0.1:${this.boundPort}`
-    const srv = createServer((req, res) => { void this.handleRequest(req, res) })
-    await new Promise<void>((resolve, reject) => {
-      srv.once('error', reject)
-      srv.listen(0, '127.0.0.1', () => { srv.removeListener('error', reject); resolve() })
+    this.appender = opts.appender
+    this.ownsGateway = !opts.server
+    this.gateway = opts.server ?? new LoopbackGatewayServer({
+      now: this.now,
+      ...(opts.slidingTtlMs !== undefined ? { slidingTtlMs: opts.slidingTtlMs } : {}),
+      ...(opts.hardTtlMs !== undefined ? { hardTtlMs: opts.hardTtlMs } : {}),
     })
-    srv.unref()
-    const addr = srv.address()
-    this.boundPort = typeof addr === 'object' && addr ? addr.port : 0
-    this.server = srv
-    return `http://127.0.0.1:${this.boundPort}`
+    this.token = this.gateway.issueToken({ kind: 'internal' })
+    this.gateway.setModelHandler((req, res, lease, pathname, rawSearch) => this.handleModelRequest(req, res, lease, pathname, rawSearch))
   }
+
+  setAppender(appender: SpineAppender): void { this.appender = appender }
+  getOrigin(): string | undefined { return this.gateway.getOrigin() }
+  isRunning(): boolean { return this.gateway.isRunning() }
+  issueToken(scope: GatewayLeaseScope, opts?: { readonly slidingTtlMs?: number; readonly hardTtlMs?: number }): string {
+    return this.gateway.issueToken(scope, opts)
+  }
+  revokeToken(token: string): boolean { return this.gateway.revokeToken(token) }
+  revokeByThread(threadId: string): number { return this.gateway.revokeByThread(threadId) }
+  async start(): Promise<string> { return this.gateway.start() }
 
   async close(): Promise<void> {
-    const srv = this.server
-    this.server = undefined; this.boundPort = 0
-    if (srv) await new Promise<void>(resolve => srv.close(() => resolve()))
+    this.gateway.revokeToken(this.token)
+    this.gateway.setModelHandler(undefined)
+    if (this.ownsGateway) await this.gateway.close()
   }
 
-  private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const tok = extractAuthToken(req.headers)
-    if (!tok || !tokensEqual(tok, this.token)) {
-      res.writeHead(401, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: { message: 'Unauthorized proxy token' } })); return
-    }
-    const m = /^\/r\/([a-z0-9-]+)(\/.*)?$/i.exec(req.url ?? '')
+  private recordAudit(
+    lease: GatewayLeaseInfo, targetId: string, reqModel: string, status: number, ok: boolean,
+    durationMs: number, tokens: number, cacheRead: number, winner?: RouteCandidate, error?: string,
+  ): void {
+    if (!this.appender) return
+    const s = lease.scope
+    const stream: StreamId = s.threadId ? `thread:${s.threadId}` : s.taskId ? `ticket:${s.taskId}` : 'model:proxy'
+    this.appender.append({
+      id: `model:${targetId}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`,
+      at: new Date(this.now()).toISOString(),
+      stream, type: 'model.proxied', source: { kind: 'system', ref: 'loopback-gateway' }, evidence: [], taint: 'trusted',
+      payload: {
+        targetId, ...(winner ? { candidateId: winner.id, providerId: winner.providerId } : {}),
+        requestedModel: reqModel, ...(winner?.model ? { model: winner.model } : {}),
+        status, ok, durationMs, tokens, cacheRead, costStatus: 'unmeasured',
+        ...(s.threadId ? { threadId: s.threadId } : {}),
+        ...(s.taskId ? { taskId: s.taskId } : {}),
+        ...(s.workspaceId ? { workspaceId: s.workspaceId } : {}),
+        ...(error ? { error: error.slice(0, 160) } : {}),
+      },
+    })
+  }
+
+  private async handleModelRequest(req: IncomingMessage, res: ServerResponse, lease: GatewayLeaseInfo, pathname: string, rawSearch: string): Promise<void> {
+    const m = MODEL_ROUTE_RE.exec(pathname)
     if (!m) { res.writeHead(404, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: { message: 'Invalid proxy route' } })); return }
 
     const chunks: Buffer[] = []; let total = 0
@@ -86,7 +111,9 @@ export class ModelProxyServer {
     if (rawBody.length > 0 && rawBody[0] === 123) {
       try { parsedBody = JSON.parse(rawBody.toString('utf8')) as Record<string, unknown> } catch { /* raw passthrough */ }
     }
-    const suffix = m[2] || '/', pathModel = /\/models\/([^/:?]+):/i.exec(suffix)?.[1]
+    const suffixPath = m[2] || '/'
+    const suffix = rawSearch ? `${suffixPath}?${rawSearch}` : suffixPath
+    const pathModel = /\/models\/([^/:?]+):/i.exec(suffixPath)?.[1]
     let reqModel = typeof parsedBody?.model === 'string' ? parsedBody.model : ''
     if (!reqModel && pathModel) {
       try { reqModel = decodeURIComponent(pathModel) } catch { reqModel = pathModel }
@@ -101,11 +128,11 @@ export class ModelProxyServer {
     if (plan.ordered.length === 0) {
       res.writeHead(503, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: { message: 'All candidates are disabled or unavailable' } })); return
     }
-    await this.dispatchWithFailover(req, res, target.targetId, target.strategy, ctx.sessionKey, reqModel, suffix, rawBody, parsedBody, plan.ordered, plan.affinity, plan.lockedFamily)
+    await this.dispatchWithFailover(req, res, lease, target.targetId, target.strategy, ctx.sessionKey, reqModel, suffix, rawBody, parsedBody, plan.ordered, plan.affinity, plan.lockedFamily)
   }
 
   private async dispatchWithFailover(
-    req: IncomingMessage, res: ServerResponse, targetId: string, strategy: RoutingStrategy, sessionKey: string,
+    req: IncomingMessage, res: ServerResponse, lease: GatewayLeaseInfo, targetId: string, strategy: RoutingStrategy, sessionKey: string,
     reqModel: string, suffix: string, rawBody: Buffer, parsedBody: Record<string, unknown> | undefined,
     ordered: readonly RouteCandidate[], affinity: AffinityTrace, lockedFamily?: string,
   ): Promise<void> {
@@ -134,18 +161,20 @@ export class ModelProxyServer {
         if (bodyBuf.length > 0 || (req.method ?? 'GET') === 'POST') headers['content-length'] = String(bodyBuf.length)
 
         const attempt = await this.tryOneCandidate(url, req.method ?? 'POST', headers, bodyBuf, res, hasMore, fn => { activeAbort = fn })
-        const dur = Math.max(0, this.now() - sentAt)
+        const dur = Math.max(0, this.now() - sentAt), totalDur = this.now() - tStart
         const cleanErr = this.opts.scrubError ? this.opts.scrubError(attempt.errText) : attempt.errText
         if (attempt.committed) {
           if (!clientGone && attempt.errText) {
             tries.push({ candidateId: c.id, label: c.label, model: c.model, status: 502, durationMs: dur, ok: false, error: cleanErr.slice(0, 160), verdict: 'mid-stream-drop' })
-            this.opts.router.pushTrace({ at: new Date(tStart).toISOString(), targetId, requestedModel: reqModel, strategy, affinity, ...(lockedFamily ? { lockedFamily } : {}), tries, status: 502, durationMs: this.now() - tStart, tokens: attempt.tokens })
+            this.opts.router.pushTrace({ at: new Date(tStart).toISOString(), targetId, requestedModel: reqModel, strategy, affinity, ...(lockedFamily ? { lockedFamily } : {}), tries, status: 502, durationMs: totalDur, tokens: attempt.tokens })
+            this.recordAudit(lease, targetId, reqModel, 502, false, totalDur, attempt.tokens, attempt.cacheRead, c, cleanErr)
             return
           }
           this.opts.router.recordSuccess(c.id, attempt.ttftMs ?? dur, attempt.tokens, sentAt)
           this.opts.router.recordAffinity(targetId, sessionKey, c.id, c.model, attempt.cacheRead)
           tries.push({ candidateId: c.id, label: c.label, model: c.model, status: attempt.status, durationMs: dur, ok: true })
-          this.opts.router.pushTrace({ at: new Date(tStart).toISOString(), targetId, requestedModel: reqModel, strategy, affinity, ...(lockedFamily ? { lockedFamily } : {}), tries, winnerId: c.id, status: attempt.status, durationMs: this.now() - tStart, tokens: attempt.tokens })
+          this.opts.router.pushTrace({ at: new Date(tStart).toISOString(), targetId, requestedModel: reqModel, strategy, affinity, ...(lockedFamily ? { lockedFamily } : {}), tries, winnerId: c.id, status: attempt.status, durationMs: totalDur, tokens: attempt.tokens })
+          this.recordAudit(lease, targetId, reqModel, attempt.status, true, totalDur, attempt.tokens, attempt.cacheRead, c)
           return
         }
         if (clientGone) return
@@ -154,11 +183,13 @@ export class ModelProxyServer {
         if (verdict.action === 'switch') this.opts.router.recordFail(c.id, verdict, attempt.status, cleanErr, sentAt)
         tries.push({ candidateId: c.id, label: c.label, model: c.model, status: attempt.status, durationMs: dur, ok: false, error: cleanErr.slice(0, 160), verdict: verdict.action === 'switch' ? verdict.kind : 'final' })
         if (verdict.action === 'switch' && hasMore && !clientGone) continue
+        const finalStatus = attempt.status || 502
         if (!res.headersSent) {
-          res.writeHead(attempt.status || 502, attempt.rawHeaders)
+          res.writeHead(finalStatus, attempt.rawHeaders)
           res.end(attempt.rawErrBuf.length > 0 ? attempt.rawErrBuf : Buffer.from(JSON.stringify({ error: { message: cleanErr || 'Upstream request failed' } })))
         }
-        this.opts.router.pushTrace({ at: new Date(tStart).toISOString(), targetId, requestedModel: reqModel, strategy, affinity, ...(lockedFamily ? { lockedFamily } : {}), tries, status: attempt.status || 502, durationMs: this.now() - tStart })
+        this.opts.router.pushTrace({ at: new Date(tStart).toISOString(), targetId, requestedModel: reqModel, strategy, affinity, ...(lockedFamily ? { lockedFamily } : {}), tries, status: finalStatus, durationMs: totalDur })
+        this.recordAudit(lease, targetId, reqModel, finalStatus, false, totalDur, 0, 0, c, cleanErr)
         return
       }
     } finally { res.off('close', onClose) }
