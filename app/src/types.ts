@@ -14,7 +14,7 @@ export type WorkerHarnessId = 'pi' | 'claude' | 'codex' | 'mcode' | 'omp' | 'dsh
 export type HarnessProtocol = 'embedded' | 'stream-json' | 'codex-json' | 'acp'
 export const WORKER_HARNESS_IDS: readonly WorkerHarnessId[] = ['pi', 'claude', 'codex', 'mcode', 'omp', 'opencode', 'gemini', 'agy', 'dsh']
 export type CapabilityId = 'gflow' | 'colab' | 'web' | 'github' | 'cloudflare' | 'ego' | 'desktop'
-export type ThreadStatus = 'idle' | 'running' | 'waiting_approval' | 'resting' | 'error'
+export type ThreadStatus = 'idle' | 'running' | 'waiting_approval' | 'blocked_prereq' | 'resting' | 'error'
 export type ToolCallCategory = 'read' | 'edit' | 'bash' | 'search' | 'web' | 'mcp' | 'other'
 export type ToolCallStatus = 'running' | 'completed' | 'failed' | 'canceled'
 export type ExternalAppTarget = 'cursor' | 'vscode' | 'zed' | 'terminal' | 'ghostty' | 'finder'
@@ -56,7 +56,7 @@ export interface QueuedMessage {
 export interface ThreadSupervisorReport {
   readonly turnId: string
   readonly at: string
-  readonly origin: 'boss' | 'secretary' | 'handoff' | 'persistent' | 'swarm'
+  readonly origin: 'boss' | 'secretary' | 'handoff' | 'persistent' | 'swarm' | 'system'
   readonly status: 'completed' | 'error' | 'aborted'
   readonly brief: string
   readonly needsBoss?: boolean
@@ -139,7 +139,7 @@ export interface ThreadRecord {
 }
 
 export type ThreadTimelineItem =
-  | { readonly id: string; readonly kind: 'user_message'; readonly createdAt: string; readonly text: string; readonly origin?: 'boss' | 'secretary' | 'handoff' | 'persistent' | 'swarm'; readonly delivery?: 'direct' | 'steer' | 'queue' | 'interrupt'; readonly files?: readonly string[]; readonly attachments?: readonly AttachmentRef[] }
+  | { readonly id: string; readonly kind: 'user_message'; readonly createdAt: string; readonly text: string; readonly origin?: 'boss' | 'secretary' | 'handoff' | 'persistent' | 'swarm' | 'system'; readonly delivery?: 'direct' | 'steer' | 'queue' | 'interrupt'; readonly files?: readonly string[]; readonly attachments?: readonly AttachmentRef[] }
   | { readonly id: string; readonly kind: 'assistant_message'; readonly createdAt: string; readonly updatedAt?: string; readonly text: string; readonly streaming?: boolean; readonly harness?: WorkerHarnessId; readonly model?: string; readonly telemetry?: TurnTelemetrySnapshot }
   | { readonly id: string; readonly kind: 'reasoning'; readonly createdAt: string; readonly text: string; readonly streaming?: boolean; readonly durationMs?: number }
   | { readonly id: string; readonly kind: 'tool_call'; readonly createdAt: string; readonly updatedAt?: string; readonly callId?: string; readonly name: string; readonly category: ToolCallCategory; readonly status: ToolCallStatus; readonly summary?: string; readonly inputPreview?: string; readonly outputPreview?: string; readonly diffPreview?: string; readonly durationMs?: number }

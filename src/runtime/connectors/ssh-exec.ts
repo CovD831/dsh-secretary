@@ -5,16 +5,17 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SpineAppender } from '../../spine/types.ts'
-import type { ApprovalGrantScope } from '../approval-grants.ts'
+import type { AssetPolicyStore } from '../asset-policy.ts'
 import { buildSandboxChildEnv } from '../process-control.ts'
 import type { RulingManager } from '../rulings.ts'
 import { assertReadonlySafeCommand } from '../watch-probes.ts'
+import { runConnectorExecPreflight } from './preflight.ts'
 import { type ConnectorKind, type StoredConnectorConfig } from './presets.ts'
 import { ConnectorVault, maskSecret, scrubSecretsFromText } from './vault.ts'
 
 export type SpawnLike = typeof spawn
-export interface ExecToolContext { readonly taskId?: string; readonly workspaceId?: string; readonly workDir?: string; readonly signal?: AbortSignal }
-export interface ExecConnectorDeps { readonly vault: ConnectorVault; readonly rulings: RulingManager; readonly appender: SpineAppender; readonly now: () => Date; readonly spawnImpl?: SpawnLike; readonly resolvedSecret?: string }
+export interface ExecToolContext { readonly taskId?: string; readonly workspaceId?: string; readonly workDir?: string; readonly signal?: AbortSignal; readonly headless?: boolean }
+export interface ExecConnectorDeps { readonly vault: ConnectorVault; readonly rulings: RulingManager; readonly appender: SpineAppender; readonly now: () => Date; readonly spawnImpl?: SpawnLike; readonly resolvedSecret?: string; readonly assetPolicy?: AssetPolicyStore }
 export interface ExecOutputResult { readonly ok: boolean; readonly connectorId: string; readonly exitCode: number; readonly latencyMs: number; readonly output: string; readonly wrapped: string; readonly error?: string }
 
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
@@ -142,22 +143,20 @@ export async function testNonHttpConnector(cfg: StoredConnectorConfig, vault: Co
   }
 }
 
-async function requireGrant(rulings: RulingManager, opts: { readonly grantKey?: string; readonly maxScope: ApprovalGrantScope; readonly question: string; readonly reason: string; readonly inputSummary: string; readonly grantLabel: string; readonly toolName: string }, ctx: ExecToolContext): Promise<void> {
-  if (rulings.grants.findMatch({ grantKey: opts.grantKey, maxScope: opts.maxScope, taskId: ctx.taskId, workspaceId: ctx.workspaceId })) return
-  const res = await rulings.requestApproval({ question: opts.question, ...(ctx.taskId ? { taskId: ctx.taskId } : {}), ...(ctx.workspaceId ? { workspaceId: ctx.workspaceId } : {}), toolName: opts.toolName, reason: opts.reason, inputSummary: opts.inputSummary, ...(opts.grantKey ? { grantKey: opts.grantKey } : {}), grantLabel: opts.grantLabel, maxGrantScope: opts.maxScope, signal: ctx.signal })
-  if (res.decision !== 'approve') throw httpErr(403, `老板拒绝执行：${opts.inputSummary}`)
-}
-
 export async function runSshConnectorCall(cfg: StoredConnectorConfig, input: { readonly command: string; readonly timeoutMs?: number; readonly reason?: string }, ctx: ExecToolContext, deps: ExecConnectorDeps): Promise<ExecOutputResult> {
   if ((cfg.kind ?? 'http') !== 'ssh') throw httpErr(400, `连接器「${cfg.name}」不是 SSH 安全卡`)
   const cmd = input.command.trim()
   if (!cmd) throw httpErr(400, 'SSH 命令不能为空')
   const isReadonly = isReadonlySshCommand(cmd, ctx.workDir || process.cwd())
   if (cfg.readOnly && !isReadonly) throw httpErr(403, '该 SSH 安全卡已开启只读锁')
-  if (!isReadonly) {
-    const destructive = SSH_DESTRUCTIVE_RE.test(cmd)
-    await requireGrant(deps.rulings, { grantKey: destructive ? undefined : `connector-ssh:${cfg.id}`, maxScope: destructive ? 'once' : 'persistent', toolName: `connector:${cfg.id}`, question: `SSH 安全卡「${cfg.name}」请求执行命令：${cmd.slice(0, 120)}${input.reason ? `（${input.reason}）` : ''}`, reason: destructive ? '高危破坏性 SSH 命令（仅单次确认）' : '远端 SSH 变更命令', inputSummary: `${cfg.sshUser ?? 'root'}@${cfg.sshHost ?? ''} $ ${cmd.slice(0, 120)}`, grantLabel: `SSH ${cfg.id} · 远端变更` }, ctx)
-  }
+  const destructive = !isReadonly && SSH_DESTRUCTIVE_RE.test(cmd)
+  await runConnectorExecPreflight({
+    cfg, isRead: isReadonly, isIrreversible: destructive, label: `SSH ${cfg.name}`,
+    question: `SSH 安全卡「${cfg.name}」请求执行命令：${cmd.slice(0, 120)}${input.reason ? `（${input.reason}）` : ''}`,
+    inputSummary: `${cfg.sshUser ?? 'root'}@${cfg.sshHost ?? ''} $ ${cmd.slice(0, 120)}`,
+    grantKey: destructive ? undefined : `connector-ssh:${cfg.id}`, grantLabel: `SSH ${cfg.id} · 远端变更`,
+    rulings: deps.rulings, assetPolicy: deps.assetPolicy, ctx,
+  })
   const res = await execSshConnector(cfg, deps.vault, cmd, { timeoutMs: Math.min(Math.max(input.timeoutMs ?? 15_000, 1000), 120_000), signal: ctx.signal, spawnImpl: deps.spawnImpl, resolvedSecret: deps.resolvedSecret })
   const combined = [res.stdout, res.stderr].filter(Boolean).join('\n').trim()
   deps.appender.append({ id: `conn-ssh:${cfg.id}:${Date.now()}:${randomBytes(3).toString('hex')}`, at: deps.now().toISOString(), stream: `connector:${cfg.id}`, type: 'connector.ssh_called', source: { kind: 'system', ref: 'connector-gateway' }, evidence: [], taint: 'untrusted', payload: { connectorId: cfg.id, host: cfg.sshHost, port: cfg.sshPort ?? 22, command: cmd.slice(0, 120), readonly: isReadonly, exitCode: res.code, ok: res.code === 0, ...(res.error ? { error: res.error } : {}) } })
@@ -174,7 +173,13 @@ export async function runEnvConnectorCall(cfg: StoredConnectorConfig, input: { r
   if (!cmd || /[\r\n\0]/.test(cmd)) throw httpErr(400, '本地命令非法')
   const secret = deps.vault.get(cfg.id)
   if (!secret) throw httpErr(400, `连接器「${cfg.name}」尚未配置 Token`)
-  await requireGrant(deps.rulings, { grantKey: `connector-env:${cfg.id}:${cmd}`, maxScope: 'persistent', toolName: `connector:${cfg.id}`, question: `向本地命令 ${cmd} 注入安全卡「${cfg.name}」环境变量 ${envVar}${input.reason ? `（${input.reason}）` : ''}`, reason: '将 Vault 凭据注入受控子进程环境变量', inputSummary: `${envVar}=*** ${cmd} ${(input.args ?? []).join(' ')}`.trim().slice(0, 160), grantLabel: `Env 注入 ${cfg.id} · ${cmd}` }, ctx)
+  await runConnectorExecPreflight({
+    cfg, isRead: false, isIrreversible: false, label: `Env 注入 ${cfg.name}`,
+    question: `向本地命令 ${cmd} 注入安全卡「${cfg.name}」环境变量 ${envVar}${input.reason ? `（${input.reason}）` : ''}`,
+    inputSummary: `${envVar}=*** ${cmd} ${(input.args ?? []).join(' ')}`.trim().slice(0, 160),
+    grantKey: `connector-env:${cfg.id}:${cmd}`, grantLabel: `Env 注入 ${cfg.id} · ${cmd}`,
+    rulings: deps.rulings, assetPolicy: deps.assetPolicy, ctx,
+  })
   const t0 = Date.now(), env = { ...buildSandboxChildEnv(process.env), [envVar]: secret }
   const res = await runSpawnCap(deps.spawnImpl ?? spawn, cmd, input.args ?? [], { cwd: ctx.workDir || process.cwd(), env, timeoutMs: 15_000, signal: ctx.signal })
   const all = deps.vault.allValues(), combined = scrubSecretsFromText([res.stdout, res.stderr].filter(Boolean).join('\n').trim(), all)

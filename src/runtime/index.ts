@@ -1,9 +1,17 @@
 export { RuntimeEventBus, type RuntimeEventListener, type RuntimeStreamEvent } from './event-bus.ts'
 export {
   buildMacOsSandboxProfile, checkReadonlyToolGuard, classifyToolRisk, createSandboxedBashOperations, isHardRedline,
-  isOsSandboxAvailable, FILE_WRITE_TOOLS, SAFE_READ_TOOLS, SHELL_TOOLS,
+  isOsSandboxAvailable, isSafeLoopbackGatewayCurl, FILE_WRITE_TOOLS, SAFE_READ_TOOLS, SHELL_TOOLS,
   type SandboxedBashOptions, type ToolRiskAssessment,
 } from './sandbox.ts'
+export {
+  AssetPolicyStore, evaluateAssetAccess, isIrreversibleConnectorOp, isIrreversibleMcpTool, isModelWriteEndpoint,
+  type AssetAccessVerdict, type AssetPolicyScopeKind, type AssetPolicySnapshot, type AssetPolicyTier,
+} from './asset-policy.ts'
+export {
+  BudgetGate, DEFAULT_BUDGET_CONFIG, formatLocalDateKey, UNMEASURED_NOTICE,
+  type BudgetCategory, type BudgetCheckResult, type BudgetConfig, type BudgetCostStatus, type BudgetSnapshot,
+} from './budget-gate.ts'
 export {
   cleanupWorktreeTask, collectGitDeliveryPatches, mergeWorktreeTask, type MergeWorktreeOutcome,
 } from './worktree-delivery.ts'

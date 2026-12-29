@@ -6,6 +6,7 @@ import type { ApprovalMode, Settings } from '../../policy.ts'
 import { deriveGrantEligibility } from '../approval-grants.ts'
 import { classifyCapabilityCommand, EXTERNAL_CAPABILITY_SPEND_PATTERNS } from '../capabilities.ts'
 import { canonicalPath } from '../process-control.ts'
+import type { AssetPolicyStore } from '../asset-policy.ts'
 import type { RulingManager } from '../rulings.ts'
 import { classifyToolRisk, isHardRedline } from '../sandbox.ts'
 import { computeBillableTaskTokens, type TaskTokenUsage, type ToolRiskOracle } from '../worker-guard.ts'
@@ -158,6 +159,8 @@ export interface ApprovalEvalContext {
   readonly settings: Settings
   readonly policy: PreToolGuardPolicy
   readonly rulings: RulingManager
+  readonly assetPolicy?: AssetPolicyStore
+  readonly headless?: boolean
   readonly riskOracle?: ToolRiskOracle
   readonly callbacks?: DirectTurnCallbacks
   readonly signal: AbortSignal
@@ -206,9 +209,18 @@ export async function evaluateCodexApproval(
   const scored = ctx.riskOracle
     ? await ctx.riskOracle.scoreToolCall({ taskId: ctx.thread.id, callId: input.callId, toolName, args: toolArgs, workDir, ruleScore: risk.rawScore })
     : { score: risk.rawScore, source: 'rule' as const }
-  const mustAsk = isSpend || Boolean(input.hasGrantRoot) || mode === 'always-ask'
+  const mustAsk = isSpend || Boolean(input.hasGrantRoot) || ctx.headless || mode === 'always-ask'
     || (mode === 'smart-auto' && (risk.risk !== 'safe' || scored.decision === 'ask' || scored.decision === 'deny'))
   if (!mustAsk) return 'accept'
+  if (ctx.headless && (isSpend || risk.rawScore >= 0.85)) {
+    ctx.rulings.enqueueHeadlessHold({
+      toolName, question: `无头线程「${ctx.thread.title}」命中不可逆或高危操作 ${toolName}`,
+      reason: input.reason ?? risk.reason ?? '无头模式禁止执行不可逆写操作',
+      inputSummary: kind === 'command' ? (input.command ?? '').slice(0, 240) : (input.paths?.join(', ') || 'fileChange'),
+      taskId: ctx.thread.id, ...(ctx.thread.workspaceId ? { workspaceId: ctx.thread.workspaceId } : {}), rawScore: scored.score,
+    })
+    return 'decline'
+  }
 
   const elig = deriveGrantEligibility({
     toolName, args: toolArgs, hardRedline: false, isSpend,

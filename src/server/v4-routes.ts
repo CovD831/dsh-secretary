@@ -88,6 +88,7 @@ export function createV4Routes(host: SecretaryHost, threads: DirectThreadManager
           provider: optStr(b.provider), model: optStr(b.model), effort: optStr(b.effort),
           capabilities: Array.isArray(b.capabilities) ? b.capabilities.map(c => CapabilityIdSchema.parse(c)) : undefined,
           strictIsolation: typeof b.strictIsolation === 'boolean' ? b.strictIsolation : undefined,
+          headless: typeof b.headless === 'boolean' ? b.headless : undefined,
           editMode: editRaw as ThreadEditMode | undefined, cwd: optStr(b.cwd),
         })
         sendJson(201, { thread: rec })

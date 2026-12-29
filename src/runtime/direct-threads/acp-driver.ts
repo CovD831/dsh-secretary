@@ -9,6 +9,7 @@ import { defaultAcpArgs, parseAcpUsage } from '../cli-adapters/acp-adapter.ts'
 import { spawnSandboxedCli, type SandboxedCliHandle, type SandboxedCliWaitResult } from '../cli-adapters/sandbox-cli.ts'
 import type { ExternalHarnessId, ExternalTokenUsage } from '../cli-adapters/types.ts'
 import { toTaskTokenUsage } from '../external-worker-exec.ts'
+import type { AssetPolicyStore } from '../asset-policy.ts'
 import type { ProviderManager } from '../providers.ts'
 import type { RulingManager } from '../rulings.ts'
 import type { ToolRiskOracle } from '../worker-guard.ts'
@@ -25,7 +26,7 @@ import {
 export interface AcpDirectDriverDeps {
   readonly thread: ThreadRecord; readonly harness: ExternalHarnessId; readonly stateDir: string
   readonly getSettings: () => Settings; readonly providers?: ProviderManager; readonly connectorProxy?: ConnectorProxyServer; readonly rulings: RulingManager
-  readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined; readonly getRiskOracle?: () => ToolRiskOracle | undefined
+  readonly assetPolicy?: AssetPolicyStore; readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined; readonly getRiskOracle?: () => ToolRiskOracle | undefined
   readonly abortGraceMs?: number
 }
 
@@ -97,7 +98,7 @@ export class AcpDirectDriver implements DirectSessionDriver {
     const settings = this.deps.getSettings()
     const override = settings.harnesses?.overrides?.[this.harness]
     const providerId = this.deps.thread.provider || override?.providerId
-    const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId })
+    const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId, ...(this.deps.thread.headless ? { headless: true } : {}) })
     const overrideEnv = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, this.harness, { token: lease?.token, threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId }) : undefined
     const model = stripProviderModelPrefix(this.deps.thread.model || override?.model, providerId)
     const strictIso = this.deps.thread.strictIsolation ?? Boolean(override?.strictIsolation)
@@ -113,6 +114,7 @@ export class AcpDirectDriver implements DirectSessionDriver {
         return evaluateAcpPermission(params, {
           thread: this.deps.thread, settings: this.deps.getSettings(),
           policy: this.deps.getPreToolPolicy?.() ?? DEFAULT_POLICY, rulings: this.deps.rulings,
+          assetPolicy: this.deps.assetPolicy, headless: this.deps.thread.headless,
           riskOracle: this.deps.getRiskOracle?.(), callbacks: turn?.callbacks,
           signal: turn?.abortController.signal ?? AbortSignal.abort(),
         })

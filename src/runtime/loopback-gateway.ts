@@ -66,7 +66,10 @@ export class LoopbackGatewayServer {
     this.server = undefined
     this.boundPort = 0
     this.leases.clear()
-    if (srv) await new Promise<void>(resolve => srv.close(() => resolve()))
+    if (srv) {
+      srv.closeAllConnections?.()
+      await new Promise<void>(resolve => srv.close(() => resolve()))
+    }
   }
 
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {

@@ -14,6 +14,7 @@ import { runBrowserCheck } from './browser-check.ts'
 import type { HarnessEffort, WorkerHarnessId } from './cli-adapters/types.ts'
 import { classifyDiffRiskTier, collectCallerContextSlice, getStage3ReviewBudget, runDiffReviewPipeline, type PostHocDepositEntry } from './diff-review-pipeline.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
+import type { AssetPolicyStore } from './asset-policy.ts'
 import { executeExternalTask } from './external-worker-exec.ts'
 import { runIsolatedDiffReview, type IsolatedDiffReviewer } from './isolated-verifier.ts'
 import type { ProviderManager } from './providers.ts'
@@ -84,7 +85,7 @@ export interface StartTaskInput {
   readonly spaceKind?: 'workspace' | 'general'
   readonly workItemId?: string; readonly harness?: WorkerHarnessId; readonly provider?: string
   readonly model?: string; readonly effort?: HarnessEffort; readonly profileId?: string
-  readonly capabilities?: readonly CapabilityId[]; readonly strictIsolation?: boolean
+  readonly capabilities?: readonly CapabilityId[]; readonly strictIsolation?: boolean; readonly headless?: boolean
   readonly spendGateApproved?: boolean; readonly workflowRunId?: string; readonly workflowStepId?: string
   readonly cwd?: string
   readonly editMode?: 'worktree' | 'in-place'; readonly verifyCommands?: readonly string[]
@@ -101,7 +102,7 @@ export interface TaskRunnerDeps {
   readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer; readonly hasAcceptanceRubric?: boolean }) => readonly InlineExtension[]
   readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: (ctx?: { readonly workDir: string; readonly mode: TaskMode }) => readonly string[]
   readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string; readonly prompt: string; readonly getSessionId: () => string | undefined; readonly onApprovalWait?: (waiting: boolean) => void }) => readonly ToolDefinition[]
-  readonly getRiskOracle?: () => ToolRiskOracle | undefined; readonly idleTimeoutMs?: number; readonly now?: () => Date
+  readonly getRiskOracle?: () => ToolRiskOracle | undefined; readonly getAssetPolicy?: () => AssetPolicyStore | undefined; readonly idleTimeoutMs?: number; readonly now?: () => Date
   readonly getDiffReviewStage?: () => ModuleStage; readonly getPostHocDeposits?: () => readonly PostHocDepositEntry[]
   readonly quotaBackoffBaseMs?: number; readonly quotaBackoffMaxMs?: number
   readonly maxConcurrentCodingPerWorkspace?: number
@@ -222,6 +223,7 @@ export async function dispatchTaskWorker(inp: {
     ...(deps.getExtraSkillPaths ? { getExtraSkillPaths: deps.getExtraSkillPaths } : {}),
     ...(deps.getExtraWorkerTools ? { getExtraWorkerTools: deps.getExtraWorkerTools } : {}),
     ...(deps.getRiskOracle ? { getRiskOracle: deps.getRiskOracle } : {}),
+    ...(deps.getAssetPolicy ? { getAssetPolicy: deps.getAssetPolicy } : {}),
     registerPiSession: inp.registerPiSession, unregisterPiSession: inp.unregisterPiSession,
     ...(inp.suspendParentSlot ? { suspendParentSlot: inp.suspendParentSlot } : {}),
     ...(inp.startSubagent ? { startSubagent: inp.startSubagent } : {}),

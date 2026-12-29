@@ -4,6 +4,7 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { LoopbackGatewayServer, type GatewayLeaseScope } from '../loopback-gateway.ts'
 import { HOP_HEADERS } from '../model-proxy-http.ts'
+import type { RulingConnectorPromptMeta } from '../rulings.ts'
 import type { ConnectorGateway, PreparedConnectorHttpCall } from './gateway.ts'
 import type { ConnectorHttpMethod } from './presets.ts'
 import {
@@ -21,6 +22,7 @@ export interface ConnectorProxyOptions {
   readonly slidingTtlMs?: number
   readonly hardTtlMs?: number
   readonly onPromptCard?: (threadId: string, card: Record<string, unknown>, reason: string) => void
+  readonly onThreadBlockedPrereq?: (threadId: string, prereq: { readonly kind: 'missing_key'; readonly assetId: string; readonly message: string; readonly rulingId: string }) => void
   readonly fetchImpl?: typeof fetch
   readonly maxBodyBytes?: number
   readonly requestTimeoutMs?: number
@@ -128,6 +130,9 @@ export class ConnectorProxyServer {
 
   private async handlePromptCard(req: IncomingMessage, res: ServerResponse, scope: ConnectorProxyScope): Promise<void> {
     if (!scope.threadId) { sendJson(res, 400, { error: 'Current proxy token is not bound to a thread' }); return }
+    const ctrl = new AbortController()
+    const onClose = () => { if (!res.writableFinished) ctrl.abort() }
+    res.on('close', onClose)
     try {
       const raw = await readRequestBody(req, PROMPT_MAX_BODY)
       const body = JSON.parse(raw.toString('utf8') || '{}') as Record<string, unknown>
@@ -135,16 +140,37 @@ export class ConnectorProxyServer {
       if (resolved.error || !resolved.card) { sendJson(res, 400, { error: resolved.error ?? '安全卡参数非法' }); return }
       const card = resolved.card, id = String(card['id']), name = String(card['name'])
       const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : `请连接 ${name}`
+      const alreadyConnected = Boolean(this.opts.gateway.getPublic(id)?.secretConfigured)
       this.opts.onPromptCard?.(scope.threadId, card, reason)
-      const origin = this.getOrigin() ?? ''
-      sendJson(res, 200, {
-        ok: true, prompted: true, connectorId: id, kind: card['kind'], baseUrl: card['baseUrl'],
-        alreadyConnected: Boolean(this.opts.gateway.getPublic(id)?.secretConfigured),
-        proxyBaseUrl: `${origin}/c/${encodeURIComponent(id)}`,
+      const origin = this.getOrigin() ?? '', proxyBaseUrl = `${origin}/c/${encodeURIComponent(id)}`
+      if (alreadyConnected || body.wait === false) {
+        sendJson(res, 200, { ok: true, prompted: true, connectorId: id, kind: card['kind'], baseUrl: card['baseUrl'], alreadyConnected, proxyBaseUrl })
+        return
+      }
+      const assetId = `connector:${id}`
+      const ruling = this.opts.gateway.rulings.enqueueBlockedPrereq({
+        prereqKind: 'missing_key', assetId, taskId: scope.threadId, workspaceId: scope.workspaceId,
+        question: reason, reason: `等待连接器「${name}」凭据`, inputSummary: String(card['baseUrl'] ?? id), connectorPrompt: card as unknown as RulingConnectorPromptMeta,
       })
+      this.opts.onThreadBlockedPrereq?.(scope.threadId, { kind: 'missing_key', assetId, message: reason, rulingId: ruling.id })
+      const waitMs = typeof body.waitTimeoutMs === 'number' && Number.isFinite(body.waitTimeoutMs) && body.waitTimeoutMs > 0 ? Math.min(body.waitTimeoutMs, 600_000) : 0
+      const timer = waitMs > 0 ? setTimeout(() => ctrl.abort(), waitMs) : undefined
+      timer?.unref?.()
+      const outcome = await this.opts.gateway.rulings.waitForResolution(ruling.id, ctrl.signal, false)
+      if (timer) clearTimeout(timer)
+      if (res.writableFinished || res.destroyed) return
+      if (outcome.decision === 'approve' && !outcome.cancelled) {
+        sendJson(res, 200, { ok: true, prompted: true, connected: true, resumedInProcess: true, rulingId: ruling.id, connectorId: id, kind: card['kind'], baseUrl: card['baseUrl'], alreadyConnected: true, proxyBaseUrl })
+      } else if (!outcome.cancelled) {
+        sendJson(res, 403, { ok: false, rejected: true, rulingId: ruling.id, connectorId: id, error: outcome.note || '老板已取消该缺件任务' })
+      } else {
+        sendJson(res, 202, { ok: false, pending: true, rulingId: ruling.id, connectorId: id, error: '缺件票已持久化保留，补齐后将自动续跑' })
+      }
     } catch (err) {
       const code = err instanceof SyntaxError ? 400 : (typeof (err as { statusCode?: unknown })?.statusCode === 'number' ? (err as { statusCode: number }).statusCode : 400)
       sendJson(res, code, { error: err instanceof Error ? err.message : String(err) })
+    } finally {
+      res.off('close', onClose)
     }
   }
 
@@ -169,7 +195,7 @@ export class ConnectorProxyServer {
       const reason = typeof rawReason === 'string' && rawReason.trim() ? rawReason.trim().slice(0, 200) : undefined
       prep = await this.opts.gateway.prepareHttpCall(
         { connectorId, method, path: subPath, ...(Object.keys(query).length ? { query } : {}), headers: extractCallerHeaders(req.headers), ...(reason ? { reason } : {}) },
-        { taskId: scope.threadId ?? scope.taskId, workspaceId: scope.workspaceId, readOnlyOnly: scope.readOnlyOnly, scopedSecretsOnly: true, signal: ctrl.signal },
+        { taskId: scope.threadId ?? scope.taskId, workspaceId: scope.workspaceId, readOnlyOnly: scope.readOnlyOnly, headless: scope.headless, scopedSecretsOnly: true, signal: ctrl.signal },
       )
       prep.headers['accept-encoding'] = 'identity'
       const reqBody = method !== 'GET' && method !== 'HEAD' && bodyBuf.length > 0 ? bodyBuf : undefined
@@ -191,6 +217,7 @@ export class ConnectorProxyServer {
         if (streamingText) await pipeline(src, createSecretScrubStream(prep.connectorSecrets), res, { signal: ctrl.signal })
         else await pipeline(src, res, { signal: ctrl.signal })
       }
+      this.opts.gateway.recordCallUsage(prep.cfg.id, prep.normalizedPath, { taskId: scope.threadId ?? scope.taskId })
       this.opts.gateway.recordAudit(prep.cfg.id, prep.method, prep.normalizedPath, resp.status, resp.status >= 200 && resp.status < 400, undefined, auditExtra)
     } catch (err) {
       const msg = scrubSecretsFromText(err instanceof Error ? err.message : String(err), prep?.connectorSecrets ?? [])

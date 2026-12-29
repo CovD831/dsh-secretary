@@ -507,7 +507,7 @@ describe('Native Built-in Swarm Engine', () => {
     execFileSync('git', ['-C', repo, 'worktree', 'add', '-b', 'sec/th-wt1', wt, 'main'], { stdio: 'ignore' })
 
     expect(classifyToolRisk('read_board', {}, wt).rawScore).toBe(0.05)
-    expect(classifyToolRisk('unknown_custom_tool', {}, wt).rawScore).toBe(0.2)
+    expect(classifyToolRisk('unknown_custom_tool', {}, wt)).toMatchObject({ risk: 'ask', rawScore: 0.75 })
 
     const store = new StateStore(':memory:')
     const bus = new RuntimeEventBus()

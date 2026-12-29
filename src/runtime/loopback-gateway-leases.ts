@@ -10,6 +10,7 @@ export interface GatewayLeaseScope {
   readonly taskId?: string
   readonly workspaceId?: string
   readonly readOnlyOnly?: boolean
+  readonly headless?: boolean
   readonly kind?: 'thread' | 'internal'
 }
 

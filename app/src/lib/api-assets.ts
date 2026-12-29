@@ -158,11 +158,36 @@ export function readAssetPolicyDefaults(): AssetPolicyDefaults {
   }
 }
 
+export async function fetchAssetPolicies(): Promise<AssetPolicyDefaults> {
+  try {
+    const res = await fleetFetch(resolveApiUrl('/api/assets/policies'), { headers: buildFleetHeaders() })
+    if (res.ok) {
+      const data = await res.json() as { defaults?: Record<string, unknown> }
+      const d = data.defaults
+      if (d) {
+        const next: AssetPolicyDefaults = {
+          connector: POLICY_TIERS.includes(d.connector as AssetPolicyTier) ? (d.connector as AssetPolicyTier) : 'standard',
+          model: POLICY_TIERS.includes(d.model as AssetPolicyTier) ? (d.model as AssetPolicyTier) : 'standard',
+          mcp: POLICY_TIERS.includes(d.mcp as AssetPolicyTier) ? (d.mcp as AssetPolicyTier) : 'standard',
+        }
+        if (typeof window !== 'undefined') { try { window.localStorage.setItem(ASSET_POLICY_KEY, JSON.stringify(next)) } catch { /* ignore */ } }
+        return next
+      }
+    }
+  } catch { /* fall back to local cache */ }
+  return readAssetPolicyDefaults()
+}
+
 export function writeAssetPolicyDefault(scope: AssetPolicyScopeKind, tier: AssetPolicyTier): AssetPolicyDefaults {
   if (!POLICY_SCOPES.includes(scope) || !POLICY_TIERS.includes(tier)) return readAssetPolicyDefaults()
   const next = { ...readAssetPolicyDefaults(), [scope]: tier }
   if (typeof window !== 'undefined') {
     try { window.localStorage.setItem(ASSET_POLICY_KEY, JSON.stringify(next)) } catch { /* ignore */ }
+    void fleetFetch(resolveApiUrl('/api/assets/policies'), {
+      method: 'PUT',
+      headers: { ...buildFleetHeaders(), 'content-type': 'application/json' },
+      body: JSON.stringify({ scope, tier }),
+    }).catch(() => undefined)
   }
   return next
 }

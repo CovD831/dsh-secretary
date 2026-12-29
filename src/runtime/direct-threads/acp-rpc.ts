@@ -4,8 +4,9 @@ import { isAbsolute, relative } from 'node:path'
 import type { PreToolGuardPolicy } from '../../modules/flywheel.ts'
 import type { ApprovalMode } from '../../policy.ts'
 import { deriveGrantEligibility } from '../approval-grants.ts'
+import { evaluateWorkerToolPolicy } from '../asset-policy.ts'
 import { classifyCapabilityCommand, EXTERNAL_CAPABILITY_SPEND_PATTERNS } from '../capabilities.ts'
-import { listEnabledMcpConfigs } from '../mcp-registry.ts'
+import { classifyMcpToolRisk, listEnabledMcpConfigs } from '../mcp-registry.ts'
 import { canonicalPath } from '../process-control.ts'
 import { classifyToolRisk, isHardRedline } from '../sandbox.ts'
 import { formatTextAttachmentsExcerpt } from '../workspace-files.ts'
@@ -235,10 +236,19 @@ export async function evaluateAcpPermission(params: unknown, ctx: ApprovalEvalCo
 
   const ws = ctx.settings.workspaces.find(w => w.id === ctx.thread.workspaceId)
   const mode: ApprovalMode = ws?.approvalMode ?? ctx.settings.approvalMode ?? 'smart-auto'
+  const mcpRisk = classifyMcpToolRisk(mappedTool)
+  const mcpPolicy = mcpRisk || ctx.headless ? evaluateWorkerToolPolicy({
+    toolName: mappedTool, rawScore: risk.rawScore, reason: risk.reason, hardRedline: risk.risk === 'hard-redline',
+    isSpend, mcpRisk, assetPolicy: ctx.assetPolicy, headless: ctx.headless,
+    taskId: ctx.thread.id, workspaceId: ctx.thread.workspaceId,
+    inputSummary: cmd ? cmd.slice(0, 240) : (paths.join(', ') || title || mappedTool), rulings: ctx.rulings,
+  }) : { action: 'defer' as const }
+  if (mcpPolicy.action === 'block') return selectOption(options, ['reject_once', 'reject_always'])
+  if (mcpPolicy.action === 'allow' && mode !== 'always-ask') return selectOption(options, ['allow_once', 'allow_always'])
   const scored = ctx.riskOracle
     ? await ctx.riskOracle.scoreToolCall({ taskId: ctx.thread.id, callId, toolName: mappedTool, args: toolArgs, workDir, ruleScore: risk.rawScore })
     : { score: risk.rawScore, source: 'rule' as const }
-  const mustAsk = isSpend || mode === 'always-ask'
+  const mustAsk = isSpend || mcpPolicy.action === 'ask' || mode === 'always-ask'
     || (mode === 'smart-auto' && (risk.risk !== 'safe' || scored.decision === 'ask' || scored.decision === 'deny'))
   if (!mustAsk) return selectOption(options, ['allow_once', 'allow_always'])
 
@@ -246,20 +256,22 @@ export async function evaluateAcpPermission(params: unknown, ctx: ApprovalEvalCo
     toolName: mappedTool, args: toolArgs, hardRedline: false, isSpend,
     ...(ctx.thread.workspaceId ? { workspaceId: ctx.thread.workspaceId } : {}),
   })
-  if (elig.grantKey && ctx.rulings.grants.findMatch({
-    grantKey: elig.grantKey, maxScope: elig.maxScope, taskId: ctx.thread.id,
+  const bypassGrants = mcpPolicy.action === 'ask' && mcpPolicy.bypassGrants
+  const maxGrantScope = mcpPolicy.action === 'ask' && mcpPolicy.maxScope === 'once' ? 'once' : elig.maxScope
+  if (!bypassGrants && elig.grantKey && ctx.rulings.grants.findMatch({
+    grantKey: elig.grantKey, maxScope: maxGrantScope, taskId: ctx.thread.id,
     ...(ctx.thread.workspaceId ? { workspaceId: ctx.thread.workspaceId } : {}),
   })) return selectOption(options, ['allow_once', 'allow_always'])
 
   ctx.callbacks?.onWaitingApproval?.(true)
   try {
     const res = await ctx.rulings.requestApproval({
-      question: `线程「${ctx.thread.title}」请求执行 ${title ?? mappedTool}：${risk.reason ?? '需人工确认'}`,
+      question: `线程「${ctx.thread.title}」请求执行 ${title ?? mappedTool}：${(mcpPolicy.action === 'ask' ? mcpPolicy.reason : risk.reason) ?? '需人工确认'}`,
       taskId: ctx.thread.id, ...(ctx.thread.workspaceId ? { workspaceId: ctx.thread.workspaceId } : {}),
-      toolName: mappedTool, callId, rawScore: scored.score, reason: risk.reason,
+      toolName: mappedTool, callId, rawScore: scored.score, reason: mcpPolicy.action === 'ask' ? mcpPolicy.reason : risk.reason,
       inputSummary: cmd ? cmd.slice(0, 240) : (paths.join(', ') || title || mappedTool),
-      ...(elig.grantKey ? { grantKey: elig.grantKey } : {}),
-      grantLabel: elig.label, maxGrantScope: elig.maxScope, signal: ctx.signal,
+      ...(elig.grantKey && !bypassGrants ? { grantKey: elig.grantKey } : {}),
+      grantLabel: elig.label, maxGrantScope, signal: ctx.signal,
     })
     if (res.cancelled || ctx.signal.aborted) return { outcome: { outcome: 'cancelled' } }
     if (res.decision !== 'approve') return selectOption(options, ['reject_once', 'reject_always'])

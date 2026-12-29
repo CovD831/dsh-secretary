@@ -7,6 +7,7 @@ import { buildCapabilityPrompt, resolveCapabilitySandboxOpts } from '../capabili
 import { acquireConnectorProxyLease, mergeEnvWithProxyLease, type ConnectorProxyLease, type ConnectorProxyServer } from '../connectors/index.ts'
 import { buildCodexByokArgs } from '../cli-adapters/codex-adapter.ts'
 import { spawnSandboxedCli, type SandboxedCliHandle, type SandboxedCliWaitResult } from '../cli-adapters/sandbox-cli.ts'
+import type { AssetPolicyStore } from '../asset-policy.ts'
 import type { ProviderManager } from '../providers.ts'
 import type { RulingManager } from '../rulings.ts'
 import type { ToolRiskOracle } from '../worker-guard.ts'
@@ -22,7 +23,7 @@ import {
 export interface CodexAppServerDriverDeps {
   readonly thread: ThreadRecord; readonly stateDir: string; readonly getSettings: () => Settings
   readonly providers?: ProviderManager; readonly connectorProxy?: ConnectorProxyServer; readonly rulings: RulingManager
-  readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined; readonly getRiskOracle?: () => ToolRiskOracle | undefined
+  readonly assetPolicy?: AssetPolicyStore; readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined; readonly getRiskOracle?: () => ToolRiskOracle | undefined
   readonly abortGraceMs?: number
 }
 
@@ -71,23 +72,18 @@ export class CodexAppServerDriver implements DirectSessionDriver {
     const settings = this.deps.getSettings()
     const override = settings.harnesses?.overrides?.codex
     const providerId = this.deps.thread.provider || override?.providerId
-    const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId })
+    const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId, ...(this.deps.thread.headless ? { headless: true } : {}) })
     const overrideEnv = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, 'codex', { token: lease?.token, threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId }) : undefined
     const strictIso = this.deps.thread.strictIsolation ?? Boolean(override?.strictIsolation)
-    const cliEnv = mergeEnvWithProxyLease(overrideEnv, lease)
-    const capSandbox = resolveCapabilitySandboxOpts(this.deps.thread.capabilities)
+    const cliEnv = mergeEnvWithProxyLease(overrideEnv, lease), capSandbox = resolveCapabilitySandboxOpts(this.deps.thread.capabilities)
     let procRef: SandboxedCliHandle | undefined
     const rpc = new CodexRpcClient(line => procRef?.writeStdin(line), {
       onNotification: (method, params) => { if (this.rpc === rpc) this.handleNotification(method, params) },
-      onServerRequest: (_id, method, params) => {
-        const turn = this.activeTurn
-        return handleCodexServerRequest(method, params, {
-          thread: this.deps.thread, settings: this.deps.getSettings(),
-          policy: this.deps.getPreToolPolicy?.() ?? DEFAULT_POLICY, rulings: this.deps.rulings,
-          riskOracle: this.deps.getRiskOracle?.(), callbacks: turn?.callbacks,
-          signal: turn?.abortController.signal ?? AbortSignal.abort(),
-        }, this.itemFilePaths)
-      },
+      onServerRequest: (_id, method, params) => handleCodexServerRequest(method, params, {
+        thread: this.deps.thread, settings: this.deps.getSettings(), policy: this.deps.getPreToolPolicy?.() ?? DEFAULT_POLICY,
+        rulings: this.deps.rulings, assetPolicy: this.deps.assetPolicy, headless: this.deps.thread.headless,
+        riskOracle: this.deps.getRiskOracle?.(), callbacks: this.activeTurn?.callbacks, signal: this.activeTurn?.abortController.signal ?? AbortSignal.abort(),
+      }, this.itemFilePaths),
     })
     const proc = spawnSandboxedCli({
       harness: 'codex', command: override?.command ?? 'codex', args: ['app-server', '--stdio', ...buildCodexByokArgs(overrideEnv, override?.extraArgs), ...(override?.extraArgs ?? [])],

@@ -10,6 +10,7 @@ import { buildSensitiveStateDenyReadDirs } from '../workspaces/general-space.ts'
 import { buildCapabilityPrompt, resolveCapabilitySandboxOpts } from './capabilities.ts'
 import type { PostHocDepositEntry } from './diff-review-pipeline.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
+import type { AssetPolicyStore } from './asset-policy.ts'
 import { createGitReadonlyToolDefinition } from './git-readonly-tool.ts'
 import type { AcceptanceGate } from './acceptance-settle.ts'
 import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
@@ -46,7 +47,7 @@ export interface ExecutePiTaskContext {
   readonly onBackgroundReview?: (p: Promise<void>) => void; readonly runDiffReview: IsolatedDiffReviewer
   readonly acceptanceGate?: AcceptanceGate; readonly hasAcceptanceRubric?: boolean; readonly protectedPaths?: readonly string[]
   readonly getExtraExtensions?: (ctx: { readonly mode: TaskMode; readonly taskId: string; readonly workDir: string; readonly declaredPaths?: readonly string[]; readonly taskPrompt?: string; readonly runDiffReview?: IsolatedDiffReviewer; readonly hasAcceptanceRubric?: boolean }) => readonly InlineExtension[]
-  readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: (ctx?: { readonly workDir: string; readonly mode: TaskMode }) => readonly string[]; readonly getRiskOracle?: () => ToolRiskOracle | undefined
+  readonly getExtraExtensionPaths?: () => readonly string[]; readonly getExtraSkillPaths?: (ctx?: { readonly workDir: string; readonly mode: TaskMode }) => readonly string[]; readonly getRiskOracle?: () => ToolRiskOracle | undefined; readonly getAssetPolicy?: () => AssetPolicyStore | undefined
   readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string; readonly prompt: string; readonly getSessionId: () => string | undefined; readonly onApprovalWait?: (waiting: boolean) => void }) => readonly ToolDefinition[]
   readonly registerPiSession: (taskId: string, session: ActivePiSessionHandle) => void; readonly unregisterPiSession: (taskId: string) => void
   readonly suspendParentSlot?: (opts?: { readonly retainExclusive?: boolean }) => (signal?: AbortSignal) => Promise<void>
@@ -103,6 +104,7 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
         task: initial, approvalMode: ctx.approvalMode, verifyCommands: ctx.verifyCommands, ...(sandbox ? { sandboxOps: sandbox.operations } : {}),
         signal: ctx.signal, bus: ctx.bus, rulings: ctx.rulings, patches, verifyResults, ...(ctx.acceptanceGate ? { acceptanceMode: true } : {}), ...(ctx.protectedPaths?.length ? { protectedPaths: ctx.protectedPaths } : {}),
         ...(guardReadDirs.length ? { extraReadDirs: guardReadDirs } : {}), ...(mcp.enabledCount > 0 ? { mcpToolRiskMap: mcp.toolRiskByServer } : {}),
+        ...(ctx.getAssetPolicy?.() ? { assetPolicy: ctx.getAssetPolicy() } : {}), ...(initial.headless ? { headless: true } : {}),
         setStatus: setGuardStatus, onBossRejected: s => { if (!rejectedSummary) rejectedSummary = s }, ...(ctx.getRiskOracle ? { getRiskOracle: ctx.getRiskOracle } : {}),
       })
       const reviewBlockers: string[] = []

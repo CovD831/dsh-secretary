@@ -62,10 +62,10 @@ describe('Wave 2 Token Slimming & KV-Cache Preservation', () => {
     expect(filterCommandOutput('vite build', vite)).toContain('✓ built in 1.23s')
   })
 
-  it('(b) classifyToolRisk 未知工具回退 0.2（fail-safe ask），安全工具保持 <0.2（allow 带）', () => {
+  it('(b) classifyToolRisk 未知工具 Fail-Closed 回退 ask(0.75)，安全工具保持 <0.2（allow 带）', () => {
     const unknown = classifyToolRisk('custom_readonly_helper', {}, '/tmp/ws')
-    expect(unknown.risk).toBe('safe')
-    expect(unknown.rawScore).toBe(0.2)
+    expect(unknown.risk).toBe('ask')
+    expect(unknown.rawScore).toBe(0.75)
     expect(classifyThresholdBand(unknown.rawScore)).toBe('deterministic_gate')
     const safeWrite = classifyToolRisk('edit', { path: 'src/a.ts' }, '/tmp/ws')
     expect(safeWrite.rawScore).toBeLessThan(0.2)

@@ -120,6 +120,7 @@ export class TaskRunner {
       ...(input.effort ? { effort: input.effort } : {}), ...(input.profileId ? { profileId: input.profileId } : {}),
       ...(input.capabilities?.length ? { capabilities: [...input.capabilities] } : {}),
       ...(input.strictIsolation !== undefined ? { strictIsolation: input.strictIsolation } : {}),
+      ...(input.headless ? { headless: true } : {}),
       ...(input.spendGateApproved ? { spendGateApproved: true } : {}),
       ...(input.workflowRunId ? { workflowRunId: input.workflowRunId } : {}),
       ...(input.workflowStepId ? { workflowStepId: input.workflowStepId } : {}),

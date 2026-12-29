@@ -21,7 +21,7 @@ interface DailyDigestSummary {
 }
 
 const STATUS_TEXT: Readonly<Record<ThreadRecord['status'], string>> = {
-  running: '运行中', waiting_approval: '待审批', resting: '休眠', error: '异常', idle: '空闲',
+  running: '运行中', waiting_approval: '待审批', blocked_prereq: '缺件阻塞', resting: '休眠', error: '异常', idle: '空闲',
 }
 
 function calcBillable(t: TokenUsage): number {

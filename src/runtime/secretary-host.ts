@@ -13,6 +13,7 @@ import { StateStore } from '../storage/state-store.ts'
 import { createTraceRecorderExtension, PiSessionTraceStore } from '../trace/index.ts'
 import { registerWorkspaceGcGate } from '../workspaces/gc.ts'
 import { RuntimeEventBus } from './event-bus.ts'
+import type { AssetPolicyStore } from './asset-policy.ts'
 import type { BriefingExecutor } from './briefing-executor.ts'
 import { createHostBriefingSubsystem } from './host-briefing.ts'
 import { ConnectorVault } from './connectors/vault.ts'
@@ -47,7 +48,7 @@ export interface SecretaryHostOptions {
   readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string; readonly prompt: string; readonly getSessionId: () => string | undefined; readonly onApprovalWait?: (waiting: boolean) => void }) => readonly ToolDefinition[]
   readonly consumeExtraTurnContext?: (maxWaitMs?: number) => Promise<string>
   readonly onSecretarySessionReset?: () => void; readonly onThreadBriefed?: (threadId: string, turnId: string) => void
-  readonly getWatches?: () => WatchSyncSource | undefined; readonly inlineReadonlyTimeoutMs?: number; readonly webFetchImpl?: typeof fetch
+  readonly getWatches?: () => WatchSyncSource | undefined; readonly getAssetPolicy?: () => AssetPolicyStore | undefined; readonly inlineReadonlyTimeoutMs?: number; readonly webFetchImpl?: typeof fetch
 }
 
 const KV_SETTINGS = 'v3-settings', KV_FEED = 'v3-feed', KV_SECRETARY_SESSION = 'v3-secretary-session', KV_BRIEFING_AUTO_MIGRATED = 'v7.8-briefing-auto-migrated'
@@ -113,7 +114,7 @@ export class SecretaryHost {
       ...(opts.getExtraExtensionPaths ? { getExtraExtensionPaths: opts.getExtraExtensionPaths } : {}),
       ...(opts.getExtraSkillPaths ? { getExtraSkillPaths: opts.getExtraSkillPaths } : {}),
       getExtraWorkerTools: ctx => [...this.buildConfiguredWebTools(ctx), ...(opts.getExtraWorkerTools?.(ctx) ?? [])],
-      ...(opts.getRiskOracle ? { getRiskOracle: opts.getRiskOracle } : {}), now: this.now, workItems: this.workItems,
+      ...(opts.getRiskOracle ? { getRiskOracle: opts.getRiskOracle } : {}), ...(opts.getAssetPolicy ? { getAssetPolicy: opts.getAssetPolicy } : {}), now: this.now, workItems: this.workItems,
     })
     const sub = createHostBriefingSubsystem({
       store: this.store, bus: this.bus, appender: this.appender, providers: this.providers, tasks: this.tasks, rulings: this.rulings, workItems: this.workItems,

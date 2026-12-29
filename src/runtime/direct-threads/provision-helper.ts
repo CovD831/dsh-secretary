@@ -64,6 +64,7 @@ export async function resolveAndProvisionThread(opts: {
     ...(model ? { model } : {}), ...(effort ? { effort } : {}),
     ...(capabilities?.length ? { capabilities: [...capabilities] } : {}),
     ...(strictIsolation !== undefined ? { strictIsolation } : {}),
+    ...(input.headless ? { headless: true } : {}),
     editMode, workDir, ...(branch ? { branch } : {}), status: 'idle', canSteer: harness === 'pi' || harness === 'codex',
     ...(input.race ? { race: input.race } : {}), ...(input.swarm ? { swarm: input.swarm } : {}), createdAt: nowIso, updatedAt: nowIso,
   }

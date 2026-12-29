@@ -311,11 +311,11 @@ describe('Phase 1 · 资产止血、单端口统一网关、滑动租约与 M0 �
     })
     const pm = await ProviderManager.create(c.dir, { vault: new ConnectorVault(c.dir), startProxy: true, appender: c.appender })
     cleanups.push(() => pm.close())
-    pm.upsertProvider({ id: 'm-audit', name: 'MAudit', api: 'openai-completions', baseUrl: `${modelUp.origin}/v1`, apiKey: 'sk-audit-1234', models: [{ id: 'gpt-5', name: 'GPT-5' }] })
+    pm.upsertProvider({ id: 'm-audit', name: 'MAudit', api: 'openai-completions', baseUrl: `${modelUp.origin}/v1`, apiKey: 'sk-audit-1234', models: [{ id: 'custom-unpriced-audit', name: 'Custom Audit' }] })
     const thTok = pm.proxy.issueToken({ threadId: 'th-audit-1', workspaceId: 'ws-1' })
     const mResp = await fetch(`${pm.proxy.getOrigin()}/m/m-audit/v1/chat/completions`, {
       method: 'POST', headers: { authorization: `Bearer ${thTok}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ model: 'gpt-5', messages: [] }),
+      body: JSON.stringify({ model: 'custom-unpriced-audit', messages: [] }),
     })
     expect(mResp.status).toBe(200)
 

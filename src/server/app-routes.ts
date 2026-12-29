@@ -39,6 +39,9 @@ import type { MobileWanManager } from './mobile-wan.ts'
 import { createNotificationRoutes } from './notification-routes.ts'
 import { createRoutingRoutes } from './routing-routes.ts'
 import { createScreenRoutes } from './screen-routes.ts'
+import { createTrustRoutes } from './trust-routes.ts'
+import type { AssetPolicyStore } from '../runtime/asset-policy.ts'
+import type { BudgetGate } from '../runtime/budget-gate.ts'
 import { createStage4Routes } from './stage4-routes.ts'
 import { createStorageRoutes } from './storage-routes.ts'
 import { createStage6bRoutes } from './stage6b-routes.ts'
@@ -80,6 +83,8 @@ export interface AppExtraRoutesDeps {
   readonly inboundSignals: InboundSignalManager
   readonly imMonitor: ImMonitorService
   readonly egoAccounts: EgoAccountRegistry
+  readonly assetPolicies: AssetPolicyStore
+  readonly budgetGate: BudgetGate
   readonly egoRunScript?: EgoRunScriptFn
   readonly desktopDriver?: DesktopDriver
   readonly sideChatCompleteFn?: SideChatCompleteFn
@@ -213,6 +218,7 @@ export function buildAppExtraRoutes(deps: AppExtraRoutesDeps): ExtraRouteHandler
     createV4Routes(host, threads, host.attachments),
     createV4MobileWorkspaceRoutes(host, threads),
     createFocusRoutes(host, watches),
+    createTrustRoutes({ host, assetPolicies: deps.assetPolicies, budgetGate: deps.budgetGate }),
     createConnectorRoutes(connectors, {
       providers: host.providers, mcp, vaultItems, webSearch: host.webSearch, egoAccounts, envoyStore,
       getWorkspaces: () => host.getSettings().workspaces, stateDir: deps.stateDir, now: deps.now,

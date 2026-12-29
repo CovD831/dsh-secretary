@@ -111,6 +111,7 @@ export interface TaskRecord {
   readonly profileId?: string
   readonly capabilities?: readonly CapabilityId[]
   readonly strictIsolation?: boolean
+  readonly headless?: boolean
   readonly spendGateApproved?: boolean
   readonly workflowRunId?: string
   readonly workflowStepId?: string

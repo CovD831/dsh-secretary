@@ -204,6 +204,18 @@ export class ThreadStore {
           if ((JSON.parse(ur.data_json) as { origin?: unknown }).origin === 'secretary') { hasSecretaryOrigin = true; break }
         } catch { /* ignore */ }
       }
+      if (rec.blockedPrereq) {
+        this.upsertThread({
+          ...rec,
+          status: 'blocked_prereq',
+          blockedPrereq: rec.blockedPrereq,
+          activePgid: undefined,
+          activePgidIdentity: undefined,
+          updatedAt: nowIso,
+        })
+        count += 1
+        continue
+      }
       this.appendItem(rec.id, {
         id: `e-boot-${randomUUID().slice(0, 8)}`,
         kind: 'error',

@@ -3,6 +3,7 @@ import type { BashOperations, InlineExtension } from '@earendil-works/pi-coding-
 import type { ApprovalMode } from '../policy.ts'
 import { redactValue } from '../spine/redact.ts'
 import { deriveGrantEligibility } from './approval-grants.ts'
+import { evaluateWorkerToolPolicy, type AssetPolicyStore } from './asset-policy.ts'
 import { classifyCapabilityCommand } from './capabilities.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import type { RulingManager } from './rulings.ts'
@@ -43,6 +44,8 @@ export interface WorkerGuardInput {
   readonly protectedPaths?: readonly string[]
   readonly extraReadDirs?: readonly string[]
   readonly mcpToolRiskMap?: McpToolRiskMap
+  readonly assetPolicy?: AssetPolicyStore
+  readonly headless?: boolean
   readonly onBossRejected?: (summary: string) => void
 }
 const READONLY_EGO_TOOLS = new Set(['ego_open', 'ego_snapshot', 'ego_screenshot', 'ego_finish'])
@@ -119,66 +122,47 @@ export function createWorkerGuardExtension(input: WorkerGuardInput): InlineExten
           if (blocked) return wrapReadGuardBlock(blocked)
           return undefined
         }
-        // connector_* / ego_act / ego_upload / ego_handoff / thread_rest / post_message / read_board 内置校验，此处不重复弹审批
-        if (['connector_call', 'connector_ssh', 'connector_exec_env', 'ego_act', 'ego_upload', 'ego_handoff', 'desktop_observe', 'desktop_act', 'thread_rest', 'post_message', 'read_board'].includes(ev.toolName)) return undefined
+        // connector_* / ego_* / im_* / peer_list|discover / spawn_subagent / git_readonly / thread_rest / post_message / read_board 内置校验，此处不重复弹审批
+        if (['connector_call', 'connector_ssh', 'connector_exec_env', 'connector_prompt_connect', 'ego_open', 'ego_snapshot', 'ego_screenshot', 'ego_finish', 'ego_stage_publish', 'ego_act', 'ego_upload', 'ego_handoff', 'desktop_observe', 'desktop_act', 'thread_rest', 'spawn_subagent', 'git_readonly', 'post_message', 'read_board', 'im_signals_list', 'im_digests_list', 'im_messages_search', 'im_chats_list', 'peer_list', 'peer_discover'].includes(ev.toolName)) return undefined
         const peerRisk = ev.toolName === 'peer_call' ? ((ev.input as { method?: unknown })?.method === 'tasks/get' ? { risk: 'safe' as const, rawScore: 0.1 } : { risk: 'ask' as const, rawScore: 0.85, reason: '向外部互联节点发送请求需审批确认' }) : undefined
         const mcpRisk = classifyMcpToolRisk(ev.toolName, input.mcpToolRiskMap)
         const risk = peerRisk ?? (mcpRisk ? { risk: mcpRisk.risk, rawScore: mcpRisk.rawScore, ...(mcpRisk.reason ? { reason: mcpRisk.reason } : {}) } : classifyToolRisk(ev.toolName, ev.input, input.task.workDir))
         const hard = isHardRedline(ev.toolName, ev.input, input.task.workDir)
-        const capSpend = ev.toolName === 'bash' || ev.toolName === 'powershell'
-          ? classifyCapabilityCommand(typeof (ev.input as { command?: unknown })?.command === 'string' ? (ev.input as { command: string }).command : '')
-          : undefined
+        const capSpend = ev.toolName === 'bash' || ev.toolName === 'powershell' ? classifyCapabilityCommand(typeof (ev.input as { command?: unknown })?.command === 'string' ? (ev.input as { command: string }).command : '') : undefined
+        const inputSummary = extractInputSummary(ev.input)
+        const pol = evaluateWorkerToolPolicy({
+          toolName: ev.toolName, rawScore: risk.rawScore, reason: hard ?? capSpend?.reason ?? risk.reason,
+          hardRedline: Boolean(hard), isSpend: capSpend?.action === 'spend', mcpRisk, assetPolicy: input.assetPolicy,
+          mcpServers: input.mcpToolRiskMap ? Object.keys(input.mcpToolRiskMap) : undefined,
+          headless: input.headless, taskId: input.task.id, workspaceId: input.task.workspaceId, inputSummary, rulings: input.rulings,
+        })
+        if (pol.action === 'block') return { block: true, reason: pol.reason }
+        if (pol.action === 'allow' && input.approvalMode !== 'always-ask') return undefined
         const oracle = input.getRiskOracle?.()
         const scored = oracle && !SAFE_READ_TOOLS.has(ev.toolName)
-          ? await oracle.scoreToolCall({
-              taskId: input.task.id,
-              callId: ev.toolCallId,
-              toolName: ev.toolName,
-              args: ev.input,
-              workDir: input.task.workDir,
-              ruleScore: risk.rawScore,
-            })
+          ? await oracle.scoreToolCall({ taskId: input.task.id, callId: ev.toolCallId, toolName: ev.toolName, args: ev.input, workDir: input.task.workDir, ruleScore: risk.rawScore })
           : { score: risk.rawScore, source: 'rule' }
 
-        const mustAsk = Boolean(hard)
-          || capSpend?.action === 'spend'
+        const mustAsk = Boolean(hard) || capSpend?.action === 'spend' || pol.action === 'ask'
           || (input.approvalMode === 'always-ask' && !SAFE_READ_TOOLS.has(ev.toolName))
           || (input.approvalMode === 'smart-auto' && (risk.risk !== 'safe' || scored.decision === 'ask' || scored.decision === 'deny'))
-
         if (!mustAsk) return undefined
 
-        const elig = deriveGrantEligibility({
-          toolName: ev.toolName,
-          args: ev.input,
-          hardRedline: Boolean(hard),
-          isSpend: capSpend?.action === 'spend',
-          ...(input.task.workspaceId ? { workspaceId: input.task.workspaceId } : {}),
-        })
-        if (input.rulings.grants.findMatch({
-          grantKey: elig.grantKey,
-          maxScope: elig.maxScope,
-          taskId: input.task.id,
-          ...(input.task.workspaceId ? { workspaceId: input.task.workspaceId } : {}),
-        })) {
-          return undefined
-        }
-
+        const elig = deriveGrantEligibility({ toolName: ev.toolName, args: ev.input, hardRedline: Boolean(hard), isSpend: capSpend?.action === 'spend', ...(input.task.workspaceId ? { workspaceId: input.task.workspaceId } : {}) })
+        const effectiveMaxScope = pol.action === 'ask' && pol.maxScope === 'once' ? 'once' : elig.maxScope
+        const bypassGrants = pol.action === 'ask' && pol.bypassGrants
+        if (!bypassGrants && input.rulings.grants.findMatch({ grantKey: elig.grantKey, maxScope: effectiveMaxScope, taskId: input.task.id, ...(input.task.workspaceId ? { workspaceId: input.task.workspaceId } : {}) })) return undefined
         if ((elig.grantKey && rejectedGrantKeys.has(elig.grantKey)) || (bossRejected && !hasEdited && SHELL_TOOLS.has(ev.toolName))) {
           return { block: true, reason: `本轮同类高风险 ${ev.toolName} 操作已被老板否决，严禁重试或绕道；若无其他安全改动请立即结束并如实汇报已中止。` }
         }
-
         input.setStatus('waiting_approval')
         input.bus.emit('task.updated', { id: input.task.id, status: 'waiting_approval', toolName: ev.toolName })
-        const inputSummary = extractInputSummary(ev.input)
         const res = await input.rulings.requestApproval({
-          question: `任务「${input.task.title}」请求执行 ${ev.toolName}：${hard ?? capSpend?.reason ?? risk.reason ?? '需人工确认'}`,
+          question: `任务「${input.task.title}」请求执行 ${ev.toolName}：${hard ?? capSpend?.reason ?? (pol.action === 'ask' ? pol.reason : risk.reason) ?? '需人工确认'}`,
           taskId: input.task.id, ...(input.task.workspaceId ? { workspaceId: input.task.workspaceId } : {}),
-          toolName: ev.toolName, callId: ev.toolCallId, rawScore: scored.score, reason: hard ?? capSpend?.reason ?? risk.reason,
-          ...(inputSummary ? { inputSummary } : {}),
-          ...(elig.grantKey ? { grantKey: elig.grantKey } : {}),
-          grantLabel: elig.label,
-          maxGrantScope: elig.maxScope,
-          signal: input.signal,
+          toolName: ev.toolName, callId: ev.toolCallId, rawScore: scored.score, reason: hard ?? capSpend?.reason ?? (pol.action === 'ask' ? pol.reason : risk.reason),
+          ...(inputSummary ? { inputSummary } : {}), ...(elig.grantKey && !bypassGrants ? { grantKey: elig.grantKey } : {}),
+          grantLabel: elig.label, maxGrantScope: effectiveMaxScope, signal: input.signal,
         })
         if (!input.signal.aborted) {
           input.setStatus('running')

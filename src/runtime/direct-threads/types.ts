@@ -1,14 +1,16 @@
 /** Direct Thread 统一时间线与长会话驱动契约（对标 Paseo AgentTimelineItem & Queue/Steer 状态机）。 */
 import type { CapabilityId } from '../../policy.ts'
 import type { WorkerHarnessId } from '../cli-adapters/types.ts'
+import type { BlockedPrereqKind } from '../rulings.ts'
 import type { AcceptanceContract, AcceptanceReport } from '../work-item-acceptance.ts'
 import type { TurnTelemetrySnapshot } from '../turn-telemetry.ts'
 import type { TaskTokenUsage } from '../worker-guard.ts'
 
-export type ThreadStatus = 'idle' | 'running' | 'waiting_approval' | 'resting' | 'error'
+export type ThreadStatus = 'idle' | 'running' | 'waiting_approval' | 'blocked_prereq' | 'resting' | 'error'
 export type ThreadEditMode = 'worktree' | 'in-place'
 export type ThreadDeliveryMode = 'auto' | 'steer' | 'queue' | 'interrupt'
-export type ThreadTurnOrigin = 'boss' | 'secretary' | 'handoff' | 'persistent' | 'swarm'
+export type ThreadTurnOrigin = 'boss' | 'secretary' | 'handoff' | 'persistent' | 'swarm' | 'system'
+export interface ThreadBlockedPrereq { readonly kind: BlockedPrereqKind; readonly assetId?: string; readonly message: string; readonly rulingId?: string }
 export type SwarmMemberRole = 'author' | 'reviewer' | 'integrator' | 'worker'
 export interface ThreadSwarmMeta { readonly swarmId: string; readonly memberName: string; readonly role: SwarmMemberRole }
 export type ThreadPersistentHaltedReason =
@@ -128,6 +130,8 @@ export interface ThreadRecord {
   readonly queuedMessages?: readonly QueuedThreadMessage[]
   readonly lastReport?: ThreadSupervisorReport
   readonly persistent?: ThreadPersistentConfig
+  readonly blockedPrereq?: ThreadBlockedPrereq
+  readonly headless?: boolean
   readonly race?: ThreadRaceMeta
   readonly swarm?: ThreadSwarmMeta
   readonly worktreeMergedAt?: string
@@ -292,7 +296,7 @@ export function stripProviderModelPrefix(model?: string, providerId?: string): s
 export interface CreateThreadInput {
   readonly title?: string; readonly promptHint?: string; readonly workspaceId?: string; readonly spaceKind?: 'workspace' | 'general'; readonly profileId?: string; readonly harness?: WorkerHarnessId
   readonly provider?: string; readonly model?: string; readonly effort?: string
-  readonly capabilities?: readonly CapabilityId[]; readonly strictIsolation?: boolean
+  readonly capabilities?: readonly CapabilityId[]; readonly strictIsolation?: boolean; readonly headless?: boolean
   readonly editMode?: ThreadEditMode; readonly cwd?: string; readonly race?: ThreadRaceMeta; readonly swarm?: ThreadSwarmMeta
   readonly deferPrepare?: boolean
 }

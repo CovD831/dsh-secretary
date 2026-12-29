@@ -256,15 +256,20 @@ describe('MECH-051: Native-first XDG passthrough & Loopback Connector Proxy', ()
     clientReq.destroy()
     await vi.waitFor(() => expect(c.rulings.get(abortId)?.status).toBe('cancelled'), { timeout: 2000 })
 
-    // POST /c-prompt emits card onto thread
-    const promptRes = await fetch(`${proxyOrigin}/c-prompt`, {
+    // POST /c-prompt emits card onto thread, suspends while secret missing, and resumes once saved
+    const promptPromise = fetch(`${proxyOrigin}/c-prompt`, {
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ preset: 'relay', baseUrl: 'https://relay.example.com', name: 'OpenAI Relay', reason: '需要生图中转站 Key' }),
     })
+    await vi.waitFor(() => expect(c.rulings.list({ status: 'pending' }).some(r => r.kind === 'blocked_prereq' && r.assetId === 'connector:relay-example-com')).toBe(true), { timeout: 2000 })
+    gw.upsert({ id: 'relay-example-com', name: 'OpenAI Relay', preset: 'relay', baseUrl: 'https://relay.example.com', authKind: 'bearer', secret: 'sk-relay-restored-9988' })
+    const promptRes = await promptPromise
     expect(promptRes.status).toBe(200)
-    const promptJson = await promptRes.json() as { ok: boolean; connectorId: string; proxyBaseUrl: string }
+    const promptJson = await promptRes.json() as { ok: boolean; connected: boolean; resumedInProcess: boolean; connectorId: string; proxyBaseUrl: string }
     expect(promptJson.ok).toBe(true)
+    expect(promptJson.connected).toBe(true)
+    expect(promptJson.resumedInProcess).toBe(true)
     expect(promptJson.connectorId).toBe('relay-example-com')
     expect(promptJson.proxyBaseUrl).toBe(`${proxyOrigin}/c/relay-example-com`)
     expect(prompted).toHaveLength(1)

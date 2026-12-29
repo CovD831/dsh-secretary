@@ -245,7 +245,7 @@ export class SecretaryHttpServer {
       return
     }
     const rulingMatch = /^\/api\/rulings\/([^/]+)$/.exec(p)
-    if (method === 'POST' && rulingMatch) {
+    if (method === 'POST' && rulingMatch && rulingMatch[1] !== 'batch-resolve') {
       const body = await read<{ decision?: 'approve' | 'reject'; selectedOptionId?: string; note?: string; falseBlock?: boolean; grantScope?: 'once' | 'thread' | 'persistent' }>()
       if (body.decision !== 'approve' && body.decision !== 'reject') { send(400, { error: 'decision 必须为 approve 或 reject' }); return }
       const grantScope = body.grantScope === 'thread' || body.grantScope === 'persistent' ? body.grantScope : (body.grantScope === 'once' ? 'once' : undefined)

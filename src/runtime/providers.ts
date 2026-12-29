@@ -3,6 +3,8 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Api, Model } from '@earendil-works/pi-ai'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
+import type { AssetPolicyStore } from './asset-policy.ts'
+import type { BudgetGate } from './budget-gate.ts'
 import type { ExternalHarnessId } from './cli-adapters/types.ts'
 import { ConnectorVault, scrubSecretsFromText, VaultLockedError } from './connectors/vault.ts'
 import type { TextCompletionFn } from '../memory/dreamer-llm.ts'
@@ -14,6 +16,7 @@ import type { LoopbackGatewayServer } from './loopback-gateway.ts'
 import { installToolCallNameNormalizer } from './tool-name-normalizer.ts'
 import { buildCliEnvForTarget, type ResolveExternalCliEnvOptions } from './model-proxy-http.ts'
 import { ModelProxyServer, type ResolvedProxyTarget } from './model-proxy.ts'
+import type { RulingManager } from './rulings.ts'
 import { ModelRouter, type CandidateRuntimeState, type RouteCandidate, type RouteTraceEntry } from './model-router.ts'
 import {
   createRoleTextCompletionFn, fetchProviderModels, inferModelReasoning, matchesPoolModelMap, probeProviderModel,
@@ -57,6 +60,7 @@ export class ProviderManager {
     this.proxy = new ModelProxyServer({
       router: this.router,
       resolveTarget: (id, reqModel) => this.resolveProxyTarget(id, reqModel),
+      resolveUnitCost: (pid, mid) => this.resolveModelUnitCost(pid, mid),
       scrubError: raw => this.scrubError(raw),
       ...(appender ? { appender } : {}),
     })
@@ -64,6 +68,16 @@ export class ProviderManager {
 
   get gateway(): LoopbackGatewayServer { return this.proxy.gateway }
   setAppender(appender: SpineAppender): void { this.proxy.setAppender(appender) }
+  configureGovernance(opts: { readonly budgetGate?: BudgetGate; readonly assetPolicy?: AssetPolicyStore; readonly rulings?: RulingManager }): void {
+    if (opts.budgetGate) this.proxy.setBudgetGate(opts.budgetGate)
+    if (opts.assetPolicy) this.proxy.setAssetPolicy(opts.assetPolicy)
+    if (opts.rulings) this.proxy.setRulings(opts.rulings)
+  }
+  resolveModelUnitCost(providerId: string, modelId: string) {
+    const p = this.providers.get(providerId); if (!p) return undefined
+    const h = hydrateByokModelMetadata(p, p.models.find(m => m.id === modelId) ?? { id: modelId, name: modelId })
+    return h.cost.input > 0 || h.cost.output > 0 ? { input: h.cost.input, output: h.cost.output, cacheRead: h.cost.cacheRead } : undefined
+  }
 
   static async create(stateDir: string, opts?: { readonly vault?: ConnectorVault; readonly startProxy?: boolean; readonly appender?: SpineAppender }): Promise<ProviderManager> {
     const modelsDir = join(stateDir, 'models')
@@ -256,30 +270,20 @@ export class ProviderManager {
   }
 
   getRoutingStatus(): { readonly proxyActive: boolean; readonly pools: readonly RoutingPoolConfig[]; readonly states: Record<string, CandidateRuntimeState & { readonly coolingMs: number }>; readonly traces: readonly RouteTraceEntry[] } {
-    const rawStates = this.router.getStatesSnapshot(), states: typeof rawStates = {}
-    for (const [id, st] of Object.entries(rawStates)) states[id] = st.lastError ? { ...st, lastError: this.scrubError(st.lastError) } : st
-    const traces = this.router.getTraces().map(t => ({ ...t, tries: t.tries.map(tr => (tr.error ? { ...tr, error: this.scrubError(tr.error) } : tr)) }))
+    const rawStates = this.router.getStatesSnapshot(), states: typeof rawStates = {}, scrub = (s?: string) => (s ? this.scrubError(s) : s)
+    for (const [id, st] of Object.entries(rawStates)) states[id] = st.lastError ? { ...st, lastError: scrub(st.lastError) } : st
+    const traces = this.router.getTraces().map(t => ({ ...t, tries: t.tries.map(tr => (tr.error ? { ...tr, error: scrub(tr.error) } : tr)) }))
     return { proxyActive: this.proxy.isRunning(), pools: this.listPools(), states, traces }
   }
-
   resetRoutingState(candidateId?: string): void { this.router.reset(candidateId) }
   hasTarget(id: string): boolean { return this.providers.has(id) || this.pools.has(id) }
-
-  resolveRoleModelDetailed(role: keyof Settings['models'], settings: Settings): ResolvedRoleModel | undefined {
-    return resolveDetailedFromCtx(this.resolverCtx(), role, settings)
-  }
+  resolveRoleModelDetailed(role: keyof Settings['models'], settings: Settings): ResolvedRoleModel | undefined { return resolveDetailedFromCtx(this.resolverCtx(), role, settings) }
   resolveRoleModel(role: keyof Settings['models'], settings: Settings): { model: Model<Api>; roleConfig?: RoleModel } | undefined {
     const res = this.resolveRoleModelDetailed(role, settings); return res ? { model: res.model, ...(res.roleConfig ? { roleConfig: res.roleConfig } : {}) } : undefined
   }
-  resolveRoleFallbackModel(role: keyof Settings['models'], settings: Settings, failedModelId?: string): Model<Api> | undefined {
-    return resolveFallbackFromCtx(this.resolverCtx(), role, settings, failedModelId)
-  }
-  resolveExplicitModel(providerId: string | undefined, modelId: string | undefined): Model<Api> | undefined {
-    return resolveExplicitFromCtx(this.resolverCtx(), providerId, modelId)
-  }
-  createTextCompletionFn(getSettings: () => Settings, role: keyof Settings['models'] = 'dreamer'): TextCompletionFn {
-    return createRoleTextCompletionFn(this.resolverCtx(), getSettings, role)
-  }
+  resolveRoleFallbackModel(role: keyof Settings['models'], settings: Settings, failedModelId?: string): Model<Api> | undefined { return resolveFallbackFromCtx(this.resolverCtx(), role, settings, failedModelId) }
+  resolveExplicitModel(providerId: string | undefined, modelId: string | undefined): Model<Api> | undefined { return resolveExplicitFromCtx(this.resolverCtx(), providerId, modelId) }
+  createTextCompletionFn(getSettings: () => Settings, role: keyof Settings['models'] = 'dreamer'): TextCompletionFn { return createRoleTextCompletionFn(this.resolverCtx(), getSettings, role) }
 
   resolveExternalCliEnv(targetId: string, harness: ExternalHarnessId, opts?: ResolveExternalCliEnvOptions): Record<string, string> | undefined {
     const pool = this.pools.get(targetId), p = this.providers.get(targetId)

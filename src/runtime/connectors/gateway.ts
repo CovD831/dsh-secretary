@@ -2,15 +2,19 @@
 import { randomBytes } from 'node:crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
 import type { RequestOptions } from 'node:http'
-import { isIP } from 'node:net'
 import type { SpineAppender } from '../../spine/types.ts'
 import type { StateStore } from '../../storage/state-store.ts'
-import type { ApprovalGrantScope } from '../approval-grants.ts'
+import type { AssetPolicyStore } from '../asset-policy.ts'
+import type { BudgetGate } from '../budget-gate.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
 import { createPinnedLookup, type LookupEntry } from '../outbound-http.ts'
 import type { RulingManager } from '../rulings.ts'
 import { isBlockedIp, readStreamWithCap, type LookupFn } from '../web-ssrf.ts'
 import { collectVaultReferences, type ExternalVaultRef, type MtlsCredentials } from './mtls-fetch.ts'
+import {
+  assertConnectorHostAllowed, connectorBudgetCategory, resolveLockedUrl,
+  resolvePendingMissingKeyPrereqs, runConnectorHttpPreflight,
+} from './preflight.ts'
 import { collectConnectorSecrets, dispatchPreparedHttp } from './proxy-helpers.ts'
 import {
   buildStoredConnector, type ConnectorCallInput, type ConnectorCallResult, type ConnectorHttpMethod,
@@ -24,7 +28,8 @@ import { validateConnectorHttpPayload } from './response-guard.ts'
 import { ConnectorVault, scrubSecretsFromText, VaultLockedError } from './vault.ts'
 
 export interface ConnectorCallContext {
-  readonly readOnlyOnly?: boolean; readonly taskId?: string; readonly workspaceId?: string; readonly signal?: AbortSignal; readonly scopedSecretsOnly?: boolean
+  readonly readOnlyOnly?: boolean; readonly taskId?: string; readonly workspaceId?: string; readonly signal?: AbortSignal
+  readonly scopedSecretsOnly?: boolean; readonly headless?: boolean; readonly bypassPolicy?: boolean; readonly bypassBudget?: boolean
 }
 
 export interface PreparedConnectorHttpCall {
@@ -39,61 +44,40 @@ export interface ConnectorGatewayDeps {
   readonly fetchImpl?: typeof fetch; readonly lookupFn?: LookupFn; readonly spawnImpl?: SpawnLike
   readonly envVaultKey?: string; readonly now?: () => Date
   readonly getExternalRefs?: () => readonly ExternalVaultRef[]
+  readonly assetPolicy?: AssetPolicyStore; readonly budgetGate?: BudgetGate
 }
 
 const KV_CONNECTORS = 'v4-connectors'
 const ID_RE = /^[a-z][a-z0-9_-]{1,31}$/
-const DESTRUCTIVE_PATH_RE = /\/(?:tokens?|keys?|secrets?|billing|payments?|destroy|delete|purge|revoke)(?:\/|$)/i
 const FORBIDDEN_CALLER_HEADERS = new Set(['authorization', 'cookie', 'host', 'proxy-authorization', 'x-api-key'])
 const READ_METHODS = new Set<ConnectorHttpMethod>(['GET', 'HEAD'])
 const MAX_BODY_READ_BYTES = 32 * 1024, MAX_RETURN_CHARS = 12_000, DEFAULT_TIMEOUT_MS = 12_000
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
 const FAKE_IP_HINT = '（检测到 Clash/Surge Fake-IP 代理段，可在连接器高级选项勾选“允许内网/代理 IP”）'
 const isFakeIp = (ip: string) => /^198\.1[89]\./.test(ip.trim())
-const deriveConnectorGrantPrefix = (normalizedPath: string) => `/${normalizedPath.split('/').filter(Boolean).slice(0, 2).join('/')}`
-
-function resolveLockedUrl(baseUrl: string, rawPath: string, query?: Readonly<Record<string, string | number | boolean>>): { url: URL; normalizedPath: string } {
-  const path = rawPath.trim()
-  if (!path || /[\r\n\0]/.test(path) || /^[a-z][a-z0-9+.-]*:/i.test(path) || path.startsWith('//') || path.includes('@')) throw httpErr(400, `非法的相对 API 路径: ${rawPath}`)
-  const rel = path.startsWith('/') ? path.slice(1) : path
-  if (rel.split(/[/?#]/).includes('..')) throw httpErr(400, `禁止路径穿越: ${rawPath}`)
-  const base = new URL(baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`), target = new URL(rel, base)
-  if (target.origin !== base.origin || !target.pathname.startsWith(base.pathname.replace(/\/+$/, ''))) throw httpErr(400, `目标路径越出连接器域名/前缀边界: ${rawPath}`)
-  if (query) for (const [k, v] of Object.entries(query)) target.searchParams.set(k, String(v))
-  return { url: target, normalizedPath: `/${rel.split('?')[0] ?? ''}` }
-}
-
-async function assertHostAllowed(url: URL, allowPrivateHost: boolean, lookupFn: LookupFn): Promise<readonly LookupEntry[] | undefined> {
-  if (allowPrivateHost) return undefined
-  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
-  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
-    throw httpErr(403, `已拦截私网/本机主机 ${host}（如为自建内网服务器请在连接器设置显式开启“允许内网”）`)
-  }
-  const ipKind = isIP(host)
-  if (ipKind !== 0) {
-    if (isBlockedIp(host)) throw httpErr(403, `已拦截私网 IP ${host}${isFakeIp(host) ? FAKE_IP_HINT : ''}`)
-    return [{ address: host, family: ipKind }]
-  }
-  const addrs = await lookupFn(host)
-  if (addrs.length === 0) throw httpErr(403, `域名 ${host} DNS 解析为空，已拦截`)
-  for (const a of addrs) if (isBlockedIp(a.address)) throw httpErr(403, `域名 ${host} 解析到受限私网 IP ${a.address}${isFakeIp(a.address) ? FAKE_IP_HINT : ''}`)
-  return addrs
-}
 
 export class ConnectorGateway {
   readonly vault: ConnectorVault
+  readonly rulings: RulingManager
   private readonly now: () => Date
   private readonly lookupFn: LookupFn
   private externalRefsFn?: () => readonly ExternalVaultRef[]
+  private assetPolicy?: AssetPolicyStore
+  private budgetGate?: BudgetGate
 
   constructor(private readonly deps: ConnectorGatewayDeps) {
     this.vault = deps.vault ?? new ConnectorVault(deps.stateDir, deps.envVaultKey)
+    this.rulings = deps.rulings
     this.now = deps.now ?? (() => new Date())
     this.lookupFn = deps.lookupFn ?? (h => dnsLookup(h, { all: true }))
     this.externalRefsFn = deps.getExternalRefs
+    this.assetPolicy = deps.assetPolicy
+    this.budgetGate = deps.budgetGate
   }
 
   setExternalRefsProvider(fn: () => readonly ExternalVaultRef[]): void { this.externalRefsFn = fn }
+  setAssetPolicy(policy: AssetPolicyStore): void { this.assetPolicy = policy }
+  setBudgetGate(gate: BudgetGate): void { this.budgetGate = gate }
   private load(): StoredConnectorConfig[] { return this.deps.store.getRaw<StoredConnectorConfig[]>(KV_CONNECTORS) ?? [] }
   private save(list: readonly StoredConnectorConfig[]): void { this.deps.store.setRaw(KV_CONNECTORS, [...list]) }
   private buildRefMap(list: readonly StoredConnectorConfig[]): Map<string, ConnectorRefTarget[]> {
@@ -182,6 +166,7 @@ export class ConnectorGateway {
     this.save(nextList)
     const refMap = this.buildRefMap(nextList), pub = this.toPublic(next, nextList, refMap)
     this.deps.bus.emit('connectors.updated', { items: nextList.map(c => this.toPublic(c, nextList, refMap)) }, nowIso)
+    if (pub.secretConfigured) resolvePendingMissingKeyPrereqs(this.rulings, id, tid => Boolean(this.getPublic(tid)?.secretConfigured))
     return pub
   }
 
@@ -210,19 +195,19 @@ export class ConnectorGateway {
       const resolvedSecret = (cfg.kind ?? 'http') === 'ssh' && !this.vault.get(cfg.id) ? this.resolveSecretRef(cfg, list) : undefined
       return testNonHttpConnector(cfg, this.vault, this.now().getTime(), this.deps.spawnImpl, resolvedSecret)
     }
-    const res = await this.call({ connectorId: id, method: 'GET', path: cfg.probePath || '/' }, { readOnlyOnly: true })
+    const res = await this.call({ connectorId: id, method: 'GET', path: cfg.probePath || '/' }, { readOnlyOnly: true, bypassPolicy: true, bypassBudget: true })
     return { ok: res.ok, ...(res.status !== undefined ? { status: res.status } : {}), latencyMs: res.latencyMs, ...(res.body ? { preview: res.body.slice(0, 240) } : {}), ...(res.error ? { error: res.error } : {}) }
   }
 
   async execSsh(input: { readonly connectorId: string; readonly command: string; readonly timeoutMs?: number; readonly reason?: string }, ctx: ExecToolContext = {}): Promise<ExecOutputResult> {
     const { cfg, list } = this.requireEnabled(input.connectorId)
     const resolvedSecret = !this.vault.get(cfg.id) ? this.resolveSecretRef(cfg, list) : undefined
-    return runSshConnectorCall(cfg, input, ctx, { vault: this.vault, rulings: this.deps.rulings, appender: this.deps.appender, now: this.now, spawnImpl: this.deps.spawnImpl, resolvedSecret })
+    return runSshConnectorCall(cfg, input, ctx, { vault: this.vault, rulings: this.deps.rulings, appender: this.deps.appender, now: this.now, spawnImpl: this.deps.spawnImpl, resolvedSecret, assetPolicy: this.assetPolicy })
   }
 
   async execEnv(input: { readonly connectorId: string; readonly command: string; readonly args?: readonly string[]; readonly envVarName?: string; readonly reason?: string }, ctx: ExecToolContext = {}): Promise<ExecOutputResult> {
     const { cfg } = this.requireEnabled(input.connectorId)
-    return runEnvConnectorCall(cfg, input, ctx, { vault: this.vault, rulings: this.deps.rulings, appender: this.deps.appender, now: this.now, spawnImpl: this.deps.spawnImpl })
+    return runEnvConnectorCall(cfg, input, ctx, { vault: this.vault, rulings: this.deps.rulings, appender: this.deps.appender, now: this.now, spawnImpl: this.deps.spawnImpl, assetPolicy: this.assetPolicy })
   }
 
   async prepareHttpCall(input: ConnectorCallInput, ctx: ConnectorCallContext = {}): Promise<PreparedConnectorHttpCall> {
@@ -234,7 +219,7 @@ export class ConnectorGateway {
     if (ctx.readOnlyOnly && !isRead) throw httpErr(403, '主会话连接器工具严格限定只读（GET/HEAD）')
     if (cfg.readOnly && !isRead) throw httpErr(403, `连接器「${cfg.name}」已开启全局只读锁，拒绝 ${method} 写操作`)
     const { url, normalizedPath } = resolveLockedUrl(cfg.baseUrl, input.path, input.query)
-    const addrs = await assertHostAllowed(url, cfg.allowPrivateHost, this.lookupFn)
+    const addrs = await assertConnectorHostAllowed(url, cfg.allowPrivateHost, this.lookupFn)
     const mtls = (cfg.kind ?? 'http') === 'http' && cfg.tlsRefId ? this.resolveTlsRef(cfg, list) : undefined
     if (mtls && url.protocol !== 'https:') throw httpErr(400, `连接器「${cfg.name}」已绑定 tlsRefId，拒绝明文 HTTP 降级`)
     const needsDual = cfg.authKind === 'basic' || cfg.authKind === 'key_secret_headers'
@@ -243,21 +228,11 @@ export class ConnectorGateway {
     if (cfg.authKind !== 'none' && !secret) throw httpErr(400, `连接器「${cfg.name}」尚未配置 Token`)
     if (needsDual && !key) throw httpErr(400, `连接器「${cfg.name}」尚未配置 Key / 用户名`)
 
-    if (!isRead) {
-      const destructive = method === 'DELETE' || DESTRUCTIVE_PATH_RE.test(normalizedPath)
-      const maxScope: ApprovalGrantScope = destructive ? 'once' : 'persistent'
-      const grantKey = destructive ? undefined : `connector:${cfg.id}:${method} ${deriveConnectorGrantPrefix(normalizedPath)}`
-      if (!this.deps.rulings.grants.findMatch({ grantKey, maxScope, taskId: ctx.taskId, workspaceId: ctx.workspaceId })) {
-        const res = await this.deps.rulings.requestApproval({
-          question: `连接器「${cfg.name}」请求执行 ${method} ${normalizedPath}${input.reason ? `（${input.reason}）` : ''}`,
-          ...(ctx.taskId ? { taskId: ctx.taskId } : {}), ...(ctx.workspaceId ? { workspaceId: ctx.workspaceId } : {}),
-          toolName: `connector:${cfg.id}`, reason: destructive ? '破坏性或凭据/计费敏感接口（仅允许单次确认）' : '外部连接器写入操作',
-          inputSummary: `${method} ${url.origin}${url.pathname}`, ...(grantKey ? { grantKey } : {}),
-          grantLabel: `连接器 ${cfg.id} · ${method} ${deriveConnectorGrantPrefix(normalizedPath)}`, maxGrantScope: maxScope, signal: ctx.signal,
-        })
-        if (res.decision !== 'approve') throw httpErr(403, `老板拒绝连接器 ${method} ${normalizedPath}`)
-      }
-    }
+    await runConnectorHttpPreflight({
+      cfg, method, normalizedPath, originUrl: `${url.origin}${url.pathname}`,
+      reason: input.reason, isRead, rulings: this.deps.rulings,
+      assetPolicy: this.assetPolicy, budgetGate: this.budgetGate, ctx,
+    })
 
     const headers: Record<string, string> = { ...(cfg.defaultHeaders ?? {}) }
     if (input.headers) {
@@ -304,6 +279,7 @@ export class ConnectorGateway {
       const contentType = resp.headers.get('content-type') ?? undefined
       const verdict = validateConnectorHttpPayload({ method: prep.method, status: resp.status, ...(contentType ? { contentType } : {}), body: streamedBody, truncated })
       const cleanBody = scrubSecretsFromText(streamedBody, prep.allSecrets).slice(0, MAX_RETURN_CHARS)
+      this.recordCallUsage(prep.cfg.id, prep.normalizedPath, ctx)
       this.recordAudit(prep.cfg.id, prep.method, prep.normalizedPath, resp.status, verdict.ok, verdict.error)
       return { ok: verdict.ok, connectorId: prep.cfg.id, method: prep.method, path: prep.normalizedPath, status: resp.status, contentType, latencyMs: Date.now() - t0, body: cleanBody, wrapped: wrapUntrusted(prep.cfg.id, cleanBody), ...(verdict.error ? { error: verdict.error } : {}) }
     } catch (err) {
@@ -311,6 +287,14 @@ export class ConnectorGateway {
       this.recordAudit(prep.cfg.id, prep.method, prep.normalizedPath, undefined, false, msg)
       return { ok: false, connectorId: prep.cfg.id, method: prep.method, path: prep.normalizedPath, latencyMs: Date.now() - t0, body: '', wrapped: wrapUntrusted(prep.cfg.id, msg), error: msg }
     }
+  }
+
+  recordCallUsage(connectorId: string, normalizedPath: string, ctx?: ConnectorCallContext): void {
+    if (ctx?.bypassBudget || !this.budgetGate) return
+    this.budgetGate.recordAfterRequest({
+      assetId: `connector:${connectorId}`, category: connectorBudgetCategory(normalizedPath),
+      ...(ctx?.taskId ? { threadId: ctx.taskId } : {}), costStatus: 'unmeasured',
+    })
   }
 
   recordAudit(connectorId: string, method: ConnectorHttpMethod, path: string, status: number | undefined, ok: boolean, error?: string, extra?: { readonly via?: string; readonly threadId?: string }): void {

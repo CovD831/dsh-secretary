@@ -7,6 +7,8 @@ export interface HumanInterventionReport {
   readonly pendingCount: number
   readonly toolApprovalCount: number
   readonly secretaryAskCount: number
+  readonly blockedPrereqCount?: number
+  readonly proposalCount?: number
   readonly approveCount: number
   readonly rejectCount: number
   readonly falseBlockCount: number
@@ -46,10 +48,13 @@ export function computeHumanInterventionTax(events: readonly SpineEnvelope[]): H
   let decidedCount = 0
   let toolApprovalCount = 0
   let secretaryAskCount = 0
+  let blockedPrereqCount = 0
+  let proposalCount = 0
   let approveCount = 0
   let rejectCount = 0
   let falseBlockCount = 0
   let steerCount = 0
+  const proposalIds = new Set<string>()
 
   for (const ev of ordered) {
     const p = isRec(ev.payload) ? ev.payload : {}
@@ -58,8 +63,14 @@ export function computeHumanInterventionTax(events: readonly SpineEnvelope[]): H
     if (ev.type === 'ruling.queued') {
       const rulingId = strOpt(p['rulingId']) ?? ev.id
       const kind = strOpt(p['kind'])
+      if (kind === 'proposal') {
+        proposalCount += 1
+        proposalIds.add(rulingId)
+        continue
+      }
       queuedCount += 1
       if (kind === 'secretary_ask') secretaryAskCount += 1
+      else if (kind === 'blocked_prereq') blockedPrereqCount += 1
       else toolApprovalCount += 1
       if (ticketId) intervenedTickets.add(ticketId)
       const atMs = Date.parse(ev.at)
@@ -69,6 +80,8 @@ export function computeHumanInterventionTax(events: readonly SpineEnvelope[]): H
 
     if (ev.type === 'ruling.decided') {
       const rulingId = strOpt(p['rulingId']) ?? ev.id
+      const kind = strOpt(p['kind'])
+      if (kind === 'proposal' || proposalIds.has(rulingId)) continue
       decidedCount += 1
       decidedIds.add(rulingId)
       if (ticketId) intervenedTickets.add(ticketId)
@@ -125,6 +138,8 @@ export function computeHumanInterventionTax(events: readonly SpineEnvelope[]): H
     pendingCount,
     toolApprovalCount,
     secretaryAskCount,
+    ...(blockedPrereqCount > 0 ? { blockedPrereqCount } : {}),
+    ...(proposalCount > 0 ? { proposalCount } : {}),
     approveCount,
     rejectCount,
     falseBlockCount,

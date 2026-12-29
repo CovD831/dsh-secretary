@@ -20,6 +20,9 @@ import { InboundSignalManager } from '../runtime/inbound-signals.ts'
 import { McpRegistry } from '../runtime/mcp-registry.ts'
 import { NotificationDispatcher } from '../runtime/notifications.ts'
 import { PatrolScheduler, runSandboxedPrecheck } from '../runtime/patrol-scheduler.ts'
+import type { AssetPolicyStore } from '../runtime/asset-policy.ts'
+import type { BudgetGate } from '../runtime/budget-gate.ts'
+import { initTrustSubsystem, markThreadBlockedPrereq } from '../runtime/prereq-resume.ts'
 import { isOsSandboxAvailable } from '../runtime/sandbox.ts'
 import { SecretaryHost } from '../runtime/secretary-host.ts'
 import { SkillRegistry } from '../runtime/skill-registry.ts'
@@ -78,6 +81,8 @@ export interface BackendApp {
   readonly imMonitor: ImMonitorService
   readonly egoAccounts: EgoAccountRegistry
   readonly wakeLock: HostWakeLockManager
+  readonly assetPolicies: AssetPolicyStore
+  readonly budgetGate: BudgetGate
   readonly server: SecretaryHttpServer
   start(port?: number): Promise<number>
   close(): Promise<void>
@@ -102,6 +107,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   let modules: ModuleManager | undefined, oracle: RuleDecisionOracle | undefined, workflows: WorkflowRunner | undefined
   let threads: DirectThreadManager | undefined, persistent: PersistentThreadController | undefined, swarms: SwarmOrchestrator | undefined
   let threadBridge: ThreadSupervisorBridge | undefined, watches: WatchManager | undefined, connectors: ConnectorGateway | undefined, connectorProxy: ConnectorProxyServer | undefined
+  let assetPoliciesRef: AssetPolicyStore | undefined
   let skills: SkillRegistry | undefined, mobileAuthRef: MobileAuthService | undefined, envoyStoreRef: PeerEnvoyStore | undefined, inboundSignalsRef: InboundSignalManager | undefined, imMonitorRef: ImMonitorService | undefined, egoAccountsRef: EgoAccountRegistry | undefined
   let server!: SecretaryHttpServer
   let closed = false
@@ -161,6 +167,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     onThreadBriefed: (tid, turnId) => threadBridge?.removePendingIfTurnMatches(tid, turnId),
     getWatches: () => watches,
     getRiskOracle: () => oracle,
+    getAssetPolicy: () => assetPoliciesRef,
   })
 
   const unsubEgoCleanup = host.bus.subscribe(ev => {
@@ -194,7 +201,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
       if (threads) await runSafePatrolStorageHygiene(host, threads).catch(() => undefined)
       return gc
     },
-    dispatchReadonlyTask: input => host.tasks.start({ mode: 'readonly', title: input.title, prompt: input.prompt, workspaceId: input.workspaceId }),
+    dispatchReadonlyTask: input => host.tasks.start({ mode: 'readonly', title: input.title, prompt: input.prompt, workspaceId: input.workspaceId, headless: true }),
     onTickExtra: async sig => { if (watches) await watches.tickAll(sig); if (persistent) await persistent.tickResting(sig); if (swarms) await swarms.tickStallMonitor() },
     ...(options.now ? { now: options.now } : {}),
   })
@@ -207,14 +214,17 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     ...(host.webFetchImpl ? { fetchImpl: host.webFetchImpl } : {}), ...(options.now ? { now: options.now } : {}),
   })
   host.workItems.syncFromState(host.tasks.list(), host.rulings.list(), watches.list({ includeClosed: true }))
+  const trust = initTrustSubsystem({ host, getThreads: () => threads, ...(options.now ? { now: options.now } : {}), onError: options.onError })
+  assetPoliciesRef = trust.assetPolicies
   connectors = new ConnectorGateway({
     stateDir, vault: host.vault, store: host.store, appender: host.appender, bus: host.bus, rulings: host.rulings,
+    assetPolicy: trust.assetPolicies, budgetGate: trust.budgetGate,
     getExternalRefs: () => mcp.listVaultRefs(), ...(host.webFetchImpl ? { fetchImpl: host.webFetchImpl } : {}), ...(options.now ? { now: options.now } : {}),
   })
   const emitThreadPromptCard = (tid: string, card: Record<string, unknown>, reason: string) => {
     threads?.appendAndEmit(tid, { id: `cp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`, kind: 'connector_prompt', createdAt: (options.now ?? (() => new Date()))().toISOString(), text: reason, prompt: card })
   }
-  connectorProxy = new ConnectorProxyServer({ gateway: connectors, onPromptCard: emitThreadPromptCard, server: host.providers.gateway }); await connectorProxy.start()
+  connectorProxy = new ConnectorProxyServer({ gateway: connectors, onPromptCard: emitThreadPromptCard, onThreadBlockedPrereq: (tid, p) => markThreadBlockedPrereq(threads, tid, p), server: host.providers.gateway }); await connectorProxy.start()
   const vaultItems = new PrivateVaultStore(host.store, host.vault, options.now ? { now: options.now } : undefined)
   threadBridge = new ThreadSupervisorBridge({
     store: host.store, appender: host.appender, bus: host.bus, enableLlmDistill: false, getVaultSecrets,
@@ -223,7 +233,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   })
   threads = new DirectThreadManager({
     stateDir, sessionsDir: host.sessionsDir, store: host.store, appender: host.appender, bus: host.bus,
-    providers: host.providers, connectorProxy, rulings: host.rulings, attachments: host.attachments, getSettings: () => host.getSettings(),
+    providers: host.providers, connectorProxy, rulings: host.rulings, assetPolicy: trust.assetPolicies, attachments: host.attachments, getSettings: () => host.getSettings(),
     getExtraExtensions: ctx => modules ? modules.buildBindings({ mode: ctx.mode, taskId: ctx.taskId, workDir: ctx.workDir }).inlineExtensions : [],
     getExtraSkillPaths: ctx => skills ? skills.resolveForSession({ workDir: ctx.workDir, mode: ctx.mode }).skillPaths : [],
     getExtraWorkerTools: ctx => {
@@ -283,15 +293,15 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   const mobileWan = new MobileWanManager({ store: host.store, vault: connectors.vault, mobileAuth, getLocalPort: () => server.port(), ...(options.tunnelOptions ? { tunnelOptions: options.tunnelOptions } : {}) })
   server = new SecretaryHttpServer({
     host, listenHost: desiredListenHost(), mobileAuth,
-    extraRoutes: buildAppExtraRoutes({ stateDir, host, modules, threads, persistent, races, swarms, watches, connectors, connectorProxy, vaultItems, skills, mcp, notifier, workflows, patrol, mobileAuth, mobileWan, envoyStore, envoyRunner, inboundSignals, imMonitor, egoAccounts, ...(options.egoRunScript ? { egoRunScript: options.egoRunScript } : {}), desktopDriver, ...(options.sideChatCompleteFn ? { sideChatCompleteFn: options.sideChatCompleteFn } : {}), acquireWakeLease: k => wakeLock.acquireLease(k), getServer: () => server, ...(options.webDir ? { webDir: options.webDir } : {}), ...(options.now ? { now: options.now } : {}) }),
+    extraRoutes: buildAppExtraRoutes({ stateDir, host, modules, threads, persistent, races, swarms, watches, connectors, connectorProxy, vaultItems, skills, mcp, notifier, workflows, patrol, mobileAuth, mobileWan, envoyStore, envoyRunner, inboundSignals, imMonitor, egoAccounts, assetPolicies: trust.assetPolicies, budgetGate: trust.budgetGate, ...(options.egoRunScript ? { egoRunScript: options.egoRunScript } : {}), desktopDriver, ...(options.sideChatCompleteFn ? { sideChatCompleteFn: options.sideChatCompleteFn } : {}), acquireWakeLease: k => wakeLock.acquireLease(k), getServer: () => server, ...(options.webDir ? { webDir: options.webDir } : {}), ...(options.now ? { now: options.now } : {}) }),
     ...(options.onError ? { onError: options.onError } : {}),
   })
 
   return {
-    host, threads, races, swarms, threadBridge, watches, connectors, connectorProxy, skills, mcp, notifier, workflows, modules, oracle, patrol, mobileAuth, mobileWan, envoyStore, envoyRunner, inboundSignals, imMonitor, egoAccounts, wakeLock, server,
+    host, threads, races, swarms, threadBridge, watches, connectors, connectorProxy, skills, mcp, notifier, workflows, modules, oracle, patrol, mobileAuth, mobileWan, envoyStore, envoyRunner, inboundSignals, imMonitor, egoAccounts, wakeLock, assetPolicies: trust.assetPolicies, budgetGate: trust.budgetGate, server,
     start: async (port = 0) => { const bound = await server.start(port, desiredListenHost()); patrol.start(); await imMonitor.start(); await mobileWan.resumeOnStart(bound); return bound },
     close: async () => {
-      closed = true; unsubWakeLock(); unsubEgoCleanup(); unsubNotifier(); unsubSpaceProposals(); await imMonitor.stop(); envoyRunner.dispose(); threadBridge?.dispose(); persistent?.close(); swarms?.close()
+      closed = true; trust.dispose(); unsubWakeLock(); unsubEgoCleanup(); unsubNotifier(); unsubSpaceProposals(); await imMonitor.stop(); envoyRunner.dispose(); threadBridge?.dispose(); persistent?.close(); swarms?.close()
       await wakeLock.close(); await mobileWan.close(); await patrol.stop(); await workflows!.shutdown(); await threads!.close(); await connectorProxy?.close(); await server.close(); await host.close()
     },
   }

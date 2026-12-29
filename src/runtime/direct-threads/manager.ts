@@ -8,6 +8,7 @@ import type { StateStore } from '../../storage/state-store.ts'
 import { ThreadStore } from '../../storage/thread-store.ts'
 import type { WorkspaceDef } from '../../workspaces/index.ts'
 import type { WorkerHarnessId } from '../cli-adapters/types.ts'
+import type { AssetPolicyStore } from '../asset-policy.ts'
 import type { ConnectorProxyServer } from '../connectors/proxy.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
 import type { ProviderManager } from '../providers.ts'
@@ -31,7 +32,7 @@ const IDLE_DRIVER_TTL_MS = 15 * 60_000
 export interface DirectThreadManagerDeps {
   readonly stateDir: string; readonly sessionsDir: string; readonly store: StateStore
   readonly appender: SpineAppender; readonly bus: RuntimeEventBus; readonly providers: ProviderManager; readonly connectorProxy?: ConnectorProxyServer
-  readonly rulings: RulingManager; readonly attachments: AttachmentStore; readonly getSettings: () => Settings
+  readonly rulings: RulingManager; readonly assetPolicy?: AssetPolicyStore; readonly attachments: AttachmentStore; readonly getSettings: () => Settings
   readonly getExtraExtensions?: (ctx: { readonly mode: 'coding'; readonly taskId: string; readonly workDir: string }) => readonly InlineExtension[]
   readonly getExtraSkillPaths?: (ctx: { readonly workDir: string; readonly mode: 'coding' }) => readonly string[]
   readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string }) => readonly ToolDefinition[]; readonly getRiskOracle?: () => ToolRiskOracle | undefined
@@ -197,7 +198,7 @@ export class DirectThreadManager {
     const nextTitle = !latestRec.race && !latestRec.swarm && (latestRec.title.includes(' · ') || latestRec.title === '新对话') && this.threadStore.listItems(threadId, { limit: 3 }).rows.length <= 1
       ? text.replace(/\s+/g, ' ').slice(0, 48) : latestRec.title
     const prep = this.deps.onPrepareTurn ? this.deps.onPrepareTurn(latestRec, text, origin) : { rec: latestRec, prompt: text }
-    const runningRec = this.emitUpdated({ ...prep.rec, title: nextTitle, status: 'running', lastError: undefined, queueHeld: false })
+    const runningRec = this.emitUpdated({ ...prep.rec, title: nextTitle, status: 'running', blockedPrereq: undefined, lastError: undefined, queueHeld: false })
     const runToken = Symbol(threadId); this.activeRunTokens.set(threadId, runToken)
     const runPromise = (async () => {
       const prepRes = await this.prepares.waitIfPending(threadId)

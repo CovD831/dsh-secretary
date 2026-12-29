@@ -10,6 +10,7 @@ import { redactValue } from '../spine/redact.ts'
 import { filterCommandOutput, isFilterableCommand } from './output-filter.ts'
 import { buildMacOsSandboxProfile, buildSandboxChildEnv, canonicalPath, createProcLeaseId, DEFAULT_BASH_TIMEOUT_SECONDS, IS_POSIX, killProcessGroup, reapProcessTree } from './process-control.ts'
 export { buildMacOsSandboxProfile, buildSandboxChildEnv } from './process-control.ts'
+export { isSafeLoopbackGatewayCurl } from './curl-loopback-lexer.ts'
 export {
   checkReadonlyToolGuard, classifyToolRisk, CONNECTOR_TOOLS, FILE_WRITE_TOOLS, isHardRedline, SAFE_READ_TOOLS, SHELL_TOOLS,
   type ToolRiskAssessment,

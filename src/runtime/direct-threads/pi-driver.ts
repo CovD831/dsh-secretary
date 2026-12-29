@@ -9,6 +9,7 @@ import type { ApprovalMode, Settings } from '../../policy.ts'
 import type { SpineAppender } from '../../spine/types.ts'
 import { createTraceRecorderExtension } from '../../trace/recorder.ts'
 import { buildSensitiveStateDenyReadDirs } from '../../workspaces/general-space.ts'
+import type { AssetPolicyStore } from '../asset-policy.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
 import type { ProviderManager } from '../providers.ts'
 import { resolveSessionMcpWiring, shutdownSessionExtensions } from '../mcp-registry.ts'
@@ -37,6 +38,7 @@ export interface PiDirectDriverDeps {
   readonly bus: RuntimeEventBus
   readonly appender: SpineAppender
   readonly rulings: RulingManager
+  readonly assetPolicy?: AssetPolicyStore
   readonly getSettings: () => Settings
   readonly getExtraExtensions?: (ctx: { readonly mode: 'coding'; readonly taskId: string; readonly workDir: string }) => readonly InlineExtension[]
   readonly getExtraSkillPaths?: (ctx: { readonly workDir: string; readonly mode: 'coding' }) => readonly string[]
@@ -107,7 +109,7 @@ export class PiDirectDriver implements DirectSessionDriver {
     const capSandbox = resolveCapabilitySandboxOpts(this.deps.thread.capabilities)
     const capPrompt = buildCapabilityPrompt(this.deps.thread.capabilities, this.deps.thread.workDir)
     const pitfallPrompt = await buildWorkspacePitfallAppend(join(this.deps.stateDir, 'memory'), this.deps.thread.workspaceId)
-    const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId })
+    const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId, ...(this.deps.thread.headless ? { headless: true } : {}) })
     const strictIso = Boolean(this.deps.thread.strictIsolation)
     const sandbox = createSandboxedBashOperations(this.deps.thread.workDir, {
       tempDir: taskTempDir,
@@ -138,6 +140,8 @@ export class PiDirectDriver implements DirectSessionDriver {
       verifyResults: [],
       extraReadDirs: guardReadDirs,
       ...(mcp.enabledCount > 0 ? { mcpToolRiskMap: mcp.toolRiskByServer } : {}),
+      ...(this.deps.assetPolicy ? { assetPolicy: this.deps.assetPolicy } : {}),
+      ...(this.deps.thread.headless ? { headless: true } : {}),
       setStatus: status => { this.currentCallbacks?.onWaitingApproval?.(status === 'waiting_approval') },
       ...(this.deps.getRiskOracle ? { getRiskOracle: this.deps.getRiskOracle } : {}),
     })

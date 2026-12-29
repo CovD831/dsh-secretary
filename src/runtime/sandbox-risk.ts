@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { classifyCapabilityCommand } from './capabilities.ts'
+import { isSafeLoopbackGatewayCurl } from './curl-loopback-lexer.ts'
 import { canonicalPath } from './process-control.ts'
 
 export const SAFE_READ_TOOLS = new Set(['read', 'grep', 'find', 'ls', 'read_image', 'web_search', 'web_fetch', 'connector_list', 'connector_read'])
@@ -91,9 +92,13 @@ function checkSensitivePath(raw: string, workDir: string, allowEnvTemplate = fal
 
 function matchHarmShellCommand(cmd: string): string | undefined {
   const segments = cmd.split(/(?:&&|\|\||[;&|\n])+/).map(s => s.trim()).filter(Boolean)
+  const loopbackGatewayCurlOk = isSafeLoopbackGatewayCurl(cmd)
   for (const seg of segments) {
     for (const [pattern, label] of HARM_SHELL_PATTERNS) {
-      if (pattern.test(seg)) return label
+      if (pattern.test(seg)) {
+        if (label.startsWith('外部网络写请求 ') && loopbackGatewayCurlOk) continue
+        return label
+      }
     }
     if (PUBLISH_CMD_RE.test(seg) && !hasTruthyDryRunFlag(seg)) return '外部包仓库发布 publish'
   }
@@ -167,5 +172,5 @@ export function classifyToolRisk(toolName: string, input: unknown, workDir: stri
     if (capHit?.action === 'spend') return { risk: 'ask', rawScore: 0.95, reason: `${capHit.reason}: ${cmd.slice(0, 120)}` }
     return { risk: 'safe', rawScore: 0.18 }
   }
-  return { risk: 'safe', rawScore: 0.2 }
+  return { risk: 'ask', rawScore: 0.75, reason: `未知工具 ${toolName} 默认需人工确认 (Fail-Closed)` }
 }
