@@ -66,6 +66,7 @@ const WORKER_BASE_TOOL_NAMES = ['ask_boss', 'asset_list', 'memory_recall', 'skil
 
 function allowedToolNamesForLease(lease: GatewayLeaseInfo): string[] {
   if (lease.scope.role === 'planner') return [...PLANNER_TOOL_NAMES]
+  if (lease.scope.readOnlyOnly) return ['ask_boss', 'asset_list', 'memory_recall', 'skill_read']
   return lease.scope.capabilities?.includes('ego') ? [...WORKER_BASE_TOOL_NAMES, 'ego_browser'] : [...WORKER_BASE_TOOL_NAMES]
 }
 

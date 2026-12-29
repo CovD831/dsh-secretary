@@ -1,8 +1,9 @@
-import { ArrowLeft, ChevronDown, ChevronRight, GitBranch, GitMerge, GitPullRequest, RefreshCw, Send } from 'lucide-react'
+import { ArrowLeft, ChevronDown, ChevronRight, GitBranch, GitMerge, GitPullRequest, RefreshCw, RotateCcw, Send } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import { parseUnifiedPatch } from '../../lib/diff-parser'
 import type { MergePreflight, StructuredDiff, ThreadRecord, WorkspaceGitStatus } from '../../types'
+import { ExistingComments } from '../dock/DiffCommentDrawer'
 import { ThreadSideChatBox } from '../dock/ThreadSideChatBox'
 
 interface MobileSourceSheetProps {
@@ -21,6 +22,8 @@ export function MobileSourceSheet(props: MobileSourceSheetProps) {
   const [commitMsg, setCommitMsg] = useState('')
   const [busy, setBusy] = useState(false)
   const [armedMerge, setArmedMerge] = useState(false)
+  const [armedRollbackRef, setArmedRollbackRef] = useState('')
+  const [rebasing, setRebasing] = useState(false)
   const [expandedPath, setExpandedPath] = useState('')
   const [reworkNote, setReworkNote] = useState('')
   const initExpandedRef = useRef(false)
@@ -29,8 +32,20 @@ export function MobileSourceSheet(props: MobileSourceSheetProps) {
   const isWorktreeLive = Boolean(
     props.thread.editMode === 'worktree' && props.thread.branch && !props.thread.worktreeMergedAt && !props.thread.worktreeCleanedAt,
   )
+  const isThreadBusy = props.thread.status === 'running' || props.thread.status === 'waiting_approval'
+  const openComments = (props.thread.comments ?? []).filter(c => !c.resolved).length
+  const checkpoints = props.thread.checkpoints ?? []
+  const latestCheckpoint = checkpoints.length > 0 ? checkpoints[checkpoints.length - 1]! : undefined
+  const showRebaseBtn = Boolean(preflight && (preflight.behind > 0 || preflight.conflicts.length > 0))
+  const hasDeliveryBadges = (props.thread.reworkCount ?? 0) > 0 || openComments > 0 || Boolean(props.thread.activeRebase) || showRebaseBtn
 
-  useEffect(() => { initExpandedRef.current = false }, [props.thread.id])
+  useEffect(() => { initExpandedRef.current = false; setArmedRollbackRef(''); setArmedMerge(false) }, [props.thread.id])
+
+  useEffect(() => {
+    if (!armedMerge && !armedRollbackRef) return
+    const timer = setTimeout(() => { setArmedMerge(false); setArmedRollbackRef('') }, 4000)
+    return () => clearTimeout(timer)
+  }, [armedMerge, armedRollbackRef])
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -102,15 +117,57 @@ export function MobileSourceSheet(props: MobileSourceSheetProps) {
     finally { setBusy(false) }
   }
 
+  const handleRebase = async () => {
+    if (busy || rebasing) return
+    setRebasing(true)
+    try {
+      const updated = await api.rebaseThread(props.thread.id)
+      props.onToast(updated.activeRebase ? '已保存检查点并发起变基解冲突' : '已干净变基至主干，无冲突')
+      props.onThreadUpdated(); await refresh()
+    } catch (e) { props.onToast(e instanceof Error ? e.message : String(e)) }
+    finally { setRebasing(false) }
+  }
+
+  const handleRollback = async () => {
+    if (!latestCheckpoint || busy) return
+    if (armedRollbackRef !== latestCheckpoint.ref) { setArmedRollbackRef(latestCheckpoint.ref); return }
+    setArmedRollbackRef(''); setBusy(true)
+    try {
+      await api.rollbackThreadCheckpoint(props.thread.id, latestCheckpoint.ref)
+      props.onToast(`已回滚至检查点 ${latestCheckpoint.label}`)
+      props.onThreadUpdated(); await refresh()
+    } catch (e) { props.onToast(e instanceof Error ? e.message : String(e)) }
+    finally { setBusy(false) }
+  }
+
+  const toggleResolveComment = (commentId: string, resolved: boolean) => {
+    if (busy) return
+    setBusy(true)
+    void api.resolveThreadComment(props.thread.id, commentId, resolved)
+      .then(() => { props.onToast(resolved ? '已标记批注为已解决' : '已重新打开批注'); props.onThreadUpdated(); return refresh() })
+      .catch(e => { props.onToast(e instanceof Error ? e.message : String(e)) })
+      .finally(() => setBusy(false))
+  }
+
   const sendFileRework = async (filePath: string) => {
     const note = reworkNote.trim()
     if (!note || busy) return
     setBusy(true)
     try {
-      await api.sendThreadMessage(props.thread.id, { text: `请修改文件 \`${filePath}\`：${note}`, delivery: 'auto', files: [filePath] })
-      setReworkNote('')
-      props.onToast(`已发送 ${filePath} 返工指令`)
-      props.onClose()
+      if (isWorktreeLive) {
+        const filePatch = diff?.files.find(x => x.path === filePath)?.patch ?? ''
+        const lines = parseUnifiedPatch(filePatch)
+        const line = lines.find(l => l.type === 'add' && l.newLine !== null)?.newLine ?? lines.find(l => l.newLine !== null)?.newLine ?? 1
+        await api.submitThreadComments(props.thread.id, [{ path: filePath, line, side: 'new', comment: note }])
+        setReworkNote('')
+        props.onToast(`已保存检查点并发起 ${filePath} 返工`)
+        props.onThreadUpdated(); await refresh()
+      } else {
+        await api.sendThreadMessage(props.thread.id, { text: `请修改文件 \`${filePath}\`：${note}`, delivery: 'auto', files: [filePath] })
+        setReworkNote('')
+        props.onToast(`已发送 ${filePath} 返工指令`)
+        props.onClose()
+      }
     } catch (e) { props.onToast(e instanceof Error ? e.message : String(e)) }
     finally { setBusy(false) }
   }
@@ -125,6 +182,15 @@ export function MobileSourceSheet(props: MobileSourceSheetProps) {
           <button type="button" className="btn btn-ghost btn-sm" aria-label="刷新变更" disabled={loading} onClick={() => void refresh()}>
             <RefreshCw size={14} /> {loading ? '刷新中…' : '刷新'}
           </button>
+        </div>
+      )}
+      {hasDeliveryBadges && (
+        <div className="topbar-group" data-testid="mobile-thread-delivery-pills">
+          {(props.thread.reworkCount ?? 0) > 0 && <span className="pill pill-brass mono">已返工 {props.thread.reworkCount} 次</span>}
+          {openComments > 0 && <span className="pill pill-rust mono">待处理批注 {openComments} 条</span>}
+          {props.thread.activeRebase && <span className="pill pill-brass mono">变基解冲突中 ({props.thread.activeRebase.baseBranch})</span>}
+          {preflight && preflight.behind > 0 && <span className="pill pill-slate mono">落后 {preflight.baseBranch} {preflight.behind} 个提交</span>}
+          {preflight && preflight.conflicts.length > 0 && <span className="pill pill-rust mono">冲突 {preflight.conflicts.length} 个文件</span>}
         </div>
       )}
       {wsId && gitStatus?.isGit && (
@@ -148,6 +214,16 @@ export function MobileSourceSheet(props: MobileSourceSheetProps) {
                 <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void handlePr()}>
                   <GitPullRequest size={13} /> 创建 GitHub PR
                 </button>
+                {showRebaseBtn && (
+                  <button type="button" className="btn btn-sm" disabled={busy || rebasing || isThreadBusy} onClick={() => void handleRebase()}>
+                    <GitBranch size={13} /> {rebasing ? '变基中…' : '变基并解冲突'}
+                  </button>
+                )}
+                {latestCheckpoint && (
+                  <button type="button" className={`btn btn-sm ${armedRollbackRef === latestCheckpoint.ref ? 'btn-danger' : 'btn-ghost'}`} disabled={busy || isThreadBusy} onClick={() => void handleRollback()} onBlur={() => setArmedRollbackRef('')}>
+                    <RotateCcw size={13} /> {armedRollbackRef === latestCheckpoint.ref ? `确认回滚 (${latestCheckpoint.label})?` : '回滚检查点'}
+                  </button>
+                )}
                 {preflight && preflight.blockers.length > 0 && <span className="pill pill-rust">{preflight.blockers[0]}</span>}
               </div>
             )}
@@ -182,7 +258,9 @@ export function MobileSourceSheet(props: MobileSourceSheetProps) {
                   </span>
                 </button>
 
-                {isOpen && (
+                {isOpen && (() => {
+                  const fileComments = (props.thread.comments ?? []).filter(c => c.path === f.path)
+                  return (
                   <div className="mob-diff-acc-body">
                     <div className="mob-diff-scroll">
                       <table className="diff-table">
@@ -196,14 +274,16 @@ export function MobileSourceSheet(props: MobileSourceSheetProps) {
                         </tbody>
                       </table>
                     </div>
+                    {fileComments.length > 0 && <ExistingComments items={fileComments} onToggle={toggleResolveComment} />}
                     <div className="mob-inline-form">
                       <input className="input" value={reworkNote} onChange={e => setReworkNote(e.target.value)} placeholder={`针对 ${f.path.split('/').pop()} 发返工指令…`} />
-                      <button type="button" className="btn btn-primary" disabled={busy || !reworkNote.trim()} onClick={() => void sendFileRework(f.path)} aria-label="发送返工指令">
+                      <button type="button" className="btn btn-primary" disabled={busy || isThreadBusy || !reworkNote.trim()} onClick={() => void sendFileRework(f.path)} aria-label="发送返工指令">
                         <Send size={14} />
                       </button>
                     </div>
                   </div>
-                )}
+                  )
+                })()}
               </div>
             )
           })}

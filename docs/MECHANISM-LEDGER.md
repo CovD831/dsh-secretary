@@ -567,3 +567,13 @@
 - **损害与代价**: 为零破坏保留 43 组 `TaskRunner` 遗留单测，本阶段暂保持 `TaskRunner` 与 `DirectThreadManager` 双轨共存；独立无 `rulings` 直连驱动调用保留 `acceptEdits` 兼容兜底；`claude-adapter` 单次非交互 `-p` 模式仍依赖 `PreToolUse` hook 而非 `stdio` 控制面。
 - **证伪单测**: `tests/v9-phase5-thread-delivery-claude.spec.ts`, `tests/v102-frontend-alignment.spec.ts`, `tests/stage5b-cli-stream.spec.ts`, `tests/direct-thread-boundary-hardening.spec.ts`
 - **淘汰条件**: 待后续全量工作流与测试迁离 `TaskRunner` 至 `DirectThreadManager` 后，可下线 `TaskRunner`、`worker-pi-exec.ts` 及 `/api/tasks/*` 旧交付路径（`Delete`）。
+
+## [MECH-057] 务实双引擎边界定型、TaskRunner Claude `/mcp` 桥接与移动端 Diff 交付齐平
+- **状态**: active
+- **动作**: Tighten
+- **来源**: 架构定稿 v2.1 Phase 5B（路线 B1 务实收口） · `src/runtime/{local-mcp-bridge,external-worker-exec}.ts` + `src/runtime/cli-adapters/claude-adapter.ts` + `app/src/components/mobile/MobileSourceSheet.tsx`
+- **根因契约**: ① 经量化依赖盘点（`TaskRunner` 关联模块 4,971 行、覆盖 43 组测试并专职无头 S1 验收/工作流/巡检/子代理树），显式确立双引擎边界——`DirectThreadManager` 专管交互式长会话工位，`TaskRunner` 专管无头后台一次性任务池，双方通过 `SecretaryHost.slots` 共享工作区信号量并共用 `git-delivery-ops.ts`；② 补齐 `external-worker-exec.ts` + `claude-adapter.ts` 中 `TaskRunner` 派发非严格 `claude` 任务的 `--mcp-config` 宿主 `/mcp` 桥接注入，同时收紧 `local-mcp-bridge.ts` 对 `readOnlyOnly` 租约的工具裁剪（仅放行 `ask_boss`/`asset_list`/`memory_recall`/`skill_read`，屏蔽写媒体/浏览器）；③ 升级移动端 `MobileSourceSheet.tsx` 与桌面 `DiffDockThreadPane.tsx` 交付动作完全齐平：持久化行级批注返工与检查点、状态胶囊（返工/批注/变基/落后/冲突）、行内 `ExistingComments` 解决切换、`变基并解冲突` 与两步 `回滚检查点`。
+- **提升了什么**: 消除强行合栈导致的长会话与无头验收状态机耦合并发复杂性；让工作流/后台派发的 Claude 子任务同样受控调用宿主只读 `/mcp` 记忆/技能/决策卡且在 `readOnly` 下最小权限收窄；手机端与桌面端获得完全一致的安全交付闭环。
+- **损害与代价**: 保留 `TaskRunner` 与 `/api/tasks/*` 及 43 组测试共存在维护期需注意两套任务模型的边界清晰；外部任务池单次 `-p` Claude 仍沿用 `PreToolUse` hook 而非 `DirectThread` 双向 `stdio` 控制协议。
+- **证伪单测**: `tests/v9-phase5-thread-delivery-claude.spec.ts`, `tests/v102-frontend-alignment.spec.ts`, `tests/stage5b-cli-stream.spec.ts`, `tests/stage7-flywheel-hooks.spec.ts`
+- **淘汰条件**: 若未来多步工作流与 S1 冻结验收原生构建在无头 DirectThread 之上且旧测试完成迁移，再启动 `TaskRunner` 下线（`Delete`）。

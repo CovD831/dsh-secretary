@@ -434,4 +434,86 @@ setInterval(() => {}, 1000)
       await roDriver.dispose(); store.close()
     }
   }, 20_000)
+
+  it('4. Phase 5B: TaskRunner Claude /mcp host-bridge injection (non-strict vs strict) & readOnlyOnly MCP filter', async () => {
+    const stateDir = makeTempDir('p5b-task-state-'), repo = initGitRepo(), binDir = makeTempDir('p5b-task-bin-')
+    const dumpNonStrict = join(repo, 'dump-nonstrict.json'), dumpStrict = join(repo, 'dump-strict.json')
+    const mockTaskClaude = writeExec(binDir, 'mock-task-claude.mjs', `
+import fs from 'node:fs'
+const args = process.argv.slice(2)
+const prompt = args[args.length - 1] || ''
+const idx = args.indexOf('--mcp-config')
+const mcpCfg = idx >= 0 && args[idx + 1] ? JSON.parse(fs.readFileSync(args[idx + 1], 'utf8')) : null
+const out = prompt.includes('STRICT_TASK') ? ${JSON.stringify(dumpStrict)} : ${JSON.stringify(dumpNonStrict)}
+if (!prompt.includes('STRICT_TASK')) fs.writeFileSync(out, JSON.stringify({ args, mcpCfg }))
+process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: 's-task', model: 'claude-sonnet' }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', result: 'task-ok', is_error: false, duration_ms: 2 }) + '\\n')
+`)
+    const mockStrictClaude = writeExec(binDir, 'mock-strict-claude.mjs', `
+import fs from 'node:fs'
+const args = process.argv.slice(2)
+const idx = args.indexOf('--mcp-config')
+fs.writeFileSync(${JSON.stringify(dumpStrict)}, JSON.stringify({ args, hasMcpConfig: idx >= 0 }))
+process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: 's-strict', model: 'claude-sonnet' }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', result: 'strict-ok', is_error: false, duration_ms: 2 }) + '\\n')
+`)
+    const app = await createBackendApp({
+      stateDir,
+      includeBuiltinDeposits: false,
+      initialSettings: SettingsSchema.parse({
+        workspaces: [{ id: 'ws', repository: repo, baseBranch: 'main', approvalMode: 'smart-auto' }],
+        harnesses: { overrides: { claude: { command: mockTaskClaude } } },
+      }),
+    })
+    try {
+      await app.start(0)
+      const gwOrigin = app.host.providers.gateway.getOrigin()!
+      expect(gwOrigin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
+
+      // 4a. readOnlyOnly MCP lease filters out generate_media & ego_browser
+      const roTok = app.host.providers.gateway.issueToken({ taskId: 'ro-mcp', workDir: repo, role: 'worker', readOnlyOnly: true, capabilities: ['ego'] })
+      const roList = await reqJson<{ result?: { tools?: { name: string }[] } }>(`${gwOrigin}/mcp`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${roTok}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      })
+      expect(roList.status).toBe(200)
+      expect(roList.data.result?.tools?.map(t => t.name)).toEqual(['ask_boss', 'asset_list', 'memory_recall', 'skill_read'])
+
+      const roCall = await reqJson<{ result?: { isError?: boolean; content?: { text: string }[] } }>(`${gwOrigin}/mcp`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${roTok}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'mcp__dsh_host__generate_media', arguments: { prompt: 'x' } } }),
+      })
+      expect(roCall.data.result?.isError).toBe(true)
+
+      const rwTok = app.host.providers.gateway.issueToken({ taskId: 'rw-mcp', workDir: repo, role: 'worker', readOnlyOnly: false })
+      const rwList = await reqJson<{ result?: { tools?: { name: string }[] } }>(`${gwOrigin}/mcp`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${rwTok}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list' }),
+      })
+      expect(rwList.data.result?.tools?.map(t => t.name)).toContain('generate_media')
+
+      // 4b. TaskRunner coding task (claude, non-strict) injects --mcp-config pointing to /mcp + Bearer gw_*
+      const t1 = await app.host.tasks.start({ mode: 'coding', harness: 'claude', title: 'mcp-bridge-task', prompt: 'CHECK_MCP', workspaceId: 'ws', editMode: 'in-place' })
+      const d1 = await app.host.tasks.waitFor(t1.id)
+      expect(d1?.status).toBe('completed')
+      const seen1 = JSON.parse(readFileSync(dumpNonStrict, 'utf8')) as { args: string[]; mcpCfg: { mcpServers?: { dsh_host?: { url?: string; headers?: { Authorization?: string } } } } }
+      expect(seen1.args).toContain('--mcp-config')
+      expect(seen1.mcpCfg?.mcpServers?.dsh_host?.url).toBe(`${gwOrigin}/mcp`)
+      expect(seen1.mcpCfg?.mcpServers?.dsh_host?.headers?.Authorization).toMatch(/^Bearer gw_/)
+
+      // 4c. strictIsolation: true omits --mcp-config
+      app.host.updateSettings({ harnesses: { overrides: { claude: { command: mockStrictClaude } } } })
+      const t2 = await app.host.tasks.start({ mode: 'coding', harness: 'claude', title: 'mcp-strict-task', prompt: 'STRICT_TASK', workspaceId: 'ws', editMode: 'in-place', strictIsolation: true })
+      const d2 = await app.host.tasks.waitFor(t2.id)
+      expect(d2?.status).toBe('completed')
+      const seen2 = JSON.parse(readFileSync(dumpStrict, 'utf8')) as { args: string[]; hasMcpConfig: boolean }
+      expect(seen2.hasMcpConfig).toBe(false)
+      expect(seen2.args).toContain('--strict-mcp-config')
+    } finally {
+      await app.close()
+    }
+  }, 20_000)
 })

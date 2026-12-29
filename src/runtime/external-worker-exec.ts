@@ -22,7 +22,7 @@ import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
 import { isQuotaRateLimitError } from './long-run-control.ts'
 import type { ProviderManager } from './providers.ts'
 import { createSandboxedBashOperations } from './sandbox.ts'
-import { buildHostAcpMcpEntry } from './local-mcp-bridge.ts'
+import { buildHostAcpMcpEntry, writeClaudeHostMcpConfig } from './local-mcp-bridge.ts'
 import { MEMORY_TRUTH_HIERARCHY_NOTICE } from '../memory/index.ts'
 import {
   appendUsageRecordedEvent, awaitQuotaBackoff, createDiffReviewTracker, createTaskStreamEmitter, injectCodingCapsule,
@@ -148,7 +148,11 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
   try {
     if (ctx.providers?.gateway.isRunning() && (providerId || !ctx.task.strictIsolation)) {
       gwToken = ctx.providers.gateway.issueToken({ taskId: ctx.task.id, workspaceId: ctx.task.workspaceId, workDir: ctx.task.workDir, role: 'worker', capabilities: ctx.task.capabilities, readOnlyOnly: ctx.task.mode === 'readonly' })
-      if (!ctx.task.strictIsolation && ACP_HARNESSES.has(harness) && ctx.providers.gateway.getOrigin()) hostMcp = buildHostAcpMcpEntry(ctx.providers.gateway.getOrigin()!, gwToken)
+      const gwOrigin = ctx.providers.gateway.getOrigin()
+      if (!ctx.task.strictIsolation && gwOrigin) {
+        if (ACP_HARNESSES.has(harness)) hostMcp = buildHostAcpMcpEntry(gwOrigin, gwToken)
+        else if (harness === 'claude') hostMcp = { mcpConfigPath: writeClaudeHostMcpConfig(taskTempDir, gwOrigin, gwToken) }
+      }
     }
     if (providerId && ctx.providers) {
       overrideEnv = ctx.providers.resolveExternalCliEnv(providerId, harness, { ...(gwToken ? { token: gwToken } : {}), taskId: ctx.task.id, workspaceId: ctx.task.workspaceId })

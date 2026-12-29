@@ -375,4 +375,68 @@ describe('v10.2 frontend alignment verification', () => {
     await React.act(async () => { rollbackBtn.click() })
     expect(fetchMock.mock.calls.some(c => String(c[0]).includes('/api/threads/th-1/rollback'))).toBe(true)
   })
+
+  it('8. Phase 5B MobileSourceSheet achieves delivery parity: pills, persisted comments/resolve, worktree comment rework, rebase & 2-step rollback', async () => {
+    const fetchMock = vi.fn(async (input: string, _init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/api/threads/th-1/diff')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ forkPoint: 'abc', baseBranch: 'main', totalAdditions: 2, totalDeletions: 0, files: [{ path: 'app.ts', status: 'M', additions: 2, deletions: 0, truncated: false, patch: '@@ -1,1 +1,2 @@\n+const a = 1\n+const b = 2\n' }] }) }
+      }
+      if (url.includes('/git-status')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ isGit: true, branch: 'dsh/th-1', files: [{ path: 'app.ts', status: 'M', staged: false }] }) }
+      }
+      if (url.includes('/merge-preflight')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, canMerge: false, curBranch: 'dsh/th-1', baseBranch: 'main', mainDirty: false, ahead: 1, behind: 2, conflicts: ['app.ts'], blockers: ['存在 1 个冲突'] }) }
+      }
+      if (url.includes('/rollback')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, ref: 'refs/dsh-checkpoints/th-1/r1', head: 'abc', thread: makeThread() }) }
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify(makeThread()) }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const { MobileSourceSheet } = await loadMod<{ MobileSourceSheet: unknown }>('app/src/components/mobile/MobileSourceSheet.tsx')
+    const thread = makeThread({
+      workspaceId: 'ws', branch: 'dsh/th-1', reworkCount: 2, activeRebase: { baseBranch: 'main' },
+      checkpoints: [{ ref: 'refs/dsh-checkpoints/th-1/r1', at: '2026-12-30T00:00:00Z', label: 'r1' }],
+      comments: [{ id: 'c-mob', path: 'app.ts', line: 1, side: 'new', comment: '移动端补空值校验', at: '2026-12-30T00:00:00Z', resolved: false }],
+    })
+    const { host } = await mountComp(MobileSourceSheet, {
+      thread, inline: true, onClose: vi.fn(), onThreadUpdated: vi.fn(), onToast: vi.fn(),
+    })
+    await React.act(async () => { await new Promise(r => setTimeout(r, 30)) })
+
+    const pills = host.querySelector('[data-testid="mobile-thread-delivery-pills"]')?.textContent ?? ''
+    expect(pills).toContain('已返工 2 次')
+    expect(pills).toContain('待处理批注 1 条')
+    expect(pills).toContain('变基解冲突中 (main)')
+    expect(pills).toContain('落后 main 2 个提交')
+    expect(pills).toContain('冲突 1 个文件')
+    expect(host.textContent).toContain('移动端补空值校验')
+
+    const btns = [...host.querySelectorAll('button')]
+    await React.act(async () => { btns.find(b => b.textContent?.includes('已解决'))!.click() })
+    expect(fetchMock.mock.calls.some(c => String(c[0]).includes('/api/threads/th-1/comments/c-mob') && (c[1] as { method?: string })?.method === 'PATCH')).toBe(true)
+
+    const reworkInp = host.querySelector('input[placeholder*="发返工指令"]') as HTMLInputElement
+    const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await React.act(async () => {
+      setVal.call(reworkInp, '补齐边界单测')
+      reworkInp.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await React.act(async () => { (host.querySelector('button[aria-label="发送返工指令"]') as HTMLButtonElement).click() })
+    const postCommentCall = fetchMock.mock.calls.find(c => String(c[0]).endsWith('/api/threads/th-1/comments') && (c[1] as { method?: string })?.method === 'POST')
+    expect(postCommentCall).toBeTruthy()
+    expect(String((postCommentCall![1] as { body?: string }).body)).toContain('补齐边界单测')
+
+    await React.act(async () => { [...host.querySelectorAll('button')].find(b => b.textContent?.includes('变基并解冲突'))!.click() })
+    expect(fetchMock.mock.calls.some(c => String(c[0]).includes('/api/threads/th-1/rebase-resolve'))).toBe(true)
+
+    const rbBtn = () => [...host.querySelectorAll('button')].find(b => b.textContent?.includes('回滚'))!
+    const beforeCalls = fetchMock.mock.calls.length
+    await React.act(async () => { rbBtn().click() })
+    expect(fetchMock.mock.calls.length).toBe(beforeCalls)
+    expect(rbBtn().textContent).toContain('确认回滚 (r1)?')
+    await React.act(async () => { rbBtn().click() })
+    expect(fetchMock.mock.calls.some(c => String(c[0]).includes('/api/threads/th-1/rollback'))).toBe(true)
+  })
 })

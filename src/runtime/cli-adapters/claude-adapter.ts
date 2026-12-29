@@ -74,10 +74,7 @@ function shouldUseBare(input: ExternalWorkerRunInput, hasOverlaySettings: boolea
 /** 运行 Claude Code CLI (`-p --output-format stream-json --verbose`) 并流式解析 NDJSON 事件。 */
 export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<ExternalWorkerRunResult> {
   const command = input.config?.command ?? 'claude'
-  const args: string[] = [
-    '-p', '--output-format', 'stream-json', '--verbose',
-    '--include-partial-messages',
-  ]
+  const args: string[] = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages']
   if (input.config?.strictIsolation === true) args.push('--strict-mcp-config', '--disable-slash-commands')
   if (!input.config?.extraArgs?.some(a => a === '--permission-mode' || a.startsWith('--permission-mode='))) args.push('--permission-mode', input.mode === 'readonly' ? 'plan' : 'acceptEdits')
   if (input.mode === 'readonly') args.push('--tools', 'Read,Grep,Glob', '--no-session-persistence')
@@ -103,6 +100,8 @@ export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<E
     writeFileSync(overlaySettingsFile, JSON.stringify(settingsObj), { mode: 0o600 })
     args.push('--settings', overlaySettingsFile)
   }
+  const hostMcpPath = isRec(input.hostMcp) ? asStr(input.hostMcp.mcpConfigPath) : undefined
+  if (hostMcpPath && !input.config?.extraArgs?.some(a => a === '--mcp-config' || a.startsWith('--mcp-config='))) args.push('--mcp-config', hostMcpPath)
   if (shouldUseBare(input, Boolean(overlaySettingsFile))) args.push('--bare')
   if (input.config?.extraArgs?.length) args.push(...input.config.extraArgs)
   args.push('--', input.prompt)

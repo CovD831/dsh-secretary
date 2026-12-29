@@ -1,22 +1,23 @@
-# STATUS — dsh-secretary (`feat/command-desk` · v2.1 Phase 1–5A 收口)
+# STATUS — dsh-secretary (`feat/command-desk` · v2.1 Phase 1–5B 收口)
 
-> 更新日期：2026-12-30 ｜ 分支：`feat/command-desk`（基于 `ed8f9c3`，含 Phase 1–5A；未 `git push`）
+> 更新日期：2026-12-30 ｜ 分支：`feat/command-desk`（基于 `a53b7e5`，含 Phase 1–5B；待显式确认是否 `git push`）
 
-## 当前基线（Phase 1–5A 已实现并实证）
-- **Phase 1（`36057f6` `[MECH-052]`）**：搜索密钥入 Vault、单端口 `LoopbackGatewayServer`、`VaultKeyProvider` 2s 非交互锁、`GET /api/assets/summary` 及 M0 审计补齐。
+## 当前基线（Phase 1–5B 已实现并实证）
+- **Phase 1（`36057f6` `[MECH-052]`）**：搜索密钥入 Vault、单端口 `LoopbackGatewayServer`、`VaultKeyProvider` 2s 非交互锁、`GET /api/assets/summary` 与 M0 审计补齐。
 - **Phase 2（`75a85b0` `[MECH-053]`）**：未知工具 Fail-Closed、POSIX 分词回环豁免、`AssetPolicyStore`、请求前 `BudgetGate`、四类 `RulingManager` 与跨重启 `blocked_prereq` 续跑。
 - **Phase 3（`c589a11` `[MECH-054]`）**：大脑快答/深谋双会话隔离与 `<=800` 字交付、`agy`/`codex app-server --stdio` + `compact`、按密级隔离 `/mcp`、`parity` 矩阵与 `asset:<id>` 闭环。
-- **Phase 4（`ed8f9c3` `[MECH-055]`）**：`MediaBlobStore`（独立 `<stateDir>/media-blobs`）+ 5 协议 `AsyncJobRunner` + `@media:<id>` 血缘引用；Muse 持久化 `RelayEdgeMailbox`（`lib/relay.js`）；v10.2 实时控制台面板上线。
-- **Phase 5A（`[MECH-056]` · 本次提交）**：
-  - **DirectThread 交付闭环**：持久化 `comments` / `checkpoints` / `reworkCount` / `activeRebase`；新增 `delivery-ops.ts` 与 `/api/threads/:id/{comments,comments/:commentId,rollback,rebase-resolve}`，`onTurnEnded` 自动收尾 `finalizeThreadRebaseAfterTurn`（完成续跑或安全 `--abort`），完整保留 43 组 `TaskRunner` 既有测试兼容。
-  - **跨栈统一工作区并发信号量**：`SecretaryHost.slots` 共用于 `TaskRunner`（加 `ownsSlots` 守卫）与 `DirectThreadManager`（同步无阻塞快路径 + `runPromise` 排队等待、`general` 空间豁免、`.finally()` 先释槽再 `drainNextQueued`、`abort`/`interrupt`/`delete` 立即撤槽）。
-  - **Claude Code P1 零阉割**：`claude-adapter.ts` 移除 BYOK 自动 `--bare`（仅 `strictIsolation`/`useBare` 开启）并尊重显式 `--permission-mode`；新增 `claude-control.ts` 与双向 `ClaudeDirectDriver`（编码 `--permission-mode default --permission-prompt-tool stdio`，事前红线/`readOnly`/资产策略/风险评估/`RulingManager` 审批，`control_request(interrupt)` 宽限保活常驻进程，超时降级 `terminate`）；同步升级 `DiffDockThreadPane.tsx`。
-- **最新实证数字**：`pnpm check:guards`（`OK | prodFiles=600 (99366 lines) | test+scripts=209 (57623 lines, 58.0%)`）、前后端 `tsc --noEmit` 0 错、`pnpm build`、`pnpm build:app`、`DSH_HOME="$(mktemp -d)" npx vitest run --maxWorkers=4` **197/197 文件、975/975 用例全通过**；`ego-browser` 在 `1440×900` 与 `390×844` 视口实测 `DiffDockThreadPane` 与移动端 Diff 零报错零横向溢出（`1440===1440`, `390===390`）。
+- **Phase 4（`ed8f9c3` `[MECH-055]`）**：`MediaBlobStore`（独立 `<stateDir>/media-blobs`）+ 5 协议 `AsyncJobRunner` + `@media:<id>` 血缘引用；Muse 持久化 `RelayEdgeMailbox`（`lib/relay.js`）；v10.2 实时控制台上线。
+- **Phase 5A（`a53b7e5` `[MECH-056]`）**：DirectThread 交付闭环（批注/解决/检查点回滚/变基解冲突与自动收尾）；`SecretaryHost.slots` 跨栈统一工作区并发信号量；Claude Code 取消 BYOK 自动 `--bare` 误杀，升级双向 `stream-json` `can_use_tool` 事前审批与协议 `interrupt` 保活；`DiffDockThreadPane.tsx` 交付控件上线。
+- **Phase 5B（`[MECH-057]` · 路线 B1 务实收口 · 本次提交）**：
+  - **清晰双引擎架构定型**：`DirectThreadManager` 专管交互式长会话工位，`TaskRunner`（4,971 行、43 组单测）专管无头后台任务/S1 验收/工作流/定时巡检，共用 `SecretaryHost.slots` 与 `git-delivery-ops.ts`。
+  - **TaskRunner Claude `/mcp` 桥接与只读收敛**：`external-worker-exec.ts` + `claude-adapter.ts` 为非严格 `claude` 后台任务注入 `--mcp-config <taskTempDir>/mcp-host.json`；`local-mcp-bridge.ts` 对 `readOnlyOnly` 租约收窄工具列表为 `ask_boss`/`asset_list`/`memory_recall`/`skill_read`。
+  - **移动端 Diff 交付齐平**：`MobileSourceSheet.tsx` 新增 `mobile-thread-delivery-pills`、持久化行级批注返工、行内 `ExistingComments` 解决切换、`变基并解冲突` 与两步 `回滚检查点`。
+- **最新实证数字**：`pnpm check:guards`（`OK | prodFiles=600 (99446 lines) | test+scripts=209 (57757 lines, 58.1%)`）、前后端 `tsc --noEmit` 0 错、`pnpm build`、`pnpm build:app`、`DSH_HOME="$(mktemp -d)" npx vitest run --maxWorkers=4` **197/197 文件、977/977 用例全通过**；`ego-browser` `390×844` 移动端实测胶囊、内联批注、`变基并解冲突` 与两步 `确认回滚 (r1)?` 全就绪，0 报错无横向溢出（`390===390`）。
 
 ## 已证伪 / 明确不做项与诚实边界
-- **Phase 5A 渐进策略**：为保障零破坏，暂保留 `TaskRunner`、`worker-pi-exec.ts` 及 `/api/tasks/*` 与 DirectThread 共存（旧栈移除延后至 Phase 5B 专项清理）。
-- 本机暂缺原生 `agy` / `gemini` / `opencode` / `muse` 与实时外部 `claude` CLI 账单回传，保持 `fixture_verified` 或诚实标 `unmeasured`；`gflow-cli` 与已停服 Sora 显式排除。
+- **不强合双引擎（路线 B1）**：保留 `TaskRunner` 与 `/api/tasks/*` 专职无头/验收/工作流池，避免与长会话状态机耦合。
+- **诚实边界**：`external-worker-exec` 单次 `-p` Claude 沿用 `PreToolUse` hook 而非双向 `stdio` 控制面；缺原生 `agy`/`gemini`/`opencode`/`muse` 及实时外部账单回传时保持 `fixture_verified` 或 `unmeasured`。
 
 ## 下一步（≤ 5 条）
-1. 推进 **Phase 5B（择机）**：将残留调用 `/api/tasks/*` 与 `TaskRunner` 的工作流与 43 组测试渐进迁至 DirectThread 后清理旧执行器。
-2. 如需远端同步分支或上线：由老板显式确认后再 `git push feat/command-desk` 及部署 `lib/relay.js`。
+1. 审阅或推送 `feat/command-desk` 至远端（`git push`）并合入主干。
+2. 如需部署多设备中继与 Muse：发布打包后的 `lib/relay.js` 并持久化 `--data-dir`。
