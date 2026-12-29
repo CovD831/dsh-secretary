@@ -16,6 +16,7 @@ import type { RulingManager } from '../rulings.ts'
 import { createBudgetedReadToolDefinition, createSandboxedBashOperations } from '../sandbox.ts'
 import { buildPiSessionSettings, formatPersonalizationPrompt } from '../settings-runtime.ts'
 import { buildCapabilityPrompt, resolveCapabilitySandboxOpts } from '../capabilities.ts'
+import { acquireConnectorProxyLease, type ConnectorProxyLease, type ConnectorProxyServer } from '../connectors/index.ts'
 import { buildWorkspacePitfallAppend, createBudgetedSearchToolDefinitions, createContextMaskExtension } from '../worker-context.ts'
 import {
   buildCodingEnvPrompt, createWorkerGuardExtension,
@@ -32,6 +33,7 @@ export interface PiDirectDriverDeps {
   readonly stateDir: string
   readonly sessionsDir: string
   readonly providers: ProviderManager
+  readonly connectorProxy?: ConnectorProxyServer
   readonly bus: RuntimeEventBus
   readonly appender: SpineAppender
   readonly rulings: RulingManager
@@ -53,6 +55,7 @@ export class PiDirectDriver implements DirectSessionDriver {
   private activeAbort?: AbortController
   private currentSignal?: AbortSignal
   private currentCallbacks?: DirectTurnCallbacks
+  private proxyLease?: ConnectorProxyLease
   private disposed = false
 
   constructor(private readonly deps: PiDirectDriverDeps) {}
@@ -104,11 +107,14 @@ export class PiDirectDriver implements DirectSessionDriver {
     const capSandbox = resolveCapabilitySandboxOpts(this.deps.thread.capabilities)
     const capPrompt = buildCapabilityPrompt(this.deps.thread.capabilities, this.deps.thread.workDir)
     const pitfallPrompt = await buildWorkspacePitfallAppend(join(this.deps.stateDir, 'memory'), this.deps.thread.workspaceId)
+    const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId })
+    const strictIso = Boolean(this.deps.thread.strictIsolation)
     const sandbox = createSandboxedBashOperations(this.deps.thread.workDir, {
       tempDir: taskTempDir,
       ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
       extraDenyReadDirs: buildSensitiveStateDenyReadDirs(this.deps.stateDir),
-      ...(capSandbox.preserveXdgConfig ? { preserveXdgConfig: true } : {}),
+      preserveXdgConfig: !strictIso || capSandbox.preserveXdgConfig,
+      ...(lease ? { extraEnv: lease.env } : {}),
     })
     const ws = settings.workspaces.find(w => w.id === this.deps.thread.workspaceId)
     const approvalMode: ApprovalMode = ws?.approvalMode ?? settings.approvalMode ?? 'smart-auto'
@@ -147,7 +153,7 @@ export class PiDirectDriver implements DirectSessionDriver {
       noThemes: true,
       ...(skillPaths.length ? { additionalSkillPaths: [...skillPaths] } : {}),
       systemPrompt: '你是运行在本地受控工作区的工程协作助手，具备文件读写、搜索与终端执行能力。请先查证再修改，简洁直接汇报结果与文件路径。',
-      appendSystemPrompt: [buildCodingEnvPrompt(this.deps.thread.workDir), ...(capPrompt ? [capPrompt] : []), ...(pitfallPrompt ? [pitfallPrompt] : []), ...(persPrompt ? [persPrompt] : [])],
+      appendSystemPrompt: [buildCodingEnvPrompt(this.deps.thread.workDir), ...(capPrompt ? [capPrompt] : []), ...(lease ? [lease.hint] : []), ...(pitfallPrompt ? [pitfallPrompt] : []), ...(persPrompt ? [persPrompt] : [])],
       extensionFactories: [
         createTraceRecorderExtension({ appender: this.deps.appender, streamId: `thread:${this.deps.thread.id}` }),
         createContextMaskExtension(),
@@ -244,6 +250,7 @@ export class PiDirectDriver implements DirectSessionDriver {
   async dispose(): Promise<void> {
     this.disposed = true
     this.activeAbort?.abort()
+    this.proxyLease?.revoke(); this.proxyLease = undefined
     if (this.session) { await shutdownSessionExtensions(this.session); this.session.dispose() }
     this.session = undefined
     this.sessionManager = undefined

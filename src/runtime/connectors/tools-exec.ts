@@ -7,6 +7,7 @@ export interface ConnectorWorkerContext {
   readonly taskId?: string
   readonly workspaceId?: string
   readonly workDir?: string
+  readonly appendThreadPrompt?: (card: Record<string, unknown>, reason: string) => void
 }
 
 const toolFail = (error: string) => ({

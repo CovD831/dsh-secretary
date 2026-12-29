@@ -8,7 +8,7 @@ import { ConnectorVault, maskSecret } from './vault.ts'
 
 export interface MtlsCredentials { readonly cert: string; readonly key: string; readonly ca?: string }
 export interface MtlsFetchInit {
-  readonly method: string; readonly headers: Record<string, string>; readonly body?: string; readonly signal?: AbortSignal
+  readonly method: string; readonly headers: Record<string, string>; readonly body?: string | Buffer; readonly signal?: AbortSignal
   readonly mtls: MtlsCredentials; readonly lookup?: RequestOptions['lookup']; readonly addrs?: readonly LookupEntry[]
   readonly allowPrivateHost?: boolean; readonly validateRemoteIp?: IpGuard
 }

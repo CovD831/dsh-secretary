@@ -7,10 +7,11 @@ import type { SpineAppender } from '../../spine/types.ts'
 import type { StateStore } from '../../storage/state-store.ts'
 import type { ApprovalGrantScope } from '../approval-grants.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
-import { createPinnedLookup, outboundHttpRequest, type LookupEntry } from '../outbound-http.ts'
+import { createPinnedLookup, type LookupEntry } from '../outbound-http.ts'
 import type { RulingManager } from '../rulings.ts'
 import { isBlockedIp, readStreamWithCap, type LookupFn } from '../web-ssrf.ts'
-import { collectVaultReferences, mtlsHttpsFetch, type ExternalVaultRef, type MtlsCredentials } from './mtls-fetch.ts'
+import { collectVaultReferences, type ExternalVaultRef, type MtlsCredentials } from './mtls-fetch.ts'
+import { dispatchPreparedHttp } from './proxy-helpers.ts'
 import {
   buildStoredConnector, type ConnectorCallInput, type ConnectorCallResult, type ConnectorHttpMethod,
   type ConnectorKind, type ConnectorRefTarget, type PublicConnectorView, type StoredConnectorConfig, type UpsertConnectorInput,
@@ -24,6 +25,12 @@ import { ConnectorVault, scrubSecretsFromText } from './vault.ts'
 
 export interface ConnectorCallContext {
   readonly readOnlyOnly?: boolean; readonly taskId?: string; readonly workspaceId?: string; readonly signal?: AbortSignal
+}
+
+export interface PreparedConnectorHttpCall {
+  readonly cfg: StoredConnectorConfig; readonly method: ConnectorHttpMethod; readonly url: URL; readonly normalizedPath: string
+  readonly addrs?: readonly LookupEntry[]; readonly mtls?: MtlsCredentials; readonly headers: Record<string, string>
+  readonly allSecrets: readonly string[]; readonly pinnedLookup?: RequestOptions['lookup']; readonly validateRemoteIp?: (ip: string) => void
 }
 
 export interface ConnectorGatewayDeps {
@@ -214,8 +221,8 @@ export class ConnectorGateway {
     return runEnvConnectorCall(cfg, input, ctx, { vault: this.vault, rulings: this.deps.rulings, appender: this.deps.appender, now: this.now, spawnImpl: this.deps.spawnImpl })
   }
 
-  async call(input: ConnectorCallInput, ctx: ConnectorCallContext = {}): Promise<ConnectorCallResult> {
-    const t0 = Date.now(), method = input.method.toUpperCase() as ConnectorHttpMethod
+  async prepareHttpCall(input: ConnectorCallInput, ctx: ConnectorCallContext = {}): Promise<PreparedConnectorHttpCall> {
+    const method = input.method.toUpperCase() as ConnectorHttpMethod
     const { cfg, list } = this.requireEnabled(input.connectorId)
     if ((cfg.kind ?? 'http') !== 'http' && (cfg.kind ?? 'http') !== 'token') throw httpErr(400, `连接器「${cfg.name}」为 ${cfg.kind} 安全卡，不支持 HTTP 请求`)
     if (cfg.baseUrl.startsWith('vault://')) throw httpErr(400, `连接器「${cfg.name}」未绑定 HTTP Base URL，请改用环境变量注入工具执行`)
@@ -249,7 +256,13 @@ export class ConnectorGateway {
     }
 
     const headers: Record<string, string> = { ...(cfg.defaultHeaders ?? {}) }
-    if (input.headers) for (const [k, v] of Object.entries(input.headers)) if (!FORBIDDEN_CALLER_HEADERS.has(k.toLowerCase())) headers[k] = v
+    if (input.headers) {
+      for (const [k, v] of Object.entries(input.headers)) {
+        if (FORBIDDEN_CALLER_HEADERS.has(k.toLowerCase())) continue
+        for (const existing of Object.keys(headers)) if (existing.toLowerCase() === k.toLowerCase()) delete headers[existing]
+        headers[k] = v
+      }
+    }
     if (secret) {
       if (cfg.authKind === 'bearer') headers['Authorization'] = `Bearer ${secret}`
       else if (cfg.authKind === 'header') headers[cfg.authHeaderName || 'X-API-Key'] = secret
@@ -257,55 +270,49 @@ export class ConnectorGateway {
       else if (cfg.authKind === 'basic' && key) headers['Authorization'] = `Basic ${Buffer.from(`${key}:${secret}`).toString('base64')}`
       else if (cfg.authKind === 'key_secret_headers' && key) { headers[cfg.authKeyHeaderName || 'X-API-Key'] = key; headers[cfg.authSecretHeaderName || 'X-API-Secret'] = secret }
     }
-    let bodyStr: string | undefined
-    if (!isRead && input.body !== undefined) {
-      bodyStr = typeof input.body === 'string' ? input.body : JSON.stringify(input.body)
-      if (!Object.keys(headers).some(k => k.toLowerCase() === 'content-type')) headers['Content-Type'] = 'application/json'
-    }
     const allSecrets = this.vault.allValues()
     if (cfg.authKind === 'basic' && key && secret) allSecrets.push(`${key}:${secret}`, Buffer.from(`${key}:${secret}`).toString('base64'))
-    const signal = ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(DEFAULT_TIMEOUT_MS)]) : AbortSignal.timeout(DEFAULT_TIMEOUT_MS)
     const pinnedLookup = addrs?.length ? (createPinnedLookup(addrs) as unknown as RequestOptions['lookup']) : undefined
     const validateRemoteIp = cfg.allowPrivateHost ? undefined : (ip: string) => {
       if (isBlockedIp(ip)) throw httpErr(403, `已拦截私网 IP ${ip}${isFakeIp(ip) ? FAKE_IP_HINT : ''}`)
     }
+    return { cfg, method, url, normalizedPath, addrs, mtls, headers, allSecrets, pinnedLookup, validateRemoteIp }
+  }
+
+  async call(input: ConnectorCallInput, ctx: ConnectorCallContext = {}): Promise<ConnectorCallResult> {
+    const t0 = Date.now()
+    const prep = await this.prepareHttpCall(input, ctx)
+    let bodyStr: string | undefined
+    if (!READ_METHODS.has(prep.method) && input.body !== undefined) {
+      bodyStr = typeof input.body === 'string' ? input.body : JSON.stringify(input.body)
+      if (!Object.keys(prep.headers).some(k => k.toLowerCase() === 'content-type')) prep.headers['Content-Type'] = 'application/json'
+    }
+    const signal = ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(DEFAULT_TIMEOUT_MS)]) : AbortSignal.timeout(DEFAULT_TIMEOUT_MS)
     try {
-      const resp = this.deps.fetchImpl
-        ? await this.deps.fetchImpl(url.toString(), { method, headers, ...(bodyStr !== undefined ? { body: bodyStr } : {}), redirect: 'manual', signal, ...(mtls ? { mtls } : {}) } as RequestInit)
-        : mtls
-          ? await mtlsHttpsFetch(url, {
-            method, headers, ...(bodyStr !== undefined ? { body: bodyStr } : {}), signal, mtls,
-            allowPrivateHost: cfg.allowPrivateHost, ...(addrs ? { addrs } : {}),
-            ...(pinnedLookup ? { lookup: pinnedLookup } : {}), ...(validateRemoteIp ? { validateRemoteIp } : {}),
-          })
-          : await outboundHttpRequest(url, {
-            method, headers, ...(bodyStr !== undefined ? { body: bodyStr } : {}), signal,
-            ...(addrs ? { addrs } : {}), ...(pinnedLookup ? { lookup: pinnedLookup } : {}),
-            ...(validateRemoteIp ? { validateIp: validateRemoteIp } : {}),
-          })
+      const resp = await dispatchPreparedHttp(prep, { ...(bodyStr !== undefined ? { body: bodyStr } : {}), signal, fetchImpl: this.deps.fetchImpl })
       if (resp.status >= 300 && resp.status < 400) {
         const err = `已拒绝 ${resp.status} 重定向以防止 Token 泄露至第三方域名`
-        this.audit(cfg.id, method, normalizedPath, resp.status, false, err)
-        return { ok: false, connectorId: cfg.id, method, path: normalizedPath, status: resp.status, latencyMs: Date.now() - t0, body: '', wrapped: wrapUntrusted(cfg.id, err), error: err }
+        this.recordAudit(prep.cfg.id, prep.method, prep.normalizedPath, resp.status, false, err)
+        return { ok: false, connectorId: prep.cfg.id, method: prep.method, path: prep.normalizedPath, status: resp.status, latencyMs: Date.now() - t0, body: '', wrapped: wrapUntrusted(prep.cfg.id, err), error: err }
       }
       const { body: streamedBody, truncated } = await readStreamWithCap(resp, MAX_BODY_READ_BYTES)
       const contentType = resp.headers.get('content-type') ?? undefined
-      const verdict = validateConnectorHttpPayload({ method, status: resp.status, ...(contentType ? { contentType } : {}), body: streamedBody, truncated })
-      const cleanBody = scrubSecretsFromText(streamedBody, allSecrets).slice(0, MAX_RETURN_CHARS)
-      this.audit(cfg.id, method, normalizedPath, resp.status, verdict.ok, verdict.error)
-      return { ok: verdict.ok, connectorId: cfg.id, method, path: normalizedPath, status: resp.status, contentType, latencyMs: Date.now() - t0, body: cleanBody, wrapped: wrapUntrusted(cfg.id, cleanBody), ...(verdict.error ? { error: verdict.error } : {}) }
+      const verdict = validateConnectorHttpPayload({ method: prep.method, status: resp.status, ...(contentType ? { contentType } : {}), body: streamedBody, truncated })
+      const cleanBody = scrubSecretsFromText(streamedBody, prep.allSecrets).slice(0, MAX_RETURN_CHARS)
+      this.recordAudit(prep.cfg.id, prep.method, prep.normalizedPath, resp.status, verdict.ok, verdict.error)
+      return { ok: verdict.ok, connectorId: prep.cfg.id, method: prep.method, path: prep.normalizedPath, status: resp.status, contentType, latencyMs: Date.now() - t0, body: cleanBody, wrapped: wrapUntrusted(prep.cfg.id, cleanBody), ...(verdict.error ? { error: verdict.error } : {}) }
     } catch (err) {
-      const msg = scrubSecretsFromText(err instanceof Error ? err.message : String(err), allSecrets)
-      this.audit(cfg.id, method, normalizedPath, undefined, false, msg)
-      return { ok: false, connectorId: cfg.id, method, path: normalizedPath, latencyMs: Date.now() - t0, body: '', wrapped: wrapUntrusted(cfg.id, msg), error: msg }
+      const msg = scrubSecretsFromText(err instanceof Error ? err.message : String(err), prep.allSecrets)
+      this.recordAudit(prep.cfg.id, prep.method, prep.normalizedPath, undefined, false, msg)
+      return { ok: false, connectorId: prep.cfg.id, method: prep.method, path: prep.normalizedPath, latencyMs: Date.now() - t0, body: '', wrapped: wrapUntrusted(prep.cfg.id, msg), error: msg }
     }
   }
 
-  private audit(connectorId: string, method: ConnectorHttpMethod, path: string, status: number | undefined, ok: boolean, error?: string): void {
+  recordAudit(connectorId: string, method: ConnectorHttpMethod, path: string, status: number | undefined, ok: boolean, error?: string, extra?: { readonly via?: string; readonly threadId?: string }): void {
     this.deps.appender.append({
       id: `conn:${connectorId}:${Date.now()}:${randomBytes(3).toString('hex')}`, at: this.now().toISOString(), stream: `connector:${connectorId}`,
       type: 'connector.called', source: { kind: 'system', ref: 'connector-gateway' }, evidence: [], taint: 'untrusted',
-      payload: { connectorId, method, path, ...(status !== undefined ? { status } : {}), ok, ...(error ? { error } : {}) },
+      payload: { connectorId, method, path, ...(status !== undefined ? { status } : {}), ok, ...(error ? { error } : {}), ...(extra?.via ? { via: extra.via } : {}), ...(extra?.threadId ? { threadId: extra.threadId } : {}) },
     })
   }
 }

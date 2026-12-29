@@ -200,8 +200,9 @@ export function buildSandboxChildEnv(
   const pmCache = join(realTmp, 'pm-cache')
   return {
     ...safeBase, TMPDIR: realTmp, TEMP: realTmp, TMP: realTmp,
+    XDG_CACHE_HOME: pmCache,
     ...(opts?.preserveXdgConfig ? {} : {
-      XDG_CACHE_HOME: pmCache, XDG_DATA_HOME: join(pmCache, 'data'), XDG_CONFIG_HOME: join(pmCache, 'config'),
+      XDG_DATA_HOME: join(pmCache, 'data'), XDG_CONFIG_HOME: join(pmCache, 'config'),
     }),
     npm_config_cache: join(pmCache, 'npm'), PNPM_HOME: join(pmCache, 'pnpm'), COREPACK_HOME: join(pmCache, 'corepack'),
   }

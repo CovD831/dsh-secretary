@@ -13,7 +13,7 @@ export type IpGuard = (ip: string) => boolean | void
 export interface OutboundHttpOptions {
   readonly method?: string
   readonly headers?: Record<string, string>
-  readonly body?: string
+  readonly body?: string | Buffer
   readonly signal?: AbortSignal
   readonly addrs?: readonly LookupEntry[]
   readonly lookup?: RequestOptions['lookup']
@@ -201,7 +201,7 @@ export function outboundHttpRequest(url: URL, opts: OutboundHttpOptions = {}): P
   }
   const headers: Record<string, string> = { ...(opts.headers ?? {}) }
   if (opts.body !== undefined && !Object.keys(headers).some(k => k.toLowerCase() === 'content-length')) {
-    headers['Content-Length'] = String(Buffer.byteLength(opts.body, 'utf8'))
+    headers['Content-Length'] = String(Buffer.isBuffer(opts.body) ? opts.body.length : Buffer.byteLength(opts.body, 'utf8'))
   }
   const baseLookup = opts.lookup ?? (opts.addrs?.length ? (createPinnedLookup(opts.addrs) as unknown as RequestOptions['lookup']) : undefined)
   const servername = opts.servername ?? (isHttps && isIP(host) === 0 ? host : undefined)

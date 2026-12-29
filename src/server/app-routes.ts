@@ -3,7 +3,7 @@ import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { createEvalRoutes } from '../eval/index.ts'
 import { createModuleRoutes, type ModuleManager } from '../modules/index.ts'
 import type { CapabilityId } from '../policy.ts'
-import type { ConnectorGateway } from '../runtime/connectors/index.ts'
+import type { ConnectorGateway, ConnectorProxyServer } from '../runtime/connectors/index.ts'
 import type { PrivateVaultStore } from '../runtime/connectors/vault-items.ts'
 import type { DirectThreadManager, SideChatCompleteFn, ThreadRaceManager } from '../runtime/direct-threads/index.ts'
 import { runDoctorChecks } from '../runtime/doctor.ts'
@@ -29,7 +29,6 @@ import { createConnectorRoutes } from './connector-routes.ts'
 import { createEgoAccountRoutes } from './ego-account-routes.ts'
 import { createExtensibilityRoutes } from './extensibility-routes.ts'
 import { createFocusRoutes } from './focus-routes.ts'
-import { createGitHubRoutes } from './github-routes.ts'
 import type { ExtraRouteHandler, SecretaryHttpServer } from './http-server.ts'
 import { createImMonitorRoutes } from './im-monitor-routes.ts'
 import { createInboundSignalRoutes } from './inbound-signal-routes.ts'
@@ -67,6 +66,7 @@ export interface AppExtraRoutesDeps {
   readonly swarms: SwarmOrchestrator
   readonly watches: WatchManager
   readonly connectors: ConnectorGateway
+  readonly connectorProxy?: ConnectorProxyServer
   readonly vaultItems: PrivateVaultStore
   readonly skills: SkillRegistry
   readonly mcp: McpRegistry
@@ -89,10 +89,11 @@ export interface AppExtraRoutesDeps {
   readonly now?: () => Date
 }
 
-export function collectBlockedLocalPorts(serverPort: number, proxyOrigin?: string): number[] {
+export function collectBlockedLocalPorts(serverPort: number, ...proxyOrigins: readonly (string | undefined)[]): number[] {
   const ports: number[] = []
   if (serverPort > 0) ports.push(serverPort)
-  if (proxyOrigin) {
+  for (const proxyOrigin of proxyOrigins) {
+    if (!proxyOrigin) continue
     try {
       const p = Number(new URL(proxyOrigin).port)
       if (Number.isFinite(p) && p > 0) ports.push(p)
@@ -185,10 +186,10 @@ export function buildWrappedInterconnectSecretaryTools(
 }
 
 export function buildAppExtraRoutes(deps: AppExtraRoutesDeps): ExtraRouteHandler[] {
-  const { host, modules, threads, persistent, races, swarms, watches, connectors, vaultItems, skills, mcp, notifier, workflows, patrol, mobileAuth, mobileWan, envoyStore, envoyRunner, inboundSignals, imMonitor, egoAccounts, getServer } = deps
+  const { host, modules, threads, persistent, races, swarms, watches, connectors, connectorProxy, vaultItems, skills, mcp, notifier, workflows, patrol, mobileAuth, mobileWan, envoyStore, envoyRunner, inboundSignals, imMonitor, egoAccounts, getServer } = deps
   const node = mobileAuth.getNodeIdentity()
   const desiredListenHost = () => (mobileAuth.isEnabled() || envoyStore.isEnabled() || inboundSignals.isRemoteAllowed()) ? '0.0.0.0' : '127.0.0.1'
-  const blockedPorts = () => collectBlockedLocalPorts(getServer().port(), host.providers.proxy.getOrigin())
+  const blockedPorts = () => collectBlockedLocalPorts(getServer().port(), host.providers.proxy.getOrigin(), connectorProxy?.getOrigin())
   return [
     createV4MobileRoutes(mobileAuth, getServer, host.appender, mobileWan),
     createMemoryRoutes(host),
@@ -216,7 +217,6 @@ export function buildAppExtraRoutes(deps: AppExtraRoutesDeps): ExtraRouteHandler
     createBrowserCheckRoutes(host),
     createScreenRoutes(host),
     createVoiceRoutes({ stateDir: deps.stateDir, host, getVaultSecrets: () => connectors.vault.allValues(), ...(host.webFetchImpl ? { fetchImpl: host.webFetchImpl } : {}), ...(deps.now ? { now: () => deps.now!().getTime() } : {}) }),
-    createGitHubRoutes(host, threads, connectors),
     createNotificationRoutes(notifier),
     createRoutingRoutes(host),
     createWorkflowRoutes(host, workflows, threads),

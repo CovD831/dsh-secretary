@@ -4,6 +4,7 @@ import type { PreToolGuardPolicy } from '../../modules/flywheel.ts'
 import type { Settings } from '../../policy.ts'
 import { buildSensitiveStateDenyReadDirs } from '../../workspaces/general-space.ts'
 import { resolveCapabilitySandboxOpts } from '../capabilities.ts'
+import { acquireConnectorProxyLease, mergeEnvWithProxyLease, type ConnectorProxyLease, type ConnectorProxyServer } from '../connectors/index.ts'
 import { defaultAcpArgs, parseAcpUsage } from '../cli-adapters/acp-adapter.ts'
 import { spawnSandboxedCli, type SandboxedCliHandle, type SandboxedCliWaitResult } from '../cli-adapters/sandbox-cli.ts'
 import type { ExternalHarnessId, ExternalTokenUsage } from '../cli-adapters/types.ts'
@@ -23,7 +24,7 @@ import {
 
 export interface AcpDirectDriverDeps {
   readonly thread: ThreadRecord; readonly harness: ExternalHarnessId; readonly stateDir: string
-  readonly getSettings: () => Settings; readonly providers?: ProviderManager; readonly rulings: RulingManager
+  readonly getSettings: () => Settings; readonly providers?: ProviderManager; readonly connectorProxy?: ConnectorProxyServer; readonly rulings: RulingManager
   readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined; readonly getRiskOracle?: () => ToolRiskOracle | undefined
   readonly abortGraceMs?: number
 }
@@ -74,6 +75,8 @@ export class AcpDirectDriver implements DirectSessionDriver {
   private activeTurn?: PendingAcpTurn
   private abortTimer?: ReturnType<typeof setTimeout>
   private disposed = false
+  private proxyLease?: ConnectorProxyLease
+  private sentProxyHint = false
   private toolSeq = 0
   private readonly startedTools = new Map<string, { callId: string; name: string; startedAt: number }>()
   private readonly openToolsByName = new Map<string, Array<{ callId: string; name: string; startedAt: number }>>()
@@ -81,6 +84,7 @@ export class AcpDirectDriver implements DirectSessionDriver {
   constructor(private readonly deps: AcpDirectDriverDeps) {
     this.harness = deps.harness
     this.externalSessionId = deps.thread.externalSessionId
+    this.sentProxyHint = Boolean(deps.thread.externalSessionId)
   }
 
   isBusy(): boolean { return Boolean(this.activeTurn) }
@@ -95,6 +99,9 @@ export class AcpDirectDriver implements DirectSessionDriver {
     const providerId = this.deps.thread.provider || override?.providerId
     const overrideEnv = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, this.harness) : undefined
     const model = stripProviderModelPrefix(this.deps.thread.model || override?.model, providerId)
+    const strictIso = this.deps.thread.strictIsolation ?? Boolean(override?.strictIsolation)
+    const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId })
+    const cliEnv = mergeEnvWithProxyLease(overrideEnv, lease)
     const capSandbox = resolveCapabilitySandboxOpts(this.deps.thread.capabilities)
     let procRef: SandboxedCliHandle | undefined
 
@@ -118,8 +125,8 @@ export class AcpDirectDriver implements DirectSessionDriver {
       workDir: this.deps.thread.workDir, tempDir: join(this.deps.stateDir, 'task-tmp', this.deps.thread.id),
       extraDenyReadDirs: buildSensitiveStateDenyReadDirs(this.deps.stateDir),
       ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
-      ...(capSandbox.preserveXdgConfig ? { preserveXdgConfig: true } : {}),
-      isolatedHome: override?.isolatedHome, env: overrideEnv, stdin: 'pipe',
+      preserveXdgConfig: !strictIso || capSandbox.preserveXdgConfig,
+      isolatedHome: override?.isolatedHome, env: cliEnv, stdin: 'pipe',
       timeoutMs: 60 * 60_000, idleTimeoutMs: 20 * 60_000,
       onStdoutLine: line => rpc.handleLine(line),
       onPgid: pgid => (this.activeTurn?.callbacks ?? callbacks).onPgid?.(pgid),
@@ -138,8 +145,9 @@ export class AcpDirectDriver implements DirectSessionDriver {
       let sessRes: unknown
       if (this.externalSessionId && this.caps.loadSession) {
         sessRes = await rpc.request('session/load', { sessionId: this.externalSessionId, cwd: this.deps.thread.workDir, mcpServers })
-          .catch(() => rpc.request('session/new', { cwd: this.deps.thread.workDir, mcpServers }))
+          .catch(() => { this.sentProxyHint = false; return rpc.request('session/new', { cwd: this.deps.thread.workDir, mcpServers }) })
       } else {
+        this.sentProxyHint = false
         sessRes = await rpc.request('session/new', { cwd: this.deps.thread.workDir, mcpServers })
       }
       const sid = (isRec(sessRes) ? asStr(sessRes.sessionId) : undefined) ?? this.externalSessionId
@@ -247,8 +255,11 @@ export class AcpDirectDriver implements DirectSessionDriver {
         try {
           const { rpc, sessionId, caps } = await this.ensureSession(callbacks)
           if (turn.aborted) { this.settleTurn(turn, { assistantText: turn.assistantText, aborted: true }); return }
+          const promptInput = this.proxyLease && !this.sentProxyHint
+            ? (this.sentProxyHint = true, { ...input, prompt: `[凭据网关提示: 可用 $DSH_CONNECTOR_PROXY/c 查已存安全卡，调 API 指向 $DSH_CONNECTOR_PROXY/c/<id>/<path>；缺凭据可 POST $DSH_CONNECTOR_PROXY/c-prompt 弹加密卡，勿向老板要明文 Key]\n\n${input.prompt}` })
+            : input
           const promptRes = await rpc.request('session/prompt', {
-            sessionId, prompt: buildAcpPromptBlocks(input, caps.promptImage),
+            sessionId, prompt: buildAcpPromptBlocks(promptInput, caps.promptImage),
           }, 0)
           const rawUsage = isRec(promptRes) && promptRes.usage !== undefined ? promptRes.usage : undefined
           const finalUsage = parseAcpUsage(rawUsage) ?? turn.latestUsage
@@ -286,6 +297,7 @@ export class AcpDirectDriver implements DirectSessionDriver {
   async dispose(): Promise<void> {
     this.disposed = true
     await this.abort()
+    this.proxyLease?.revoke(); this.proxyLease = undefined
     this.resetProcess(this.proc, true)
   }
 }

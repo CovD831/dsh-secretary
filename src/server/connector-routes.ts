@@ -17,7 +17,7 @@ export interface ConnectorRoutesExtras {
 
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
 const optStr = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
-const VALID_PRESETS = new Set<ConnectorPresetId>(['github', 'gitee', 'zentao', 'cloudflare', 'vercel', 'custom'])
+const VALID_PRESETS = new Set<ConnectorPresetId>(['github', 'gitee', 'zentao', 'cloudflare', 'vercel', 'relay', 'custom'])
 const VALID_AUTH = new Set<ConnectorAuthKind>(['bearer', 'header', 'query', 'basic', 'key_secret_headers', 'none'])
 const VALID_KINDS = new Set<ConnectorKind>(['http', 'ssh', 'token', 'tls'])
 const VALID_SSH_AUTH = new Set(['private_key', 'password'])
@@ -38,7 +38,7 @@ function parseUpsertBody(id: string, b: Record<string, unknown>): UpsertConnecto
   const kind = optStr(b.kind) as ConnectorKind | undefined
   if (kind && !VALID_KINDS.has(kind)) throw httpErr(400, 'kind 仅支持 http / ssh / token / tls')
   const preset = optStr(b.preset) as ConnectorPresetId | undefined
-  if (preset && !VALID_PRESETS.has(preset)) throw httpErr(400, 'preset 仅支持 github / gitee / zentao / cloudflare / vercel / custom')
+  if (preset && !VALID_PRESETS.has(preset)) throw httpErr(400, 'preset 仅支持 github / gitee / zentao / cloudflare / vercel / relay / custom')
   const authKind = optStr(b.authKind) as ConnectorAuthKind | undefined
   if (authKind && !VALID_AUTH.has(authKind)) throw httpErr(400, 'authKind 仅支持 bearer / header / query / basic / key_secret_headers / none')
   const sshAuthType = optStr(b.sshAuthType) as 'private_key' | 'password' | undefined

@@ -8,6 +8,7 @@ import type { StateStore } from '../../storage/state-store.ts'
 import { ThreadStore } from '../../storage/thread-store.ts'
 import type { WorkspaceDef } from '../../workspaces/index.ts'
 import type { WorkerHarnessId } from '../cli-adapters/types.ts'
+import type { ConnectorProxyServer } from '../connectors/proxy.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
 import type { ProviderManager } from '../providers.ts'
 import type { RulingManager } from '../rulings.ts'
@@ -29,7 +30,7 @@ const IDLE_DRIVER_TTL_MS = 15 * 60_000
 
 export interface DirectThreadManagerDeps {
   readonly stateDir: string; readonly sessionsDir: string; readonly store: StateStore
-  readonly appender: SpineAppender; readonly bus: RuntimeEventBus; readonly providers: ProviderManager
+  readonly appender: SpineAppender; readonly bus: RuntimeEventBus; readonly providers: ProviderManager; readonly connectorProxy?: ConnectorProxyServer
   readonly rulings: RulingManager; readonly attachments: AttachmentStore; readonly getSettings: () => Settings
   readonly getExtraExtensions?: (ctx: { readonly mode: 'coding'; readonly taskId: string; readonly workDir: string }) => readonly InlineExtension[]
   readonly getExtraSkillPaths?: (ctx: { readonly workDir: string; readonly mode: 'coding' }) => readonly string[]
@@ -102,6 +103,7 @@ export class DirectThreadManager {
   async delete(id: string, opts?: { readonly discardUnmerged?: boolean }): Promise<boolean> {
     const cur = this.get(id)
     await this.releaseDriver(id)
+    this.deps.connectorProxy?.revokeByThread(id)
     const ok = this.threadStore.deleteThread(id)
     if (ok && cur) {
       await cleanupDeletedThreadArtifacts({

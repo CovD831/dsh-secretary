@@ -10,6 +10,7 @@ import { cleanupClaudePreToolHook, prepareClaudePreToolHook, type PreparedClaude
 import { inspectLocalHarnessConfig } from '../cli-adapters/local-config.ts'
 import { spawnSandboxedCli, type SandboxedCliHandle } from '../cli-adapters/sandbox-cli.ts'
 import { EXTERNAL_CAPABILITY_SPEND_PATTERNS, resolveCapabilitySandboxOpts } from '../capabilities.ts'
+import { acquireConnectorProxyLease, mergeEnvWithProxyLease, type ConnectorProxyLease, type ConnectorProxyServer } from '../connectors/index.ts'
 import { buildSensitiveStateDenyReadDirs } from '../../workspaces/general-space.ts'
 import type { ProviderManager } from '../providers.ts'
 import { formatTextAttachmentsExcerpt } from '../workspace-files.ts'
@@ -27,6 +28,7 @@ export interface ClaudeDirectDriverDeps {
   readonly stateDir: string
   readonly getSettings: () => Settings
   readonly providers?: ProviderManager
+  readonly connectorProxy?: ConnectorProxyServer
   readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined
   readonly probeEndpoint?: (opts: { providerId?: string; baseUrl?: string; timeoutMs: number }) => Promise<ClaudeEndpointProbeResult>
 }
@@ -91,6 +93,7 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
   private externalSessionId?: string
   private activeTurn?: ClaudePendingTurn
   private readonly abortedByProc = new Map<SandboxedCliHandle, ClaudePendingTurn>()
+  private proxyLease?: ConnectorProxyLease
   private disposed = false
 
   constructor(private readonly deps: ClaudeDirectDriverDeps) {
@@ -107,11 +110,13 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
     const overrideEnv = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, 'claude') : undefined
     const command = override?.command ?? 'claude'
     const strictIso = this.deps.thread.strictIsolation ?? Boolean(override?.strictIsolation)
+    const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId })
     const args: string[] = [
       '--print', '--input-format', 'stream-json', '--output-format', 'stream-json',
       '--include-partial-messages', '--verbose', '--permission-mode', 'acceptEdits',
     ]
     if (strictIso) args.push('--strict-mcp-config', '--disable-slash-commands')
+    if (lease) args.push('--append-system-prompt', lease.hint)
     const model = stripProviderModelPrefix(this.deps.thread.model || override?.model, providerId)
     if (model) args.push('--model', model)
     const effort = this.deps.thread.effort || override?.effort
@@ -141,13 +146,14 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
     args.push('--settings', this.overlaySettingsPath)
 
     const capSandbox = resolveCapabilitySandboxOpts(this.deps.thread.capabilities)
+    const cliEnv = mergeEnvWithProxyLease(overrideEnv, lease)
     const proc = spawnSandboxedCli({
       harness: 'claude', command, args, workDir: this.deps.thread.workDir,
       tempDir: join(this.deps.stateDir, 'task-tmp', this.deps.thread.id),
       extraDenyReadDirs: buildSensitiveStateDenyReadDirs(this.deps.stateDir),
       ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
-      ...(capSandbox.preserveXdgConfig ? { preserveXdgConfig: true } : {}),
-      isolatedHome: override?.isolatedHome, env: overrideEnv, stdin: 'pipe',
+      preserveXdgConfig: !strictIso || capSandbox.preserveXdgConfig,
+      isolatedHome: override?.isolatedHome, env: cliEnv, stdin: 'pipe',
       timeoutMs: 60 * 60_000, idleTimeoutMs: 20 * 60_000,
       onStdoutLine: line => this.handleLine(line, proc),
       onPgid: pgid => callbacks.onPgid?.(pgid),
@@ -259,6 +265,7 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
   async dispose(): Promise<void> {
     this.disposed = true
     await this.abort()
+    this.proxyLease?.revoke(); this.proxyLease = undefined
     this.proc?.terminate()
     this.proc = undefined
     this.cleanupFiles()

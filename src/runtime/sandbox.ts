@@ -41,6 +41,7 @@ export interface SandboxedBashOptions {
   readonly preserveXdgConfig?: boolean
   readonly filterOutput?: boolean
   readonly maxOutputChars?: number
+  readonly extraEnv?: Readonly<Record<string, string>>
 }
 
 /** 构造与 Pi ReadOperations 兼容的只读/编码预算读操作。 */
@@ -144,8 +145,9 @@ export function createSandboxedBashOperations(workDir: string, options: Sandboxe
       exec: (command, cwd, opts) => new Promise((resolveExec, rejectExec) => {
         if (opts.signal?.aborted) { resolveExec({ exitCode: 130 }); return }
         const leaseId = createProcLeaseId()
+        const baseEnv = options.extraEnv ? { ...(opts.env ?? process.env), ...options.extraEnv } : (opts.env ?? process.env)
         const child = spawn(SANDBOX_EXEC_BIN, ['-p', profile, shell, '-c', command], {
-          cwd, env: buildSandboxChildEnv(opts.env ?? process.env, realTmp, { preserveXdgConfig: options.preserveXdgConfig, leaseId }), detached: IS_POSIX, stdio: ['ignore', 'pipe', 'pipe'],
+          cwd, env: buildSandboxChildEnv(baseEnv, realTmp, { preserveXdgConfig: options.preserveXdgConfig, leaseId }), detached: IS_POSIX, stdio: ['ignore', 'pipe', 'pipe'],
         })
         let settled = false, killed = false, timer: ReturnType<typeof setTimeout> | undefined
         const acc = bufferOutput ? createOutputAccumulator(command, maxOut, spillDir, opts.onData) : undefined
@@ -176,7 +178,8 @@ export function createSandboxedBashOperations(workDir: string, options: Sandboxe
   return { mode: 'local-fallback', operations: { exec: async (cmd, cwd, opts) => {
     const timeout = opts.timeout && opts.timeout > 0 ? opts.timeout : defaultTimeoutSec
     const leaseId = createProcLeaseId()
-    const env = buildSandboxChildEnv(opts.env ?? process.env, undefined, { preserveXdgConfig: options.preserveXdgConfig, leaseId })
+    const baseEnv = options.extraEnv ? { ...(opts.env ?? process.env), ...options.extraEnv } : (opts.env ?? process.env)
+    const env = buildSandboxChildEnv(baseEnv, undefined, { preserveXdgConfig: options.preserveXdgConfig, leaseId })
     const onAbort = () => { void reapProcessTree(undefined, { leaseId }) }
     opts.signal?.addEventListener('abort', onAbort, { once: true })
     const acc = bufferOutput ? createOutputAccumulator(cmd, maxOut, fallbackSpillDir, opts.onData) : undefined

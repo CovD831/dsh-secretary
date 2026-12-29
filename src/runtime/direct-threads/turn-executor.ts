@@ -8,6 +8,7 @@ import type { SpineAppender } from '../../spine/types.ts'
 import type { ThreadStore } from '../../storage/thread-store.ts'
 import { hasAcpFlag } from '../cli-adapters/acp-adapter.ts'
 import type { ExternalHarnessId } from '../cli-adapters/types.ts'
+import type { ConnectorProxyServer } from '../connectors/proxy.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
 import type { ProviderManager } from '../providers.ts'
 import { capturePgidIdentity } from '../long-run-control.ts'
@@ -26,7 +27,7 @@ import type {
 } from './types.ts'
 
 export interface CreateDriverDeps {
-  readonly stateDir: string; readonly sessionsDir: string; readonly providers: ProviderManager
+  readonly stateDir: string; readonly sessionsDir: string; readonly providers: ProviderManager; readonly connectorProxy?: ConnectorProxyServer
   readonly bus: RuntimeEventBus; readonly appender: SpineAppender; readonly rulings: RulingManager; readonly getSettings: () => Settings
   readonly getExtraExtensions?: (ctx: { readonly mode: 'coding'; readonly taskId: string; readonly workDir: string }) => readonly InlineExtension[]
   readonly getExtraSkillPaths?: (ctx: { readonly workDir: string; readonly mode: 'coding' }) => readonly string[]
@@ -40,18 +41,18 @@ const ACP_DIRECT_HARNESSES = new Set(['mcode', 'omp', 'opencode', 'agy', 'gemini
 export function createDirectSessionDriver(rec: ThreadRecord, deps: CreateDriverDeps): DirectSessionDriver {
   if (deps.createDriverOverride) return deps.createDriverOverride(rec)
   if (rec.harness === 'pi') {
-    return new PiDirectDriver({ thread: rec, stateDir: deps.stateDir, sessionsDir: deps.sessionsDir, providers: deps.providers, bus: deps.bus, appender: deps.appender, rulings: deps.rulings, getSettings: deps.getSettings, getExtraExtensions: deps.getExtraExtensions, getExtraSkillPaths: deps.getExtraSkillPaths, getExtraWorkerTools: deps.getExtraWorkerTools, getRiskOracle: deps.getRiskOracle })
+    return new PiDirectDriver({ thread: rec, stateDir: deps.stateDir, sessionsDir: deps.sessionsDir, providers: deps.providers, connectorProxy: deps.connectorProxy, bus: deps.bus, appender: deps.appender, rulings: deps.rulings, getSettings: deps.getSettings, getExtraExtensions: deps.getExtraExtensions, getExtraSkillPaths: deps.getExtraSkillPaths, getExtraWorkerTools: deps.getExtraWorkerTools, getRiskOracle: deps.getRiskOracle })
   }
   if (rec.harness === 'claude') {
-    return new ClaudeDirectDriver({ thread: rec, stateDir: deps.stateDir, getSettings: deps.getSettings, providers: deps.providers, getPreToolPolicy: deps.getPreToolPolicy })
+    return new ClaudeDirectDriver({ thread: rec, stateDir: deps.stateDir, getSettings: deps.getSettings, providers: deps.providers, connectorProxy: deps.connectorProxy, getPreToolPolicy: deps.getPreToolPolicy })
   }
   if (rec.harness === 'codex') {
-    return new CodexAppServerDriver({ thread: rec, stateDir: deps.stateDir, getSettings: deps.getSettings, providers: deps.providers, rulings: deps.rulings, getPreToolPolicy: deps.getPreToolPolicy, getRiskOracle: deps.getRiskOracle })
+    return new CodexAppServerDriver({ thread: rec, stateDir: deps.stateDir, getSettings: deps.getSettings, providers: deps.providers, connectorProxy: deps.connectorProxy, rulings: deps.rulings, getPreToolPolicy: deps.getPreToolPolicy, getRiskOracle: deps.getRiskOracle })
   }
   if (ACP_DIRECT_HARNESSES.has(rec.harness) || (rec.harness === 'dsh' && hasAcpFlag(deps.getSettings().harnesses?.overrides?.dsh?.extraArgs))) {
-    return new AcpDirectDriver({ thread: rec, harness: rec.harness as ExternalHarnessId, stateDir: deps.stateDir, getSettings: deps.getSettings, providers: deps.providers, rulings: deps.rulings, getPreToolPolicy: deps.getPreToolPolicy, getRiskOracle: deps.getRiskOracle })
+    return new AcpDirectDriver({ thread: rec, harness: rec.harness as ExternalHarnessId, stateDir: deps.stateDir, getSettings: deps.getSettings, providers: deps.providers, connectorProxy: deps.connectorProxy, rulings: deps.rulings, getPreToolPolicy: deps.getPreToolPolicy, getRiskOracle: deps.getRiskOracle })
   }
-  return new ExternalDirectDriver({ thread: rec, harness: rec.harness as ExternalHarnessId, stateDir: deps.stateDir, getSettings: deps.getSettings, providers: deps.providers })
+  return new ExternalDirectDriver({ thread: rec, harness: rec.harness as ExternalHarnessId, stateDir: deps.stateDir, getSettings: deps.getSettings, providers: deps.providers, connectorProxy: deps.connectorProxy })
 }
 
 export interface ExecuteDirectTurnDeps {

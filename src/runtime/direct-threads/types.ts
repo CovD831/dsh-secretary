@@ -213,6 +213,14 @@ export interface NotificationItem {
   readonly message: string
 }
 
+export interface ConnectorPromptItem {
+  readonly id: string
+  readonly kind: 'connector_prompt'
+  readonly createdAt: string
+  readonly text: string
+  readonly prompt: Record<string, unknown>
+}
+
 export interface ErrorItem {
   readonly id: string
   readonly kind: 'error'
@@ -228,6 +236,7 @@ export type ThreadTimelineItem =
   | PermissionRequestItem
   | HandoffItem
   | NotificationItem
+  | ConnectorPromptItem
   | ErrorItem
 
 export interface StoredTimelineRow {

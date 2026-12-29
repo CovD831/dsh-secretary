@@ -503,3 +503,14 @@
 - **证伪单测**: `tests/v816-orca-coordination-idempotency.spec.ts`, `tests/v4-native-swarm.spec.ts`, `tests/v4-p1-notifications.spec.ts`, `tests/v4-thread-supervisor-bridge.spec.ts`, `tests/v78-proactive-briefing.spec.ts`
 - **淘汰条件**: 若未来多代理总线全面迁入带原生持久化幂等键、状态信令信道与端到端事件序号游标的分布式消息层，可简化应用层 `OperationIdempotencyGate` 与 `KV_NOTIFICATION_DEDUP` 持久化胶水（`Simplify`）。
 
+## [MECH-051] 原生能力直通松绑与本机回环连接器凭据代签网关（`/c/:id/*` + `/c-prompt`）
+- **状态**: active
+- **动作**: Add
+- **来源**: 解决“保护 URL/Key 安全卡不泄密”与“零阉割发挥 Claude/Codex/ACP/Pi 原生 CLI 与脚本能力”之间的架构矛盾 · `src/runtime/{process-control,sandbox,outbound-http}.ts` + `src/runtime/connectors/{presets,proxy-helpers,proxy,gateway,tools-exec,tools,index}.ts` + `src/runtime/direct-threads/{types,turn-executor,manager,pi-driver,claude-driver,codex-driver,acp-driver,external-driver}.ts` + `src/server/{app,app-routes,connector-routes}.ts` + `app/src/{types,types-connector}.ts` + `app/src/components/timeline/TimelineList.tsx`
+- **根因契约**: ① 此前 `buildSandboxChildEnv` 在未勾选特种能力包时一并覆盖 `XDG_CONFIG_HOME`/`XDG_DATA_HOME` 至空的 `pm-cache/config`，导致直连工位内原生工具链找不到用户 `~/.config` 配置而变相失能；现收窄为始终将 `XDG_CACHE_HOME` 重定向至 `pm-cache`，而在非 `strictIsolation` 直连工位保留宿主机只读 `XDG_CONFIG_HOME`/`XDG_DATA_HOME`；② 此前仅总秘与内置 Pi 拥有静态 JSON 封装的连接器工具，外部原生 CLI 既无法零明文调用已存网站 API/中转站，也无法在工位内弹出安全卡；现新增 `ConnectorProxyServer`（仅绑定 `127.0.0.1:0`），按线程签发短效 `cp_` 令牌并注入 `DSH_CONNECTOR_PROXY` + `DSH_CONNECTOR_TOKEN` 与静态提示，出站复归 `ConnectorGateway.prepareHttpCall`（共享域名锁定、DNS 固定 SSRF 拦截、`readOnly` 锁、`RulingManager` 审批、`3xx` 拒跟与 M0 `connector.called` 审计），文本/SSE 响应经跨 TCP 分包滑动窗口流式脱敏（`createSecretScrubStream`）、二进制响应无损直传，并支持工位内 `POST /c-prompt` 与 Pi `connector_prompt_connect` 即席发卡、工位 `dispose`/`delete` 即刻吊销令牌，同时将代理端口纳入 `collectBlockedLocalPorts` 防 `ego-browser` 探测。
+- **提升了什么**: Claude Code、Codex、ACP 与 Pi 直连工位无需再把真密钥写入子进程环境变量，即可用原生 `curl`、Python/Node 脚本及 SDK（含流式 SSE、二进制上传下载）调用任意网站 API 与 `relay` 中转站安全卡，并在缺少凭据时于当前工位时间线就地弹出加密填写卡；同时恢复本机非敏感 `XDG_CONFIG_HOME` 工具配置可见性，彻底消除包裹层隐性阉割。
+- **损害与代价**: 新增 `proxy-helpers.ts`（236 非空行）与 `proxy.ts`（237 非空行）及本机回环 HTTP 监听端口；所有经代理出站的文本响应强制 `accept-encoding: identity` 以便流式脱敏；大请求体上限默认 20MB。
+- **证伪单测**: `tests/v817-connector-loopback-proxy.spec.ts`, `tests/stage5b-e2e-fixes.spec.ts`, `tests/v4-profiles-gateways.spec.ts`, `tests/v4-phase3-connectors.spec.ts`, `tests/v88-e2e-wiring.spec.ts`
+- **淘汰条件**: 若未来所有受管外部 CLI 均原生支持标准化的宿主零明文凭据代签协议或统一的只读受控 MCP 传输层且不再需要本地 HTTP 代签通道，可将 `ConnectorProxyServer` 简化下线（`Simplify`）。
+
+

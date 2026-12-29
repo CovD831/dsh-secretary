@@ -5,7 +5,7 @@ import { isBlockedIp } from '../web-ssrf.ts'
 
 export type ConnectorKind = 'http' | 'ssh' | 'token' | 'tls'
 export type ConnectorAuthKind = 'bearer' | 'header' | 'query' | 'basic' | 'key_secret_headers' | 'none'
-export type ConnectorPresetId = 'github' | 'gitee' | 'zentao' | 'cloudflare' | 'vercel' | 'custom'
+export type ConnectorPresetId = 'github' | 'gitee' | 'zentao' | 'cloudflare' | 'vercel' | 'relay' | 'custom'
 export type ConnectorHttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
 export interface ConnectorRefTarget {
@@ -136,6 +136,7 @@ export const CONNECTOR_PRESETS: readonly ConnectorPreset[] = [
   { id: 'zentao', name: '禅道 API v1', description: '禅道需求/任务/缺陷拉单与进度回写（REST API v1 Token 头）', baseUrl: '', authKind: 'header', authHeaderName: 'Token', probePath: '/user', tokenHint: '填入禅道 API v1 Token（放入 Token 请求头；Base URL 填 https://<host>/api.php/v1）', permissionsHint: '建议使用最小权限协同账号，严禁自动合主干或关单' },
   { id: 'cloudflare', name: 'Cloudflare API', description: 'DNS 记录、Zones、Workers、缓存与隧道管理（API Token）', baseUrl: 'https://api.cloudflare.com/client/v4', authKind: 'bearer', probePath: '/user/tokens/verify', tokenHint: '填入 Cloudflare API Token（Bearer）', permissionsHint: '只读排查建议：Zone / DNS / Workers Scripts Read' },
   { id: 'vercel', name: 'Vercel API', description: '项目部署状态、域名与环境变量只读排查（Access Token）', baseUrl: 'https://api.vercel.com', authKind: 'bearer', probePath: '/v2/user', tokenHint: '填入 Vercel Account / Team Token', permissionsHint: '建议选择对应 Team 作用域（只读/部署状态查看）' },
+  { id: 'relay', name: 'AI 模型 / API 中转站', description: 'OpenAI / Anthropic 兼容中转站（生图、语音、Embedding 或多模型 REST API）', baseUrl: '', authKind: 'bearer', probePath: '/v1/models', tokenHint: '填入中转站 API Key（本地 AES-256-GCM 加密，工位仅拿到本机代签地址）' },
   { id: 'custom', name: '自定义服务器 / REST API', description: '任意带 Bearer / Header / Query Token 的云面板、自建服务器或业务 API', baseUrl: '', authKind: 'bearer', probePath: '/', tokenHint: '填入该服务的 API Token / Key' },
 ]
 

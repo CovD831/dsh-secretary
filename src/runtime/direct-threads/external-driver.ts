@@ -6,6 +6,7 @@ import { runExternalWorker } from '../cli-adapters/registry.ts'
 import type { ExternalHarnessId, HarnessEffort } from '../cli-adapters/types.ts'
 import { toTaskTokenUsage } from '../external-worker-exec.ts'
 import { resolveCapabilitySandboxOpts } from '../capabilities.ts'
+import { acquireConnectorProxyLease, mergeEnvWithProxyLease, type ConnectorProxyLease, type ConnectorProxyServer } from '../connectors/index.ts'
 import type { ProviderManager } from '../providers.ts'
 import {
   classifyToolCategory, stripProviderModelPrefix, type DirectSessionDriver, type DirectTurnCallbacks,
@@ -18,6 +19,7 @@ export interface ExternalDirectDriverDeps {
   readonly stateDir: string
   readonly getSettings: () => Settings
   readonly providers?: ProviderManager
+  readonly connectorProxy?: ConnectorProxyServer
 }
 
 function buildPrompt(input: DirectTurnInput): string {
@@ -39,6 +41,7 @@ export class ExternalDirectDriver implements DirectSessionDriver {
   private externalSessionId?: string
   private activeCtrl?: AbortController
   private activeDone?: Promise<void>
+  private proxyLease?: ConnectorProxyLease
   private disposed = false
 
   constructor(private readonly deps: ExternalDirectDriverDeps) {
@@ -58,7 +61,10 @@ export class ExternalDirectDriver implements DirectSessionDriver {
     const settings = this.deps.getSettings()
     const override = settings.harnesses?.overrides?.[this.harness]
     const providerId = this.deps.thread.provider || override?.providerId
-    const env = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, this.harness) : undefined
+    const baseEnv = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, this.harness) : undefined
+    const strictIso = this.deps.thread.strictIsolation ?? Boolean(override?.strictIsolation)
+    const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId })
+    const env = mergeEnvWithProxyLease(baseEnv, lease)
     const capSandbox = resolveCapabilitySandboxOpts(this.deps.thread.capabilities)
     const normalizedModel = stripProviderModelPrefix(this.deps.thread.model, providerId)
     const mergedCfg = {
@@ -83,7 +89,7 @@ export class ExternalDirectDriver implements DirectSessionDriver {
         tempDir: join(this.deps.stateDir, 'task-tmp', this.deps.thread.id),
         extraDenyReadDirs: buildSensitiveStateDenyReadDirs(this.deps.stateDir),
         ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
-        ...(capSandbox.preserveXdgConfig ? { preserveXdgConfig: true } : {}),
+        preserveXdgConfig: !strictIso || capSandbox.preserveXdgConfig,
         timeoutMs: 600_000,
         idleTimeoutMs: 300_000,
         ...(env ? { env } : {}),
@@ -166,5 +172,6 @@ export class ExternalDirectDriver implements DirectSessionDriver {
   async dispose(): Promise<void> {
     this.disposed = true
     this.activeCtrl?.abort()
+    this.proxyLease?.revoke(); this.proxyLease = undefined
   }
 }

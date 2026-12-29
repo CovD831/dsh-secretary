@@ -4,6 +4,7 @@ import type { PreToolGuardPolicy } from '../../modules/flywheel.ts'
 import type { ApprovalMode, Settings } from '../../policy.ts'
 import { buildSensitiveStateDenyReadDirs } from '../../workspaces/general-space.ts'
 import { buildCapabilityPrompt, resolveCapabilitySandboxOpts } from '../capabilities.ts'
+import { acquireConnectorProxyLease, mergeEnvWithProxyLease, type ConnectorProxyLease, type ConnectorProxyServer } from '../connectors/index.ts'
 import { buildCodexByokArgs } from '../cli-adapters/codex-adapter.ts'
 import { spawnSandboxedCli, type SandboxedCliHandle, type SandboxedCliWaitResult } from '../cli-adapters/sandbox-cli.ts'
 import type { ProviderManager } from '../providers.ts'
@@ -20,7 +21,7 @@ import {
 
 export interface CodexAppServerDriverDeps {
   readonly thread: ThreadRecord; readonly stateDir: string; readonly getSettings: () => Settings
-  readonly providers?: ProviderManager; readonly rulings: RulingManager
+  readonly providers?: ProviderManager; readonly connectorProxy?: ConnectorProxyServer; readonly rulings: RulingManager
   readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined; readonly getRiskOracle?: () => ToolRiskOracle | undefined
   readonly abortGraceMs?: number
 }
@@ -31,9 +32,7 @@ interface PendingCodexTurn {
   turnId?: string; assistantText: string; error?: string; aborted: boolean; settled: boolean
 }
 
-const DEFAULT_POLICY: PreToolGuardPolicy = {
-  forbiddenGlobs: [], allowedPrefixSets: [], rejectTraversal: true, forbidPatterns: [], commandContractEnforce: false,
-}
+const DEFAULT_POLICY: PreToolGuardPolicy = { forbiddenGlobs: [], allowedPrefixSets: [], rejectTraversal: true, forbidPatterns: [], commandContractEnforce: false }
 
 export class CodexAppServerDriver implements DirectSessionDriver {
   readonly harness = 'codex' as const
@@ -46,15 +45,14 @@ export class CodexAppServerDriver implements DirectSessionDriver {
   private activeTurn?: PendingCodexTurn
   private abortTimer?: ReturnType<typeof setTimeout>
   private disposed = false
+  private proxyLease?: ConnectorProxyLease
   private usageBaseline: CumulativeCodexUsage = EMPTY_CODEX_USAGE
   private readonly itemFilePaths = new Map<string, string[]>()
   private readonly toolStartedAt = new Map<string, { name: string; startedAt: number }>()
   private readonly cmdOutputTails = new Map<string, string>()
   private readonly streamedAgentItems = new Set<string>()
 
-  constructor(private readonly deps: CodexAppServerDriverDeps) {
-    this.externalSessionId = deps.thread.externalSessionId
-  }
+  constructor(private readonly deps: CodexAppServerDriverDeps) { this.externalSessionId = deps.thread.externalSessionId }
 
   isBusy(): boolean { return Boolean(this.activeTurn) }
 
@@ -74,6 +72,9 @@ export class CodexAppServerDriver implements DirectSessionDriver {
     const override = settings.harnesses?.overrides?.codex
     const providerId = this.deps.thread.provider || override?.providerId
     const overrideEnv = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, 'codex') : undefined
+    const strictIso = this.deps.thread.strictIsolation ?? Boolean(override?.strictIsolation)
+    const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId })
+    const cliEnv = mergeEnvWithProxyLease(overrideEnv, lease)
     const capSandbox = resolveCapabilitySandboxOpts(this.deps.thread.capabilities)
     let procRef: SandboxedCliHandle | undefined
     const rpc = new CodexRpcClient(line => procRef?.writeStdin(line), {
@@ -93,8 +94,8 @@ export class CodexAppServerDriver implements DirectSessionDriver {
       workDir: this.deps.thread.workDir, tempDir: join(this.deps.stateDir, 'task-tmp', this.deps.thread.id),
       extraDenyReadDirs: buildSensitiveStateDenyReadDirs(this.deps.stateDir),
       ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
-      ...(capSandbox.preserveXdgConfig ? { preserveXdgConfig: true } : {}),
-      isolatedHome: override?.isolatedHome, env: overrideEnv, stdin: 'pipe',
+      preserveXdgConfig: !strictIso || capSandbox.preserveXdgConfig,
+      isolatedHome: override?.isolatedHome, env: cliEnv, stdin: 'pipe',
       timeoutMs: 60 * 60_000, idleTimeoutMs: 20 * 60_000,
       onStdoutLine: line => rpc.handleLine(line),
       onPgid: pgid => (this.activeTurn?.callbacks ?? callbacks).onPgid?.(pgid),
@@ -110,10 +111,11 @@ export class CodexAppServerDriver implements DirectSessionDriver {
       rpc.notify('initialized')
       const model = stripProviderModelPrefix(this.deps.thread.model || override?.model, providerId)
       const capPrompt = buildCapabilityPrompt(this.deps.thread.capabilities, this.deps.thread.workDir)
+      const devInst = [capPrompt, lease?.hint].filter(Boolean).join('\n\n')
       const sandbox = proc.sandboxMode === 'macos-seatbelt' ? 'danger-full-access' : 'workspace-write'
       const common = {
         cwd: this.deps.thread.workDir, approvalPolicy: this.approvalPolicyFor(settings), sandbox,
-        ...(model ? { model } : {}), ...(capPrompt ? { developerInstructions: capPrompt } : {}),
+        ...(model ? { model } : {}), ...(devInst ? { developerInstructions: devInst } : {}),
       }
       const res = this.externalSessionId
         ? await rpc.request('thread/resume', { threadId: this.externalSessionId, ...common })
@@ -311,6 +313,7 @@ export class CodexAppServerDriver implements DirectSessionDriver {
   async dispose(): Promise<void> {
     this.disposed = true
     await this.abort()
+    this.proxyLease?.revoke(); this.proxyLease = undefined
     this.resetProcess(this.proc, true)
   }
 }
