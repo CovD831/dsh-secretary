@@ -5,6 +5,7 @@ import {
   createAgentSession, createBashToolDefinition, DefaultResourceLoader, SessionManager, SettingsManager,
   type AgentSession, type InlineExtension, type ToolDefinition,
 } from '@earendil-works/pi-coding-agent'
+import { MEMORY_TRUTH_HIERARCHY_NOTICE } from '../../memory/index.ts'
 import type { ApprovalMode, Settings } from '../../policy.ts'
 import type { SpineAppender } from '../../spine/types.ts'
 import { createTraceRecorderExtension } from '../../trace/recorder.ts'
@@ -13,7 +14,9 @@ import type { AssetPolicyStore } from '../asset-policy.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
 import type { ProviderManager } from '../providers.ts'
 import { resolveSessionMcpWiring, shutdownSessionExtensions } from '../mcp-registry.ts'
+import { createHostGlobalSkillsFilter } from '../process-control.ts'
 import type { RulingManager } from '../rulings.ts'
+import type { SkillRegistry } from '../skill-registry.ts'
 import { createBudgetedReadToolDefinition, createSandboxedBashOperations } from '../sandbox.ts'
 import { buildPiSessionSettings, formatPersonalizationPrompt } from '../settings-runtime.ts'
 import { buildCapabilityPrompt, resolveCapabilitySandboxOpts } from '../capabilities.ts'
@@ -39,6 +42,7 @@ export interface PiDirectDriverDeps {
   readonly appender: SpineAppender
   readonly rulings: RulingManager
   readonly assetPolicy?: AssetPolicyStore
+  readonly skills?: SkillRegistry
   readonly getSettings: () => Settings
   readonly getExtraExtensions?: (ctx: { readonly mode: 'coding'; readonly taskId: string; readonly workDir: string }) => readonly InlineExtension[]
   readonly getExtraSkillPaths?: (ctx: { readonly workDir: string; readonly mode: 'coding' }) => readonly string[]
@@ -151,13 +155,19 @@ export class PiDirectDriver implements DirectSessionDriver {
       cwd: this.deps.thread.workDir,
       agentDir,
       settingsManager: piSettings,
-      noExtensions: true,
-      noSkills: true,
+      noExtensions: strictIso,
+      noSkills: strictIso,
       noPromptTemplates: true,
       noThemes: true,
+      noContextFiles: strictIso,
+      skillsOverride: createHostGlobalSkillsFilter(skillPaths),
       ...(skillPaths.length ? { additionalSkillPaths: [...skillPaths] } : {}),
       systemPrompt: '你是运行在本地受控工作区的工程协作助手，具备文件读写、搜索与终端执行能力。请先查证再修改，简洁直接汇报结果与文件路径。',
-      appendSystemPrompt: [buildCodingEnvPrompt(this.deps.thread.workDir), ...(capPrompt ? [capPrompt] : []), ...(lease ? [lease.hint] : []), ...(pitfallPrompt ? [pitfallPrompt] : []), ...(persPrompt ? [persPrompt] : [])],
+      appendSystemPrompt: [
+        buildCodingEnvPrompt(this.deps.thread.workDir), MEMORY_TRUTH_HIERARCHY_NOTICE,
+        ...(this.deps.skills ? [this.deps.skills.buildSkillIndexPrompt(this.deps.thread.workDir, this.deps.thread.title, 3)] : []),
+        ...(capPrompt ? [capPrompt] : []), ...(lease ? [lease.hint] : []), ...(pitfallPrompt ? [pitfallPrompt] : []), ...(persPrompt ? [persPrompt] : []),
+      ].filter(Boolean),
       extensionFactories: [
         createTraceRecorderExtension({ appender: this.deps.appender, streamId: `thread:${this.deps.thread.id}` }),
         createContextMaskExtension(),

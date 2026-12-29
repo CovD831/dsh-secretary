@@ -50,6 +50,7 @@ export interface WorkbenchBusDeps {
   readonly setRecentSwarmPosts: Dispatch<SetStateAction<SwarmPostView[]>>
   readonly setProviders?: Dispatch<SetStateAction<ProviderSummary[]>>
   readonly onPatrolAlert?: (alert: PatrolAlertItem) => void
+  readonly onBrainStateChange?: (brain: { activeMode: 'fast' | 'plan'; planTopic?: string }) => void
   readonly refreshMemoryInbox: () => Promise<void>
 }
 
@@ -191,6 +192,10 @@ export function createWorkbenchBusHandler(deps: WorkbenchBusDeps): (ev: StreamEv
       if (deps.setProviders) void api.listProviders().then(deps.setProviders).catch(() => undefined)
     } else if (ev.type === 'memory.updated' || ev.type === 'memory.dream.completed' || ev.type === 'memory.attention.updated') {
       void deps.refreshMemoryInbox()
+    } else if (ev.type === 'brain.mode_changed') {
+      if (d.activeMode === 'fast' || d.activeMode === 'plan') {
+        deps.onBrainStateChange?.({ activeMode: d.activeMode, ...(typeof d.planTopic === 'string' && d.planTopic ? { planTopic: d.planTopic } : {}) })
+      }
     } else if (ev.type === 'inbound.signal' || ev.type === 'inbound.digest' || ev.type === 'im.inbox.updated') {
       void refreshImInbox()
     }

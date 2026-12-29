@@ -201,9 +201,23 @@ export function buildSandboxChildEnv(
   return {
     ...safeBase, TMPDIR: realTmp, TEMP: realTmp, TMP: realTmp,
     XDG_CACHE_HOME: pmCache,
-    ...(opts?.preserveXdgConfig ? {} : {
+    ...(opts?.preserveXdgConfig !== false ? {} : {
       XDG_DATA_HOME: join(pmCache, 'data'), XDG_CONFIG_HOME: join(pmCache, 'config'),
     }),
     npm_config_cache: join(pmCache, 'npm'), PNPM_HOME: join(pmCache, 'pnpm'), COREPACK_HOME: join(pmCache, 'corepack'),
   }
+}
+
+export function createHostGlobalSkillsFilter<T extends { readonly filePath: string }, D>(
+  extraSkillPaths: readonly string[],
+): (base: { skills: T[]; diagnostics: D[] }) => { skills: T[]; diagnostics: D[] } {
+  const hostGlobal = canonicalPath(join(homedir(), '.agents', 'skills')).replace(/\\/g, '/')
+  const allowed = extraSkillPaths.map(p => canonicalPath(p).replace(/\\/g, '/'))
+  return base => ({
+    ...base,
+    skills: base.skills.filter(s => {
+      const p = canonicalPath(s.filePath).replace(/\\/g, '/')
+      return (p !== hostGlobal && !p.startsWith(`${hostGlobal}/`)) || allowed.some(a => p === a || p.startsWith(`${a}/`))
+    }),
+  })
 }

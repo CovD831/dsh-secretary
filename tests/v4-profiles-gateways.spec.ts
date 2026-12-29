@@ -119,9 +119,9 @@ describe('Wave 1 & 2: Magpie 网关发现、工位预设、解封 CLI 与能力�
     expect(opts.extraWriteDirs).toContain('/Users/demo/.config/gflow')
     expect(opts.extraWriteDirs).toContain('/Users/demo/.config/colab-infra')
 
-    const preservedEnv = buildSandboxChildEnv({ XDG_CONFIG_HOME: '/Users/demo/.config' }, '/tmp/t', { preserveXdgConfig: true })
+    const preservedEnv = buildSandboxChildEnv({ XDG_CONFIG_HOME: '/Users/demo/.config' }, '/tmp/t')
     expect(preservedEnv.XDG_CONFIG_HOME).toBe('/Users/demo/.config')
-    const isolatedEnv = buildSandboxChildEnv({ XDG_CONFIG_HOME: '/Users/demo/.config' }, '/tmp/t')
+    const isolatedEnv = buildSandboxChildEnv({ XDG_CONFIG_HOME: '/Users/demo/.config' }, '/tmp/t', { preserveXdgConfig: false })
     expect(isolatedEnv.XDG_CONFIG_HOME).toBe('/tmp/t/pm-cache/config')
 
     expect(buildCapabilityPrompt(['gflow', 'colab'], '/tmp/w')).toContain('--max-credits')

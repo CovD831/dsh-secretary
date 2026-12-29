@@ -225,15 +225,24 @@ describe('Stage 5B P1-3: 外部 CLI 瘦身、实时流、限流/PGID、轨迹落
     mkdirSync(workDir, { recursive: true })
 
     const mockCodex = writeMockCli(dir, 'mock-codex-s5b', `
-      const prompt = process.argv[process.argv.length - 1];
-      console.log(JSON.stringify({ type: 'thread.started', thread_id: 'th-s5b' }));
-      if (prompt === 'rate-limit') {
-        console.log(JSON.stringify({ type: 'turn.failed', error: { message: '429 rate_limit exceeded, retry-after: 8' } }));
-        process.exit(1);
-      }
-      console.log(JSON.stringify({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'ok' } }));
-      console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 100, output_tokens: 20, cached_input_tokens: 30 } }));
-      console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 50, output_tokens: 10, cached_input_tokens: 10 } }));
+      const rl = require('node:readline').createInterface({ input: process.stdin });
+      rl.on('line', line => {
+        const msg = JSON.parse(line);
+        if (msg.method === 'initialize') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'mock-codex' } }));
+        else if (msg.method === 'thread/start') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'th-s5b' } } }));
+        else if (msg.method === 'turn/start') {
+          const text = msg.params.input[0].text;
+          console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 'turn-1', status: 'inProgress', items: [] } } }));
+          if (text === 'rate-limit') {
+            process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: 'th-s5b', turn: { id: 'turn-1', status: 'failed', error: { message: '429 rate_limit exceeded, retry-after: 8' } } } }) + '\\n', () => process.exit(1));
+            return;
+          }
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'item/completed', params: { item: { id: 'm1', type: 'agentMessage', text: 'ok' } } }));
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'thread/tokenUsage/updated', params: { threadId: 'th-s5b', turnId: 'turn-1', tokenUsage: { total: { inputTokens: 100, cachedInputTokens: 30, outputTokens: 20, totalTokens: 120 } } } }));
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'thread/tokenUsage/updated', params: { threadId: 'th-s5b', turnId: 'turn-1', tokenUsage: { total: { inputTokens: 150, cachedInputTokens: 40, outputTokens: 30, totalTokens: 180 } } } }));
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: 'th-s5b', turn: { id: 'turn-1', status: 'completed' } } }));
+        }
+      });
     `)
 
     const cxUsages: ExternalTokenUsage[] = []
@@ -427,9 +436,18 @@ describe('Stage 5B P1-3: 外部 CLI 瘦身、实时流、限流/PGID、轨迹落
 
     const mockCodexOk = writeMockCli(dir, 'mock-cx-retry-ok', `
       console.error('429 rate_limit transient warning, retrying');
-      console.log(JSON.stringify({ type: 'thread.started', thread_id: 'th-ok' }));
-      console.log(JSON.stringify({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'ok' } }));
-      console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5 } }));
+      const rl = require('node:readline').createInterface({ input: process.stdin });
+      rl.on('line', line => {
+        const msg = JSON.parse(line);
+        if (msg.method === 'initialize') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'mock-codex' } }));
+        else if (msg.method === 'thread/start') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'th-ok' } } }));
+        else if (msg.method === 'turn/start') {
+          console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 'turn-1', status: 'inProgress', items: [] } } }));
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'item/completed', params: { item: { id: 'm1', type: 'agentMessage', text: 'ok' } } }));
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'thread/tokenUsage/updated', params: { threadId: 'th-ok', turnId: 'turn-1', tokenUsage: { total: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } } } }));
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: 'th-ok', turn: { id: 'turn-1', status: 'completed' } } }));
+        }
+      });
     `)
     const cxRes = await runExternalWorker({ harness: 'codex', taskId: 't-b2-cx', mode: 'readonly', workDir, prompt: 'ok', config: { command: mockCodexOk } })
     expect(cxRes.exitCode).toBe(0)

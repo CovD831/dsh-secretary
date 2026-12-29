@@ -1,4 +1,5 @@
-/** 秘书任务查询脱敏与有界 JSON 负载格式化辅助。 */
+/** 秘书任务查询脱敏、活跃主题读取与有界 JSON 负载格式化辅助。 */
+import { listMemoryPages } from '../memory/index.ts'
 import { redactValue } from '../spine/redact.ts'
 import type { TaskRecord } from './worker-guard.ts'
 
@@ -113,4 +114,21 @@ export function formatTaskDetailPayload(
     truncated: true,
   }
   return { text: JSON.stringify([minimal]), details: [minimal] }
+}
+
+export async function collectActiveTopics(memoryDir: string, layer: 'm2' | 'm3', wsKey?: string): Promise<Array<{ topicKey: string; statement: string }>> {
+  const pages = await listMemoryPages(memoryDir, [layer]).catch(() => [])
+  const seen = new Set<string>(), out: Array<{ topicKey: string; statement: string }> = []
+  for (const p of pages) {
+    if (p.page.layer !== layer) continue
+    for (const e of p.page.entries) {
+      const tk = e.topicKey?.trim()
+      if (e.invalidatedBy || !tk || (layer === 'm3' && wsKey && e.scope !== `workspace:${wsKey}`)) continue
+      const sig = `${tk}\0${e.statement}`
+      if (seen.has(sig)) continue
+      seen.add(sig)
+      out.push({ topicKey: tk, statement: e.statement })
+    }
+  }
+  return out
 }

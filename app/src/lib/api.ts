@@ -58,7 +58,12 @@ export type ScreenFrameResult =
 export const api = {
   ...swarmApi,
   ...mobileApi,
-  health: () => request<{ ok: boolean; latestSeq: number; chatInFlight: boolean }>('/api/health'),
+  health: () => request<{ ok: boolean; latestSeq: number; chatInFlight: boolean; brain?: { activeMode: 'fast' | 'plan'; planTopic?: string; activeEngine?: string; busy?: boolean } }>('/api/health'),
+  getBrainState: () => request<{ ok: boolean; activeMode: 'fast' | 'plan'; planTopic?: string; activeEngine?: string; busy?: boolean }>('/api/chat/brain'),
+  setBrainMode: (mode: 'fast' | 'plan', opts?: { topic?: string; newTopic?: boolean }) =>
+    request<{ ok: boolean; activeMode: 'fast' | 'plan'; planTopic?: string; activeEngine?: string; busy?: boolean }>('/api/chat/brain/mode', { method: 'POST', body: JSON.stringify({ mode, ...(opts?.topic !== undefined ? { topic: opts.topic } : {}), ...(opts?.newTopic ? { newTopic: true } : {}) }) }),
+  getHarnessParity: (refresh = false) => request<{ ok: boolean; items: readonly Record<string, unknown>[]; probes: readonly HarnessProbe[] }>(`/api/harnesses/parity${refresh ? '?refresh=1' : ''}`),
+  compactThread: (id: string) => request<{ ok: boolean; summary?: string; error?: string }>(`/api/threads/${encodeURIComponent(id)}/compact`, { method: 'POST', body: '{}' }),
   getSettings: () => request<AppSettings>('/api/settings'),
   patchSettings: (patch: Record<string, unknown>) => request<AppSettings>('/api/settings', { method: 'PATCH', body: JSON.stringify(patch) }),
   listProviders: () => request<{ items?: ProviderSummary[]; providers?: ProviderSummary[] }>('/api/providers').then(r => r.items ?? r.providers ?? []),

@@ -1,3 +1,4 @@
+import { buildAcpMcpServers, buildAcpPromptBlocks, parseAcpCapabilities } from '../direct-threads/acp-rpc.ts'
 import { billableTokensOf, detectQuotaError, spawnSandboxedCli } from './sandbox-cli.ts'
 import type {
   ExternalHarnessId, ExternalQuotaError, ExternalTokenUsage, ExternalWorkerRunInput, ExternalWorkerRunResult,
@@ -246,19 +247,23 @@ export async function runAcpAdapter(input: ExternalWorkerRunInput): Promise<Exte
   let rpcError: string | undefined
   let rpcCompleted = false
   try {
-    await sendRequest('initialize', {
+    const initRes = await sendRequest('initialize', {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
     })
+    const caps = parseAcpCapabilities(initRes)
+    const mcpServers = input.mcpServers
+      ? input.mcpServers.filter(s => s['type'] !== 'http' || caps.mcpHttp)
+      : (input.stateDir ? buildAcpMcpServers(input.stateDir, caps, { readOnly: input.mode === 'readonly', ...(input.hostMcp ? { hostMcp: input.hostMcp } : {}) }) : [])
     const sessRes = input.resumeSessionId
-      ? await sendRequest('session/load', { sessionId: input.resumeSessionId, cwd: input.workDir, mcpServers: [] })
-      : await sendRequest('session/new', { cwd: input.workDir, mcpServers: [] })
+      ? await sendRequest('session/load', { sessionId: input.resumeSessionId, cwd: input.workDir, mcpServers })
+      : await sendRequest('session/new', { cwd: input.workDir, mcpServers })
     externalSessionId = (isRec(sessRes) ? asStr(sessRes.sessionId) : undefined) ?? input.resumeSessionId
     if (externalSessionId) input.onSessionId?.(externalSessionId)
 
     const promptRes = await sendRequest('session/prompt', {
       sessionId: externalSessionId,
-      prompt: [{ type: 'text', text: input.prompt }],
+      prompt: buildAcpPromptBlocks({ prompt: input.prompt, ...(input.attachments ? { attachments: input.attachments } : {}) }, caps.promptImage),
     })
     if (isRec(promptRes) && promptRes.usage !== undefined) recordUsage(promptRes.usage)
     if (!budgetExceeded) rpcCompleted = true

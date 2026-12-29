@@ -122,6 +122,14 @@ function inspectMcodeConfig(home: string): HarnessDetectedConfig | undefined {
   return undefined
 }
 
+function inspectFirstJsonConfig(candidates: ReadonlyArray<readonly [string, string]>): HarnessDetectedConfig | undefined {
+  for (const [source, cfgPath] of candidates) {
+    const hit = inspectJsonModelConfig(cfgPath, source)
+    if (hit) return hit
+  }
+  return undefined
+}
+
 export function inspectLocalHarnessConfig(
   id: WorkerHarnessId,
   homeDir = homedir(),
@@ -132,8 +140,12 @@ export function inspectLocalHarnessConfig(
     case 'mcode': return inspectMcodeConfig(homeDir)
     case 'opencode': return inspectJsonModelConfig(join(homeDir, '.config', 'opencode', 'opencode.json'), '~/.config/opencode/opencode.json')
     case 'omp': return inspectJsonModelConfig(join(homeDir, '.omp', 'settings.json'), '~/.omp/settings.json')
-    case 'gemini':
-    case 'agy': return inspectJsonModelConfig(join(homeDir, '.gemini', 'settings.json'), '~/.gemini/settings.json')
+    case 'agy': return inspectFirstJsonConfig([
+      ['~/.gemini/antigravity-cli/settings.json', join(homeDir, '.gemini', 'antigravity-cli', 'settings.json')],
+      ['~/.gemini/config/settings.json', join(homeDir, '.gemini', 'config', 'settings.json')],
+      ['~/.gemini/settings.json', join(homeDir, '.gemini', 'settings.json')],
+    ])
+    case 'gemini': return inspectJsonModelConfig(join(homeDir, '.gemini', 'settings.json'), '~/.gemini/settings.json')
     case 'dsh':
     case 'pi':
       return undefined
@@ -185,8 +197,13 @@ export function inspectLocalHarnessAuth(
       if (process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN) return { hasNativeAuth: true, detail: '已检测到 Anthropic 环境变量凭据' }
       return { hasNativeAuth: false }
     }
-    case 'gemini':
     case 'agy':
+      if (hasNonEmptyFile(join(homeDir, '.gemini', 'antigravity-cli', 'oauth_creds.json')) || hasNonEmptyFile(join(homeDir, '.gemini', 'config', 'oauth_creds.json')) || hasNonEmptyFile(join(homeDir, '.gemini', 'oauth_creds.json')) || hasNonLockAuthEntries(join(homeDir, '.gemini', 'antigravity-cli')) || hasNonLockAuthEntries(join(homeDir, '.gemini', 'config'))) {
+        return { hasNativeAuth: true, detail: '已检测到 Antigravity（Gemini 订阅）原生登录与配置' }
+      }
+      if (process.env.GEMINI_API_KEY || detected?.model) return { hasNativeAuth: true, detail: '已检测到环境变量或 Antigravity 本地配置' }
+      return { hasNativeAuth: false }
+    case 'gemini':
       if (hasNonEmptyFile(join(homeDir, '.gemini', 'oauth_creds.json'))) return { hasNativeAuth: true, detail: '已检测到 Google 原生 OAuth 登录态' }
       if (process.env.GEMINI_API_KEY || detected?.model) return { hasNativeAuth: true, detail: '已检测到环境变量或本地配置' }
       return { hasNativeAuth: false }

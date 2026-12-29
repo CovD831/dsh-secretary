@@ -81,8 +81,13 @@ export function canCallerReadEntry(
       if (!caller.workspaceId || entry.scope !== `workspace:${caller.workspaceId}`) return false
     }
     if (layer === 'm3') {
-      if (!caller.workspaceId || entry.scope !== `workspace:${caller.workspaceId}`) return false
-      if (relPath && relPath.split('/')[1] !== caller.workspaceId) return false
+      if (entry.scope.startsWith('asset:')) {
+        const expectedDir = `asset_${entry.scope.slice(6)}`
+        if (relPath && relPath.split('/')[1] !== expectedDir) return false
+      } else {
+        if (!caller.workspaceId || entry.scope !== `workspace:${caller.workspaceId}`) return false
+        if (relPath && relPath.split('/')[1] !== caller.workspaceId) return false
+      }
     }
   }
   return true

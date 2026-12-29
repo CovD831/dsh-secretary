@@ -11,6 +11,7 @@ export interface SecretaryChatOptions {
   readonly files?: readonly string[]
   readonly attachmentIds?: readonly string[]
   readonly clientMsgId?: string
+  readonly mode?: 'fast' | 'plan'
 }
 
 export interface SecretaryImageBlock {
@@ -23,6 +24,8 @@ export interface PreparedSecretaryTurn {
   readonly cleanText: string
   readonly promptText: string
   readonly workspaceId?: string
+  readonly requestedMode?: 'fast' | 'plan'
+  readonly slashMode?: 'fast' | 'plan'
   readonly images: readonly SecretaryImageBlock[]
   readonly bossMeta?: Record<string, unknown>
 }
@@ -50,8 +53,12 @@ export function prepareSecretaryChatTurn(input: {
   readonly workspaces: readonly WorkspaceDef[]
   readonly attachments: AttachmentStore
 }): PreparedSecretaryTurn {
-  const cleanText = input.text.trim()
-  if (!cleanText) throw Object.assign(new Error('消息不能为空'), { statusCode: 400 })
+  const rawTrimmed = input.text.trim()
+  if (!rawTrimmed) throw Object.assign(new Error('消息不能为空'), { statusCode: 400 })
+  const slashMatch = /^\/(plan|fast)(?:\s+([\s\S]*))?$/i.exec(rawTrimmed)
+  const slashMode = slashMatch ? (slashMatch[1]!.toLowerCase() as 'fast' | 'plan') : undefined
+  const cleanText = slashMatch ? (slashMatch[2] ?? '').trim() : rawTrimmed
+  const requestedMode = slashMode ?? input.opts?.mode
 
   const reqWs = input.opts?.workspaceId?.trim() || undefined
   const pinnedWs = reqWs ? input.workspaces.find(w => w.id === reqWs) : undefined
@@ -78,17 +85,18 @@ export function prepareSecretaryChatTurn(input: {
   const rawCid = typeof input.opts?.clientMsgId === 'string' ? input.opts.clientMsgId.replace(/[^\x21-\x7e]/g, '').slice(0, 64) : ''
   const clientMsgId = rawCid || undefined
   const promptText = hints.length > 0 ? `${hints.join('\n\n')}\n\n${cleanText}` : cleanText
-  const hasMeta = Boolean(pinnedWs || files.length > 0 || attRefs.length > 0 || clientMsgId)
+  const hasMeta = Boolean(pinnedWs || files.length > 0 || attRefs.length > 0 || clientMsgId || requestedMode === 'plan')
   const bossMeta = hasMeta
     ? {
         ...(pinnedWs ? { workspaceId: pinnedWs.id } : {}),
         ...(files.length > 0 ? { files } : {}),
         ...(attRefs.length > 0 ? { attachments: attRefs } : {}),
         ...(clientMsgId ? { clientMsgId } : {}),
+        ...(requestedMode === 'plan' ? { brainMode: 'plan' } : {}),
       }
     : undefined
 
-  return { cleanText, promptText, workspaceId: pinnedWs?.id, images, bossMeta }
+  return { cleanText, promptText, workspaceId: pinnedWs?.id, requestedMode, slashMode, images, bossMeta }
 }
 
 export function buildSecretaryErrorFeedEntry(input: {

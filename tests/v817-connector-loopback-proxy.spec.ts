@@ -55,14 +55,14 @@ function makeCore() {
 }
 
 describe('MECH-051: Native-first XDG passthrough & Loopback Connector Proxy', () => {
-  it('buildSandboxChildEnv preserves XDG_CONFIG_HOME/XDG_DATA_HOME when preserveXdgConfig=true while keeping XDG_CACHE_HOME in pm-cache', () => {
-    const preserved = buildSandboxChildEnv({ XDG_CONFIG_HOME: '/Users/demo/.config', XDG_DATA_HOME: '/Users/demo/.local/share' }, '/tmp/sb-1', { preserveXdgConfig: true })
+  it('buildSandboxChildEnv preserves XDG_CONFIG_HOME/XDG_DATA_HOME by default while keeping XDG_CACHE_HOME in pm-cache', () => {
+    const preserved = buildSandboxChildEnv({ XDG_CONFIG_HOME: '/Users/demo/.config', XDG_DATA_HOME: '/Users/demo/.local/share' }, '/tmp/sb-1')
     expect(preserved.XDG_CONFIG_HOME).toBe('/Users/demo/.config')
     expect(preserved.XDG_DATA_HOME).toBe('/Users/demo/.local/share')
     expect(preserved.XDG_CACHE_HOME).toBe('/tmp/sb-1/pm-cache')
     expect(preserved.TMPDIR).toBe('/tmp/sb-1')
 
-    const isolated = buildSandboxChildEnv({ XDG_CONFIG_HOME: '/Users/demo/.config', XDG_DATA_HOME: '/Users/demo/.local/share' }, '/tmp/sb-1')
+    const isolated = buildSandboxChildEnv({ XDG_CONFIG_HOME: '/Users/demo/.config', XDG_DATA_HOME: '/Users/demo/.local/share' }, '/tmp/sb-1', { preserveXdgConfig: false })
     expect(isolated.XDG_CONFIG_HOME).toBe('/tmp/sb-1/pm-cache/config')
     expect(isolated.XDG_DATA_HOME).toBe('/tmp/sb-1/pm-cache/data')
     expect(isolated.XDG_CACHE_HOME).toBe('/tmp/sb-1/pm-cache')

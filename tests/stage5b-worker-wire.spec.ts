@@ -219,9 +219,18 @@ describe('Stage 5B Wave 2A: Worker 调度与执行内核总接线', () => {
       const payload = n === 1
         ? { verdict: 'request_changes', summary: 'fix src/app.ts', findings: [{ severity: 'high', file: 'src/app.ts', line: 1, issue: 'missing fixed export', evidence: 'src/app.ts:1' }] }
         : { verdict: 'approve', summary: 'clean', findings: [] };
-      console.log(JSON.stringify({ type: 'thread.started', thread_id: 'rev-s-' + n }));
-      console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(payload) } }));
-      console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5 } }));
+      const rl = require('node:readline').createInterface({ input: process.stdin });
+      rl.on('line', line => {
+        const msg = JSON.parse(line);
+        if (msg.method === 'initialize') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'mock-codex' } }));
+        else if (msg.method === 'thread/start') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'rev-s-' + n } } }));
+        else if (msg.method === 'turn/start') {
+          console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 't1', status: 'inProgress', items: [] } } }));
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'item/completed', params: { item: { id: 'm1', type: 'agentMessage', text: JSON.stringify(payload) } } }));
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'thread/tokenUsage/updated', params: { threadId: 'rev-s-' + n, turnId: 't1', tokenUsage: { total: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } } } }));
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: 'rev-s-' + n, turn: { id: 't1', status: 'completed' } } }));
+        }
+      });
     `)
 
     let deposits: PostHocDepositEntry[] = []

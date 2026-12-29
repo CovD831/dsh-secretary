@@ -84,6 +84,10 @@ export interface ExternalWorkerRunInput {
   readonly workDir: string
   readonly prompt: string
   readonly resumeSessionId?: string
+  readonly stateDir?: string
+  readonly mcpServers?: readonly Record<string, unknown>[]
+  readonly hostMcp?: Record<string, unknown>
+  readonly attachments?: readonly { readonly id: string; readonly path: string; readonly mimeType: string; readonly name: string }[]
   readonly tempDir?: string
   readonly extraWriteDirs?: readonly string[]
   readonly extraDenyReadDirs?: readonly string[]

@@ -98,3 +98,13 @@ export function buildAssetsSummary(deps: AssetsSummaryDeps): AssetsSummaryRespon
   const gwOrigin = deps.providers?.gateway.getOrigin()
   return { ok: true, generatedAt: (deps.now?.() ?? new Date()).toISOString(), vault, gateway: { active: Boolean(deps.providers?.gateway.isRunning()), ...(gwOrigin ? { origin: gwOrigin } : {}) }, items, counts }
 }
+
+/** 供总秘/深谋系统前缀注入的极简零明文资产摘要（<=500 字，具体细节按需调 asset_list）。 */
+export function formatCompactAssetsSnapshot(summary: AssetsSummaryResponse): string {
+  const c = summary.counts
+  const readyNames = summary.items.filter(i => i.status === 'ready' && i.kind !== 'model' && i.kind !== 'workspace' && i.kind !== 'media').slice(0, 6).map(i => i.name)
+  const head = `可用资产索引：模型 ${c.model} / 连接器 ${c.connector} / MCP ${c.mcp} / 网页账号 ${c.web_account} / 工作区 ${c.workspace}（零明文详情按需调 asset_list）`
+  const tail = readyNames.length > 0 ? `\n已就绪连接能力：${readyNames.join('、')}` : ''
+  const full = `${head}${tail}`
+  return full.length <= 500 ? full : `${full.slice(0, 497)}…`
+}

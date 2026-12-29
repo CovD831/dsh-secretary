@@ -29,8 +29,8 @@ export function formatWorkspaceSnapshot(workspaces: readonly WorkspaceEntry[]): 
     : '当前尚未配置工作区。'
 }
 
-export function buildStaticSecretaryAppendPrompt(workspaces: readonly WorkspaceEntry[], residentSection: string, personalizationSection = ''): string[] {
-  return [formatWorkspaceSnapshot(workspaces), residentSection.trim(), personalizationSection.trim()].filter(Boolean)
+export function buildStaticSecretaryAppendPrompt(workspaces: readonly WorkspaceEntry[], residentSection: string, personalizationSection = '', assetsSnapshot = ''): string[] {
+  return [formatWorkspaceSnapshot(workspaces), residentSection.trim(), personalizationSection.trim(), assetsSnapshot.trim()].filter(Boolean)
 }
 
 export function clipPendingTaskContext(text: string, maxChars = MAX_PENDING_TASK_CONTEXT_CHARS): string {
@@ -67,7 +67,7 @@ export interface SecretaryContextExtensionDeps {
   readonly getPersonalization?: () => string; readonly initialPersonalization?: string
   readonly onCompactionDream?: (sessionId: string) => void
   readonly onTurnRecall?: (entries: readonly RecalledMemorySummary[]) => void
-  readonly initialWorkspaceSnapshot?: string; readonly initialResidentSection?: string
+  readonly initialWorkspaceSnapshot?: string; readonly initialResidentSection?: string; readonly initialAssetsSnapshot?: string; readonly getAssetsSnapshot?: () => string
   readonly distillWaitMs?: number; readonly maxPendingChars?: number; readonly now?: () => Date
 }
 
@@ -76,7 +76,7 @@ export function createSecretaryMemoryExtension(deps: SecretaryContextExtensionDe
   let lastResidentSnapshot = (deps.initialResidentSection ?? deps.epochInjector.residentSection()).trim()
   const staticPersonalization = (deps.initialPersonalization ?? deps.getPersonalization?.() ?? '').trim()
   let lastPersonalization = staticPersonalization
-  let lastUnmergedSnapshot = '', pendingCompactionContext = '', lastInjectedDateKey = ''
+  let lastUnmergedSnapshot = '', pendingCompactionContext = '', lastInjectedDateKey = '', lastAssetsSnapshot = (deps.initialAssetsSnapshot ?? '').trim()
   const waitCapMs = deps.distillWaitMs ?? PENDING_DISTILL_WAIT_MS
   const maxPendingChars = deps.maxPendingChars ?? MAX_PENDING_TASK_CONTEXT_CHARS
 
@@ -123,10 +123,11 @@ export function createSecretaryMemoryExtension(deps: SecretaryContextExtensionDe
         }
         if (deps.getPersonalization) {
           const curPers = deps.getPersonalization().trim()
-          if (curPers !== lastPersonalization) {
-            lastPersonalization = curPers
-            parts.push(`[用户偏好与规则更新]\n${curPers || '（已清空自定义偏好与规则）'}`)
-          }
+          if (curPers !== lastPersonalization) { lastPersonalization = curPers; parts.push(`[用户偏好与规则更新]\n${curPers || '（已清空自定义偏好与规则）'}`) }
+        }
+        if (deps.getAssetsSnapshot) {
+          const curAssets = deps.getAssetsSnapshot().trim()
+          if (curAssets !== lastAssetsSnapshot) { lastAssetsSnapshot = curAssets; if (curAssets) parts.push(`[可用资产变动]\n${curAssets}`) }
         }
         if (delta.text.trim()) parts.push(delta.text.trim())
         const pendingTasks = clipPendingTaskContext(rawPending, maxPendingChars)

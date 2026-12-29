@@ -16,7 +16,7 @@ import type { AcceptanceGate } from './acceptance-settle.ts'
 import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
 import { isQuotaRateLimitError } from './long-run-control.ts'
 import { resolveSessionMcpWiring, shutdownSessionExtensions } from './mcp-registry.ts'
-import { createInactivityWatchdog, DEFAULT_IDLE_TIMEOUT_MS, type InactivityWatchdog } from './process-control.ts'
+import { createHostGlobalSkillsFilter, createInactivityWatchdog, DEFAULT_IDLE_TIMEOUT_MS, type InactivityWatchdog } from './process-control.ts'
 import { isRoleFallbackError } from './provider-role-resolver.ts'
 import type { ProviderManager } from './providers.ts'
 import type { RulingManager } from './rulings.ts'
@@ -86,12 +86,13 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
 
   try {
     while (true) {
+      const strictIso = initial.strictIsolation === true
       const sandbox = (initial.mode === 'coding' || initial.capabilities?.some(c => c === 'gflow' || c === 'colab' || c === 'github' || c === 'cloudflare'))
         ? createSandboxedBashOperations(initial.workDir, {
             ...(taskTempDir ? { tempDir: taskTempDir } : {}),
             ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
             extraDenyReadDirs: buildSensitiveStateDenyReadDirs(ctx.stateDir),
-            ...(capSandbox.preserveXdgConfig ? { preserveXdgConfig: true } : {}),
+            preserveXdgConfig: !strictIso || capSandbox.preserveXdgConfig,
           })
         : undefined
       let activeWatchdog: InactivityWatchdog | undefined, rejectedSummary: string | undefined
@@ -126,7 +127,8 @@ export async function executePiTask(ctx: ExecutePiTaskContext): Promise<TaskReco
       const mkSettleHook = (name: string, fn: () => void): InlineExtension => ({ name, hidden: true, factory: pi => { pi.on('agent_before_settle', () => { fn(); return undefined }) } })
       const piSettings = SettingsManager.inMemory(buildPiSessionSettings(settings, 'worker')), persPrompt = formatPersonalizationPrompt(settings, 'worker')
       const loader = new DefaultResourceLoader({
-        cwd: initial.workDir, agentDir, settingsManager: piSettings, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+        cwd: initial.workDir, agentDir, settingsManager: piSettings, noExtensions: strictIso, noSkills: strictIso, noPromptTemplates: true, noThemes: true, noContextFiles: strictIso,
+        skillsOverride: createHostGlobalSkillsFilter(extraSkillPaths),
         ...(extraExtPaths.length ? { additionalExtensionPaths: extraExtPaths } : {}), ...(extraSkillPaths.length ? { additionalSkillPaths: extraSkillPaths } : {}),
         appendSystemPrompt: [initial.mode === 'readonly' ? READONLY_SPEED_PROMPT : buildCodingEnvPrompt(initial.workDir), ...(capPrompt ? [capPrompt] : []), ...(persPrompt ? [persPrompt] : [])],
         extensionFactories: [...(hasSettle ? [mkSettleHook('v3-settle-pause', () => activeWatchdog?.pause())] : []), createTraceRecorderExtension({ appender: ctx.appender, streamId: `ticket:${initial.id}` }), maskExt, ...extraExts, guardExt, ...mcp.extensions, ...(hasSettle ? [mkSettleHook('v3-settle-resume', () => { if (!ctx.signal.aborted) activeWatchdog?.touch() })] : [])],

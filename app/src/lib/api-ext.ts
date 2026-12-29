@@ -19,7 +19,7 @@ export interface HostSkillCandidate {
   readonly name: string
   readonly description: string
   readonly dir: string
-  readonly origin: 'agents' | 'claude'
+  readonly origin: 'agents' | 'claude' | 'codex' | 'gemini' | 'agy'
   readonly alreadyImported: boolean
 }
 

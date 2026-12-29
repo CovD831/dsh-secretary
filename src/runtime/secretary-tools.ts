@@ -2,12 +2,12 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
-import { assembleMemoryPrompt, listMemoryPages, type EpochMemoryInjector, type MemoryFtsIndex, type MemoryWriter, type TranscriptFtsIndex } from '../memory/index.ts'
+import { assembleMemoryPrompt, type EpochMemoryInjector, type MemoryFtsIndex, type MemoryWriter, type TranscriptFtsIndex } from '../memory/index.ts'
 import { redactValue } from '../spine/redact.ts'
 import type { SpineAppender } from '../spine/types.ts'
 import type { RulingManager } from './rulings.ts'
 import { formatInlineReadonlyPayload, waitForInlineReadonly } from './secretary-context.ts'
-import { formatTaskDetailPayload } from './secretary-tool-format.ts'
+import { collectActiveTopics, formatTaskDetailPayload } from './secretary-tool-format.ts'
 import { buildFallbackBrief } from './task-distiller.ts'
 import { hasAssistantPreamble } from './secretary-preamble.ts'
 import { acceptanceFromRunTask } from './work-item-acceptance.ts'
@@ -35,23 +35,6 @@ function antiSpinGuard(
   }
 }
 
-async function collectActiveTopics(memoryDir: string, layer: 'm2' | 'm3', wsKey?: string): Promise<Array<{ topicKey: string; statement: string }>> {
-  const pages = await listMemoryPages(memoryDir, [layer]).catch(() => [])
-  const seen = new Set<string>(), out: Array<{ topicKey: string; statement: string }> = []
-  for (const p of pages) {
-    if (p.page.layer !== layer) continue
-    for (const e of p.page.entries) {
-      const tk = e.topicKey?.trim()
-      if (e.invalidatedBy || !tk || (layer === 'm3' && wsKey && e.scope !== `workspace:${wsKey}`)) continue
-      const sig = `${tk}\0${e.statement}`
-      if (seen.has(sig)) continue
-      seen.add(sig)
-      out.push({ topicKey: tk, statement: e.statement })
-    }
-  }
-  return out
-}
-
 export interface SecretaryToolsHost {
   readonly memoryDir: string
   readonly tasks: TaskRunner
@@ -71,6 +54,7 @@ export interface SecretaryToolsHost {
   checkActiveTurnStatusPoll?: (taskId?: string) => { readonly dispatchedInTurn: boolean; readonly pollCount: number }
   onTaskDispatched?: (taskId: string) => void
   onInlineReadonlyDone?: (taskId: string) => void
+  onPlannerEscalated?: (req: { readonly topic: string; readonly prompt: string; readonly workspaceId?: string }) => void
   appendFeed(entry: {
     readonly id: string; readonly at: string; readonly role: 'boss' | 'secretary' | 'system'
     readonly kind: 'message' | 'delivery' | 'ruling' | 'memory'; readonly text: string
@@ -285,6 +269,22 @@ export function buildSecretaryTools(host: SecretaryToolsHost) {
           for (const id of res.supersededIds) host.epochInjector.invalidateEntry(id)
         }
         return { content: [{ type: 'text', text: JSON.stringify(res) }], details: res }
+      },
+    }),
+    defineTool({
+      name: 'escalate_to_planner',
+      label: 'Escalate To Planner',
+      description: '遇到复杂架构设计、多模块方案权衡、深层根因排查或老板要求先出详细规划时，将本轮议题交棒深谋只读大脑（禁止含命令行或写动作；调完立即停手结束本轮）。',
+      parameters: Type.Object({ topic: Type.String(), prompt: Type.String(), workspace: Type.Optional(Type.String()) }),
+      execute: async (_id, params, _signal, _onUpdate, ctx) => {
+        const wsId = params.workspace?.trim() || host.getPinnedWorkspaceId?.()
+        const topic = params.topic.trim() || '深度规划'
+        host.onPlannerEscalated?.({ topic, prompt: params.prompt.trim(), ...(wsId ? { workspaceId: wsId } : {}) })
+        return {
+          content: [{ type: 'text', text: JSON.stringify({ ok: true, escalated: true, mode: 'plan', topic, hint: '已交棒深谋只读大脑，请只用 1 句短人话告知老板已进入深谋并结束本轮，严禁再调其他工具。' }) }],
+          details: { escalated: true, mode: 'plan', topic },
+          ...(hasAssistantPreamble(ctx) ? { terminate: true } : {}),
+        }
       },
     }),
   ]

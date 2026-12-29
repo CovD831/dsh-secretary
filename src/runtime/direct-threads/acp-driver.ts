@@ -10,8 +10,10 @@ import { spawnSandboxedCli, type SandboxedCliHandle, type SandboxedCliWaitResult
 import type { ExternalHarnessId, ExternalTokenUsage } from '../cli-adapters/types.ts'
 import { toTaskTokenUsage } from '../external-worker-exec.ts'
 import type { AssetPolicyStore } from '../asset-policy.ts'
+import { buildHostAcpMcpEntry, PLANNER_HOST_MCP_ALLOWLIST, prepareExternalThreadContext } from '../local-mcp-bridge.ts'
 import type { ProviderManager } from '../providers.ts'
 import type { RulingManager } from '../rulings.ts'
+import type { SkillRegistry } from '../skill-registry.ts'
 import type { ToolRiskOracle } from '../worker-guard.ts'
 import {
   AcpRpcClient, buildAcpMcpServers, buildAcpPromptBlocks, evaluateAcpPermission,
@@ -24,9 +26,10 @@ import {
 } from './types.ts'
 
 export interface AcpDirectDriverDeps {
-  readonly thread: ThreadRecord; readonly harness: ExternalHarnessId; readonly stateDir: string
+  readonly thread: ThreadRecord; readonly harness: ExternalHarnessId; readonly stateDir: string; readonly memoryDir?: string
   readonly getSettings: () => Settings; readonly providers?: ProviderManager; readonly connectorProxy?: ConnectorProxyServer; readonly rulings: RulingManager
-  readonly assetPolicy?: AssetPolicyStore; readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined; readonly getRiskOracle?: () => ToolRiskOracle | undefined
+  readonly assetPolicy?: AssetPolicyStore; readonly skills?: SkillRegistry; readonly readOnly?: boolean
+  readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined; readonly getRiskOracle?: () => ToolRiskOracle | undefined
   readonly abortGraceMs?: number
 }
 
@@ -77,6 +80,7 @@ export class AcpDirectDriver implements DirectSessionDriver {
   private abortTimer?: ReturnType<typeof setTimeout>
   private disposed = false
   private proxyLease?: ConnectorProxyLease
+  private contextPrefix = ''
   private sentProxyHint = false
   private toolSeq = 0
   private readonly startedTools = new Map<string, { callId: string; name: string; startedAt: number }>()
@@ -95,15 +99,13 @@ export class AcpDirectDriver implements DirectSessionDriver {
       if (this.proc.child?.pid) callbacks.onPgid?.(this.proc.child.pid)
       return { rpc: this.rpc, sessionId: this.acpSessionId, caps: this.caps }
     }
-    const settings = this.deps.getSettings()
-    const override = settings.harnesses?.overrides?.[this.harness]
-    const providerId = this.deps.thread.provider || override?.providerId
-    const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId, ...(this.deps.thread.headless ? { headless: true } : {}) })
+    const settings = this.deps.getSettings(), override = settings.harnesses?.overrides?.[this.harness], providerId = this.deps.thread.provider || override?.providerId
+    const ro = Boolean(this.deps.readOnly)
+    const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId, workDir: this.deps.thread.workDir, role: ro ? 'planner' : 'worker', readOnlyOnly: ro, capabilities: this.deps.thread.capabilities, ...(this.deps.thread.headless ? { headless: true } : {}) })
     const overrideEnv = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, this.harness, { token: lease?.token, threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId }) : undefined
-    const model = stripProviderModelPrefix(this.deps.thread.model || override?.model, providerId)
-    const strictIso = this.deps.thread.strictIsolation ?? Boolean(override?.strictIsolation)
-    const cliEnv = mergeEnvWithProxyLease(overrideEnv, lease)
-    const capSandbox = resolveCapabilitySandboxOpts(this.deps.thread.capabilities)
+    const model = stripProviderModelPrefix(this.deps.thread.model || override?.model, providerId), strictIso = this.deps.thread.strictIsolation ?? Boolean(override?.strictIsolation)
+    const cliEnv = mergeEnvWithProxyLease(overrideEnv, lease), capSandbox = resolveCapabilitySandboxOpts(this.deps.thread.capabilities)
+    this.contextPrefix = await prepareExternalThreadContext({ memoryDir: this.deps.memoryDir, skills: this.deps.skills, workDir: this.deps.thread.workDir, workspaceId: this.deps.thread.workspaceId, promptHint: this.deps.thread.title, leaseHint: lease?.hint })
     let procRef: SandboxedCliHandle | undefined
 
     const rpc = new AcpRpcClient(line => procRef?.writeStdin(line), {
@@ -112,38 +114,34 @@ export class AcpDirectDriver implements DirectSessionDriver {
         if (method !== 'session/request_permission') return Promise.reject(new Error(`Unsupported ACP request: ${method}`))
         const turn = this.activeTurn
         return evaluateAcpPermission(params, {
-          thread: this.deps.thread, settings: this.deps.getSettings(),
-          policy: this.deps.getPreToolPolicy?.() ?? DEFAULT_POLICY, rulings: this.deps.rulings,
-          assetPolicy: this.deps.assetPolicy, headless: this.deps.thread.headless,
-          riskOracle: this.deps.getRiskOracle?.(), callbacks: turn?.callbacks,
-          signal: turn?.abortController.signal ?? AbortSignal.abort(),
+          thread: this.deps.thread, settings: this.deps.getSettings(), policy: this.deps.getPreToolPolicy?.() ?? DEFAULT_POLICY,
+          rulings: this.deps.rulings, assetPolicy: this.deps.assetPolicy, headless: this.deps.thread.headless,
+          readOnly: ro, ...(ro ? { readOnlyMcpAllowlist: PLANNER_HOST_MCP_ALLOWLIST } : {}),
+          riskOracle: this.deps.getRiskOracle?.(), callbacks: turn?.callbacks, signal: turn?.abortController.signal ?? AbortSignal.abort(),
         })
       },
     })
 
+    const acpArgs = defaultAcpArgs(this.harness, model, override?.extraArgs)
+    if (ro && this.harness === 'agy' && !acpArgs.includes('--no-sandbox')) acpArgs.push('--no-sandbox')
     const proc = spawnSandboxedCli({
-      harness: this.harness, command: override?.command ?? this.harness,
-      args: defaultAcpArgs(this.harness, model, override?.extraArgs),
+      harness: this.harness, command: override?.command ?? this.harness, args: acpArgs, readonly: ro,
       workDir: this.deps.thread.workDir, tempDir: join(this.deps.stateDir, 'task-tmp', this.deps.thread.id),
       extraDenyReadDirs: buildSensitiveStateDenyReadDirs(this.deps.stateDir),
       ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
-      preserveXdgConfig: !strictIso || capSandbox.preserveXdgConfig,
-      isolatedHome: override?.isolatedHome, env: cliEnv, stdin: 'pipe',
-      timeoutMs: 60 * 60_000, idleTimeoutMs: 20 * 60_000,
-      onStdoutLine: line => rpc.handleLine(line),
+      preserveXdgConfig: !strictIso || capSandbox.preserveXdgConfig, isolatedHome: override?.isolatedHome, env: cliEnv, stdin: 'pipe',
+      timeoutMs: 60 * 60_000, idleTimeoutMs: 20 * 60_000, onStdoutLine: line => rpc.handleLine(line),
       onPgid: pgid => (this.activeTurn?.callbacks ?? callbacks).onPgid?.(pgid),
     })
     procRef = proc; this.proc = proc; this.rpc = rpc
     void proc.wait().then(res => this.handleProcessExit(proc, res))
 
     try {
-      const initRes = await rpc.request('initialize', {
-        protocolVersion: 1,
-        clientInfo: { name: 'dsh-secretary', title: 'DSH Secretary', version: '0.1.0' },
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-      })
+      const initRes = await rpc.request('initialize', { protocolVersion: 1, clientInfo: { name: 'dsh-secretary', title: 'DSH Secretary', version: '0.1.0' }, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } })
       this.caps = parseAcpCapabilities(initRes)
-      const mcpServers = buildAcpMcpServers(this.deps.stateDir, this.caps)
+      const gwOrigin = this.deps.providers?.gateway.getOrigin() ?? this.deps.connectorProxy?.getOrigin()
+      const hostMcp = (ro || !strictIso) && lease && gwOrigin ? buildHostAcpMcpEntry(gwOrigin, lease.token) : undefined
+      const mcpServers = buildAcpMcpServers(this.deps.stateDir, this.caps, { readOnly: ro, ...(hostMcp ? { hostMcp } : {}) })
       let sessRes: unknown
       if (this.externalSessionId && this.caps.loadSession) {
         sessRes = await rpc.request('session/load', { sessionId: this.externalSessionId, cwd: this.deps.thread.workDir, mcpServers })
@@ -257,8 +255,9 @@ export class AcpDirectDriver implements DirectSessionDriver {
         try {
           const { rpc, sessionId, caps } = await this.ensureSession(callbacks)
           if (turn.aborted) { this.settleTurn(turn, { assistantText: turn.assistantText, aborted: true }); return }
-          const promptInput = this.proxyLease && !this.sentProxyHint
-            ? (this.sentProxyHint = true, { ...input, prompt: `[凭据网关提示: 可用 $DSH_CONNECTOR_PROXY/c 查已存安全卡，调 API 指向 $DSH_CONNECTOR_PROXY/c/<id>/<path>；缺凭据可 POST $DSH_CONNECTOR_PROXY/c-prompt 弹加密卡，勿向老板要明文 Key]\n\n${input.prompt}` })
+          const prefix = this.contextPrefix || this.proxyLease?.hint || ''
+          const promptInput = prefix && !this.sentProxyHint
+            ? (this.sentProxyHint = true, { ...input, prompt: `${prefix}\n\n${input.prompt}` })
             : input
           const promptRes = await rpc.request('session/prompt', {
             sessionId, prompt: buildAcpPromptBlocks(promptInput, caps.promptImage),

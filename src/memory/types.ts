@@ -4,7 +4,7 @@ import type { MemoryFtsIndex } from './fts-index.ts'
 
 export type MemoryLayer = 'm1' | 'm2' | 'm3' | 'm4' | 'm6'
 export type FactLayer = Exclude<MemoryLayer, 'm6'>
-export type MemoryScope = 'global' | `workspace:${string}` | `person:${string}`
+export type MemoryScope = 'global' | `workspace:${string}` | `person:${string}` | `asset:${string}`
 export type SourceType = 'user_direct' | 'user_ruling' | 'session' | 'external_doc' | 'inference'
 export type Confidence = 'stated' | 'corroborated' | 'inferred'
 export type Taint = 'clean' | 'external_untrusted'

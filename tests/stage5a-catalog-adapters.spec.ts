@@ -201,10 +201,19 @@ describe('Stage 5A P0-4 + P0-5b: BYOK model catalog, CLI usage math, immediate o
     mkdirSync(workDir, { recursive: true })
 
     const mockCodex = writeMockCli(dir, 'mock-codex', `
-      console.log(JSON.stringify({ type: 'thread.started', thread_id: 'th-acc-1' }));
-      console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 100, output_tokens: 30, cached_input_tokens: 40 } }));
-      console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'step2' } }));
-      console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 250, output_tokens: 50, cached_input_tokens: 180 } }));
+      const rl = require('node:readline').createInterface({ input: process.stdin });
+      rl.on('line', line => {
+        const msg = JSON.parse(line);
+        if (msg.method === 'initialize') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'mock-codex' } }));
+        else if (msg.method === 'thread/start') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'th-acc-1' } } }));
+        else if (msg.method === 'turn/start') {
+          console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 'turn-1', status: 'inProgress', items: [] } } }));
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'thread/tokenUsage/updated', params: { threadId: 'th-acc-1', turnId: 'turn-1', tokenUsage: { total: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 30, totalTokens: 130 } } } }));
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'item/completed', params: { item: { id: 'm1', type: 'agentMessage', text: 'step2' } } }));
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'thread/tokenUsage/updated', params: { threadId: 'th-acc-1', turnId: 'turn-1', tokenUsage: { total: { inputTokens: 350, cachedInputTokens: 220, outputTokens: 80, totalTokens: 430 } } } }));
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: 'th-acc-1', turn: { id: 'turn-1', status: 'completed' } } }));
+        }
+      });
     `)
 
     const seenIds: string[] = []
@@ -260,8 +269,16 @@ describe('Stage 5A P0-4 + P0-5b: BYOK model catalog, CLI usage math, immediate o
 
     // 2. codex-adapter: 首行 thread_id 立即回调，不等子进程退出
     const slowCodex = writeMockCli(dir, 'slow-codex', `
-      console.log(JSON.stringify({ type: 'thread.started', thread_id: 'th-stream-early' }));
-      setTimeout(() => { console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5 } })); }, 3000);
+      const rl = require('node:readline').createInterface({ input: process.stdin });
+      rl.on('line', line => {
+        const msg = JSON.parse(line);
+        if (msg.method === 'initialize') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'mock-codex' } }));
+        else if (msg.method === 'thread/start') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'th-stream-early' } } }));
+        else if (msg.method === 'turn/start') {
+          console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 'turn-1', status: 'inProgress', items: [] } } }));
+          setTimeout(() => console.log(JSON.stringify({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: 'th-stream-early', turn: { id: 'turn-1', status: 'completed' } } })), 3000);
+        }
+      });
     `)
     const ac2 = new AbortController()
     let gotCodexSid = ''

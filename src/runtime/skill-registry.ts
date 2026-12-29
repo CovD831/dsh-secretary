@@ -1,8 +1,9 @@
 /** 统一 Skill 注册与按需发现器：按 工作区 > 托管 > 显式导入 分层发现，支持按任务模式隔离与只读白名单读取。 */
-import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join, relative, resolve } from 'node:path'
 import { loadSkillsFromDir, type Skill } from '@earendil-works/pi-coding-agent'
+import { redactValue } from '../spine/redact.ts'
 import type { StateStore } from '../storage/state-store.ts'
 import { filterSkillPathsForMode } from './worker-context.ts'
 
@@ -23,11 +24,13 @@ export interface DiscoveredSkillView {
   readonly disableModelInvocation: boolean
 }
 
+export type HostSkillOrigin = 'agents' | 'claude' | 'codex' | 'gemini' | 'agy'
+
 export interface HostSkillCandidate {
   readonly name: string
   readonly description: string
   readonly dir: string
-  readonly origin: 'agents' | 'claude'
+  readonly origin: HostSkillOrigin
   readonly alreadyImported: boolean
 }
 
@@ -188,9 +191,12 @@ export class SkillRegistry {
   discoverHostSkills(): HostSkillCandidate[] {
     const cfg = this.loadConfig()
     const imported = new Set(cfg.importedDirs.map(safeCanon))
-    const roots: Array<{ readonly dir: string; readonly origin: 'agents' | 'claude' }> = [
+    const roots: Array<{ readonly dir: string; readonly origin: HostSkillOrigin }> = [
       { dir: join(this.home, '.agents', 'skills'), origin: 'agents' },
       { dir: join(this.home, '.claude', 'skills'), origin: 'claude' },
+      { dir: join(this.home, '.codex', 'skills'), origin: 'codex' },
+      { dir: join(this.home, '.gemini', 'config', 'skills'), origin: 'gemini' },
+      { dir: join(this.home, '.gemini', 'antigravity', 'skills'), origin: 'agy' },
     ]
     const seenDir = new Set<string>()
     const out: HostSkillCandidate[] = []
@@ -213,5 +219,36 @@ export class SkillRegistry {
       }
     }
     return out
+  }
+
+  readSkillContent(name: string, workDir?: string): { readonly ok: boolean; readonly name?: string; readonly source?: SkillSourceKind; readonly content?: string; readonly error?: string } {
+    const clean = name.trim()
+    if (!clean) return { ok: false, error: 'Skill 名称不能为空' }
+    const hit = this.listForWorkspace(workDir).find(s => s.name === clean)
+    if (!hit) return { ok: false, error: `未找到 Skill: ${clean}` }
+    if (!hit.enabled) return { ok: false, error: `Skill「${clean}」已停用` }
+    if (isSensitiveHostDir(hit.filePath, this.home)) return { ok: false, error: '拒绝读取敏感目录 Skill 文件' }
+    try {
+      const raw = readFileSync(hit.filePath, 'utf8')
+      const safe = String(redactValue(raw).value)
+      const content = safe.length > 24_000 ? `${safe.slice(0, 24_000)}\n…[truncated]` : safe
+      return { ok: true, name: hit.name, source: hit.source, content }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  }
+
+  buildSkillIndexPrompt(workDir: string | undefined, queryText: string, maxItems = 3): string {
+    const enabled = this.listForWorkspace(workDir).filter(s => s.enabled && !s.disableModelInvocation)
+    if (enabled.length === 0 || maxItems <= 0) return ''
+    const tokens = queryText.toLowerCase().split(/[\s,.;:!?/\\()[\]{}"'`]+/).filter(t => t.length >= 2)
+    const scored = enabled.map((s, idx) => {
+      const hay = `${s.name} ${s.description}`.toLowerCase()
+      let score = s.source === 'workspace' ? 1 : 0
+      for (const tok of tokens) if (hay.includes(tok)) score += 2
+      return { s, score, idx }
+    }).sort((a, b) => b.score - a.score || a.idx - b.idx).slice(0, maxItems)
+    const lines = scored.map(x => `- ${x.s.name}: ${x.s.description.replace(/\s+/g, ' ').trim().slice(0, 110)}`)
+    return `[可用中央技能索引（仅索引不拷贝入库，需要详文请调 skill_read(name)）]\n${lines.join('\n')}`
   }
 }

@@ -32,6 +32,7 @@ import { WatchManager } from '../runtime/watches.ts'
 import { buildWatchSecretaryTools } from '../runtime/watch-tools.ts'
 import { buildWorkflowSecretaryTools, WorkflowRunner } from '../runtime/workflows/index.ts'
 import { buildAppExtraRoutes, buildDesktopToolsForTarget, buildEgoToolsForTarget, buildWrappedInterconnectSecretaryTools, collectBlockedLocalPorts } from './app-routes.ts'
+import { wirePhase3Subsystems } from './brain-routes.ts'
 import { SecretaryHttpServer } from './http-server.ts'
 import { MobileAuthService } from './mobile-auth.ts'
 import { MobileWanManager, type MobileWanTunnelOptions } from './mobile-wan.ts'
@@ -232,33 +233,28 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     onSecretaryReport: item => host.notifyThreadReport(item), isClosed: () => closed, ...(options.now ? { now: options.now } : {}),
   })
   threads = new DirectThreadManager({
-    stateDir, sessionsDir: host.sessionsDir, store: host.store, appender: host.appender, bus: host.bus,
-    providers: host.providers, connectorProxy, rulings: host.rulings, assetPolicy: trust.assetPolicies, attachments: host.attachments, getSettings: () => host.getSettings(),
+    stateDir, sessionsDir: host.sessionsDir, memoryDir: host.memoryDir, store: host.store, appender: host.appender, bus: host.bus,
+    providers: host.providers, connectorProxy, rulings: host.rulings, assetPolicy: trust.assetPolicies, skills, attachments: host.attachments, getSettings: () => host.getSettings(),
     getExtraExtensions: ctx => modules ? modules.buildBindings({ mode: ctx.mode, taskId: ctx.taskId, workDir: ctx.workDir }).inlineExtensions : [],
     getExtraSkillPaths: ctx => skills ? skills.resolveForSession({ workDir: ctx.workDir, mode: ctx.mode }).skillPaths : [],
     getExtraWorkerTools: ctx => {
       const th = ctx?.taskId ? threads?.get(ctx.taskId) : undefined
       return [
         ...buildConnectorWorkerTools(() => connectors, { ...ctx, ...(th ? { workDir: th.workDir, appendThreadPrompt: (card, reason) => emitThreadPromptCard(th.id, card, reason) } : {}) }),
-        ...buildPersistentWorkerTools(() => persistent, ctx),
-        ...buildSwarmWorkerTools(() => swarms, ctx),
+        ...buildPersistentWorkerTools(() => persistent, ctx), ...buildSwarmWorkerTools(() => swarms, ctx),
         ...buildEgoToolsForTarget({ target: th ? { id: th.id, title: th.title, workspaceId: th.workspaceId, workDir: th.workDir, mode: 'coding', capabilities: th.capabilities } : undefined, host, ...(egoAccountsRef ? { egoAccounts: egoAccountsRef } : {}), getBlockedLocalPorts, getVaultSecrets, ...(options.egoRunScript ? { egoRunScript: options.egoRunScript } : {}), onTrackEgoTask: id => { egoTaskIds.add(id) } }),
         ...buildDesktopToolsForTarget({ target: th ? { id: th.id, title: th.title, workspaceId: th.workspaceId, workDir: th.workDir, mode: 'coding', capabilities: th.capabilities } : undefined, host, driver: desktopDriver, getVaultSecrets }),
-        ...(envoyStoreRef && connectors && mobileAuthRef ? buildInterconnectWorkerTools(getInterconnectDeps()) : []),
-        ...buildImMonitorWorkerTools(() => imMonitorRef, getVaultSecrets),
+        ...(envoyStoreRef && connectors && mobileAuthRef ? buildInterconnectWorkerTools(getInterconnectDeps()) : []), ...buildImMonitorWorkerTools(() => imMonitorRef, getVaultSecrets),
       ]
     },
-    getRiskOracle: () => oracle,
-    getPreToolPolicy: () => extractPreToolGuardPolicy(modules ? modules.list().flatMap(m => { const manifest = modules!.getDepositManifest(m.id); return manifest ? [{ id: m.id, stage: m.stage, manifest }] : [] }) : []),
-    onPrepareTurn: (rec, text, origin) => {
-      const p = persistent ? persistent.prepareTurn(rec, text, origin) : { rec, prompt: text }
-      return swarms && origin === 'swarm' ? swarms.prepareTurn(p.rec, p.prompt, origin) : p
-    },
+    getRiskOracle: () => oracle, getPreToolPolicy: () => extractPreToolGuardPolicy(modules ? modules.list().flatMap(m => { const manifest = modules!.getDepositManifest(m.id); return manifest ? [{ id: m.id, stage: m.stage, manifest }] : [] }) : []),
+    onPrepareTurn: (rec, text, origin) => { const p = persistent ? persistent.prepareTurn(rec, text, origin) : { rec, prompt: text }; return swarms && origin === 'swarm' ? swarms.prepareTurn(p.rec, p.prompt, origin) : p },
     onAbortThread: rec => persistent?.handleAbort(rec),
-    onTurnEnded: (rec, outcome) => { if (outcome.origin !== 'swarm') void threadBridge?.recordTurnEnded(rec, outcome); void persistent?.onTurnEnded(rec, outcome); void swarms?.onThreadTurnEnded(rec, outcome) },
+    onTurnEnded: (rec, outcome) => { if (outcome.origin !== 'swarm') { void threadBridge?.recordTurnEnded(rec, outcome); if (rec.harness !== 'pi') void phase3.onExternalTurnEnded(rec, outcome) }; void persistent?.onTurnEnded(rec, outcome); void swarms?.onThreadTurnEnded(rec, outcome) },
     onBootThreadInterrupted: rec => host.appendFeed({ id: `th-boot-${rec.id}-${Date.now().toString(36)}`, at: (options.now ?? (() => new Date()))().toISOString(), role: 'system', kind: 'delivery', text: `【中断】${rec.title}：服务重启，原工位执行已中断，已恢复待命（点击可进入现场续聊）。`, meta: { threadId: rec.id, threadTitle: rec.title, harness: rec.harness, status: 'interrupted' } }),
     ...(options.now ? { now: options.now } : {}),
   })
+  const phase3 = wirePhase3Subsystems({ stateDir, host, connectors, connectorProxy, skills, getBlockedLocalPorts, getVaultSecrets, ...(options.now ? { now: options.now } : {}), isClosed: () => closed })
   persistent = new PersistentThreadController({
     stateDir, appender: host.appender, bus: host.bus, getSettings: () => host.getSettings(), providers: host.providers,
     getThread: id => threads!.get(id), listThreads: () => threads!.list({ includeArchived: true }),

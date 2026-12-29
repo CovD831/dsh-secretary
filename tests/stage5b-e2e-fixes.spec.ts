@@ -153,7 +153,9 @@ describe('Stage 5B E2E 4-bug regressions', () => {
   })
 
   it('Bug 2: Seatbelt 重定向包管理器缓存目录至 tempDir/pm-cache，真机可写且 .env 仍被拦截', async () => {
-    const env = buildSandboxChildEnv({ PATH: '/usr/bin' }, '/tmp/sb-temp')
+    const defaultEnv = buildSandboxChildEnv({ PATH: '/usr/bin', XDG_CONFIG_HOME: '/Users/demo/.config' }, '/tmp/sb-temp')
+    expect(defaultEnv.XDG_CONFIG_HOME).toBe('/Users/demo/.config')
+    const env = buildSandboxChildEnv({ PATH: '/usr/bin' }, '/tmp/sb-temp', { preserveXdgConfig: false })
     for (const key of ['XDG_CACHE_HOME', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'npm_config_cache', 'PNPM_HOME', 'COREPACK_HOME'] as const) {
       expect(env[key]).toBeTruthy()
       expect(env[key]!.startsWith('/tmp/sb-temp/pm-cache')).toBe(true)
@@ -167,7 +169,7 @@ describe('Stage 5B E2E 4-bug regressions', () => {
     mkdirSync(workDir, { recursive: true })
     writeFileSync(join(workDir, '.env'), 'SECRET_CANARY=s5b_must_not_leak\n', 'utf8')
 
-    const sb = createSandboxedBashOperations(workDir, { tempDir, requireOsSandbox: true })
+    const sb = createSandboxedBashOperations(workDir, { tempDir, requireOsSandbox: true, preserveXdgConfig: false })
     expect(sb.mode).toBe('macos-seatbelt')
 
     let out = ''

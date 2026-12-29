@@ -9,6 +9,9 @@ export interface GatewayLeaseScope {
   readonly threadId?: string
   readonly taskId?: string
   readonly workspaceId?: string
+  readonly workDir?: string
+  readonly role?: 'planner' | 'worker'
+  readonly capabilities?: readonly string[]
   readonly readOnlyOnly?: boolean
   readonly headless?: boolean
   readonly kind?: 'thread' | 'internal'

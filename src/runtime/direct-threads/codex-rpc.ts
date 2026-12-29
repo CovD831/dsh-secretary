@@ -161,6 +161,8 @@ export interface ApprovalEvalContext {
   readonly rulings: RulingManager
   readonly assetPolicy?: AssetPolicyStore
   readonly headless?: boolean
+  readonly readOnly?: boolean
+  readonly readOnlyMcpAllowlist?: ReadonlySet<string>
   readonly riskOracle?: ToolRiskOracle
   readonly callbacks?: DirectTurnCallbacks
   readonly signal: AbortSignal
@@ -294,10 +296,26 @@ export async function handleCodexServerRequest(
         toolName: 'permissions', callId: asStr(p.itemId), reason: asStr(p.reason), signal: ctx.signal,
       })
       return { permissions: res.decision === 'approve' ? (isRec(p.permissions) ? p.permissions : {}) : {}, scope: 'turn' }
-    } finally {
-      if (!ctx.signal.aborted) ctx.callbacks?.onWaitingApproval?.(false)
-    }
+    } finally { if (!ctx.signal.aborted) ctx.callbacks?.onWaitingApproval?.(false) }
   }
-  if (method === 'item/tool/requestUserInput') return { answers: {} }
+  if (method === 'item/tool/requestUserInput') {
+    const qs = Array.isArray(p.questions) ? p.questions.filter(isRec) : []
+    if (qs.length === 0) return { answers: {} }
+    const answers: Record<string, { answers: string[] }> = {}
+    ctx.callbacks?.onWaitingApproval?.(true)
+    try {
+      for (let i = 0; i < qs.length; i++) {
+        const q = qs[i]!, qid = asStr(q.id) ?? `q-${i + 1}`, qText = asStr(q.question) ?? asStr(q.header) ?? '请确认进一步输入'
+        const rawOpts = Array.isArray(q.options) ? q.options.filter(isRec).slice(0, 3) : []
+        const options = rawOpts.length ? rawOpts.map((o, j) => ({ id: asStr(o.label) ?? `opt-${j + 1}`, label: asStr(o.label) ?? `选项 ${j + 1}`, consequence: asStr(o.description) ?? '按此项继续执行' })) : [{ id: 'confirm', label: '确认继续', consequence: '按建议或批注继续' }]
+        const item = ctx.rulings.enqueueQuestion({ question: `[Codex] ${qText}`, options, taskId: ctx.thread.id, ...(ctx.thread.workspaceId ? { workspaceId: ctx.thread.workspaceId } : {}) })
+        const res = await ctx.rulings.waitForResolution(item.id, ctx.signal, true)
+        if (res.decision !== 'approve') return { answers: {} }
+        const val = res.note?.trim() || options.find(o => o.id === res.selectedOptionId)?.label || res.selectedOptionId || options[0]!.label
+        answers[qid] = { answers: [val] }
+      }
+      return { answers }
+    } finally { if (!ctx.signal.aborted) ctx.callbacks?.onWaitingApproval?.(false) }
+  }
   throw new Error(`Unsupported server request: ${method}`)
 }

@@ -131,6 +131,7 @@ export const SettingsSchema = z.object({
   compaction: CompactionConfigSchema.optional(),
   models: z.object({
     secretary: RoleModelSchema.optional(),
+    planner: RoleModelSchema.optional(),
     fastWorker: RoleModelSchema.optional(),
     codingWorker: RoleModelSchema.optional(),
     reviewer: RoleModelSchema.optional(),
@@ -141,6 +142,7 @@ export const SettingsSchema = z.object({
       readonly: WorkerHarnessIdSchema.optional(),
       coding: WorkerHarnessIdSchema.optional(),
       diffReview: WorkerHarnessIdSchema.optional(),
+      planner: WorkerHarnessIdSchema.optional(),
     }).optional(),
     overrides: z.record(z.string(), CliHarnessOverrideSchema).optional(),
   }).optional(),

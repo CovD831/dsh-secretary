@@ -481,9 +481,18 @@ describe('Stage 6B Wave 1A: 检查点、批量批注返工、PR、重试与变�
       }
     `)
     const codexCli = writeExec(binDir, 'codex-retry', `
-      const prompt = process.argv[process.argv.length - 1] || '';
-      console.log(JSON.stringify({ type: 'thread.started', thread_id: 'th-1' }));
-      console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'CODEX_RETRY:' + prompt } }));
+      const rl = require('node:readline').createInterface({ input: process.stdin });
+      rl.on('line', line => {
+        const msg = JSON.parse(line);
+        if (msg.method === 'initialize') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'mock-codex' } }));
+        else if (msg.method === 'thread/start') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'th-1' } } }));
+        else if (msg.method === 'turn/start') {
+          const prompt = msg.params.input[0].text || '';
+          console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 't1', status: 'inProgress', items: [] } } }));
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'item/completed', params: { item: { id: 'm1', type: 'agentMessage', text: 'CODEX_RETRY:' + prompt } } }));
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: 'th-1', turn: { id: 't1', status: 'completed' } } }));
+        }
+      });
     `)
     const slowCli = writeExec(binDir, 'claude-slow', `
       setTimeout(() => { console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'SLOW_DONE' })); }, 400);

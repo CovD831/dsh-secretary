@@ -159,11 +159,11 @@ export class SecretaryHttpServer {
 
     if (method === 'GET' && p === '/api/events/stream') { this.handleSse(req, res, url, gate.device?.id); return }
     await this.idempotency.execute({ req, res, principal: gate.device?.id ? `dev:${gate.device.id}` : 'loopback', method, pathname: p, send: baseSend, runHandler: async send => {
-    if (method === 'GET' && p === '/api/health') { send(200, { ok: true, latestSeq: host.bus.latestSeq(), providers: host.providers.listProviders().length, tasks: host.tasks.list().length, chatInFlight: host.isChatInFlight() }); return }
+    if (method === 'GET' && p === '/api/health') { send(200, { ok: true, latestSeq: host.bus.latestSeq(), providers: host.providers.listProviders().length, tasks: host.tasks.list().length, chatInFlight: host.isChatInFlight(), brain: host.getBrainState() }); return }
     if (method === 'POST' && p === '/api/chat/abort') { send(200, { ok: await host.abortChat() }); return }
     if (method === 'POST' && p === '/api/chat/reset') { send(200, await host.resetSecretarySession()); return }
     if (method === 'POST' && p === '/api/chat') {
-      const body = await read<{ text?: unknown; workspaceId?: unknown; files?: unknown; attachmentIds?: unknown; clientMsgId?: unknown }>()
+      const body = await read<{ text?: unknown; workspaceId?: unknown; files?: unknown; attachmentIds?: unknown; clientMsgId?: unknown; mode?: unknown }>()
       if (typeof body.text !== 'string' || !body.text.trim()) { send(400, { error: 'text 不能为空' }); return }
       const toStrArr = (v: unknown) => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : undefined
       send(200, await host.chat(body.text, {
@@ -171,6 +171,7 @@ export class SecretaryHttpServer {
         ...(body.files !== undefined ? { files: toStrArr(body.files) } : {}),
         ...(body.attachmentIds !== undefined ? { attachmentIds: toStrArr(body.attachmentIds) } : {}),
         ...(typeof body.clientMsgId === 'string' && body.clientMsgId.trim() ? { clientMsgId: body.clientMsgId } : {}),
+        ...(body.mode === 'fast' || body.mode === 'plan' ? { mode: body.mode } : {}),
       })); return
     }
     if (method === 'GET' && p === '/api/feed') {

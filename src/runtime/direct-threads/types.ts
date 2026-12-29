@@ -282,6 +282,7 @@ export interface DirectSessionDriver {
   isBusy(): boolean
   sendTurn(input: DirectTurnInput, callbacks: DirectTurnCallbacks): Promise<DirectTurnResult>
   steer?(text: string): Promise<boolean>
+  compact?(): Promise<{ readonly ok: boolean; readonly summary?: string }>
   abort(): Promise<boolean>
   dispose(): Promise<void>
 }

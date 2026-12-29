@@ -3,6 +3,7 @@ import type { IncomingHttpHeaders, RequestOptions } from 'node:http'
 import { Transform, type TransformCallback } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 import { redactValue } from '../../spine/redact.ts'
+import type { GatewayLeaseScope } from '../loopback-gateway.ts'
 import { outboundHttpRequest, type LookupEntry } from '../outbound-http.ts'
 import { mtlsHttpsFetch, type MtlsCredentials } from './mtls-fetch.ts'
 import {
@@ -187,7 +188,7 @@ export function buildConnectorProxyHint(): string {
 
 export interface ConnectorProxyIssuer {
   getOrigin(): string | undefined
-  issueToken(scope: { readonly threadId?: string; readonly taskId?: string; readonly workspaceId?: string; readonly readOnlyOnly?: boolean }): string
+  issueToken(scope: GatewayLeaseScope): string
   revokeToken(token: string): boolean
 }
 
@@ -247,7 +248,7 @@ export function mergeEnvWithProxyLease(
 
 export function acquireConnectorProxyLease(
   proxy: ConnectorProxyIssuer | undefined,
-  scope: { readonly threadId?: string; readonly taskId?: string; readonly workspaceId?: string; readonly readOnlyOnly?: boolean },
+  scope: GatewayLeaseScope,
 ): ConnectorProxyLease | undefined {
   const origin = proxy?.getOrigin()
   if (!proxy || !origin) return undefined

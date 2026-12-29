@@ -9,7 +9,7 @@ const MATRIX_TARGETS: ReadonlyArray<{
   readonly readOnlyLock: string
 }> = [
   { id: 'pi', label: 'Pi 内置', protocol: '进程内直连', mcpBridge: '进程内工具', readOnlyLock: '支持' },
-  { id: 'codex', label: 'Codex', protocol: 'codex-json', mcpBridge: '本机 HTTP MCP', readOnlyLock: '编码/审查' },
+  { id: 'codex', label: 'Codex', protocol: 'app-server JSON-RPC', mcpBridge: '本机 HTTP MCP', readOnlyLock: '编码/审查' },
   { id: 'agy', label: 'Antigravity', protocol: 'ACP', mcpBridge: '本机 HTTP MCP', readOnlyLock: '协议层拒写' },
   { id: 'opencode', label: 'OpenCode', protocol: 'ACP / Serve', mcpBridge: '本机 HTTP MCP', readOnlyLock: '未测' },
   { id: 'claude', label: 'Claude Code', protocol: 'stream-json', mcpBridge: '本机 HTTP MCP', readOnlyLock: '预留只读' },

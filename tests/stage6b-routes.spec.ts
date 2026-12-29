@@ -290,8 +290,17 @@ describe('Stage 6B Wave 2A: HTTP Routes & worker-guard inputSummary', () => {
       }
     `)
     const codexCli = writeExec(binDir, 'codex-stub', `
-      console.log(JSON.stringify({ type: 'thread.started', thread_id: 'th-1' }));
-      console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'CODEX_OK' } }));
+      const rl = require('node:readline').createInterface({ input: process.stdin });
+      rl.on('line', line => {
+        const msg = JSON.parse(line);
+        if (msg.method === 'initialize') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'mock-codex' } }));
+        else if (msg.method === 'thread/start') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'th-1' } } }));
+        else if (msg.method === 'turn/start') {
+          console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 't1', status: 'inProgress', items: [] } } }));
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'item/completed', params: { item: { id: 'm1', type: 'agentMessage', text: 'CODEX_OK' } } }));
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: 'th-1', turn: { id: 't1', status: 'completed' } } }));
+        }
+      });
     `)
     writeExec(binDir, 'gh', `
       const args = process.argv.slice(2);

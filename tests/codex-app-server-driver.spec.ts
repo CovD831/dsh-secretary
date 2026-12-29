@@ -268,7 +268,7 @@ describe('CodexAppServerDriver', () => {
       const firstTurnStart = logEntries.find(e => e.method === 'turn/start')
       const threadStart = logEntries.find(e => e.method === 'thread/start') as { params?: { sandbox?: string; approvalPolicy?: string } } | undefined
       const expectedSandbox = isOsSandboxAvailable() ? 'danger-full-access' : 'workspace-write'
-      const expectedApproval = isOsSandboxAvailable() ? 'untrusted' : 'on-request'
+      const expectedApproval = 'on-request'
       expect(threadStart?.params?.sandbox).toBe(expectedSandbox)
       expect(threadStart?.params?.approvalPolicy).toBe(expectedApproval)
       expect((firstTurnStart?.params as { approvalPolicy?: string } | undefined)?.approvalPolicy).toBe(expectedApproval)

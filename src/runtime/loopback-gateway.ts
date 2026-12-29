@@ -30,6 +30,7 @@ export class LoopbackGatewayServer {
   private boundPort = 0
   private modelHandler?: GatewaySubHandler
   private connectorHandler?: GatewaySubHandler
+  private mcpHandler?: GatewaySubHandler
 
   constructor(opts?: { readonly now?: () => number; readonly slidingTtlMs?: number; readonly hardTtlMs?: number }) {
     this.leases = new GatewayLeaseStore(opts)
@@ -39,6 +40,7 @@ export class LoopbackGatewayServer {
   isRunning(): boolean { return Boolean(this.server && this.boundPort > 0) }
   setModelHandler(fn?: GatewaySubHandler): void { this.modelHandler = fn }
   setConnectorHandler(fn?: GatewaySubHandler): void { this.connectorHandler = fn }
+  setMcpHandler(fn?: GatewaySubHandler): void { this.mcpHandler = fn }
 
   issueToken(scope: GatewayLeaseScope, opts?: { readonly slidingTtlMs?: number; readonly hardTtlMs?: number }): string {
     return this.leases.issue(scope, opts)
@@ -92,6 +94,14 @@ export class LoopbackGatewayServer {
       if (!lease) { writeJsonError(res, 401, { error: 'Unauthorized connector proxy token' }); return }
       if (!this.connectorHandler) { writeJsonError(res, 404, { error: 'Connector proxy handler not mounted' }); return }
       await this.connectorHandler(req, res, lease, pathname, rawSearch)
+      return
+    }
+
+    if (pathname === '/mcp') {
+      const lease = this.leases.authenticate(tok, { allowInternal: false })
+      if (!lease) { writeJsonError(res, 401, { error: { message: 'Unauthorized MCP bridge token' } }); return }
+      if (!this.mcpHandler) { writeJsonError(res, 404, { error: { message: 'MCP bridge handler not mounted' } }); return }
+      await this.mcpHandler(req, res, lease, pathname, rawSearch)
       return
     }
 

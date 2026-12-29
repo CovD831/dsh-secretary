@@ -94,22 +94,29 @@ export function parseAcpCapabilities(initResult: unknown): AcpAgentCapabilities 
   }
 }
 
-export function buildAcpMcpServers(stateDir: string, caps: AcpAgentCapabilities): Array<Record<string, unknown>> {
+export function buildAcpMcpServers(
+  stateDir: string,
+  caps: AcpAgentCapabilities,
+  opts?: { readonly readOnly?: boolean; readonly hostMcp?: Record<string, unknown> },
+): Array<Record<string, unknown>> {
   const out: Array<Record<string, unknown>> = []
-  for (const { name, config } of listEnabledMcpConfigs(stateDir)) {
-    if (config.url && !config.command) {
-      if (!caps.mcpHttp) continue
-      out.push({
-        type: 'http', name, url: config.url,
-        headers: Object.entries(config.headers ?? {}).map(([k, v]) => ({ name: k, value: String(v) })),
-      })
-    } else if (config.command) {
-      out.push({
-        name, command: config.command, args: [...(config.args ?? [])],
-        env: Object.entries(config.env ?? {}).map(([k, v]) => ({ name: k, value: String(v) })),
-      })
+  if (!opts?.readOnly) {
+    for (const { name, config } of listEnabledMcpConfigs(stateDir)) {
+      if (config.url && !config.command) {
+        if (!caps.mcpHttp) continue
+        out.push({
+          type: 'http', name, url: config.url,
+          headers: Object.entries(config.headers ?? {}).map(([k, v]) => ({ name: k, value: String(v) })),
+        })
+      } else if (config.command) {
+        out.push({
+          name, command: config.command, args: [...(config.args ?? [])],
+          env: Object.entries(config.env ?? {}).map(([k, v]) => ({ name: k, value: String(v) })),
+        })
+      }
     }
   }
+  if (opts?.hostMcp && caps.mcpHttp) out.push(opts.hostMcp)
   return out
 }
 
@@ -212,6 +219,12 @@ export async function evaluateAcpPermission(params: unknown, ctx: ApprovalEvalCo
     if (isHardRedline('bash', { command: cmd, ...(cwd ? { cwd } : {}) }, workDir) || matchesForbidPolicy(cmd, ctx.policy)) {
       return selectOption(options, ['reject_once', 'reject_always'])
     }
+  }
+  if (ctx.readOnly) {
+    const allowedMcp = ctx.readOnlyMcpAllowlist && ((title && ctx.readOnlyMcpAllowlist.has(title)) || ctx.readOnlyMcpAllowlist.has(mappedTool))
+    return (READONLY_ACP_KINDS.has(kind) || allowedMcp)
+      ? selectOption(options, ['allow_once', 'allow_always'])
+      : selectOption(options, ['reject_once', 'reject_always'])
   }
   if (READONLY_ACP_KINDS.has(kind)) return selectOption(options, ['allow_once', 'allow_always'])
 

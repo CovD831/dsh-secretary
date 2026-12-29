@@ -11,8 +11,10 @@ import { inspectLocalHarnessConfig } from '../cli-adapters/local-config.ts'
 import { spawnSandboxedCli, type SandboxedCliHandle } from '../cli-adapters/sandbox-cli.ts'
 import { EXTERNAL_CAPABILITY_SPEND_PATTERNS, resolveCapabilitySandboxOpts } from '../capabilities.ts'
 import { acquireConnectorProxyLease, mergeEnvWithProxyLease, type ConnectorProxyLease, type ConnectorProxyServer } from '../connectors/index.ts'
+import { prepareExternalThreadContext, writeClaudeHostMcpConfig } from '../local-mcp-bridge.ts'
 import { buildSensitiveStateDenyReadDirs } from '../../workspaces/general-space.ts'
 import type { ProviderManager } from '../providers.ts'
+import type { SkillRegistry } from '../skill-registry.ts'
 import { formatTextAttachmentsExcerpt } from '../workspace-files.ts'
 import { applyClaudeStreamLine, type ClaudePendingTurn } from './claude-parser.ts'
 import { stripProviderModelPrefix, type DirectSessionDriver, type DirectTurnCallbacks, type DirectTurnInput, type DirectTurnResult, type ThreadRecord } from './types.ts'
@@ -26,9 +28,12 @@ export interface ClaudeEndpointProbeResult {
 export interface ClaudeDirectDriverDeps {
   readonly thread: ThreadRecord
   readonly stateDir: string
+  readonly memoryDir?: string
   readonly getSettings: () => Settings
   readonly providers?: ProviderManager
   readonly connectorProxy?: ConnectorProxyServer
+  readonly skills?: SkillRegistry
+  readonly readOnly?: boolean
   readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined
   readonly probeEndpoint?: (opts: { providerId?: string; baseUrl?: string; timeoutMs: number }) => Promise<ClaudeEndpointProbeResult>
 }
@@ -102,39 +107,28 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
 
   isBusy(): boolean { return Boolean(this.activeTurn) }
 
-  private ensureProcess(callbacks: DirectTurnCallbacks): SandboxedCliHandle {
+  private ensureProcess(callbacks: DirectTurnCallbacks, extraSysPrompt?: string): SandboxedCliHandle {
     if (this.proc) return this.proc
-    const settings = this.deps.getSettings()
-    const override = settings.harnesses?.overrides?.claude
-    const providerId = this.deps.thread.provider || override?.providerId
-    const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId })
+    const settings = this.deps.getSettings(), override = settings.harnesses?.overrides?.claude, providerId = this.deps.thread.provider || override?.providerId
+    const ro = Boolean(this.deps.readOnly)
+    const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId, workDir: this.deps.thread.workDir, role: ro ? 'planner' : 'worker', readOnlyOnly: ro, capabilities: this.deps.thread.capabilities })
     const overrideEnv = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, 'claude', { token: lease?.token, threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId }) : undefined
-    const command = override?.command ?? 'claude'
-    const strictIso = this.deps.thread.strictIsolation ?? Boolean(override?.strictIsolation)
-    const args: string[] = [
-      '--print', '--input-format', 'stream-json', '--output-format', 'stream-json',
-      '--include-partial-messages', '--verbose', '--permission-mode', 'acceptEdits',
-    ]
-    if (strictIso) args.push('--strict-mcp-config', '--disable-slash-commands')
-    if (lease) args.push('--append-system-prompt', lease.hint)
-    const model = stripProviderModelPrefix(this.deps.thread.model || override?.model, providerId)
+    const command = override?.command ?? 'claude', strictIso = this.deps.thread.strictIsolation ?? Boolean(override?.strictIsolation)
+    const args: string[] = ['--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--include-partial-messages', '--verbose', '--permission-mode', ro ? 'plan' : 'acceptEdits']
+    if (strictIso || ro) args.push('--strict-mcp-config', '--disable-slash-commands')
+    const appendSys = extraSysPrompt || lease?.hint
+    if (appendSys) args.push('--append-system-prompt', appendSys)
+    const model = stripProviderModelPrefix(this.deps.thread.model || override?.model, providerId), effort = this.deps.thread.effort || override?.effort
     if (model) args.push('--model', model)
-    const effort = this.deps.thread.effort || override?.effort
     if (effort?.trim()) args.push('--effort', effort.trim())
     if (this.externalSessionId) args.push('--resume', this.externalSessionId)
 
     const basePolicy = this.deps.getPreToolPolicy?.() ?? DEFAULT_POLICY
-    const policy: PreToolGuardPolicy = {
-      ...basePolicy,
-      forbidPatterns: [...basePolicy.forbidPatterns, ...EXTERNAL_CAPABILITY_SPEND_PATTERNS],
-    }
+    const policy: PreToolGuardPolicy = { ...basePolicy, forbidPatterns: [...basePolicy.forbidPatterns, ...EXTERNAL_CAPABILITY_SPEND_PATTERNS] }
     this.cleanupFiles()
-    this.hook = prepareClaudePreToolHook({
-      stateDir: this.deps.stateDir, taskId: this.deps.thread.id, workDir: this.deps.thread.workDir, policy,
-    })
+    this.hook = prepareClaudePreToolHook({ stateDir: this.deps.stateDir, taskId: this.deps.thread.id, workDir: this.deps.thread.workDir, policy })
 
-    const settingsObj: Record<string, unknown> = {}
-    const envOverlay: Record<string, string> = {}
+    const settingsObj: Record<string, unknown> = {}, envOverlay: Record<string, string> = {}
     if (overrideEnv?.ANTHROPIC_BASE_URL) envOverlay.ANTHROPIC_BASE_URL = overrideEnv.ANTHROPIC_BASE_URL
     if (overrideEnv?.ANTHROPIC_AUTH_TOKEN) envOverlay.ANTHROPIC_AUTH_TOKEN = overrideEnv.ANTHROPIC_AUTH_TOKEN
     if (Object.keys(envOverlay).length > 0) settingsObj.env = envOverlay
@@ -144,19 +138,15 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
     this.overlaySettingsPath = join(dir, 'settings.json')
     writeFileSync(this.overlaySettingsPath, JSON.stringify(settingsObj), { mode: 0o600 })
     args.push('--settings', this.overlaySettingsPath)
+    const gwOrigin = this.deps.providers?.gateway.getOrigin() ?? this.deps.connectorProxy?.getOrigin()
+    if ((ro || !strictIso) && gwOrigin && lease) args.push('--mcp-config', writeClaudeHostMcpConfig(dir, gwOrigin, lease.token))
 
-    const capSandbox = resolveCapabilitySandboxOpts(this.deps.thread.capabilities)
-    const cliEnv = mergeEnvWithProxyLease(overrideEnv, lease)
+    const capSandbox = resolveCapabilitySandboxOpts(this.deps.thread.capabilities), cliEnv = mergeEnvWithProxyLease(overrideEnv, lease)
     const proc = spawnSandboxedCli({
-      harness: 'claude', command, args, workDir: this.deps.thread.workDir,
-      tempDir: join(this.deps.stateDir, 'task-tmp', this.deps.thread.id),
-      extraDenyReadDirs: buildSensitiveStateDenyReadDirs(this.deps.stateDir),
-      ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
-      preserveXdgConfig: !strictIso || capSandbox.preserveXdgConfig,
-      isolatedHome: override?.isolatedHome, env: cliEnv, stdin: 'pipe',
-      timeoutMs: 60 * 60_000, idleTimeoutMs: 20 * 60_000,
-      onStdoutLine: line => this.handleLine(line, proc),
-      onPgid: pgid => callbacks.onPgid?.(pgid),
+      harness: 'claude', command, args, readonly: ro, workDir: this.deps.thread.workDir, tempDir: join(this.deps.stateDir, 'task-tmp', this.deps.thread.id),
+      extraDenyReadDirs: buildSensitiveStateDenyReadDirs(this.deps.stateDir), ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
+      preserveXdgConfig: !strictIso || capSandbox.preserveXdgConfig, isolatedHome: override?.isolatedHome, env: cliEnv, stdin: 'pipe',
+      timeoutMs: 60 * 60_000, idleTimeoutMs: 20 * 60_000, onStdoutLine: line => this.handleLine(line, proc), onPgid: pgid => callbacks.onPgid?.(pgid),
     })
     this.proc = proc
     void proc.wait().then(res => {
@@ -195,10 +185,12 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
 
   async sendTurn(input: DirectTurnInput, callbacks: DirectTurnCallbacks): Promise<DirectTurnResult> {
     if (this.disposed) throw new Error('会话已释放')
+    let extraSysPrompt: string | undefined
     if (!this.proc) {
       const override = this.deps.getSettings().harnesses?.overrides?.claude
       const providerId = this.deps.thread.provider || override?.providerId
-      const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId })
+      const ro = Boolean(this.deps.readOnly)
+      const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId, workDir: this.deps.thread.workDir, role: ro ? 'planner' : 'worker', readOnlyOnly: ro, capabilities: this.deps.thread.capabilities })
       let overrideEnv: Record<string, string> | undefined
       try {
         overrideEnv = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, 'claude', { token: lease?.token, threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId }) : undefined
@@ -223,8 +215,9 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
           }
         }
       }
+      extraSysPrompt = await prepareExternalThreadContext({ memoryDir: this.deps.memoryDir, skills: this.deps.skills, workDir: this.deps.thread.workDir, workspaceId: this.deps.thread.workspaceId, promptHint: input.prompt, leaseHint: lease?.hint })
     }
-    const proc = this.ensureProcess(callbacks)
+    const proc = this.ensureProcess(callbacks, extraSysPrompt)
     return new Promise<DirectTurnResult>(resolve => {
       const turn: ClaudePendingTurn = {
         callbacks, resolve, assistantText: '', aborted: false,

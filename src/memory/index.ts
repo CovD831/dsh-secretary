@@ -39,9 +39,10 @@ export {
   proposeTicketMemoryPatches, tickM6AttentionLifecycle, writeUserDirectMemory,
 } from './lifecycle.ts'
 export {
-  callerFromPolicy, canPolicyDirectOverride, createGroupBotMemoryPolicy, createSecretaryMemoryPolicy,
-  type PersistentBotMemoryPolicy,
+  callerFromPolicy, canPolicyDirectOverride, createGroupBotMemoryPolicy, createPlannerMemoryPolicy,
+  createSecretaryMemoryPolicy, MEMORY_TRUTH_HIERARCHY_NOTICE, type PersistentBotMemoryPolicy,
 } from './policy.ts'
+export { buildExternalMemoryPreface, ingestExternalTurnToDreamer, markAssetMemoriesStale } from './asset-memory.ts'
 export {
   TRANSCRIPT_RECIPE_FINGERPRINT, TranscriptFtsIndex,
   type TranscriptFtsOptions, type TranscriptHit,

@@ -115,27 +115,39 @@ describe('cli-adapters v3', () => {
     expect(errRes.error).toBe('boom')
   })
 
-  it('codex-adapter: 解析 exec --json、thread_id、resume 与报错', async () => {
+  it('codex-adapter: 解析 app-server --stdio JSON-RPC、thread/resume 与报错', async () => {
     const dir = makeTempDir('codex-mock-')
     const workDir = join(dir, 'work')
     mkdirSync(workDir, { recursive: true })
 
     const mockCodex = writeMockCli(dir, 'mock-codex', `
-      const args = process.argv.slice(2);
-      const isResume = args[0] === 'exec' && args[1] === 'resume';
-      const resumeId = isResume ? args[2] : null;
-      const hasRo = args.includes('--sandbox') && args[args.indexOf('--sandbox') + 1] === 'read-only';
-      const prompt = args[args.length - 1];
-      if (prompt === 'fail-codex') {
-        console.log(JSON.stringify({ type: 'thread.started', thread_id: 'th-err' }));
-        console.log(JSON.stringify({ type: 'turn.failed', error: { message: 'codex failed badly' } }));
-        process.exit(2);
-      }
-      console.log(JSON.stringify({ type: 'thread.started', thread_id: resumeId || 'th-123' }));
-      console.log(JSON.stringify({ type: 'item.started', item: { id: 'i1', type: 'command_execution', command: 'ls -la', status: 'in_progress' } }));
-      console.log(JSON.stringify({ type: 'item.completed', item: { id: 'i1', type: 'command_execution', command: 'ls -la', status: 'completed' } }));
-      console.log(JSON.stringify({ type: 'item.completed', item: { id: 'i2', type: 'agent_message', text: (hasRo ? 'ro:' : 'rw:') + (resumeId || 'fresh') } }));
-      console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 55, output_tokens: 20, cached_input_tokens: 5 } }));
+      const rl = require('node:readline').createInterface({ input: process.stdin });
+      let hasRo = false;
+      let isResume = false;
+      let threadId = 'th-123';
+      rl.on('line', line => {
+        const msg = JSON.parse(line);
+        if (msg.method === 'initialize') {
+          console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'mock-codex' } }));
+        } else if (msg.method === 'thread/start' || msg.method === 'thread/resume') {
+          isResume = msg.method === 'thread/resume';
+          hasRo = msg.params.sandbox === 'read-only';
+          threadId = msg.params.threadId || 'th-123';
+          console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: threadId } } }));
+        } else if (msg.method === 'turn/start') {
+          const text = msg.params.input[0].text;
+          console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 'turn-1', status: 'inProgress', items: [] } } }));
+          if (text === 'fail-codex') {
+            process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId, turn: { id: 'turn-1', status: 'failed', error: { message: 'codex failed badly' } } } }) + '\\n', () => process.exit(2));
+            return;
+          }
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'item/started', params: { item: { id: 'i1', type: 'commandExecution', command: 'ls -la', status: 'inProgress' } } }));
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'item/completed', params: { item: { id: 'i1', type: 'commandExecution', command: 'ls -la', status: 'completed' } } }));
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'item/completed', params: { item: { id: 'i2', type: 'agentMessage', text: (hasRo ? 'ro:' : 'rw:') + (isResume ? threadId : 'fresh') } } }));
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'thread/tokenUsage/updated', params: { threadId, turnId: 'turn-1', tokenUsage: { total: { inputTokens: 55, cachedInputTokens: 5, outputTokens: 20, totalTokens: 75 } } } }));
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId, turn: { id: 'turn-1', status: 'completed' } } }));
+        }
+      });
     `)
 
     const tools: ExternalToolEvent[] = []
@@ -156,8 +168,8 @@ describe('cli-adapters v3', () => {
     expect(res1.summary).toBe('ro:fresh')
     expect(res1.tokens).toEqual({ input: 50, output: 20, cachedInput: 5, total: 75 })
     expect(tools).toEqual([
-      { phase: 'start', name: 'command_execution', summary: 'ls -la', isError: false },
-      { phase: 'end', name: 'command_execution', summary: 'ls -la', isError: false },
+      { phase: 'start', name: 'bash', summary: 'ls -la', isError: false },
+      { phase: 'end', name: 'bash', summary: 'ls -la', isError: false },
     ])
 
     const res2 = await runExternalWorker({
@@ -389,10 +401,16 @@ describe('cli-adapters v3', () => {
     expect(clRes.error).toBe('soft fail')
 
     const mockCodexZeroErr = writeMockCli(dir, 'mock-cx-zero', `
-      const args = process.argv.slice(2);
-      if (args[args.length - 2] !== '--') process.exit(9);
-      console.log(JSON.stringify({ type: 'turn.failed', error: { message: 'codex soft fail' } }));
-      process.exit(0);
+      const rl = require('node:readline').createInterface({ input: process.stdin });
+      rl.on('line', line => {
+        const msg = JSON.parse(line);
+        if (msg.method === 'initialize') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'mock-codex' } }));
+        else if (msg.method === 'thread/start') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'th-zero' } } }));
+        else if (msg.method === 'turn/start') {
+          console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 'turn-1', status: 'inProgress', items: [] } } }));
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: 'th-zero', turn: { id: 'turn-1', status: 'failed', error: { message: 'codex soft fail' } } } }) + '\\n', () => process.exit(0));
+        }
+      });
     `)
     const cxRes = await runExternalWorker({
       harness: 'codex',
@@ -549,7 +567,17 @@ describe('cli-adapters v3', () => {
       expect(existsSync(seenSettingsPath)).toBe(false)
 
       const mockCxOverlay = writeMockCli(dir, 'mock-cx-overlay', `
-      console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: process.argv.slice(2).join('|') } }));
+      const rl = require('node:readline').createInterface({ input: process.stdin });
+      rl.on('line', line => {
+        const msg = JSON.parse(line);
+        if (msg.method === 'initialize') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'mock-codex' } }));
+        else if (msg.method === 'thread/start') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'th-overlay' } } }));
+        else if (msg.method === 'turn/start') {
+          console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 'turn-1', status: 'inProgress', items: [] } } }));
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'item/completed', params: { item: { id: 'm1', type: 'agentMessage', text: JSON.stringify({ model: msg.params.model, effort: msg.params.effort }) } } }));
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: 'th-overlay', turn: { id: 'turn-1', status: 'completed' } } }));
+        }
+      });
     `)
       const cxRun = await runExternalWorker({
         harness: 'codex',
@@ -560,8 +588,7 @@ describe('cli-adapters v3', () => {
         config: { command: mockCxOverlay, model: 'gpt-6.2-astra', effort: 'high' },
       })
       expect(cxRun.exitCode).toBe(0)
-      expect(cxRun.summary).toContain('-m|gpt-6.2-astra')
-      expect(cxRun.summary).toContain('-c|model_reasoning_effort=high')
+      expect(JSON.parse(cxRun.summary)).toEqual({ model: 'gpt-6.2-astra', effort: 'high' })
     } finally {
       await pm.close()
     }

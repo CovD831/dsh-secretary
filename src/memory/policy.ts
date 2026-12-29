@@ -14,7 +14,9 @@ export interface PersistentBotMemoryPolicy {
   readonly recallTimeoutMs: number
 }
 
-/** 构造私人秘书主会话记忆策略：私密全权限、允许本地鉴权 `secretary-bus` 直改偏好。 */
+export const MEMORY_TRUTH_HIERARCHY_NOTICE = '[真源裁决序：1. 实时代码与测试 > 2. 项目仓 Markdown 文档（AGENTS.md/CLAUDE.md/DESIGN.md/docs） > 3. 宿主记忆仓（M1–M4，仅供参考） > 4. Harness 本地缓存。若冲突一律以高优先级为准。]'
+
+/** 构造私人秘书主会话记忆策略：私密全权限、允许本地鉴权 `secretary-bus` 直改偏好（150ms 召回上限保 ≤2s 首字）。 */
 export function createSecretaryMemoryPolicy(masterId: string): PersistentBotMemoryPolicy {
   return {
     botId: masterId,
@@ -25,7 +27,22 @@ export function createSecretaryMemoryPolicy(masterId: string): PersistentBotMemo
     directOverrideChannels: ['secretary-bus'],
     residentMaxChars: 2200,
     deltaMaxChars: 1500,
-    recallTimeoutMs: 1500,
+    recallTimeoutMs: 150,
+  }
+}
+
+/** 构造深谋规划会话记忆策略：私密全权限、允许更深检索预算（1200ms / 2400 字）。 */
+export function createPlannerMemoryPolicy(plannerId = 'secretary-planner'): PersistentBotMemoryPolicy {
+  return {
+    botId: plannerId,
+    role: 'secretary',
+    maxClearance: 'private',
+    readableScopes: 'all',
+    writableLayers: ['m1', 'm2', 'm3'],
+    directOverrideChannels: ['secretary-bus'],
+    residentMaxChars: 2200,
+    deltaMaxChars: 2400,
+    recallTimeoutMs: 1200,
   }
 }
 

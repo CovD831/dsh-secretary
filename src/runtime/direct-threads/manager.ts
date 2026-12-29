@@ -13,6 +13,7 @@ import type { ConnectorProxyServer } from '../connectors/proxy.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
 import type { ProviderManager } from '../providers.ts'
 import type { RulingManager } from '../rulings.ts'
+import type { SkillRegistry } from '../skill-registry.ts'
 import { listImportableSessions, readImportableSessionTimeline, type ImportableSessionEntry } from '../session-discovery.ts'
 import type { ToolRiskOracle } from '../worker-guard.ts'
 import type { AttachmentStore } from '../workspace-files.ts'
@@ -30,9 +31,9 @@ const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg
 const IDLE_DRIVER_TTL_MS = 15 * 60_000
 
 export interface DirectThreadManagerDeps {
-  readonly stateDir: string; readonly sessionsDir: string; readonly store: StateStore
+  readonly stateDir: string; readonly sessionsDir: string; readonly memoryDir?: string; readonly store: StateStore
   readonly appender: SpineAppender; readonly bus: RuntimeEventBus; readonly providers: ProviderManager; readonly connectorProxy?: ConnectorProxyServer
-  readonly rulings: RulingManager; readonly assetPolicy?: AssetPolicyStore; readonly attachments: AttachmentStore; readonly getSettings: () => Settings
+  readonly rulings: RulingManager; readonly assetPolicy?: AssetPolicyStore; readonly skills?: SkillRegistry; readonly attachments: AttachmentStore; readonly getSettings: () => Settings
   readonly getExtraExtensions?: (ctx: { readonly mode: 'coding'; readonly taskId: string; readonly workDir: string }) => readonly InlineExtension[]
   readonly getExtraSkillPaths?: (ctx: { readonly workDir: string; readonly mode: 'coding' }) => readonly string[]
   readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string }) => readonly ToolDefinition[]; readonly getRiskOracle?: () => ToolRiskOracle | undefined
@@ -256,6 +257,13 @@ export class DirectThreadManager {
   removeQueued(threadId: string, queueId: string): ThreadRecord {
     const cur = this.mustGet(threadId), rest = (cur.queuedMessages ?? []).filter(q => q.id !== queueId)
     return this.emitUpdated({ ...cur, queuedMessages: rest, queueHeld: rest.length > 0 ? cur.queueHeld : false })
+  }
+
+  async compactThread(threadId: string): Promise<{ readonly ok: boolean; readonly summary?: string; readonly error?: string }> {
+    const cur = this.mustGet(threadId), entry = this.drivers.get(threadId)
+    if (entry?.driver.isBusy() || cur.status === 'running') throw httpErr(409, '工位正在运行中，请先停止再压缩上下文')
+    if (!entry?.driver.compact) return { ok: false, error: `${cur.harness} 驱动尚未连接或不支持原生上下文压缩` }
+    return entry.driver.compact()
   }
 
   async handoff(threadId: string, targetHarness: WorkerHarnessId, note?: string): Promise<ThreadRecord> {

@@ -51,6 +51,7 @@ export class ProviderManager {
   private providers = new Map<string, StoredProviderConfig>()
   private pools = new Map<string, RoutingPoolConfig>()
   private revision = 0
+  private assetChangeHook?: (ev: { readonly kind: 'deleted' | 'rebound'; readonly assetId: string; readonly detail?: string }) => void
 
   getRevision(): number { return this.revision }
   private constructor(readonly runtime: ModelRuntime, modelsDir: string, vault: ConnectorVault, appender?: SpineAppender) {
@@ -68,6 +69,7 @@ export class ProviderManager {
 
   get gateway(): LoopbackGatewayServer { return this.proxy.gateway }
   setAppender(appender: SpineAppender): void { this.proxy.setAppender(appender) }
+  setOnAssetChanged(fn?: (ev: { readonly kind: 'deleted' | 'rebound'; readonly assetId: string; readonly detail?: string }) => void): void { this.assetChangeHook = fn }
   configureGovernance(opts: { readonly budgetGate?: BudgetGate; readonly assetPolicy?: AssetPolicyStore; readonly rulings?: RulingManager }): void {
     if (opts.budgetGate) this.proxy.setBudgetGate(opts.budgetGate)
     if (opts.assetPolicy) this.proxy.setAssetPolicy(opts.assetPolicy)
@@ -234,10 +236,12 @@ export class ProviderManager {
     if (input && typeof input.id === 'string' && this.pools.has(input.id)) {
       throw Object.assign(new Error(`接口 ID "${input.id}" 与现有路由池冲突`), { statusCode: 400 })
     }
-    const clean = this.secretStore.upsertSecrets(input, this.providers.get(input?.id))
+    const prev = this.providers.get(input?.id)
+    const clean = this.secretStore.upsertSecrets(input, prev)
     this.registerProviderRuntime(clean)
     for (const pool of this.pools.values()) if (pool.members.some(m => m.providerId === clean.id)) this.registerPoolRuntime(pool)
     this.revision += 1; this.secretStore.saveProviders(this.providers.values())
+    if (prev && normUrl(prev.baseUrl) !== normUrl(clean.baseUrl)) this.assetChangeHook?.({ kind: 'rebound', assetId: clean.id, detail: `${prev.baseUrl} -> ${clean.baseUrl}` })
     return this.secretStore.toPublicView(clean)
   }
 
@@ -247,6 +251,7 @@ export class ProviderManager {
     this.providers.delete(id); this.secretStore.deleteSecrets(id, prev); this.runtime.unregisterProvider(id)
     for (const pool of this.pools.values()) if (pool.members.some(m => m.providerId === id)) this.registerPoolRuntime(pool)
     this.revision += 1; this.secretStore.saveProviders(this.providers.values())
+    this.assetChangeHook?.({ kind: 'deleted', assetId: id })
     return true
   }
 

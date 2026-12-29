@@ -64,6 +64,7 @@ export class ConnectorGateway {
   private externalRefsFn?: () => readonly ExternalVaultRef[]
   private assetPolicy?: AssetPolicyStore
   private budgetGate?: BudgetGate
+  private assetChangeHook?: (ev: { readonly kind: 'deleted' | 'rebound'; readonly assetId: string; readonly detail?: string }) => void
 
   constructor(private readonly deps: ConnectorGatewayDeps) {
     this.vault = deps.vault ?? new ConnectorVault(deps.stateDir, deps.envVaultKey)
@@ -78,6 +79,7 @@ export class ConnectorGateway {
   setExternalRefsProvider(fn: () => readonly ExternalVaultRef[]): void { this.externalRefsFn = fn }
   setAssetPolicy(policy: AssetPolicyStore): void { this.assetPolicy = policy }
   setBudgetGate(gate: BudgetGate): void { this.budgetGate = gate }
+  setOnAssetChanged(fn?: (ev: { readonly kind: 'deleted' | 'rebound'; readonly assetId: string; readonly detail?: string }) => void): void { this.assetChangeHook = fn }
   private load(): StoredConnectorConfig[] { return this.deps.store.getRaw<StoredConnectorConfig[]>(KV_CONNECTORS) ?? [] }
   private save(list: readonly StoredConnectorConfig[]): void { this.deps.store.setRaw(KV_CONNECTORS, [...list]) }
   private buildRefMap(list: readonly StoredConnectorConfig[]): Map<string, ConnectorRefTarget[]> {
@@ -166,6 +168,9 @@ export class ConnectorGateway {
     this.save(nextList)
     const refMap = this.buildRefMap(nextList), pub = this.toPublic(next, nextList, refMap)
     this.deps.bus.emit('connectors.updated', { items: nextList.map(c => this.toPublic(c, nextList, refMap)) }, nowIso)
+    if (existing && (existing.baseUrl !== next.baseUrl || existing.sshHost !== next.sshHost || existing.secretRefId !== next.secretRefId)) {
+      this.assetChangeHook?.({ kind: 'rebound', assetId: id, detail: `${existing.baseUrl || existing.sshHost || existing.kind} -> ${next.baseUrl || next.sshHost || next.kind}` })
+    }
     if (pub.secretConfigured) resolvePendingMissingKeyPrereqs(this.rulings, id, tid => Boolean(this.getPublic(tid)?.secretConfigured))
     return pub
   }
@@ -178,6 +183,7 @@ export class ConnectorGateway {
     const next = list.filter(c => c.id !== id)
     this.save(next); this.vault.delete(id); this.vault.delete(`${id}:key`); this.vault.delete(`${id}:ca`)
     this.deps.bus.emit('connectors.updated', { items: this.listPublic() }, this.now().toISOString())
+    this.assetChangeHook?.({ kind: 'deleted', assetId: id })
     return true
   }
 

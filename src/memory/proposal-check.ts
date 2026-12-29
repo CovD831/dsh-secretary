@@ -44,15 +44,29 @@ export function validateMemoryProposal(p: MemoryProposal): { error: WriteResult 
   if (p.expectedRevision !== undefined && (!Number.isSafeInteger(p.expectedRevision) || p.expectedRevision < 0)) return { error: makeWriteReject('invalid-input', 'expectedRevision 必须为非负整数') }
   if (p.importance !== undefined && (!Number.isFinite(p.importance) || p.importance < 0 || p.importance > 10)) return { error: makeWriteReject('invalid-input', 'importance 须在 0–10 间') }
   if ([p.observedAt, p.validFrom, p.lastAccessedAt].some(ts => ts !== undefined && !Number.isFinite(Date.parse(ts)))) return { error: makeWriteReject('invalid-input', '时间戳格式非法') }
-  const validScope = p.scope === 'global' || /^workspace:[^\s]+$/.test(p.scope) || /^person:[^\s]+$/.test(p.scope)
-  if (!validScope || (p.layer === 'm4' && p.scope !== 'global') || (p.layer === 'm2' && p.scope.startsWith('workspace:'))) {
+  const validScope = p.scope === 'global' || /^workspace:[^\s]+$/.test(p.scope) || /^person:[^\s]+$/.test(p.scope) || /^asset:[a-z0-9_-]{1,64}$/.test(p.scope)
+  if (!validScope || (p.layer === 'm4' && p.scope !== 'global') || (p.layer === 'm2' && (p.scope.startsWith('workspace:') || p.scope.startsWith('asset:')))) {
     return { error: makeWriteReject('scope-mismatch', `层级 ${p.layer} 不允许作用域 "${p.scope}"`) }
   }
   if (p.layer === 'm2' && (p.taint === 'external_untrusted' || p.sourceType === 'external_doc')) {
     return { error: makeWriteReject('untrusted-m2-forbidden', '禁止不可信外部来源 (external_untrusted/external_doc) 写入 M2 偏好层') }
   }
-  if (p.layer === 'm3' && (!p.scope.startsWith('workspace:') || (p.workspaceKey && p.workspaceKey !== p.scope.slice(10)))) {
-    return { error: makeWriteReject('scope-mismatch', `M3 作用域与 workspaceKey 不匹配: "${p.scope}"`) }
+  let targetWsKey = p.workspaceKey
+  if (p.layer === 'm3') {
+    if (p.scope.startsWith('workspace:')) {
+      if (p.workspaceKey && p.workspaceKey !== p.scope.slice(10)) {
+        return { error: makeWriteReject('scope-mismatch', `M3 作用域与 workspaceKey 不匹配: "${p.scope}"`) }
+      }
+      targetWsKey = p.workspaceKey ?? p.scope.slice(10)
+    } else if (p.scope.startsWith('asset:')) {
+      const assetId = p.scope.slice(6), expectedWsKey = `asset_${assetId}`
+      if (p.workspaceKey && p.workspaceKey !== expectedWsKey && p.workspaceKey !== assetId) {
+        return { error: makeWriteReject('scope-mismatch', `M3 资产作用域与 workspaceKey 不匹配: "${p.scope}"`) }
+      }
+      targetWsKey = expectedWsKey
+    } else {
+      return { error: makeWriteReject('scope-mismatch', `层级 ${p.layer} 不允许作用域 "${p.scope}"`) }
+    }
   }
   if (p.layer === 'm4') {
     const uniq = new Set((p.workspacesSeen ?? []).map(s => s.trim()).filter(Boolean))
@@ -60,7 +74,7 @@ export function validateMemoryProposal(p: MemoryProposal): { error: WriteResult 
       return { error: makeWriteReject('m4-threshold-not-met', '写 M4 须满足 workspacesSeen 去重 >= 2 且 seenCount >= 2，或显式 user_ruling') }
     }
   }
-  try { return { targetRel: resolveMemoryRelPath({ layer: p.layer, slug: p.slug, workspaceKey: p.layer === 'm3' ? (p.workspaceKey ?? p.scope.slice(10)) : undefined }) } }
+  try { return { targetRel: resolveMemoryRelPath({ layer: p.layer, slug: p.slug, workspaceKey: p.layer === 'm3' ? targetWsKey : undefined }) } }
   catch (err) { return { error: makeWriteReject('invalid-input', err instanceof Error ? err.message : String(err)) } }
 }
 

@@ -24,6 +24,7 @@ import type { SwarmOrchestrator } from '../runtime/swarms/index.ts'
 import type { WatchManager } from '../runtime/watches.ts'
 import type { WorkflowRunner } from '../runtime/workflows/index.ts'
 import { createA2aRoutes } from './a2a-routes.ts'
+import { createBrainRoutes } from './brain-routes.ts'
 import { createBrowserCheckRoutes } from './browser-check-routes.ts'
 import { createConnectorRoutes } from './connector-routes.ts'
 import { createEgoAccountRoutes } from './ego-account-routes.ts'
@@ -198,6 +199,7 @@ export function buildAppExtraRoutes(deps: AppExtraRoutesDeps): ExtraRouteHandler
   const blockedPorts = () => collectBlockedLocalPorts(getServer().port(), host.providers.proxy.getOrigin(), connectorProxy?.getOrigin())
   return [
     createV4MobileRoutes(mobileAuth, getServer, host.appender, mobileWan),
+    createBrainRoutes({ host, threads }),
     createMemoryRoutes(host),
     createWorkspaceExtrasRoutes(host, { activeWorkDirs: () => threads.list({ includeArchived: false }).map(t => t.workDir) }),
     createStorageRoutes({ host, threads }),

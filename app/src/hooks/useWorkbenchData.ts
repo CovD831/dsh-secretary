@@ -19,6 +19,7 @@ export function useWorkbenchData(
   activeId: string, onSelectActiveId: (fn: (cur: string) => string) => void,
   flashToast: (msg: string) => void, enabled = true, fleetKey = '__local__',
   onPulseBusEvent?: (ev: StreamEvent) => void,
+  onBrainStateChange?: (brain: { activeMode: 'fast' | 'plan'; planTopic?: string }) => void,
 ) {
   const [conn, setConn] = useState<ConnState>('connecting')
   const [settings, setSettings] = useState<AppSettings>({ workspaces: [] })
@@ -65,6 +66,8 @@ export function useWorkbenchData(
   if (!ledgerRef.current) ledgerRef.current = new WorkbenchStateLedger()
   const onPulseBusEventRef = useRef(onPulseBusEvent)
   onPulseBusEventRef.current = onPulseBusEvent
+  const onBrainStateChangeRef = useRef(onBrainStateChange)
+  onBrainStateChangeRef.current = onBrainStateChange
 
   const resetAllState = useCallback(() => {
     ledgerRef.current?.reset()
@@ -108,10 +111,9 @@ export function useWorkbenchData(
     if (memRes) { setMemoryAttention((memRes.attention ?? []).filter(a => a.status === 'pending' || a.status === 'asked')); setDreamerRunning(Boolean(memRes.dreamer?.running)) }
     if (propRes) setEvalProposals([...(propRes.proposals ?? [])])
     const inFlight = Boolean(hl.chatInFlight)
-    secBusyRef.current = inFlight
-    bossTurnInFlightRef.current = inFlight
-    setSecBusy(inFlight)
+    secBusyRef.current = inFlight; bossTurnInFlightRef.current = inFlight; setSecBusy(inFlight)
     if (!inFlight) { activeAttemptIdRef.current = null; setSecStream(''); setSecTools([]) }
+    if ('brain' in hl && hl.brain && (hl.brain.activeMode === 'fast' || hl.brain.activeMode === 'plan')) onBrainStateChangeRef.current?.(hl.brain)
     setSseStartSeq(prev => (prev === null ? Math.max(fd.latestSeq, hl.latestSeq) : prev))
     void api.listHarnesses().then(list => { if (bootEpochRef.current === epoch) setHarnesses(list) }).catch(() => undefined)
     void govApi.getDoctor('static').then(rep => {
@@ -183,7 +185,7 @@ export function useWorkbenchData(
         activeIdRef, activeAttemptIdRef, secBusyRef, bossTurnInFlightRef, onPulseBusEventRef, ledger: ledgerRef.current ?? undefined,
         onSelectActiveId, setSecBusy, setSecStream, setSecTools, setFeed, setThreads, setTimeline,
         setRulings, setGrants, setWatches, setTasks, setWorkflows, setWorkflowRuns, setWorkItems,
-        setSettings, setConnectors, setSwarms, setRecentSwarmPosts, setProviders, onPatrolAlert: handlePatrolAlert, refreshMemoryInbox,
+        setSettings, setConnectors, setSwarms, setRecentSwarmPosts, setProviders, onPatrolAlert: handlePatrolAlert, onBrainStateChange: b => onBrainStateChangeRef.current?.(b), refreshMemoryInbox,
       }),
     })
   }, [enabled, fleetKey, sseStartSeq, onSelectActiveId, refreshMemoryInbox, handleReconnect, handlePatrolAlert])

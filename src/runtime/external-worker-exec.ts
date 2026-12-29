@@ -22,6 +22,8 @@ import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
 import { isQuotaRateLimitError } from './long-run-control.ts'
 import type { ProviderManager } from './providers.ts'
 import { createSandboxedBashOperations } from './sandbox.ts'
+import { buildHostAcpMcpEntry } from './local-mcp-bridge.ts'
+import { MEMORY_TRUTH_HIERARCHY_NOTICE } from '../memory/index.ts'
 import {
   appendUsageRecordedEvent, awaitQuotaBackoff, createDiffReviewTracker, createTaskStreamEmitter, injectCodingCapsule,
 } from './worker-exec-shared.ts'
@@ -72,17 +74,15 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
   }
   let overrideEnv: Record<string, string> | undefined
   let gwToken: string | undefined
-  const capSandbox = resolveCapabilitySandboxOpts(ctx.task.capabilities)
-  const capPrompt = buildCapabilityPrompt(ctx.task.capabilities, ctx.task.workDir)
-  const taskTempDir = join(ctx.stateDir, 'task-tmp', ctx.task.id)
-  const denyReadDirs = buildSensitiveStateDenyReadDirs(ctx.stateDir)
-  const sandbox = ctx.task.mode === 'coding' ? createSandboxedBashOperations(ctx.task.workDir, { tempDir: taskTempDir, extraDenyReadDirs: denyReadDirs }) : undefined
+  let hostMcp: Record<string, unknown> | undefined
+  const ACP_HARNESSES = new Set(['mcode', 'omp', 'opencode', 'agy', 'gemini', 'dsh'])
+  const capSandbox = resolveCapabilitySandboxOpts(ctx.task.capabilities), capPrompt = buildCapabilityPrompt(ctx.task.capabilities, ctx.task.workDir)
+  const taskTempDir = join(ctx.stateDir, 'task-tmp', ctx.task.id), denyReadDirs = buildSensitiveStateDenyReadDirs(ctx.stateDir)
+  const preserveXdg = !ctx.task.strictIsolation || capSandbox.preserveXdgConfig
+  const sandbox = ctx.task.mode === 'coding' ? createSandboxedBashOperations(ctx.task.workDir, { tempDir: taskTempDir, extraDenyReadDirs: denyReadDirs, preserveXdgConfig: preserveXdg }) : undefined
   const defaultTimeoutMs = ctx.task.mode === 'readonly' ? 180_000 : 600_000
   const traceFile = ctx.task.externalTracePath ?? join(ctx.sessionsDir ?? join(ctx.stateDir, 'sessions'), `${ctx.task.id}.jsonl`)
-  const traceRec = createExternalTraceRecorder({
-    sessionId: ctx.task.id, workDir: ctx.task.workDir, harness,
-    ...(override?.model ? { model: override.model } : {}), filePath: traceFile, now: ctx.now,
-  })
+  const traceRec = createExternalTraceRecorder({ sessionId: ctx.task.id, workDir: ctx.task.workDir, harness, ...(override?.model ? { model: override.model } : {}), filePath: traceFile, now: ctx.now })
   const curTask = () => ctx.getTask(ctx.task.id) ?? ctx.task
   const patchTask = (p: Partial<TaskRecord>) => (ctx.isClosed() ? undefined : ctx.upsert({ ...curTask(), ...p }))
   patchTask({ sessionFile: traceFile, externalTracePath: traceFile })
@@ -124,12 +124,11 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
   const runOnce = async (prompt: string, resumeSessionId?: string) => {
     try {
       return await runExternalWorker({
-        harness, taskId: ctx.task.id, mode: ctx.task.mode, workDir: ctx.task.workDir, prompt,
-        ...(resumeSessionId ? { resumeSessionId } : {}), tempDir: taskTempDir,
-        extraDenyReadDirs: denyReadDirs,
-        timeoutMs: defaultTimeoutMs,
+        harness, taskId: ctx.task.id, mode: ctx.task.mode, workDir: ctx.task.workDir, prompt, stateDir: ctx.stateDir,
+        ...(resumeSessionId ? { resumeSessionId } : {}), tempDir: taskTempDir, extraDenyReadDirs: denyReadDirs, timeoutMs: defaultTimeoutMs,
         ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
-        ...(capSandbox.preserveXdgConfig ? { preserveXdgConfig: true } : {}),
+        preserveXdgConfig: preserveXdg,
+        ...(hostMcp ? { hostMcp } : {}),
         ...(preparedHook ? { preToolHook: { command: preparedHook.command, matcher: preparedHook.matcher } } : {}),
         ...(ctx.idleTimeoutMs !== undefined ? { idleTimeoutMs: ctx.idleTimeoutMs } : {}),
         ...(ctx.maxTokens !== undefined ? { maxTokens: ctx.maxTokens } : {}), ...(ctx.maxTurns !== undefined ? { maxTurns: ctx.maxTurns } : {}),
@@ -147,22 +146,21 @@ export async function executeExternalTask(ctx: ExecuteExternalTaskContext): Prom
   }
 
   try {
+    if (ctx.providers?.gateway.isRunning() && (providerId || !ctx.task.strictIsolation)) {
+      gwToken = ctx.providers.gateway.issueToken({ taskId: ctx.task.id, workspaceId: ctx.task.workspaceId, workDir: ctx.task.workDir, role: 'worker', capabilities: ctx.task.capabilities, readOnlyOnly: ctx.task.mode === 'readonly' })
+      if (!ctx.task.strictIsolation && ACP_HARNESSES.has(harness) && ctx.providers.gateway.getOrigin()) hostMcp = buildHostAcpMcpEntry(ctx.providers.gateway.getOrigin()!, gwToken)
+    }
     if (providerId && ctx.providers) {
-      gwToken = ctx.providers.gateway.isRunning() ? ctx.providers.gateway.issueToken({ taskId: ctx.task.id, workspaceId: ctx.task.workspaceId }) : undefined
       overrideEnv = ctx.providers.resolveExternalCliEnv(providerId, harness, { ...(gwToken ? { token: gwToken } : {}), taskId: ctx.task.id, workspaceId: ctx.task.workspaceId })
     }
     const declaredPaths = ctx.declaredPaths?.length ? ctx.declaredPaths : ctx.task.declaredPaths
     if (harness === 'claude' && ctx.task.mode === 'coding') {
       const basePolicy = extractPreToolGuardPolicy(ctx.deposits)
       const spendForbids = ctx.task.spendGateApproved ? [] : EXTERNAL_CAPABILITY_SPEND_PATTERNS
-      preparedHook = prepareClaudePreToolHook({
-        stateDir: ctx.stateDir, taskId: ctx.task.id, workDir: ctx.task.workDir,
-        policy: { ...basePolicy, forbidPatterns: [...basePolicy.forbidPatterns, ...spendForbids], forbiddenGlobs: [...basePolicy.forbiddenGlobs, ...protectedGlobs(ctx.protectedPaths ?? [])] },
-        ...(declaredPaths?.length ? { declaredPaths } : {}),
-      })
+      preparedHook = prepareClaudePreToolHook({ stateDir: ctx.stateDir, taskId: ctx.task.id, workDir: ctx.task.workDir, policy: { ...basePolicy, forbidPatterns: [...basePolicy.forbidPatterns, ...spendForbids], forbiddenGlobs: [...basePolicy.forbiddenGlobs, ...protectedGlobs(ctx.protectedPaths ?? [])] }, ...(declaredPaths?.length ? { declaredPaths } : {}) })
     }
     traceRec.recordUserPrompt(ctx.prompt)
-    const promptWithCap = capPrompt ? `${capPrompt}\n\n${ctx.prompt}` : ctx.prompt
+    const promptWithCap = [MEMORY_TRUTH_HIERARCHY_NOTICE, capPrompt, ctx.prompt].filter(Boolean).join('\n\n')
     const { fullPrompt } = ctx.resumeSessionId ? { fullPrompt: promptWithCap } : await injectCodingCapsule(ctx.task, promptWithCap, ctx.memoryDir, declaredPaths)
     let quotaRetryCount = 0, res
     while (true) {

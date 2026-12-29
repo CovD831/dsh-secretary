@@ -60,28 +60,35 @@ export function isTargetExhausted(ctx: RoleResolverContext, providerId: string):
   })
 }
 
-function resolveConfiguredWithFallback(ctx: RoleResolverContext, roleCfg: RoleModel): ResolvedRoleModel | undefined {
-  const primary = ctx.runtime.getModel(roleCfg.provider, roleCfg.model)
+function isSubscriptionBlocked(ctx: RoleResolverContext, role: keyof Settings['models'], targetId: string): boolean {
+  if (role !== 'dreamer') return false
+  const p = ctx.providers.get(targetId)
+  if (p) return p.authMode === 'subscription'
+  const pool = ctx.pools.get(targetId)
+  if (!pool || pool.members.length === 0) return false
+  return pool.members.every(m => ctx.providers.get(m.providerId)?.authMode === 'subscription')
+}
+
+function resolveConfiguredWithFallback(ctx: RoleResolverContext, roleCfg: RoleModel, role: keyof Settings['models'] = 'secretary'): ResolvedRoleModel | undefined {
+  const blockedPrimary = isSubscriptionBlocked(ctx, role, roleCfg.provider)
+  const primary = blockedPrimary ? undefined : ctx.runtime.getModel(roleCfg.provider, roleCfg.model)
   const primaryDown = !primary || isTargetExhausted(ctx, roleCfg.provider)
   if (!primaryDown && primary) return { model: primary, roleConfig: roleCfg, tier: 'configured', fallbackToFlagship: false }
-  if (roleCfg.fallback) {
+  if (roleCfg.fallback && !isSubscriptionBlocked(ctx, role, roleCfg.fallback.provider)) {
     const fb = ctx.runtime.getModel(roleCfg.fallback.provider, roleCfg.fallback.model)
     if (fb && !isTargetExhausted(ctx, roleCfg.fallback.provider)) {
-      const fbCfg: RoleModel = {
-        provider: roleCfg.fallback.provider, model: roleCfg.fallback.model,
-        ...(roleCfg.thinkingLevel ? { thinkingLevel: roleCfg.thinkingLevel } : {}),
-      }
+      const fbCfg: RoleModel = { provider: roleCfg.fallback.provider, model: roleCfg.fallback.model, ...(roleCfg.thinkingLevel ? { thinkingLevel: roleCfg.thinkingLevel } : {}) }
       return { model: fb, roleConfig: fbCfg, tier: 'configured', fallbackToFlagship: false, fallbackFrom: `${roleCfg.provider}/${roleCfg.model}` }
     }
   }
   return primary ? { model: primary, roleConfig: roleCfg, tier: 'configured', fallbackToFlagship: false } : undefined
 }
 
-function findLightweightModel(ctx: RoleResolverContext, exclude?: RoleModel, refCostInput?: number): Model<Api> | undefined {
+function findLightweightModel(ctx: RoleResolverContext, exclude?: RoleModel, refCostInput?: number, skipSub = false): Model<Api> | undefined {
   const ordered = [...ctx.providers.values()].sort((a, b) => (a.id === exclude?.provider ? -1 : b.id === exclude?.provider ? 1 : 0))
   const hits: Array<{ m: Model<Api>; sameProvider: boolean }> = []
   for (const p of ordered) {
-    if (isTargetExhausted(ctx, p.id)) continue
+    if (isTargetExhausted(ctx, p.id) || (skipSub && p.authMode === 'subscription')) continue
     for (const spec of p.models) {
       if ((exclude && p.id === exclude.provider && spec.id === exclude.model) || NON_CHAT_MODEL_RE.test(spec.id)) continue
       const m = ctx.runtime.getModel(p.id, spec.id)
@@ -102,22 +109,33 @@ export function resolveRoleModelDetailed(
   role: keyof Settings['models'],
   settings: Settings,
 ): ResolvedRoleModel | undefined {
+  const skipSub = role === 'dreamer'
   const explicit = role === 'reviewer' ? (settings.models.reviewer ?? settings.models.fastWorker) : settings.models[role]
   if (explicit) {
-    const hit = resolveConfiguredWithFallback(ctx, explicit)
+    const hit = resolveConfiguredWithFallback(ctx, explicit, role)
     if (hit) return hit
   }
+  if (role === 'planner') {
+    const cw = settings.models.codingWorker ? resolveConfiguredWithFallback(ctx, settings.models.codingWorker, 'codingWorker') : undefined
+    if (cw) return { ...cw, tier: 'flagship', fallbackToFlagship: false }
+    for (const p of ctx.providers.values()) {
+      if (isTargetExhausted(ctx, p.id)) continue
+      for (const spec of p.models) {
+        if (!NON_CHAT_MODEL_RE.test(spec.id) && FLAGSHIP_MODEL_RE.test(spec.id)) {
+          const m = ctx.runtime.getModel(p.id, spec.id)
+          if (m) return { model: m, tier: 'flagship', fallbackToFlagship: true }
+        }
+      }
+    }
+  }
   const sec = settings.models.secretary
-  const secResolved = sec ? resolveConfiguredWithFallback(ctx, sec) : undefined
+  const secResolved = sec ? resolveConfiguredWithFallback(ctx, sec, role) : undefined
   const secModel = secResolved?.model, secCfg = secResolved?.roleConfig
   if (role === 'fastWorker' || role === 'dreamer' || role === 'reviewer') {
     if (secModel && LIGHTWEIGHT_MODEL_RE.test(secModel.id) && !NON_CHAT_MODEL_RE.test(secModel.id)) {
-      return {
-        model: secModel, ...(secCfg ? { roleConfig: secCfg } : {}), tier: 'lightweight', fallbackToFlagship: false,
-        ...(secResolved?.fallbackFrom ? { fallbackFrom: secResolved.fallbackFrom } : {}),
-      }
+      return { model: secModel, ...(secCfg ? { roleConfig: secCfg } : {}), tier: 'lightweight', fallbackToFlagship: false, ...(secResolved?.fallbackFrom ? { fallbackFrom: secResolved.fallbackFrom } : {}) }
     }
-    const light = findLightweightModel(ctx, secCfg, secModel?.cost.input)
+    const light = findLightweightModel(ctx, secCfg, secModel?.cost.input, skipSub)
     if (light) return { model: light, tier: 'lightweight', fallbackToFlagship: false }
     if (secModel) {
       return {
@@ -127,14 +145,11 @@ export function resolveRoleModelDetailed(
       }
     }
   } else if (secModel) {
-    return {
-      model: secModel, ...(secCfg ? { roleConfig: secCfg } : {}), tier: 'flagship', fallbackToFlagship: role !== 'secretary',
-      ...(secResolved?.fallbackFrom ? { fallbackFrom: secResolved.fallbackFrom } : {}),
-    }
+    return { model: secModel, ...(secCfg ? { roleConfig: secCfg } : {}), tier: 'flagship', fallbackToFlagship: role !== 'secretary' && role !== 'planner', ...(secResolved?.fallbackFrom ? { fallbackFrom: secResolved.fallbackFrom } : {}) }
   }
   for (const skipExhausted of [true, false]) {
     for (const p of ctx.providers.values()) {
-      if (skipExhausted && isTargetExhausted(ctx, p.id)) continue
+      if ((skipExhausted && isTargetExhausted(ctx, p.id)) || (skipSub && p.authMode === 'subscription')) continue
       for (const spec of p.models) {
         if (NON_CHAT_MODEL_RE.test(spec.id)) continue
         const m = ctx.runtime.getModel(p.id, spec.id); if (m) return { model: m, tier: 'fallback', fallbackToFlagship: false }
@@ -152,7 +167,7 @@ export function resolveRoleFallbackModel(
 ): Model<Api> | undefined {
   const roleCfg = role === 'reviewer' ? (settings.models.reviewer ?? settings.models.fastWorker) : settings.models[role]
   const fbCfg = roleCfg?.fallback
-  if (!fbCfg) return undefined
+  if (!fbCfg || isSubscriptionBlocked(ctx, role, fbCfg.provider)) return undefined
   const fb = ctx.runtime.getModel(fbCfg.provider, fbCfg.model)
   if (!fb || `${fb.provider}/${fb.id}` === failedModelId || isTargetExhausted(ctx, fb.provider)) return undefined
   return fb
@@ -204,18 +219,8 @@ function scrubMsg(ctx: Pick<RoleResolverContext, 'vault'>, raw: string, extraSec
 
 function modelsEndpoint(baseUrl: string, api: ProviderApiProtocol, key?: string): { url: string; headers: Record<string, string> } {
   const base = normUrl(baseUrl)
-  if (api === 'anthropic-messages') {
-    return {
-      url: /\/v1$/i.test(base) ? `${base}/models` : `${base}/v1/models`,
-      headers: { 'anthropic-version': '2023-06-01', ...(key ? { 'x-api-key': key } : {}) },
-    }
-  }
-  if (api === 'google-generative-ai') {
-    return {
-      url: /\/v\d+(?:alpha|beta)?$/i.test(base) ? `${base}/models` : `${base}/v1beta/models`,
-      headers: key ? { 'x-goog-api-key': key } : {},
-    }
-  }
+  if (api === 'anthropic-messages') return { url: /\/v1$/i.test(base) ? `${base}/models` : `${base}/v1/models`, headers: { 'anthropic-version': '2023-06-01', ...(key ? { 'x-api-key': key } : {}) } }
+  if (api === 'google-generative-ai') return { url: /\/v\d+(?:alpha|beta)?$/i.test(base) ? `${base}/models` : `${base}/v1beta/models`, headers: key ? { 'x-goog-api-key': key } : {} }
   return { url: `${base}/models`, headers: key ? { authorization: `Bearer ${key}` } : {} }
 }
 

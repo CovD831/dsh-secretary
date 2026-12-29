@@ -8,8 +8,10 @@ import { acquireConnectorProxyLease, mergeEnvWithProxyLease, type ConnectorProxy
 import { buildCodexByokArgs } from '../cli-adapters/codex-adapter.ts'
 import { spawnSandboxedCli, type SandboxedCliHandle, type SandboxedCliWaitResult } from '../cli-adapters/sandbox-cli.ts'
 import type { AssetPolicyStore } from '../asset-policy.ts'
+import { buildCodexHostMcpArgs, prepareExternalThreadContext } from '../local-mcp-bridge.ts'
 import type { ProviderManager } from '../providers.ts'
 import type { RulingManager } from '../rulings.ts'
+import type { SkillRegistry } from '../skill-registry.ts'
 import type { ToolRiskOracle } from '../worker-guard.ts'
 import {
   asStr, buildCodexUserInput, CodexRpcClient, EMPTY_CODEX_USAGE, extractCodexUsageDelta,
@@ -21,8 +23,8 @@ import {
 } from './types.ts'
 
 export interface CodexAppServerDriverDeps {
-  readonly thread: ThreadRecord; readonly stateDir: string; readonly getSettings: () => Settings
-  readonly providers?: ProviderManager; readonly connectorProxy?: ConnectorProxyServer; readonly rulings: RulingManager
+  readonly thread: ThreadRecord; readonly stateDir: string; readonly memoryDir?: string; readonly getSettings: () => Settings
+  readonly providers?: ProviderManager; readonly connectorProxy?: ConnectorProxyServer; readonly rulings: RulingManager; readonly skills?: SkillRegistry
   readonly assetPolicy?: AssetPolicyStore; readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined; readonly getRiskOracle?: () => ToolRiskOracle | undefined
   readonly abortGraceMs?: number
 }
@@ -58,61 +60,42 @@ export class CodexAppServerDriver implements DirectSessionDriver {
   isBusy(): boolean { return Boolean(this.activeTurn) }
 
   private approvalPolicyFor(settings: Settings): 'untrusted' | 'on-request' {
-    if (this.proc?.sandboxMode === 'macos-seatbelt') return 'untrusted'
     const ws = settings.workspaces.find(w => w.id === this.deps.thread.workspaceId)
     const mode: ApprovalMode = ws?.approvalMode ?? settings.approvalMode ?? 'smart-auto'
     return mode === 'always-ask' ? 'untrusted' : 'on-request'
   }
 
   private async ensureThread(callbacks: DirectTurnCallbacks): Promise<{ rpc: CodexRpcClient; threadId: string }> {
-    if (this.proc && this.rpc && this.codexThreadId) {
-      if (this.proc.child?.pid) callbacks.onPgid?.(this.proc.child.pid)
-      return { rpc: this.rpc, threadId: this.codexThreadId }
-    }
-    const settings = this.deps.getSettings()
-    const override = settings.harnesses?.overrides?.codex
-    const providerId = this.deps.thread.provider || override?.providerId
-    const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId, ...(this.deps.thread.headless ? { headless: true } : {}) })
+    if (this.proc && this.rpc && this.codexThreadId) { if (this.proc.child?.pid) callbacks.onPgid?.(this.proc.child.pid); return { rpc: this.rpc, threadId: this.codexThreadId } }
+    const settings = this.deps.getSettings(), override = settings.harnesses?.overrides?.codex, providerId = this.deps.thread.provider || override?.providerId
+    const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId, workDir: this.deps.thread.workDir, role: 'worker', capabilities: this.deps.thread.capabilities, ...(this.deps.thread.headless ? { headless: true } : {}) })
     const overrideEnv = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, 'codex', { token: lease?.token, threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId }) : undefined
     const strictIso = this.deps.thread.strictIsolation ?? Boolean(override?.strictIsolation)
     const cliEnv = mergeEnvWithProxyLease(overrideEnv, lease), capSandbox = resolveCapabilitySandboxOpts(this.deps.thread.capabilities)
+    const gwOrigin = this.deps.providers?.gateway.getOrigin() ?? this.deps.connectorProxy?.getOrigin()
+    const mcpArgs = !strictIso && gwOrigin && lease ? buildCodexHostMcpArgs(gwOrigin) : []
     let procRef: SandboxedCliHandle | undefined
     const rpc = new CodexRpcClient(line => procRef?.writeStdin(line), {
       onNotification: (method, params) => { if (this.rpc === rpc) this.handleNotification(method, params) },
-      onServerRequest: (_id, method, params) => handleCodexServerRequest(method, params, {
-        thread: this.deps.thread, settings: this.deps.getSettings(), policy: this.deps.getPreToolPolicy?.() ?? DEFAULT_POLICY,
-        rulings: this.deps.rulings, assetPolicy: this.deps.assetPolicy, headless: this.deps.thread.headless,
-        riskOracle: this.deps.getRiskOracle?.(), callbacks: this.activeTurn?.callbacks, signal: this.activeTurn?.abortController.signal ?? AbortSignal.abort(),
-      }, this.itemFilePaths),
+      onServerRequest: (_id, method, params) => handleCodexServerRequest(method, params, { thread: this.deps.thread, settings: this.deps.getSettings(), policy: this.deps.getPreToolPolicy?.() ?? DEFAULT_POLICY, rulings: this.deps.rulings, assetPolicy: this.deps.assetPolicy, headless: this.deps.thread.headless, riskOracle: this.deps.getRiskOracle?.(), callbacks: this.activeTurn?.callbacks, signal: this.activeTurn?.abortController.signal ?? AbortSignal.abort() }, this.itemFilePaths),
     })
     const proc = spawnSandboxedCli({
-      harness: 'codex', command: override?.command ?? 'codex', args: ['app-server', '--stdio', ...buildCodexByokArgs(overrideEnv, override?.extraArgs), ...(override?.extraArgs ?? [])],
-      workDir: this.deps.thread.workDir, tempDir: join(this.deps.stateDir, 'task-tmp', this.deps.thread.id),
-      extraDenyReadDirs: buildSensitiveStateDenyReadDirs(this.deps.stateDir),
-      ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}),
-      preserveXdgConfig: !strictIso || capSandbox.preserveXdgConfig,
-      isolatedHome: override?.isolatedHome, env: cliEnv, stdin: 'pipe',
-      timeoutMs: 60 * 60_000, idleTimeoutMs: 20 * 60_000,
-      onStdoutLine: line => rpc.handleLine(line),
-      onPgid: pgid => (this.activeTurn?.callbacks ?? callbacks).onPgid?.(pgid),
+      harness: 'codex', command: override?.command ?? 'codex', args: ['app-server', '--stdio', ...buildCodexByokArgs(overrideEnv, override?.extraArgs), ...mcpArgs, ...(override?.extraArgs ?? [])],
+      workDir: this.deps.thread.workDir, tempDir: join(this.deps.stateDir, 'task-tmp', this.deps.thread.id), extraDenyReadDirs: buildSensitiveStateDenyReadDirs(this.deps.stateDir),
+      ...(capSandbox.extraWriteDirs.length ? { extraWriteDirs: capSandbox.extraWriteDirs } : {}), preserveXdgConfig: !strictIso || capSandbox.preserveXdgConfig,
+      isolatedHome: override?.isolatedHome, env: cliEnv, stdin: 'pipe', timeoutMs: 60 * 60_000, idleTimeoutMs: 20 * 60_000,
+      onStdoutLine: line => rpc.handleLine(line), onPgid: pgid => (this.activeTurn?.callbacks ?? callbacks).onPgid?.(pgid),
     })
     procRef = proc; this.proc = proc; this.rpc = rpc; this.usageBaseline = EMPTY_CODEX_USAGE
     void proc.wait().then(res => this.handleProcessExit(proc, res))
 
     try {
-      await rpc.request('initialize', {
-        clientInfo: { name: 'dsh-secretary', title: 'DSH Secretary', version: '0.1.0' },
-        capabilities: { experimentalApi: true, requestAttestation: false },
-      })
+      await rpc.request('initialize', { clientInfo: { name: 'dsh-secretary', title: 'DSH Secretary', version: '0.1.0' }, capabilities: { experimentalApi: true, requestAttestation: false } })
       rpc.notify('initialized')
-      const model = stripProviderModelPrefix(this.deps.thread.model || override?.model, providerId)
-      const capPrompt = buildCapabilityPrompt(this.deps.thread.capabilities, this.deps.thread.workDir)
-      const devInst = [capPrompt, lease?.hint].filter(Boolean).join('\n\n')
+      const model = stripProviderModelPrefix(this.deps.thread.model || override?.model, providerId), capPrompt = buildCapabilityPrompt(this.deps.thread.capabilities, this.deps.thread.workDir)
+      const devInst = await prepareExternalThreadContext({ memoryDir: this.deps.memoryDir, skills: this.deps.skills, workDir: this.deps.thread.workDir, workspaceId: this.deps.thread.workspaceId, promptHint: this.deps.thread.title, capPrompt, leaseHint: lease?.hint })
       const sandbox = proc.sandboxMode === 'macos-seatbelt' ? 'danger-full-access' : 'workspace-write'
-      const common = {
-        cwd: this.deps.thread.workDir, approvalPolicy: this.approvalPolicyFor(settings), sandbox,
-        ...(model ? { model } : {}), ...(devInst ? { developerInstructions: devInst } : {}),
-      }
+      const common = { cwd: this.deps.thread.workDir, approvalPolicy: this.approvalPolicyFor(settings), sandbox, ...(model ? { model } : {}), ...(devInst ? { developerInstructions: devInst } : {}) }
       const res = this.externalSessionId
         ? await rpc.request('thread/resume', { threadId: this.externalSessionId, ...common })
         : await rpc.request('thread/start', common)
@@ -281,10 +264,16 @@ export class CodexAppServerDriver implements DirectSessionDriver {
   async steer(text: string): Promise<boolean> {
     const turn = this.activeTurn
     if (this.disposed || !this.rpc || !this.codexThreadId || !turn || !turn.turnId || turn.aborted || turn.settled) return false
+    try { await this.rpc.request('turn/steer', { threadId: this.codexThreadId, expectedTurnId: turn.turnId, input: [{ type: 'text', text, text_elements: [] }] }); return true } catch { return false }
+  }
+
+  async compact(): Promise<{ readonly ok: boolean; readonly summary?: string }> {
+    if (!this.rpc || !this.codexThreadId || this.activeTurn) return { ok: false }
     try {
-      await this.rpc.request('turn/steer', { threadId: this.codexThreadId, expectedTurnId: turn.turnId, input: [{ type: 'text', text, text_elements: [] }] })
-      return true
-    } catch { return false }
+      const r = await this.rpc.request('thread/compact/start', { threadId: this.codexThreadId }).catch(() => this.rpc!.request('thread/compact', { threadId: this.codexThreadId }))
+      const summary = isRec(r) ? asStr(r.summary) : undefined
+      return { ok: true, ...(summary ? { summary } : {}) }
+    } catch { return { ok: false } }
   }
 
   async abort(): Promise<boolean> {

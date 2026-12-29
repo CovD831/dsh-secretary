@@ -72,7 +72,7 @@ const INSTALL_HINTS: Partial<Record<WorkerHarnessId, string>> = {
   omp: 'npm i -g @oh-my-pi/pi-coding-agent',
   opencode: 'brew install sst/tap/opencode',
   gemini: 'npm i -g @google/gemini-cli && gemini',
-  agy: '安装 Antigravity CLI 并确认 `agy --version` 可执行',
+  agy: '安装 Antigravity CLI 并确认 `agy --version` 可执行（复用 Gemini 订阅）',
   dsh: '需安装深求桌面版 / DSH CLI 并确认 `dsh --version` 可用',
 }
 
@@ -80,8 +80,8 @@ const LOGIN_HINTS: Partial<Record<WorkerHarnessId, string>> = {
   mcode: '终端运行 mcode login 登录（保留闲时半价），或点「自定义」改用已配 BYOK 接口',
   codex: '终端运行 codex login 登录官方账号，或点「自定义」绑定 BYOK 接口',
   claude: '终端运行 claude login，或点「自定义」绑定 BYOK 接口',
-  gemini: '运行 gemini 完成账号授权，或点「自定义」绑定 BYOK 接口',
-  agy: '完成 Antigravity CLI 登录或配置默认模型',
+  gemini: '运行 gemini 完成 Google 账号授权，或点「自定义」绑定 BYOK 接口',
+  agy: '运行 agy 完成 Antigravity 登录，或检查 ~/.gemini/antigravity-cli/settings.json 与 ~/.gemini/config/',
   omp: '在 ~/.omp/settings.json 配置模型，或点「自定义」绑定接口',
   opencode: '在 ~/.config/opencode/opencode.json 配置模型，或点「自定义」绑定接口',
   dsh: '在 DSH CLI 完成登录或按需传入隔离主目录',
