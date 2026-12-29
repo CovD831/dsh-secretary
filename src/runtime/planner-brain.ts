@@ -176,7 +176,7 @@ export class PlannerBrainController {
     const thread = buildPlannerThreadRecord(engine, loc.workDir, loc.workspaceId, this.deps.now().toISOString())
     this.extDriver = engine === 'agy'
       ? new AcpDirectDriver({ thread, harness: 'agy', stateDir: this.deps.stateDir, memoryDir: this.deps.memoryDir, getSettings: this.deps.getSettings, providers: this.deps.providers, connectorProxy: this.extDeps.connectorProxy, rulings: this.deps.rulings, skills: this.extDeps.skills, readOnly: true })
-      : new ClaudeDirectDriver({ thread, stateDir: this.deps.stateDir, memoryDir: this.deps.memoryDir, getSettings: this.deps.getSettings, providers: this.deps.providers, connectorProxy: this.extDeps.connectorProxy, skills: this.extDeps.skills, readOnly: true })
+      : new ClaudeDirectDriver({ thread, stateDir: this.deps.stateDir, memoryDir: this.deps.memoryDir, getSettings: this.deps.getSettings, providers: this.deps.providers, connectorProxy: this.extDeps.connectorProxy, rulings: this.deps.rulings, skills: this.extDeps.skills, readOnly: true })
     this.extKey = key; this.extPrimed = false
     return this.extDriver
   }

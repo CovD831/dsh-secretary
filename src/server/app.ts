@@ -10,7 +10,7 @@ import { buildModuleSecretaryTools, ModuleManager } from '../modules/index.ts'
 import type { Settings } from '../policy.ts'
 import { buildConnectorSecretaryTools, buildConnectorWorkerTools, ConnectorGateway, ConnectorProxyServer } from '../runtime/connectors/index.ts'
 import { PrivateVaultStore } from '../runtime/connectors/vault-items.ts'
-import { buildPersistentWorkerTools, buildThreadSecretaryTools, DirectThreadManager, PersistentThreadController, ThreadRaceManager, ThreadSupervisorBridge, type SideChatCompleteFn } from '../runtime/direct-threads/index.ts'
+import { buildPersistentWorkerTools, buildThreadSecretaryTools, DirectThreadManager, finalizeThreadRebaseAfterTurn, PersistentThreadController, ThreadRaceManager, ThreadSupervisorBridge, type SideChatCompleteFn } from '../runtime/direct-threads/index.ts'
 import type { HostWakeLockManager } from '../runtime/host-wakelock.ts'
 import type { EgoAccountRegistry, EgoRunScriptFn } from '../runtime/ego-browser/index.ts'
 import { createNativeDesktopDriver, type DesktopDriver } from '../runtime/desktop/index.ts'
@@ -235,7 +235,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   })
   threads = new DirectThreadManager({
     stateDir, sessionsDir: host.sessionsDir, memoryDir: host.memoryDir, store: host.store, appender: host.appender, bus: host.bus,
-    providers: host.providers, connectorProxy, rulings: host.rulings, assetPolicy: trust.assetPolicies, skills, attachments: host.attachments, getSettings: () => host.getSettings(), getMediaStore: () => mediaStoreRef,
+    providers: host.providers, connectorProxy, rulings: host.rulings, slots: host.slots, assetPolicy: trust.assetPolicies, skills, attachments: host.attachments, getSettings: () => host.getSettings(), getMediaStore: () => mediaStoreRef,
     getExtraExtensions: ctx => modules ? modules.buildBindings({ mode: ctx.mode, taskId: ctx.taskId, workDir: ctx.workDir }).inlineExtensions : [],
     getExtraSkillPaths: ctx => skills ? skills.resolveForSession({ workDir: ctx.workDir, mode: ctx.mode }).skillPaths : [],
     getExtraWorkerTools: ctx => {
@@ -252,7 +252,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     getRiskOracle: () => oracle, getPreToolPolicy: () => extractPreToolGuardPolicy(modules ? modules.list().flatMap(m => { const manifest = modules!.getDepositManifest(m.id); return manifest ? [{ id: m.id, stage: m.stage, manifest }] : [] }) : []),
     onPrepareTurn: (rec, text, origin) => { const p = persistent ? persistent.prepareTurn(rec, text, origin) : { rec, prompt: text }; return swarms && origin === 'swarm' ? swarms.prepareTurn(p.rec, p.prompt, origin) : p },
     onAbortThread: rec => persistent?.handleAbort(rec),
-    onTurnEnded: (rec, outcome) => { if (outcome.origin !== 'swarm') { void threadBridge?.recordTurnEnded(rec, outcome); if (rec.harness !== 'pi') void phase3.onExternalTurnEnded(rec, outcome) }; void persistent?.onTurnEnded(rec, outcome); void swarms?.onThreadTurnEnded(rec, outcome) },
+    onTurnEnded: (rec, outcome) => { if (rec.activeRebase && threads) void finalizeThreadRebaseAfterTurn({ threads, getSettings: () => host.getSettings(), appender: host.appender, ...(options.now ? { now: options.now } : {}) }, rec, outcome); if (outcome.origin !== 'swarm') { void threadBridge?.recordTurnEnded(rec, outcome); if (rec.harness !== 'pi') void phase3.onExternalTurnEnded(rec, outcome) }; void persistent?.onTurnEnded(rec, outcome); void swarms?.onThreadTurnEnded(rec, outcome) },
     onBootThreadInterrupted: rec => host.appendFeed({ id: `th-boot-${rec.id}-${Date.now().toString(36)}`, at: (options.now ?? (() => new Date()))().toISOString(), role: 'system', kind: 'delivery', text: `【中断】${rec.title}：服务重启，原工位执行已中断，已恢复待命（点击可进入现场续聊）。`, meta: { threadId: rec.id, threadTitle: rec.title, harness: rec.harness, status: 'interrupted' } }),
     ...(options.now ? { now: options.now } : {}),
   })

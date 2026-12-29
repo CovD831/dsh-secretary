@@ -1,4 +1,5 @@
 /** Claude Code 原生双向 stream-json 长会话驱动：零冷启多轮、Seatbelt + 0500 PreToolUse 守卫、结构化流与中断恢复。 */
+import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
@@ -13,9 +14,13 @@ import { EXTERNAL_CAPABILITY_SPEND_PATTERNS, resolveCapabilitySandboxOpts } from
 import { acquireConnectorProxyLease, mergeEnvWithProxyLease, type ConnectorProxyLease, type ConnectorProxyServer } from '../connectors/index.ts'
 import { prepareExternalThreadContext, writeClaudeHostMcpConfig } from '../local-mcp-bridge.ts'
 import { buildSensitiveStateDenyReadDirs } from '../../workspaces/general-space.ts'
+import type { AssetPolicyStore } from '../asset-policy.ts'
 import type { ProviderManager } from '../providers.ts'
+import type { RulingManager } from '../rulings.ts'
 import type { SkillRegistry } from '../skill-registry.ts'
+import type { ToolRiskOracle } from '../worker-guard.ts'
 import { formatTextAttachmentsExcerpt } from '../workspace-files.ts'
+import { evaluateClaudeCanUseTool, formatClaudeControlResponse, parseClaudeControlFrame, raceClaudeInterruptGrace, resolveClaudePermissionArgs, type ClaudeControlFrame } from './claude-control.ts'
 import { applyClaudeStreamLine, type ClaudePendingTurn } from './claude-parser.ts'
 import { stripProviderModelPrefix, type DirectSessionDriver, type DirectTurnCallbacks, type DirectTurnInput, type DirectTurnResult, type ThreadRecord } from './types.ts'
 
@@ -32,8 +37,9 @@ export interface ClaudeDirectDriverDeps {
   readonly getSettings: () => Settings
   readonly providers?: ProviderManager
   readonly connectorProxy?: ConnectorProxyServer
-  readonly skills?: SkillRegistry
-  readonly readOnly?: boolean
+  readonly skills?: SkillRegistry; readonly rulings?: RulingManager; readonly assetPolicy?: AssetPolicyStore
+  readonly getRiskOracle?: () => ToolRiskOracle | undefined; readonly readOnlyMcpAllowlist?: ReadonlySet<string>
+  readonly headless?: boolean; readonly interruptGraceMs?: number; readonly readOnly?: boolean
   readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined
   readonly probeEndpoint?: (opts: { providerId?: string; baseUrl?: string; timeoutMs: number }) => Promise<ClaudeEndpointProbeResult>
 }
@@ -98,6 +104,9 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
   private externalSessionId?: string
   private activeTurn?: ClaudePendingTurn
   private readonly abortedByProc = new Map<SandboxedCliHandle, ClaudePendingTurn>()
+  private activePolicy: PreToolGuardPolicy = DEFAULT_POLICY
+  private turnAbortCtrl?: AbortController
+  private pendingInterrupt?: { reqId: string; onAck: () => void; onFinished: () => void }
   private proxyLease?: ConnectorProxyLease
   private disposed = false
 
@@ -114,8 +123,9 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
     const lease = this.proxyLease ??= acquireConnectorProxyLease(this.deps.connectorProxy, { threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId, workDir: this.deps.thread.workDir, role: ro ? 'planner' : 'worker', readOnlyOnly: ro, capabilities: this.deps.thread.capabilities })
     const overrideEnv = providerId ? this.deps.providers?.resolveExternalCliEnv(providerId, 'claude', { token: lease?.token, threadId: this.deps.thread.id, workspaceId: this.deps.thread.workspaceId }) : undefined
     const command = override?.command ?? 'claude', strictIso = this.deps.thread.strictIsolation ?? Boolean(override?.strictIsolation)
-    const args: string[] = ['--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--include-partial-messages', '--verbose', '--permission-mode', ro ? 'plan' : 'acceptEdits']
+    const args: string[] = ['--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--include-partial-messages', '--verbose', ...resolveClaudePermissionArgs({ readOnly: ro, hasRulings: Boolean(this.deps.rulings), extraArgs: override?.extraArgs })]
     if (strictIso || ro) args.push('--strict-mcp-config', '--disable-slash-commands')
+    if (override?.extraArgs?.length) args.push(...override.extraArgs)
     const appendSys = extraSysPrompt || lease?.hint
     if (appendSys) args.push('--append-system-prompt', appendSys)
     const model = stripProviderModelPrefix(this.deps.thread.model || override?.model, providerId), effort = this.deps.thread.effort || override?.effort
@@ -125,6 +135,7 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
 
     const basePolicy = this.deps.getPreToolPolicy?.() ?? DEFAULT_POLICY
     const policy: PreToolGuardPolicy = { ...basePolicy, forbidPatterns: [...basePolicy.forbidPatterns, ...EXTERNAL_CAPABILITY_SPEND_PATTERNS] }
+    this.activePolicy = policy
     this.cleanupFiles()
     this.hook = prepareClaudePreToolHook({ stateDir: this.deps.stateDir, taskId: this.deps.thread.id, workDir: this.deps.thread.workDir, policy })
 
@@ -160,8 +171,8 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
       this.proc = undefined
       callbacks.onPgid?.(null)
       if (!this.activeTurn) return
-      const t = this.activeTurn
-      this.activeTurn = undefined
+      const t = this.activeTurn; this.activeTurn = undefined
+      this.pendingInterrupt?.onFinished()
       const errText = t.aborted
         ? undefined
         : (res.exitCode !== 0
@@ -172,14 +183,32 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
     return proc
   }
 
+  private handleControlRequest(frame: Extract<ClaudeControlFrame, { kind: 'control_request' }>, ownerProc: SandboxedCliHandle): void {
+    const turn = this.activeTurn
+    if (!turn || this.proc !== ownerProc) return
+    const sig = this.turnAbortCtrl?.signal ?? new AbortController().signal
+    void (async () => {
+      try {
+        const res = frame.subtype === 'can_use_tool' && frame.toolName
+          ? await evaluateClaudeCanUseTool({ requestId: frame.requestId, toolName: frame.toolName, input: frame.input ?? {}, toolUseId: frame.toolUseId }, { thread: this.deps.thread, settings: this.deps.getSettings(), policy: this.activePolicy, rulings: this.deps.rulings, assetPolicy: this.deps.assetPolicy, headless: this.deps.headless, readOnly: this.deps.readOnly, readOnlyMcpAllowlist: this.deps.readOnlyMcpAllowlist, riskOracle: this.deps.getRiskOracle?.(), callbacks: turn.callbacks, signal: sig })
+          : { behavior: 'allow' as const, updatedInput: frame.input ?? {} }
+        if (this.proc === ownerProc && !turn.aborted) ownerProc.writeStdin(`${JSON.stringify(formatClaudeControlResponse(frame.requestId, res))}\n`)
+      } catch {
+        if (this.proc === ownerProc && !turn.aborted) ownerProc.writeStdin(`${JSON.stringify(formatClaudeControlResponse(frame.requestId, { behavior: 'deny', message: '权限校验失败，已安全拦截' }))}\n`)
+      }
+    })()
+  }
+
   private handleLine(rawLine: string, ownerProc: SandboxedCliHandle): void {
     if (this.proc !== ownerProc) return
+    const ctrl = parseClaudeControlFrame(rawLine)
+    if (ctrl?.kind === 'control_request') { this.handleControlRequest(ctrl, ownerProc); return }
+    if (ctrl?.kind === 'control_response') { if (this.pendingInterrupt?.reqId === ctrl.requestId) this.pendingInterrupt.onAck(); return }
     const out = applyClaudeStreamLine(rawLine, this.activeTurn, this.externalSessionId)
     if (out.sessionId) this.externalSessionId = out.sessionId
     if (out.finished && this.activeTurn) {
-      const t = this.activeTurn
-      this.activeTurn = undefined
-      t.resolve(out.finished)
+      const t = this.activeTurn; this.activeTurn = undefined
+      t.resolve(out.finished); this.pendingInterrupt?.onFinished()
     }
   }
 
@@ -218,10 +247,12 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
       extraSysPrompt = await prepareExternalThreadContext({ memoryDir: this.deps.memoryDir, skills: this.deps.skills, workDir: this.deps.thread.workDir, workspaceId: this.deps.thread.workspaceId, promptHint: input.prompt, leaseHint: lease?.hint })
     }
     const proc = this.ensureProcess(callbacks, extraSysPrompt)
+    this.turnAbortCtrl?.abort()
+    const abortCtrl = this.turnAbortCtrl = new AbortController()
     return new Promise<DirectTurnResult>(resolve => {
       const turn: ClaudePendingTurn = {
-        callbacks, resolve, assistantText: '', aborted: false,
-        startedTools: new Map(), blockIndexToTool: new Map(),
+        callbacks, resolve: r => { if (this.turnAbortCtrl === abortCtrl) this.turnAbortCtrl = undefined; resolve(r) },
+        assistantText: '', aborted: false, startedTools: new Map(), blockIndexToTool: new Map(),
       }
       this.activeTurn = turn
       const msg = { type: 'user', message: { role: 'user', content: buildUserContent(input) } }
@@ -231,25 +262,20 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
 
   async abort(): Promise<boolean> {
     if (!this.activeTurn) return false
-    const t = this.activeTurn
-    t.aborted = true
-    this.activeTurn = undefined
-    const proc = this.proc
-    this.proc = undefined
-    if (proc) {
-      this.abortedByProc.set(proc, t)
-      proc.terminate()
-      let timer: ReturnType<typeof setTimeout> | undefined
-      await Promise.race([
-        proc.wait().catch(() => undefined),
-        new Promise<void>(r => { timer = setTimeout(r, 2500); timer.unref?.() }),
-      ]).finally(() => { if (timer) clearTimeout(timer) })
-      if (this.abortedByProc.delete(proc)) {
-        t.resolve({ assistantText: t.assistantText, aborted: true, tokens: t.tokens, costTotal: t.costTotal })
-      }
-    } else {
-      t.resolve({ assistantText: t.assistantText, aborted: true, tokens: t.tokens, costTotal: t.costTotal })
+    const t = this.activeTurn, proc = this.proc
+    t.aborted = true; this.turnAbortCtrl?.abort()
+    if (!proc) { this.activeTurn = undefined; t.resolve({ assistantText: t.assistantText, aborted: true, tokens: t.tokens, costTotal: t.costTotal }); return true }
+    if (!this.disposed) {
+      const outcome = await raceClaudeInterruptGrace(proc, `int-${randomUUID().slice(0, 8)}`, this.deps.interruptGraceMs ?? 500, h => { this.pendingInterrupt = h }, () => this.activeTurn === t)
+      if (outcome === 'finished') return true
+      if (outcome === 'acked') { this.activeTurn = undefined; t.resolve({ assistantText: t.assistantText, aborted: true, tokens: t.tokens, costTotal: t.costTotal }); return true }
     }
+    this.activeTurn = undefined
+    if (this.proc === proc) this.proc = undefined
+    this.abortedByProc.set(proc, t); proc.terminate()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([proc.wait().catch(() => undefined), new Promise<void>(r => { timer = setTimeout(r, 2500); timer.unref?.() })]).finally(() => { if (timer) clearTimeout(timer) })
+    if (this.abortedByProc.delete(proc)) t.resolve({ assistantText: t.assistantText, aborted: true, tokens: t.tokens, costTotal: t.costTotal })
     return true
   }
 
@@ -262,7 +288,7 @@ export class ClaudeDirectDriver implements DirectSessionDriver {
   }
 
   async dispose(): Promise<void> {
-    this.disposed = true
+    this.disposed = true; this.turnAbortCtrl?.abort(); this.pendingInterrupt = undefined
     await this.abort()
     this.proxyLease?.revoke(); this.proxyLease = undefined
     this.deps.providers?.gateway.revokeByThread(this.deps.thread.id)

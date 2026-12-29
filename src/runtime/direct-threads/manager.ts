@@ -20,6 +20,8 @@ import type { ToolRiskOracle } from '../worker-guard.ts'
 import type { AttachmentStore } from '../workspace-files.ts'
 import { buildStructuredHandoffPack } from './handoff-pack.ts'
 import { applyThreadUpdatePatch, buildImportedThreadRecord, resolveAndProvisionThread, ThreadPrepareCoordinator, type ThreadUpdatePatch } from './provision-helper.ts'
+import { cancelThreadWorkspaceSlot, releaseThreadWorkspaceSlot, tryAcquireOrQueueThreadSlot } from './slot-helper.ts'
+import type { WorkspaceSlotCoordinator } from '../workspace-semaphore.ts'
 import { cleanupDeletedThreadArtifacts } from './thread-cleanup.ts'
 import { createDirectSessionDriver, executeDirectTurn } from './turn-executor.ts'
 import type {
@@ -34,7 +36,7 @@ const IDLE_DRIVER_TTL_MS = 15 * 60_000
 export interface DirectThreadManagerDeps {
   readonly stateDir: string; readonly sessionsDir: string; readonly memoryDir?: string; readonly store: StateStore
   readonly appender: SpineAppender; readonly bus: RuntimeEventBus; readonly providers: ProviderManager; readonly connectorProxy?: ConnectorProxyServer
-  readonly rulings: RulingManager; readonly assetPolicy?: AssetPolicyStore; readonly skills?: SkillRegistry; readonly attachments: AttachmentStore; readonly getSettings: () => Settings
+  readonly rulings: RulingManager; readonly slots?: WorkspaceSlotCoordinator; readonly assetPolicy?: AssetPolicyStore; readonly skills?: SkillRegistry; readonly attachments: AttachmentStore; readonly getSettings: () => Settings
   readonly getExtraExtensions?: (ctx: { readonly mode: 'coding'; readonly taskId: string; readonly workDir: string }) => readonly InlineExtension[]
   readonly getExtraSkillPaths?: (ctx: { readonly workDir: string; readonly mode: 'coding' }) => readonly string[]
   readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string }) => readonly ToolDefinition[]; readonly getRiskOracle?: () => ToolRiskOracle | undefined
@@ -111,6 +113,7 @@ export class DirectThreadManager {
 
   async delete(id: string, opts?: { readonly discardUnmerged?: boolean }): Promise<boolean> {
     const cur = this.get(id)
+    this.activeRunTokens.delete(id); this.prepares.abort(id); releaseThreadWorkspaceSlot(this.deps.slots, id)
     await this.releaseDriver(id)
     this.deps.connectorProxy?.revokeByThread(id)
     this.deps.providers.gateway.revokeByThread(id)
@@ -175,6 +178,7 @@ export class DirectThreadManager {
     if (busy) {
       if (requested === 'interrupt') {
         if (this.prepares.abort(threadId)) this.activeRunTokens.delete(threadId)
+        if (cancelThreadWorkspaceSlot(this.deps.slots, threadId)) this.activeRunTokens.delete(threadId)
         await driver.abort()
         const prev = this.activeRunPromises.get(threadId)
         await this.waitWithCap(prev)
@@ -205,24 +209,44 @@ export class DirectThreadManager {
     const prep = this.deps.onPrepareTurn ? this.deps.onPrepareTurn(latestRec, effectiveText, origin) : { rec: latestRec, prompt: effectiveText }
     const runningRec = this.emitUpdated({ ...prep.rec, title: nextTitle, status: 'running', blockedPrereq: undefined, lastError: undefined, queueHeld: false })
     const runToken = Symbol(threadId); this.activeRunTokens.set(threadId, runToken)
-    const runPromise = (async () => {
-      const prepRes = await this.prepares.waitIfPending(threadId)
-      if (this.closed || this.activeRunTokens.get(threadId) !== runToken) return
-      if (prepRes && !prepRes.ok) {
-        const errMsg = prepRes.error ?? 'workspace.prepare 执行失败'
-        this.appendAndEmit(threadId, { id: `e-${randomUUID().slice(0, 10)}`, kind: 'error', createdAt: this.now().toISOString(), message: errMsg })
-        this.deps.onTurnEnded?.(this.emitUpdated({ ...(this.get(threadId) ?? runningRec), status: 'error', lastError: errMsg }), { turnId: `trn-${randomUUID().slice(0, 10)}`, origin, prompt: prep.prompt, assistantText: '', toolSummaries: [], error: errMsg, endedAt: this.now().toISOString() })
-        return
+    let runPromise!: Promise<void>
+    runPromise = (async () => {
+      let shouldDrain = false
+      let slotRelease = () => {}
+      try {
+        const prepRes = await this.prepares.waitIfPending(threadId)
+        if (this.closed || this.activeRunTokens.get(threadId) !== runToken) {
+          if (!this.closed && this.get(threadId)?.activeRebase) this.deps.onTurnEnded?.(this.get(threadId)!, { turnId: `trn-${randomUUID().slice(0, 10)}`, origin, prompt: prep.prompt, assistantText: '', toolSummaries: [], aborted: true, endedAt: this.now().toISOString() })
+          return
+        }
+        if (prepRes && !prepRes.ok) {
+          const errMsg = prepRes.error ?? 'workspace.prepare 执行失败'
+          this.appendAndEmit(threadId, { id: `e-${randomUUID().slice(0, 10)}`, kind: 'error', createdAt: this.now().toISOString(), message: errMsg })
+          this.deps.onTurnEnded?.(this.emitUpdated({ ...(this.get(threadId) ?? runningRec), status: 'error', lastError: errMsg }), { turnId: `trn-${randomUUID().slice(0, 10)}`, origin, prompt: prep.prompt, assistantText: '', toolSummaries: [], error: errMsg, endedAt: this.now().toISOString() })
+          return
+        }
+        const slot = tryAcquireOrQueueThreadSlot({ slots: this.deps.slots, rec: this.get(threadId) ?? runningRec, getSettings: this.deps.getSettings, isCancelled: () => this.closed || this.activeRunTokens.get(threadId) !== runToken })
+        slotRelease = slot.release
+        const slotAcquired = slot.waitPromise ? await slot.waitPromise : slot.acquired
+        if (!slotAcquired || this.closed || this.activeRunTokens.get(threadId) !== runToken) {
+          if (!this.closed && this.get(threadId)?.activeRebase) this.deps.onTurnEnded?.(this.get(threadId)!, { turnId: `trn-${randomUUID().slice(0, 10)}`, origin, prompt: prep.prompt, assistantText: '', toolSummaries: [], aborted: true, endedAt: this.now().toISOString() })
+          return
+        }
+        await executeDirectTurn({ rec: runningRec, driver, input: { prompt: prep.prompt, files: mediaRefs.cleanFiles, attachments: resolvedAtts }, origin, threadStore: this.threadStore, bus: this.deps.bus, appender: this.deps.appender, now: this.now, isClosed: () => this.closed, isCurrentTurn: () => this.activeRunTokens.get(threadId) === runToken, getThread: id => this.get(id), emitUpdated: r => this.emitUpdated(r), appendAndEmit: (tid, it) => this.appendAndEmit(tid, it), onTurnEnded: this.deps.onTurnEnded, onDrainNext: () => { shouldDrain = true } })
+      } finally {
+        slotRelease()
+        if (this.activeRunPromises.get(threadId) === runPromise) this.activeRunPromises.delete(threadId)
+        if (this.activeRunTokens.get(threadId) === runToken) this.activeRunTokens.delete(threadId)
+        if (shouldDrain && !this.closed) void this.drainNextQueued(threadId)
       }
-      await executeDirectTurn({ rec: runningRec, driver, input: { prompt: prep.prompt, files: mediaRefs.cleanFiles, attachments: resolvedAtts }, origin, threadStore: this.threadStore, bus: this.deps.bus, appender: this.deps.appender, now: this.now, isClosed: () => this.closed, isCurrentTurn: () => this.activeRunTokens.get(threadId) === runToken, getThread: id => this.get(id), emitUpdated: r => this.emitUpdated(r), appendAndEmit: (tid, it) => this.appendAndEmit(tid, it), onTurnEnded: this.deps.onTurnEnded, onDrainNext: tid => { void this.drainNextQueued(tid) } })
-    })().finally(() => { if (this.activeRunPromises.get(threadId) === runPromise) this.activeRunPromises.delete(threadId); if (this.activeRunTokens.get(threadId) === runToken) this.activeRunTokens.delete(threadId) })
+    })()
     this.activeRunPromises.set(threadId, runPromise)
     return { ok: true, threadId, appliedDelivery: requested === 'interrupt' ? 'interrupt' : 'direct', item: userItem }
   }
 
   private async drainNextQueued(threadId: string): Promise<void> {
     const cur = this.get(threadId)
-    if (!cur || cur.queueHeld || !cur.queuedMessages?.length) return
+    if (!cur || cur.queueHeld || cur.activeRebase || !cur.queuedMessages?.length) return
     const [next, ...rest] = cur.queuedMessages
     this.emitUpdated({ ...cur, queuedMessages: rest })
     await this.sendMessage(threadId, { text: next!.text, delivery: 'auto', origin: next!.origin, files: next!.files, attachmentIds: next!.attachments?.map(a => a.id) })
@@ -231,7 +255,8 @@ export class DirectThreadManager {
   async abort(threadId: string): Promise<boolean> {
     const cur = this.mustGet(threadId), entry = this.drivers.get(threadId), prev = this.activeRunPromises.get(threadId)
     const abortedPrepare = this.prepares.abort(threadId); if (abortedPrepare) this.activeRunTokens.delete(threadId)
-    const stopped = (entry ? await entry.driver.abort() : false) || abortedPrepare
+    const cancelledSlot = cancelThreadWorkspaceSlot(this.deps.slots, threadId); if (cancelledSlot) this.activeRunTokens.delete(threadId)
+    const stopped = (entry ? await entry.driver.abort() : false) || abortedPrepare || cancelledSlot
     await this.waitWithCap(prev)
     const wedged = prev ? this.activeRunPromises.get(threadId) === prev : Boolean(entry?.driver.isBusy())
     const patched = this.deps.onAbortThread?.(this.get(threadId)!)

@@ -133,6 +133,10 @@ export interface ThreadRecord {
   readonly diffStat?: { readonly additions: number; readonly deletions: number; readonly files: number }
   readonly worktreeMergedAt?: string
   readonly worktreeCleanedAt?: string
+  readonly reworkCount?: number
+  readonly comments?: readonly DiffLineComment[]
+  readonly checkpoints?: readonly ReworkCheckpoint[]
+  readonly activeRebase?: { readonly baseBranch: string }
   readonly createdAt: string
   readonly updatedAt: string
   readonly archivedAt?: string

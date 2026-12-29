@@ -122,6 +122,13 @@ export const api = {
   cleanupThread: (id: string, discardUnmerged = false) => request<{ ok: boolean }>(`/api/threads/${encodeURIComponent(id)}/cleanup`, { method: 'POST', body: JSON.stringify({ discardUnmerged }) }),
   revertThreadFile: (id: string, path: string) => request<{ ok: boolean }>(`/api/threads/${encodeURIComponent(id)}/revert-file`, { method: 'POST', body: JSON.stringify({ path }) }),
   createThreadPr: (id: string, body: { push?: boolean; title?: string; draft?: boolean }) => request<{ url?: string }>(`/api/threads/${encodeURIComponent(id)}/pr`, { method: 'POST', body: JSON.stringify(body) }),
+  submitThreadComments: (id: string, comments: Array<{ path: string; line: number; side?: 'old' | 'new'; comment: string }>) =>
+    request<ThreadRecord>(`/api/threads/${encodeURIComponent(id)}/comments`, { method: 'POST', body: JSON.stringify({ comments }) }),
+  resolveThreadComment: (id: string, commentId: string, resolved: boolean) =>
+    request<ThreadRecord>(`/api/threads/${encodeURIComponent(id)}/comments/${encodeURIComponent(commentId)}`, { method: 'PATCH', body: JSON.stringify({ resolved }) }),
+  rollbackThreadCheckpoint: (id: string, ref: string) =>
+    request<{ ok: true; ref: string; head: string; thread: ThreadRecord }>(`/api/threads/${encodeURIComponent(id)}/rollback`, { method: 'POST', body: JSON.stringify({ ref }) }),
+  rebaseThread: (id: string) => request<ThreadRecord>(`/api/threads/${encodeURIComponent(id)}/rebase-resolve`, { method: 'POST', body: '{}' }),
 
   // Import, Files, Attachments, External Apps
   listImportable: (q = '', provider?: 'claude' | 'codex') => {

@@ -43,10 +43,10 @@ export function buildHarnessParityMatrix(
       notes: byId.get('agy')?.available ? '本机已安装 agy' : '本机暂缺 agy 二进制，已通过 ACP JSON-RPC 回放夹具验证并自动落 Pi 旗舰备胎',
     },
     {
-      id: 'claude', label: 'Claude Code', protocol: '双向 stream-json', mcpBridge: '非严格 --mcp-config /mcp',
-      readOnlyConstraint: '预留只读槽位（--permission-mode plan + --strict-mcp-config）',
+      id: 'claude', label: 'Claude Code', protocol: '双向 stream-json (control_request)', mcpBridge: '非严格 --mcp-config /mcp',
+      readOnlyConstraint: '--permission-mode plan + control_request(can_use_tool) 协议拦截 + --strict-mcp-config',
       measuredStatus: statusOf('claude', true),
-      notes: '保留原生 MCP 与认证态，BYOK/Proxy 走回环网关',
+      notes: 'BYOK 不自动加 --bare，保留原生 MCP 与插件；编码默认 default+stdio 双向审批，abort 优先协议 interrupt 保活常驻进程',
     },
     {
       id: 'gemini', label: 'Gemini CLI', protocol: 'ACP stdio JSON-RPC', mcpBridge: '本机 /mcp (gw_*)',

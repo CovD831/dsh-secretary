@@ -29,7 +29,7 @@ afterEach(() => {
 })
 
 describe('Stage 5B P1-3: 外部 CLI 瘦身、实时流、限流/PGID、轨迹落盘与 60s 探测缓存', () => {
-  it('claude-adapter: 瘦身参数、无 --max-turns、--bare 仅用于纯 BYOK API Key、增量流与 tool_result', async () => {
+  it('claude-adapter: 瘦身参数、无 --max-turns、BYOK 不自动 --bare（strictIsolation 显式开启）、增量流与 tool_result', async () => {
     const dir = mkTmp('s5b-cl-flags-')
     const workDir = join(dir, 'work')
     mkdirSync(workDir, { recursive: true })
@@ -87,7 +87,7 @@ describe('Stage 5B P1-3: 外部 CLI 瘦身、实时流、限流/PGID、轨迹落
     expect(roArgs).toContain('--include-partial-messages')
     expect(roArgs).toContain('--no-session-persistence')
     expect(roArgs[roArgs.indexOf('--tools') + 1]).toBe('Read,Grep,Glob')
-    expect(roArgs).toContain('--bare')
+    expect(roArgs).not.toContain('--bare')
     expect(roArgs).not.toContain('--max-turns')
 
     expect(pgids.length).toBe(1)

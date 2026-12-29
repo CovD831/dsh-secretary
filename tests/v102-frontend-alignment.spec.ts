@@ -323,4 +323,56 @@ describe('v10.2 frontend alignment verification', () => {
     expect(onInsertFileRef).toHaveBeenCalledWith('media:art-xyz')
     expect(onBackToWorkspace).toHaveBeenCalledTimes(1)
   })
+
+  it('7. Phase 5A DiffDockThreadPane renders persisted comments, toggle resolve, pills, rebase & 2-step rollback', async () => {
+    const fetchMock = vi.fn(async (input: string) => {
+      if (input.includes('/rollback')) return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, ref: 'refs/dsh-checkpoints/th-1/r1', head: 'abc', thread: makeThread() }) }
+      return { ok: true, status: 200, text: async () => JSON.stringify(makeThread()) }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const { DiffDockThreadPane } = await loadMod<{ DiffDockThreadPane: unknown }>('app/src/components/dock/DiffDockThreadPane.tsx')
+    const thread = makeThread({
+      branch: 'dsh/th-1', reworkCount: 2, activeRebase: { baseBranch: 'main' },
+      checkpoints: [{ ref: 'refs/dsh-checkpoints/th-1/r1', at: '2026-12-30T00:00:00Z', label: 'r1' }],
+      comments: [
+        { id: 'c-open', path: 'app.ts', line: 1, side: 'new', comment: '需要补空值判断', at: '2026-12-30T00:00:00Z', resolved: false },
+        { id: 'c-done', path: 'app.ts', line: 2, side: 'new', comment: '已完成', at: '2026-12-30T00:00:00Z', resolved: true },
+      ],
+    })
+    const diff = {
+      forkPoint: 'abc', baseBranch: 'main', totalAdditions: 2, totalDeletions: 0,
+      files: [{ path: 'app.ts', status: 'M', additions: 2, deletions: 0, truncated: false, patch: '@@ -1,1 +1,2 @@\n+const x = 1\n+const y = 2\n' }],
+    }
+    const preflight = { ok: true, canMerge: false, curBranch: 'dsh/th-1', baseBranch: 'main', mainDirty: false, ahead: 1, behind: 2, conflicts: ['app.ts'], blockers: ['存在 1 个冲突'] }
+    const { host } = await mountComp(DiffDockThreadPane, {
+      thread, threads: [thread], diff, preflight, loading: false, selectedPath: 'app.ts',
+      onSelectPath: vi.fn(), onOpenThread: vi.fn(), onRefresh: vi.fn(async () => undefined),
+      onBanner: vi.fn(), onThreadUpdated: vi.fn(), onToast: vi.fn(),
+    })
+
+    const pills = host.querySelector('[data-testid="thread-delivery-pills"]')?.textContent ?? ''
+    expect(pills).toContain('已返工 2 次')
+    expect(pills).toContain('待处理批注 1 条')
+    expect(pills).toContain('变基解冲突中 (main)')
+    expect(pills).toContain('落后 main 2 个提交')
+    expect(pills).toContain('冲突 1 个文件')
+    expect(host.textContent).toContain('需要补空值判断')
+
+    const btns = [...host.querySelectorAll('button')]
+    const resolveBtn = btns.find(b => b.textContent?.includes('已解决'))!
+    await React.act(async () => { resolveBtn.click() })
+    expect(fetchMock.mock.calls.some(c => String(c[0]).includes('/api/threads/th-1/comments/c-open'))).toBe(true)
+
+    const rebaseBtn = btns.find(b => b.textContent?.includes('变基并解冲突'))!
+    await React.act(async () => { rebaseBtn.click() })
+    expect(fetchMock.mock.calls.some(c => String(c[0]).includes('/api/threads/th-1/rebase-resolve'))).toBe(true)
+
+    const rollbackBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('回滚检查点'))!
+    const beforeCalls = fetchMock.mock.calls.length
+    await React.act(async () => { rollbackBtn.click() })
+    expect(fetchMock.mock.calls.length).toBe(beforeCalls)
+    expect(rollbackBtn.textContent).toContain('确认回滚 (r1)?')
+    await React.act(async () => { rollbackBtn.click() })
+    expect(fetchMock.mock.calls.some(c => String(c[0]).includes('/api/threads/th-1/rollback'))).toBe(true)
+  })
 })

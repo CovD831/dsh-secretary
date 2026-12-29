@@ -33,6 +33,7 @@ import { buildSecretaryErrorFeedEntry, prepareSecretaryChatTurn, type SecretaryC
 import { AttachmentStore } from './workspace-files.ts'
 import type { TaskBriefDistiller } from './task-distiller.ts'
 import { WorkItemManager } from './work-items.ts'
+import { WorkspaceSlotCoordinator } from './workspace-semaphore.ts'
 import { TaskRunner, type TaskMode, type ToolRiskOracle } from './workers.ts'
 import { buildWebTools, WebSearchConfigStore } from './web-tools.ts'
 import { clearPendingTaskContext, removePendingTaskContext, type WatchSyncSource } from './workitem-wiring.ts'
@@ -62,7 +63,7 @@ export class SecretaryHost {
   readonly memory: MemoryWriter; readonly ftsIndex: MemoryFtsIndex; readonly transcriptFts: TranscriptFtsIndex
   readonly epochInjector: EpochMemoryInjector; readonly dreamer: MemoryDreamer
   readonly traceStore: PiSessionTraceStore; readonly vault: ConnectorVault; readonly providers: ProviderManager
-  readonly rulings: RulingManager; readonly tasks: TaskRunner; readonly workItems: WorkItemManager; readonly registry: ExtendedJudgementRegistry
+  readonly rulings: RulingManager; readonly slots = new WorkspaceSlotCoordinator(); readonly tasks: TaskRunner; readonly workItems: WorkItemManager; readonly registry: ExtendedJudgementRegistry
   readonly webSearch: WebSearchConfigStore; readonly webFetchImpl?: typeof fetch; readonly attachments: AttachmentStore; readonly planner: PlannerBrainController
 
   private readonly now: () => Date; private readonly releaseLock: () => void; private readonly opts: SecretaryHostOptions; private readonly bootCrashLoopNotice?: string
@@ -106,7 +107,7 @@ export class SecretaryHost {
     })
     this.workItems = new WorkItemManager(this.store, this.bus, this.now)
     this.tasks = new TaskRunner({
-      stateDir: this.stateDir, sessionsDir: this.sessionsDir, memoryDir: this.memoryDir, store: this.store, appender: this.appender, bus: this.bus, providers: this.providers, rulings: this.rulings, getSettings: () => this.getSettings(),
+      stateDir: this.stateDir, sessionsDir: this.sessionsDir, memoryDir: this.memoryDir, store: this.store, appender: this.appender, bus: this.bus, providers: this.providers, rulings: this.rulings, slots: this.slots, getSettings: () => this.getSettings(),
       ...(opts.getExtraExtensions ? { getExtraExtensions: ctx => opts.getExtraExtensions!(ctx) } : {}), ...(opts.getExtraExtensionPaths ? { getExtraExtensionPaths: opts.getExtraExtensionPaths } : {}),
       ...(opts.getExtraSkillPaths ? { getExtraSkillPaths: opts.getExtraSkillPaths } : {}), getExtraWorkerTools: ctx => [...this.buildConfiguredWebTools(ctx), ...(opts.getExtraWorkerTools?.(ctx) ?? [])],
       ...(opts.getRiskOracle ? { getRiskOracle: opts.getRiskOracle } : {}), ...(opts.getAssetPolicy ? { getAssetPolicy: opts.getAssetPolicy } : {}), now: this.now, workItems: this.workItems,
@@ -285,7 +286,7 @@ export class SecretaryHost {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true; this.dreamer.shutdown(); this.distiller.dispose(); this.briefing.dispose(); await this.briefingExec.preempt(); this.rulings.dispose(); this.secretarySession?.dispose(); await this.planner.close()
-    await this.tasks.shutdown(); await this.providers.close(); markCleanHostShutdown(this.store, this.now().getTime()); await this.flusher.flush().catch(() => undefined); this.ftsIndex.close(); this.transcriptFts.close(); this.store.close()
+    await this.tasks.shutdown(); this.slots.close(); await this.providers.close(); markCleanHostShutdown(this.store, this.now().getTime()); await this.flusher.flush().catch(() => undefined); this.ftsIndex.close(); this.transcriptFts.close(); this.store.close()
     try { this.releaseLock() } catch { /* ignore */ }
   }
 }

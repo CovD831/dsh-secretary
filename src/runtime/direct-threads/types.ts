@@ -4,7 +4,7 @@ import type { WorkerHarnessId } from '../cli-adapters/types.ts'
 import type { BlockedPrereqKind } from '../rulings.ts'
 import type { AcceptanceContract, AcceptanceReport } from '../work-item-acceptance.ts'
 import type { TurnTelemetrySnapshot } from '../turn-telemetry.ts'
-import type { TaskTokenUsage } from '../worker-guard.ts'
+import type { DiffLineComment, ReworkCheckpoint, TaskTokenUsage } from '../worker-guard.ts'
 
 export type ThreadStatus = 'idle' | 'running' | 'waiting_approval' | 'blocked_prereq' | 'resting' | 'error'
 export type ThreadEditMode = 'worktree' | 'in-place'
@@ -136,6 +136,10 @@ export interface ThreadRecord {
   readonly swarm?: ThreadSwarmMeta
   readonly worktreeMergedAt?: string
   readonly worktreeCleanedAt?: string
+  readonly reworkCount?: number
+  readonly comments?: readonly DiffLineComment[]
+  readonly checkpoints?: readonly ReworkCheckpoint[]
+  readonly activeRebase?: { readonly baseBranch: string }
   readonly createdAt: string
   readonly updatedAt: string
   readonly archivedAt?: string

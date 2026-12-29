@@ -26,8 +26,8 @@ export async function resolveAndProvisionThread(opts: {
   readonly onDeferPrepare: (id: string, args: { readonly workDir: string; readonly prepare: string; readonly stateDir: string }) => void
 }): Promise<ThreadRecord> {
   const { input, settings, stateDir, providers, appender, nowIso } = opts
-  const explicitGeneral = input.workspaceId?.trim() === GENERAL_SPACE_ID
-  const wantGeneral = isGeneralSpaceRequested({ workspaceId: input.workspaceId, cwd: input.cwd, workspacesCount: settings.workspaces.length })
+  const explicitGeneral = input.spaceKind === 'general' || input.workspaceId?.trim() === GENERAL_SPACE_ID
+  const wantGeneral = explicitGeneral || isGeneralSpaceRequested({ workspaceId: input.workspaceId, cwd: input.cwd, workspacesCount: settings.workspaces.length })
   if (input.workspaceId && !explicitGeneral && !settings.workspaces.find(w => w.id === input.workspaceId)) {
     throw httpErr(400, `找不到工作区: ${input.workspaceId}`)
   }

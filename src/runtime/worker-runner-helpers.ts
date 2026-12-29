@@ -106,6 +106,7 @@ export interface TaskRunnerDeps {
   readonly getDiffReviewStage?: () => ModuleStage; readonly getPostHocDeposits?: () => readonly PostHocDepositEntry[]
   readonly quotaBackoffBaseMs?: number; readonly quotaBackoffMaxMs?: number
   readonly maxConcurrentCodingPerWorkspace?: number
+  readonly slots?: import('./workspace-semaphore.ts').WorkspaceSlotCoordinator
   readonly workItems?: WorkItemManager; readonly acceptanceOps?: BashOperations
 }
 

@@ -46,7 +46,7 @@ export function createDirectSessionDriver(rec: ThreadRecord, deps: CreateDriverD
     return new PiDirectDriver({ thread: rec, stateDir: deps.stateDir, sessionsDir: deps.sessionsDir, providers: deps.providers, connectorProxy: deps.connectorProxy, bus: deps.bus, appender: deps.appender, rulings: deps.rulings, assetPolicy: deps.assetPolicy, skills: deps.skills, getSettings: deps.getSettings, getExtraExtensions: deps.getExtraExtensions, getExtraSkillPaths: deps.getExtraSkillPaths, getExtraWorkerTools: deps.getExtraWorkerTools, getRiskOracle: deps.getRiskOracle })
   }
   if (rec.harness === 'claude') {
-    return new ClaudeDirectDriver({ thread: rec, stateDir: deps.stateDir, memoryDir: deps.memoryDir, getSettings: deps.getSettings, providers: deps.providers, connectorProxy: deps.connectorProxy, skills: deps.skills, getPreToolPolicy: deps.getPreToolPolicy })
+    return new ClaudeDirectDriver({ thread: rec, stateDir: deps.stateDir, memoryDir: deps.memoryDir, getSettings: deps.getSettings, providers: deps.providers, connectorProxy: deps.connectorProxy, skills: deps.skills, rulings: deps.rulings, assetPolicy: deps.assetPolicy, getRiskOracle: deps.getRiskOracle, getPreToolPolicy: deps.getPreToolPolicy })
   }
   if (rec.harness === 'codex') {
     return new CodexAppServerDriver({ thread: rec, stateDir: deps.stateDir, memoryDir: deps.memoryDir, getSettings: deps.getSettings, providers: deps.providers, connectorProxy: deps.connectorProxy, rulings: deps.rulings, skills: deps.skills, assetPolicy: deps.assetPolicy, getPreToolPolicy: deps.getPreToolPolicy, getRiskOracle: deps.getRiskOracle })

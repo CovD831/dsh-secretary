@@ -41,12 +41,12 @@ export class TaskRunner {
   private readonly reservedTasks = new Set<string>()
   private readonly pendingAcceptance = new Map<string, string>()
   private readonly pendingObserveReviews = new Set<Promise<void>>()
-  private readonly slots = new WorkspaceSlotCoordinator()
+  private readonly slots: WorkspaceSlotCoordinator; private readonly ownsSlots: boolean
   private readonly shutdownCtrl = new AbortController()
   private readonly now: () => Date
   private pendingReap?: Promise<unknown>; private closed = false
 
-  constructor(private readonly deps: TaskRunnerDeps) { this.now = deps.now ?? (() => new Date()); this.taskStore = new TaskStore(deps.store, this.now) }
+  constructor(private readonly deps: TaskRunnerDeps) { this.now = deps.now ?? (() => new Date()); this.taskStore = new TaskStore(deps.store, this.now); this.slots = deps.slots ?? new WorkspaceSlotCoordinator(); this.ownsSlots = !deps.slots }
 
   upsert(rec: TaskRecord): TaskRecord { return this.closed ? rec : this.taskStore.upsert(rec) }
   list(): TaskRecord[] { return this.closed ? [] : this.taskStore.list() }
@@ -57,7 +57,7 @@ export class TaskRunner {
   private resolveWorkspace(id?: string): WorkspaceDef | undefined { const list = this.deps.getSettings().workspaces; return id ? list.find(w => w.id === id) : list[0] }
 
   async shutdown(timeoutMs = 3000): Promise<void> {
-    this.closed = true; this.shutdownCtrl.abort(); this.slots.close(); for (const ctrl of this.activeControllers.values()) ctrl.abort()
+    this.closed = true; this.shutdownCtrl.abort(); if (this.ownsSlots) this.slots.close(); for (const ctrl of this.activeControllers.values()) ctrl.abort()
     const pending = [...this.activePromises.values(), ...this.pendingObserveReviews, ...(this.pendingReap ? [this.pendingReap] : [])]
     if (pending.length) await Promise.race([Promise.allSettled(pending), new Promise<void>(r => setTimeout(r, timeoutMs))])
   }

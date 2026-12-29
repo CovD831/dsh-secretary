@@ -63,13 +63,12 @@ function combineClaudeUsage(
   }
 }
 
-/** 仅在纯 BYOK API Key 覆写且不依赖 --settings hooks / OAuth 订阅时启用 --bare。 */
+/** 仅在显式启用 strictIsolation 或 useBare=true（且不冲突 --settings / OAuth）时启用 --bare；BYOK Key 默认保留原生插件/MCP。 */
 function shouldUseBare(input: ExternalWorkerRunInput, hasOverlaySettings: boolean): boolean {
   if (input.useBare === false || hasOverlaySettings) return false
   if (input.config?.extraArgs?.some(a => a === '--settings' || a.startsWith('--settings='))) return false
   if (input.env?.CLAUDE_CODE_OAUTH_TOKEN) return false
-  if (input.useBare === true) return true
-  return Boolean(input.env?.ANTHROPIC_API_KEY && !input.env?.ANTHROPIC_AUTH_TOKEN)
+  return input.useBare === true || input.config?.strictIsolation === true
 }
 
 /** 运行 Claude Code CLI (`-p --output-format stream-json --verbose`) 并流式解析 NDJSON 事件。 */
@@ -80,7 +79,7 @@ export async function runClaudeAdapter(input: ExternalWorkerRunInput): Promise<E
     '--include-partial-messages',
   ]
   if (input.config?.strictIsolation === true) args.push('--strict-mcp-config', '--disable-slash-commands')
-  args.push('--permission-mode', input.mode === 'readonly' ? 'plan' : 'acceptEdits')
+  if (!input.config?.extraArgs?.some(a => a === '--permission-mode' || a.startsWith('--permission-mode='))) args.push('--permission-mode', input.mode === 'readonly' ? 'plan' : 'acceptEdits')
   if (input.mode === 'readonly') args.push('--tools', 'Read,Grep,Glob', '--no-session-persistence')
   if (input.config?.model?.trim()) args.push('--model', input.config.model.trim())
   if (input.config?.effort) args.push('--effort', input.config.effort)

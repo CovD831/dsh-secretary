@@ -54,7 +54,7 @@ import { createV4MobileRoutes } from './v4-mobile-routes.ts'
 import { createV4MobileWorkspaceRoutes } from './v4-mobile-workspace-routes.ts'
 import { createV4PersistentRoutes } from './v4-persistent-routes.ts'
 import { createV4RaceRoutes } from './v4-race-routes.ts'
-import { createV4Routes } from './v4-routes.ts'
+import { createV4Routes } from './v4-routes.ts'; import { createV4ThreadDeliveryRoutes } from './v4-thread-delivery-routes.ts'
 import { createV4SideChatRoutes } from './v4-side-chat-routes.ts'
 import { createV4SwarmRoutes } from './v4-swarm-routes.ts'
 import { createVaultRoutes } from './vault-routes.ts'
@@ -223,7 +223,7 @@ export function buildAppExtraRoutes(deps: AppExtraRoutesDeps): ExtraRouteHandler
       ...(deps.acquireWakeLease ? { acquireWakeLease: deps.acquireWakeLease } : {}),
       ...(deps.now ? { now: deps.now } : {}),
     }),
-    createV4Routes(host, threads, host.attachments),
+    createV4Routes(host, threads, host.attachments), createV4ThreadDeliveryRoutes(host, threads),
     createV4MobileWorkspaceRoutes(host, threads),
     createFocusRoutes(host, watches),
     createTrustRoutes({ host, assetPolicies: deps.assetPolicies, budgetGate: deps.budgetGate }),

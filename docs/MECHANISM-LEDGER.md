@@ -557,3 +557,13 @@
 
 
 
+
+## [MECH-056] DirectThread 交付动作对齐、跨栈统一工作区信号量与 Claude Code 双向控制 P1
+- **状态**: active
+- **动作**: Tighten
+- **来源**: 架构定稿 v2.1 Phase 5A（零破坏渐进合栈 + Claude Code P1） · `src/runtime/direct-threads/{types,delivery-ops,slot-helper,manager,claude-control,claude-driver,turn-executor,index}.ts` + `src/runtime/cli-adapters/{claude-adapter,parity-matrix}.ts` + `src/runtime/{worker-runner-helpers,workers,secretary-host,planner-brain}.ts` + `src/server/{v4-thread-delivery-routes,app-routes,app}.ts` + `app/src/{types,lib/api,components/dock/DiffDockThreadPane}.tsx`
+- **根因契约**: ① 为 `DirectThread` 补齐原本仅 `TaskRunner` 具备的行内 Diff 批量批注返工、单条批注解决切换、检查点快照与安全回滚、`activeRebase` 变基解冲突及 `finalizeThreadRebaseAfterTurn` 回合收尾闭环（同时完整保留 `host.tasks` 与 `/api/tasks/*` 向后兼容 43 组既有单测）；② 将 `WorkspaceSlotCoordinator` 提升至 `SecretaryHost.slots` 并共同注入 `TaskRunner`（加 `ownsSlots` 守卫）与 `DirectThreadManager`（于 `runPromise` 内等待并在 `.finally()` 先释槽再 `drainNextQueued`，`spaceKind='general'` 豁免，`abort`/`interrupt`/`delete` 即刻撤槽，HTTP `202` 永不阻塞）；③ 解除 `claude-adapter.ts` BYOK 自动 `--bare` 误杀并尊重显式 `--permission-mode`；在 `claude-control.ts` 与 `ClaudeDirectDriver` 实现双向 `stream-json` 控制协议——编码默认 `--permission-mode default --permission-prompt-tool stdio` 替换 `acceptEdits` 硬锁，事前执行路径红线/越界/`readOnly` 硬拒写/`AssetPolicy`/`ToolRiskOracle`/`RulingManager` 审批，并以 `control_request(interrupt)` 宽限保活常驻子进程（仅无响应时降级 `terminate`）。
+- **提升了什么**: 消除 `TaskRunner` 与 `DirectThread` 对同仓库并改无锁竞态与交付功能落差，解除 Claude Code 在 BYOK 场景被 `--bare` 剥夺原生 MCP/插件与编码 `acceptEdits` 权限盲区，并将全部批注/返工/回滚/变基控制闭合穿透至前端 `DiffDockThreadPane`。
+- **损害与代价**: 为零破坏保留 43 组 `TaskRunner` 遗留单测，本阶段暂保持 `TaskRunner` 与 `DirectThreadManager` 双轨共存；独立无 `rulings` 直连驱动调用保留 `acceptEdits` 兼容兜底；`claude-adapter` 单次非交互 `-p` 模式仍依赖 `PreToolUse` hook 而非 `stdio` 控制面。
+- **证伪单测**: `tests/v9-phase5-thread-delivery-claude.spec.ts`, `tests/v102-frontend-alignment.spec.ts`, `tests/stage5b-cli-stream.spec.ts`, `tests/direct-thread-boundary-hardening.spec.ts`
+- **淘汰条件**: 待后续全量工作流与测试迁离 `TaskRunner` 至 `DirectThreadManager` 后，可下线 `TaskRunner`、`worker-pi-exec.ts` 及 `/api/tasks/*` 旧交付路径（`Delete`）。

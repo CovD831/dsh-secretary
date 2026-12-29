@@ -18,6 +18,11 @@ export {
   type SideChatHistoryTurn, type ThreadSideChatResult,
 } from './side-chat.ts'
 export {
+  batchCommentAndReworkThread, finalizeThreadRebaseAfterTurn, rebaseResolveThreadConflicts,
+  resolveThreadComment, rollbackThreadCheckpoint,
+  type BatchCommentInputItem, type ThreadDeliveryDeps,
+} from './delivery-ops.ts'
+export {
   ThreadRaceManager, type PickRaceInput, type PickRaceResult, type RaceCompareResult,
   type RaceContenderComparison, type RaceContenderInput, type StartRaceInput, type ThreadRaceManagerDeps,
 } from './race-manager.ts'
