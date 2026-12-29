@@ -1,5 +1,6 @@
 /** 前端共享 DTO 契约（与后端 HTTP + SSE 真源保持只读投影一致）。 */
-import type { ApprovalGrantScope, DiffLineComment, ReworkCheckpoint } from './types-focus.ts'
+import type { ApprovalGrantScope, BlockedPrereqKind, DiffLineComment, ReworkCheckpoint, RulingKind, ThreadBlockedPrereq } from './types-focus.ts'
+import type { ConnectorPromptMeta } from './types-connector.ts'
 import type { HandoffPackMeta, ThreadRaceMeta, ThreadSwarmMeta } from './types-p1.ts'
 import type { AgentProfile, WorkspaceDef } from './types-collab.ts'
 export * from './types-focus.ts'
@@ -126,6 +127,7 @@ export interface ThreadRecord {
   readonly queuedMessages?: readonly QueuedMessage[]
   readonly lastReport?: ThreadSupervisorReport
   readonly persistent?: ThreadPersistentConfig
+  readonly blockedPrereq?: ThreadBlockedPrereq
   readonly race?: ThreadRaceMeta
   readonly swarm?: ThreadSwarmMeta
   readonly diffStat?: { readonly additions: number; readonly deletions: number; readonly files: number }
@@ -144,6 +146,7 @@ export type ThreadTimelineItem =
   | { readonly id: string; readonly kind: 'permission_request'; readonly createdAt: string; readonly rulingId: string; readonly toolName: string; readonly question: string; readonly status: 'pending' | 'approved' | 'rejected' | 'cancelled' }
   | { readonly id: string; readonly kind: 'handoff'; readonly createdAt: string; readonly fromHarness: WorkerHarnessId; readonly toHarness: WorkerHarnessId; readonly summary: string; readonly handoffPack?: HandoffPackMeta }
   | { readonly id: string; readonly kind: 'notification'; readonly createdAt: string; readonly level: 'info' | 'warning' | 'error'; readonly message: string }
+  | { readonly id: string; readonly kind: 'connector_prompt'; readonly createdAt: string; readonly text: string; readonly prompt: ConnectorPromptMeta }
   | { readonly id: string; readonly kind: 'error'; readonly createdAt: string; readonly message: string }
 
 export type RoleThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
@@ -213,12 +216,19 @@ export interface RulingOption { readonly id: string; readonly label: string; rea
 
 export interface RulingItem {
   readonly id: string
-  readonly kind?: 'tool_approval' | 'secretary_ask'
+  readonly kind?: RulingKind
   readonly status: 'pending' | 'resolved' | 'cancelled'
   readonly question: string
   readonly toolName?: string
   readonly taskId?: string
   readonly workspaceId?: string
+  readonly workItemId?: string
+  readonly swarmId?: string
+  readonly groupKey?: string
+  readonly prereqKind?: BlockedPrereqKind
+  readonly assetId?: string
+  readonly connectorPrompt?: ConnectorPromptMeta
+  readonly sourceTrust?: 'trusted' | 'external_untrusted'
   readonly reason?: string
   readonly inputSummary?: string
   readonly grantKey?: string

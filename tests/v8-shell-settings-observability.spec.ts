@@ -124,13 +124,13 @@ describe('v9.0 Mist Precision Shell: Single Collapsible Sidebar, StatusBar, Sett
     expect(isComposerCovered(document)).toBe(true)
     expect(host.querySelector('[data-testid="gov-nav-general"]')?.getAttribute('aria-current')).toBe('page')
     expect(host.querySelector('.gov-main-head button[aria-label="关闭"]')).toBeNull()
-    expect([...host.querySelectorAll('.gov-nav-group-label')].map(n => n.textContent)).toEqual(['基础', '模型与工作区', '连接与安全'])
+    expect([...host.querySelectorAll('.gov-nav-group-label')].map(n => n.textContent)).toEqual(['资产与模型', '执行器与能力', '信任与记忆', '个人与维护'])
 
     const headInner = host.querySelector('.gov-main-head-inner') as HTMLElement
     const bodyInner = host.querySelector('.gov-main-inner') as HTMLElement
     expect(headInner.classList.contains('is-wide-content')).toBe(false)
     expect(bodyInner.classList.contains('is-wide-content')).toBe(false)
-    await React.act(async () => { (host.querySelector('[data-testid="gov-nav-modules"]') as HTMLButtonElement).click() })
+    await React.act(async () => { (host.querySelector('[data-testid="gov-nav-ops"]') as HTMLButtonElement).click() })
     expect(headInner.classList.contains('is-wide-content')).toBe(true)
     expect(bodyInner.classList.contains('is-wide-content')).toBe(true)
 
@@ -150,11 +150,10 @@ describe('v9.0 Mist Precision Shell: Single Collapsible Sidebar, StatusBar, Sett
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
-  it('3. ObservabilityPage & StatusBar show honest metrics, empty CTA, PixelStudio toggle, and telemetry jump', async () => {
+  it('3. ObservabilityPage & ComposerTelemetryBar show honest metrics, empty CTA, StatusWall toggle, and telemetry jump', async () => {
     const { ObservabilityPage } = await loadMod<{ ObservabilityPage: unknown }>('app/src/components/observability/ObservabilityPage.tsx')
-    const { StatusBar } = await loadMod<{ StatusBar: unknown }>('app/src/components/StatusBar.tsx')
     const { ComposerTelemetryBar } = await loadMod<{ ComposerTelemetryBar: unknown }>('app/src/components/composer/ComposerTelemetryBar.tsx')
-    const onOpenThread = vi.fn(), onOpenObs = vi.fn(), onBack = vi.fn(), onSettings = vi.fn()
+    const onOpenThread = vi.fn(), onOpenObs = vi.fn(), onBack = vi.fn()
 
     const thPaid = makeThread({ id: 'th-paid', title: '付费工位', status: 'running', model: 'claude-4', tokens: { input: 2000, output: 500, cacheRead: 8000, total: 10_500, billable: 2500 }, costTotal: 0.12 })
     const thFree = makeThread({ id: 'th-free', title: '订阅工位', status: 'idle', tokens: { input: 1000, output: 500, total: 1500 } })
@@ -164,24 +163,22 @@ describe('v9.0 Mist Precision Shell: Single Collapsible Sidebar, StatusBar, Sett
       focusBadgeCount: 0, onOpenThread, onOpenTask: vi.fn(), onOpenFocus: vi.fn(), onBackToWorkspace: vi.fn(), onOpenSettings: vi.fn(),
     })
 
+    expect(obs.host.querySelector('[data-testid="obs-mode-seg-wall"]')?.getAttribute('aria-checked')).toBe('true')
+    await React.act(async () => { (obs.host.querySelector('[data-testid="obs-mode-seg-list"]') as HTMLButtonElement).click() })
     expect(obs.host.querySelector('[data-testid="obs-mode-seg-list"]')?.getAttribute('aria-checked')).toBe('true')
+
+    await React.act(async () => { (obs.host.querySelector('.wall-list-row') as HTMLButtonElement).click() })
+    expect(onOpenThread).toHaveBeenCalledWith('th-paid')
+
+    await React.act(async () => { (obs.host.querySelector('[data-testid="obs-tab-usage"]') as HTMLButtonElement).click() })
     expect(obs.host.querySelector('[data-testid="obs-kpi-billable"]')?.textContent).toBe('4k')
     expect(obs.host.querySelector('[data-testid="obs-kpi-total"]')?.textContent).toBe('12k')
     expect(obs.host.querySelector('[data-testid="obs-kpi-cache"]')?.textContent).toBe('73%')
     expect(obs.host.querySelector('[data-testid="obs-kpi-cost"]')?.textContent).toBe('$0.1200')
     expect(obs.host.textContent).toContain('部分计价 (1/2 会话)')
 
-    await React.act(async () => { (obs.host.querySelector('.obs-thread-link') as HTMLButtonElement).click() })
-    expect(onOpenThread).toHaveBeenCalledWith('th-paid')
-
-    await React.act(async () => { (obs.host.querySelector('[data-testid="obs-mode-seg-pixel"]') as HTMLButtonElement).click() })
-    for (let i = 0; i < 30; i++) {
-      await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
-      if (obs.host.querySelector('canvas.studio-canvas')) break
-    }
-    expect(obs.host.querySelector('canvas.studio-canvas')).toBeTruthy()
-
-    window.localStorage.removeItem('dsh.obs.mode')
+    window.localStorage.removeItem('dsh.obs.tab')
+    window.localStorage.removeItem('dsh.obs.view')
     const emptyObs = await mountComp(ObservabilityPage, {
       theme: 'dark', threads: [], reviewedThreads: {}, tasks: [], rulings: [], secBusy: false,
       focusBadgeCount: 0, onOpenThread: vi.fn(), onOpenTask: vi.fn(), onOpenFocus: vi.fn(), onBackToWorkspace: onBack, onOpenSettings: vi.fn(),
@@ -189,24 +186,13 @@ describe('v9.0 Mist Precision Shell: Single Collapsible Sidebar, StatusBar, Sett
     await React.act(async () => { (emptyObs.host.querySelector('[data-testid="obs-empty-cta"]') as HTMLButtonElement).click() })
     expect(onBack).toHaveBeenCalledTimes(1)
 
-    const sb = await mountComp(StatusBar, {
-      threads: [thPaid], tasks: [], secBusy: false, conn: 'open', fleetLabel: '本机', fleetCount: 1,
-      doctor: { tier: 'static', checkedAt: '2026-12-27T00:00:00Z', ok: false, checks: [{ id: 'providers/configured', label: '模型', status: 'warn', detail: '未配置 BYOK' }] },
-      onOpenObservability: onOpenObs, onOpenFleet: vi.fn(), onOpenSettings: onSettings,
-    })
-    expect(sb.host.querySelector('[data-testid="statusbar-usage"]')?.textContent).toContain('2.5k')
-    await React.act(async () => { (sb.host.querySelector('[data-testid="statusbar-usage"]') as HTMLButtonElement).click() })
-    await React.act(async () => { (sb.host.querySelector('[data-testid="statusbar-doctor"]') as HTMLButtonElement).click() })
-    expect(onOpenObs).toHaveBeenCalledTimes(1)
-    expect(onSettings).toHaveBeenCalledWith('settings')
-
     const tel = await mountComp(ComposerTelemetryBar, { mode: 'thread', thread: thPaid, onOpenObservability: onOpenObs })
     await React.act(async () => { (tel.host.querySelector('[data-testid="composer-telemetry-bar"]') as HTMLButtonElement).click() })
     await React.act(async () => { (tel.host.querySelector('[data-testid="telemetry-open-observability"]') as HTMLButtonElement).click() })
-    expect(onOpenObs).toHaveBeenCalledTimes(2)
+    expect(onOpenObs).toHaveBeenCalledTimes(1)
   })
 
-  it('4. App defaults to expanded 256px sidebar, single-source chrome, StatusBar & <1280px Space Concession', async () => {
+  it('4. App defaults to expanded 256px sidebar, frameless single-source chrome, no StatusBar & <1280px Space Concession', async () => {
     installStorage()
     const origW = Object.getOwnPropertyDescriptor(window, 'innerWidth')
     const origMM = window.matchMedia
@@ -258,7 +244,8 @@ describe('v9.0 Mist Precision Shell: Single Collapsible Sidebar, StatusBar, Sett
     expect(host.querySelector('.app-rail')).toBeNull()
     expect(dock.classList.contains('is-closed')).toBe(true)
     expect(host.querySelector('.desktop-canvas')).toBeTruthy()
-    expect(host.querySelector('.statusbar')).toBeTruthy()
+    expect(host.querySelector('.statusbar')).toBeNull()
+    expect(host.querySelector('.topbar.is-calm')).toBeTruthy()
     expect(host.querySelector('.topbar-left button[aria-label*="左栏"]')).toBeNull()
     expect(host.querySelector('.topbar-right button[aria-label="切换待办面板"]')).toBeNull()
 
@@ -267,7 +254,7 @@ describe('v9.0 Mist Precision Shell: Single Collapsible Sidebar, StatusBar, Sett
     expect(sidebar.classList.contains('is-collapsed')).toBe(true)
     expect(host.querySelector('[data-testid="rail-expand"]')).toBeTruthy()
 
-    await React.act(async () => { (host.querySelector('[data-testid="statusbar-usage"]') as HTMLButtonElement).click() })
+    await React.act(async () => { (host.querySelector('[data-testid="rail-observability"]') as HTMLButtonElement).click() })
     expect(host.querySelector('[data-testid="observability-page"]')).toBeTruthy()
     expect(host.querySelector('.workspace-body')?.classList.contains('is-hidden')).toBe(true)
 
@@ -278,7 +265,6 @@ describe('v9.0 Mist Precision Shell: Single Collapsible Sidebar, StatusBar, Sett
   it('5. Enforces line caps, zero raw hex, zero inline style, and zero transition:all across v9.0 shell files', () => {
     const caps: Record<string, number> = {
       'app/src/components/AppRail.tsx': 300,
-      'app/src/components/StatusBar.tsx': 300,
       'app/src/components/sidebar/ThreadSidebar.tsx': 240,
       'app/src/components/sidebar/thread-sidebar-model.ts': 300,
       'app/src/components/governance/GovernanceModal.tsx': 300,

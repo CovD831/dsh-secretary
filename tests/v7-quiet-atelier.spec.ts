@@ -67,7 +67,7 @@ describe('v7.0 Quiet Atelier: warm charcoal dark + daylight paper light + calm d
       expect(combined.toLowerCase(), `banned cold slate token ${banned}`).not.toContain(banned)
     }
     expect(readRel('app/index.html')).toContain('data-theme="dark"')
-    expect(readRel('app/index.html')).toContain('content="#1a1e28"')
+    expect(readRel('app/index.html')).toContain('content="#161514"')
     expect(tokensCss).toContain('--highlight-top:')
     expect(tokensCss).toContain('--text-display:')
     expect(tokensCss).toContain('--stage-max-w:')
@@ -115,7 +115,7 @@ describe('v7.0 Quiet Atelier: warm charcoal dark + daylight paper light + calm d
   it('locks Quiet Atelier normalized-entry defaults, Calm Mode, and jargon-free empty stage', () => {
     const app = readRel('app/src/App.tsx')
     const timeline = readRel('app/src/components/timeline/TimelineList.tsx')
-    const studio = readRel('app/src/components/studio/PixelStudioPane.tsx')
+    const wall = readRel('app/src/components/observability/StatusWallBoard.tsx')
     const dock = readRel('app/src/components/dock/DiffDock.tsx')
     const gov = readRel('app/src/components/governance/GovernanceModal.tsx')
     const sidebar = readRel('app/src/components/sidebar/ThreadSidebar.tsx')
@@ -135,9 +135,8 @@ describe('v7.0 Quiet Atelier: warm charcoal dark + daylight paper light + calm d
     expect(timeline).not.toContain('M1–M6')
     expect(timeline).not.toContain('empty-ws-card')
 
-    expect(studio).not.toContain('常驻项目')
-    expect(studio).not.toContain('studio-ws-row')
-    expect(studio).not.toContain('onNewThread')
+    expect(wall).not.toContain('常驻项目')
+    expect(wall).toContain('status-wall-board')
     expect(sidebar).toContain('自定义新建…')
     expect(dock).toContain('props.advancedMode')
     expect(gov).toContain('简洁模式')
@@ -192,7 +191,7 @@ describe('v7.0 Quiet Atelier: warm charcoal dark + daylight paper light + calm d
       'app/src/styles/layout.css',
       'app/src/styles/timeline.css',
       'app/src/styles/dock.css',
-      'app/src/styles/studio.css',
+      'app/src/styles/observability.css',
     ]) {
       const css = readRel(rel)
       expect(css, `${rel} transition: all`).not.toMatch(/transition\s*:\s*all\b/i)
@@ -201,7 +200,7 @@ describe('v7.0 Quiet Atelier: warm charcoal dark + daylight paper light + calm d
       'app/src/App.tsx',
       'app/src/components/Topbar.tsx',
       'app/src/components/dock/DiffDock.tsx',
-      'app/src/components/studio/PixelStudioPane.tsx',
+      'app/src/components/observability/StatusWallBoard.tsx',
       'app/src/components/DesktopSessionStage.tsx',
       'app/src/components/timeline/TimelineList.tsx',
       'app/src/components/sidebar/ThreadSidebar.tsx',

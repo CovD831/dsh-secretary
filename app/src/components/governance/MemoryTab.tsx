@@ -16,7 +16,7 @@ function renderStatement(text: string) {
   const parts = text.replace(/\*\*([^*]+)\*\*/g, '$1').split(/`([^`\n]+)`/g)
   return parts.length === 1 ? parts[0]!.replace(/`/g, '') : parts.map((p, i) => (i % 2 === 1 ? <code key={i} className="mono">{p}</code> : p.replace(/`/g, '')))
 }
-const formatScope = (scope?: string) => !scope || scope === 'global' ? '全局' : (scope.startsWith('workspace:') ? scope.slice(10) : scope)
+const formatScope = (scope?: string) => !scope || scope === 'global' ? '全局' : scope.startsWith('workspace:') ? scope.slice(10) : scope.startsWith('asset:') ? `资产 ${scope.slice(6)}` : scope
 const scopeToWs = (scope?: string) => scope?.startsWith('workspace:') ? scope.slice(10) : undefined
 const toLayer = (l: string): ConcreteLayer => (['m1', 'm2', 'm3', 'm4'].includes(l) ? l : 'm2') as ConcreteLayer
 const extractProposal = (item: { proposedStatement?: string; question?: string }) =>
@@ -27,7 +27,7 @@ export function MemoryTab(props: { readonly onMessage: (msg: string) => void; re
   const [metrics, setMetrics] = useState<MemoryBelievabilityMetrics | null>(null)
   const [history, setHistory] = useState<MemoryCommitInfo[] | null>(null)
   const [includeInvalidated, setIncludeInvalidated] = useState(false)
-  const [layerFilter, setLayerFilter] = useState<LayerKey>('all')
+  const [layerFilter, setLayerFilter] = useState<LayerKey | 'asset'>('all')
   const [searchQ, setSearchQ] = useState('')
   const [adding, setAdding] = useState(false)
   const [newText, setNewText] = useState('')
@@ -64,7 +64,7 @@ export function MemoryTab(props: { readonly onMessage: (msg: string) => void; re
     const statement = newText.trim()
     if (!statement) return
     const wsKey = layerFilter === 'm3' ? props.settings?.workspaces?.[0]?.id : undefined
-    const layer: ConcreteLayer = layerFilter === 'all' || (layerFilter === 'm3' && !wsKey) ? 'm2' : layerFilter
+    const layer: ConcreteLayer = layerFilter === 'all' || layerFilter === 'asset' || (layerFilter === 'm3' && !wsKey) ? 'm2' : layerFilter
     try {
       await govApi.createMemoryEntry({ statement, layer, ...(wsKey ? { workspaceKey: wsKey } : {}) })
       setNewText(''); setAdding(false); props.onMessage('已记住新内容')
@@ -117,11 +117,13 @@ export function MemoryTab(props: { readonly onMessage: (msg: string) => void; re
 
   const q = searchQ.trim().toLowerCase()
   const filtered = (data?.entries ?? []).filter(e =>
-    (layerFilter === 'all' || e.layer === layerFilter) && (!q || `${e.statement} ${formatScope(e.scope)}`.toLowerCase().includes(q)))
+    (layerFilter === 'all' || (layerFilter === 'asset' ? Boolean(e.scope?.startsWith('asset:')) : e.layer === layerFilter))
+    && (!q || `${e.statement} ${formatScope(e.scope)}`.toLowerCase().includes(q)))
   const openAttention = (data?.attention ?? []).filter(a => a.status === 'pending' || a.status === 'asked')
 
   return (
     <div className="gov-section">
+      <div className="gov-row-sub">真源裁决序：实时代码与测试 &gt; 仓库文档 &gt; 长期记忆（含资产档案）&gt; 本地缓存</div>
       <div className="mem-toolbar">
         <div className="vault-search-wrap">
           <Search size={13} className="vault-search-icon" />
@@ -179,7 +181,7 @@ export function MemoryTab(props: { readonly onMessage: (msg: string) => void; re
       <div className="mem-filter-row">
         <SegmentedControl
           size="xs" ariaLabel="记忆分类" value={layerFilter} onChange={setLayerFilter}
-          options={[{ value: 'all', label: '全部' }, { value: 'm2', label: '习惯偏好' }, { value: 'm1', label: '事实与背景' }, { value: 'm3', label: '项目档案' }, { value: 'm4', label: '经验规律' }]}
+          options={[{ value: 'all', label: '全部' }, { value: 'm2', label: '习惯偏好' }, { value: 'm1', label: '事实与背景' }, { value: 'm3', label: '项目档案' }, { value: 'asset', label: '资产档案' }, { value: 'm4', label: '经验规律' }]}
         />
       </div>
       {filtered.length === 0 ? (

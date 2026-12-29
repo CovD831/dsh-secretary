@@ -2,7 +2,6 @@
 import { Camera, Maximize2, Monitor, Pause, Play, RefreshCw, ShieldAlert, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, type ScreenBrowserCheck, type ScreenStatus } from '../../lib/api'
-import '../../styles/studio.css'
 
 type ScreenSubTab = 'desktop' | 'checks'
 const MACOS_GUIDE = '请在 macOS「系统设置 → 隐私与安全性 → 屏幕录制」中允许运行本服务的终端或 Node 应用，然后点击重试。'

@@ -2,10 +2,6 @@
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { buildCompactPlan, type HitBox } from '../app/src/components/studio/plans.ts'
-import { projectThreadsToStudio } from '../app/src/components/studio/project-threads.ts'
-import { buildActors, drawDynamicScene } from '../app/src/components/studio/scene.ts'
-import { sharedAssets } from '../app/src/components/studio/sprites.ts'
 import type { FeedEntry, SwarmSummaryView, TaskRecord, ThreadRecord, WorkflowRunRecord } from '../app/src/types.ts'
 
 const req = createRequire(join(process.cwd(), 'app', 'package.json'))
@@ -161,123 +157,30 @@ async function mountComponent(Comp: unknown, props: Record<string, unknown>) {
 }
 
 describe('w1-frontend-studio-dock: targeted bug regressions', () => {
-  it('Bug 1: routes Pixel Studio working task sprite clicks to task detail via open-task', async () => {
+  it('Bug 1: routes StatusWall working task card clicks to task detail via onOpenTask', async () => {
     const task = makeTask({ id: 'tk-work-1', title: '修复登录鉴权', status: 'running' })
-    const proj = projectThreadsToStudio({ threads: [], tasks: [task], rulings: [], secBusy: false })
-    expect(proj.snapshot.workers[0]).toMatchObject({ id: 'tk-work-1', actionType: 'open-task' })
+    const { projectToStatusWall } = await import(/* @vite-ignore */ join(process.cwd(), 'app/src/components/observability/status-wall-model.ts'))
+    const proj = projectToStatusWall({ threads: [], tasks: [task], rulings: [], secBusy: false })
+    expect(proj.columns.running[0]).toMatchObject({ id: 'tk-work-1', source: 'task', taskId: 'tk-work-1' })
 
-    const dummyImg = { width: 128, height: 96, naturalWidth: 128, naturalHeight: 96 } as unknown as HTMLImageElement
-    const prevSec = sharedAssets.images.char_secretary
-    const prevWorker = sharedAssets.images.char_worker
-    const prevLoaded = sharedAssets.loaded
-    sharedAssets.images.char_secretary = dummyImg
-    sharedAssets.images.char_worker = dummyImg
-    sharedAssets.loaded = true
-
-    const origGetCtx = HTMLCanvasElement.prototype.getContext
-    const origRect = HTMLCanvasElement.prototype.getBoundingClientRect
-    const origClientW = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')
-    const origClientH = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
-    const origRaf = globalThis.requestAnimationFrame
-    const origCancelRaf = globalThis.cancelAnimationFrame
-    HTMLCanvasElement.prototype.getContext = (() => makeMockCtx()) as unknown as typeof HTMLCanvasElement.prototype.getContext
-    HTMLCanvasElement.prototype.getBoundingClientRect = () => ({ left: 0, top: 0, right: 380, bottom: 224, width: 380, height: 224, x: 0, y: 0, toJSON: () => ({}) })
-    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 380 })
-    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 224 })
-    globalThis.requestAnimationFrame = () => 1
-    globalThis.cancelAnimationFrame = () => {}
-
-    cleanups.push(() => {
-      HTMLCanvasElement.prototype.getContext = origGetCtx
-      HTMLCanvasElement.prototype.getBoundingClientRect = origRect
-      if (origClientW) Object.defineProperty(HTMLElement.prototype, 'clientWidth', origClientW)
-      if (origClientH) Object.defineProperty(HTMLElement.prototype, 'clientHeight', origClientH)
-      globalThis.requestAnimationFrame = origRaf
-      globalThis.cancelAnimationFrame = origCancelRaf
-      sharedAssets.loaded = prevLoaded
-      if (prevSec) sharedAssets.images.char_secretary = prevSec
-      else delete sharedAssets.images.char_secretary
-      if (prevWorker) sharedAssets.images.char_worker = prevWorker
-      else delete sharedAssets.images.char_worker
-    })
-
-    const plan = {
-      cols: 12,
-      rows: 8,
-      tiles: [],
-      stone: [],
-      entrance: { u: 3, v: 8 },
-      walls: [],
-      wallMounts: [],
-      rugs: [],
-      entities: [
-        { id: 'sec-desk', assetId: 'reception_desk', u: 1.4, v: 2.3, size: [3, 2] as const, suiteKind: 'reception' as const },
-        { id: 'dev-cluster', assetId: 'desk_cluster', u: 5.9, v: 1.4, size: [4, 3] as const, suiteKind: 'workstation' as const },
-      ],
-      lights: [],
-    }
-    const actors = buildActors(plan, proj.snapshot)
-    expect(actors.find(a => a.id === 'tk-work-1')?.actionType).toBe('open-task')
-
-    const boxes: HitBox[] = drawDynamicScene(
-      makeMockCtx(),
-      plan,
-      proj.snapshot,
-      1,
-      0,
-      (u, v) => ({ x: u * 16, y: v * 8 }),
-      null,
-      new Map(),
-    )
-    const taskBox = boxes.find(b => b.id === 'tk-work-1')
-    expect(taskBox).toMatchObject({ id: 'tk-work-1', actionType: 'open-task', taskId: 'tk-work-1' })
-
-    const fullPlan = buildCompactPlan()
-    const multiActors = buildActors(fullPlan, {
-      secretary: 'idle',
-      workers: [
-        { id: 'th-a', title: 'T', harness: 'pi', status: 'working', tag: 'pi', subtitle: 'run', actionType: 'open-thread' },
-        { id: 'tk-b', title: 'K', harness: 'pi', status: 'working', tag: '开发', subtitle: 'work', actionType: 'open-task' },
-        { id: 'fc-c', title: 'F', harness: 'pi', status: 'needsDecision', tag: '关注', subtitle: 'wait', actionType: 'open-focus' },
-      ],
-    })
-    expect(multiActors.find(a => a.id === 'th-a')).toMatchObject({ actionType: 'open-thread', threadId: 'th-a' })
-    expect(multiActors.find(a => a.id === 'tk-b')).toMatchObject({ actionType: 'open-task', threadId: undefined })
-    expect(multiActors.find(a => a.id === 'fc-c')).toMatchObject({ actionType: 'open-focus', threadId: undefined })
-
-    const { DiffDock } = await loadAppComp('dock', 'DiffDock')
-    await loadAppComp('studio', 'PixelStudioPane')
-    const onSelectTask = vi.fn()
-    const onTabChange = vi.fn()
+    const { StatusWallBoard } = await loadAppComp('observability', 'StatusWallBoard')
+    const onOpenTask = vi.fn()
     const onOpenThread = vi.fn()
-    const { host } = await mountComponent(DiffDock, makeDockProps({
-      activeTab: 'studio',
-      tasks: [task],
-      onSelectTask,
-      onTabChange,
+    const onOpenFocus = vi.fn()
+    const { host } = await mountComponent(StatusWallBoard, {
+      columns: proj.columns,
+      onOpenTask,
       onOpenThread,
-    }))
-    let canvas: HTMLCanvasElement | null = null
-    for (let i = 0; i < 40 && !canvas; i++) {
-      await React.act(async () => {
-        await new Promise(resolve => setTimeout(resolve, 25))
-      })
-      canvas = host.querySelector('canvas.studio-canvas') as HTMLCanvasElement | null
-    }
-    expect(canvas).not.toBeNull()
-    const ox = Math.round(380 * 0.5 - (12 * 0.5 - 8 * 0.5) * 16)
-    const oy = Math.round(224 * 0.56 - (12 * 0.5 + 8 * 0.5) * 8)
-    const toScreen = (u: number, v: number) => ({ x: ox + (u - v) * 16, y: oy + (u + v) * 8 })
-    const p = toScreen(5.9 + 0.67 + 0.5, 1.4 - 1.87 + 0.5)
-    const clickX = Math.round(p.x)
-    const clickY = Math.round(p.y - 24)
-    await React.act(async () => {
-      canvas!.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: clickX, clientY: clickY }))
+      onOpenFocus,
     })
-    expect(onSelectTask).toHaveBeenCalledWith('tk-work-1')
-    expect(onTabChange).toHaveBeenCalledWith('tasks')
+
+    const taskCard = host.querySelector('[data-testid="wall-card-tk-work-1"]') as HTMLElement
+    expect(taskCard).toBeTruthy()
+    const openBtn = taskCard.querySelector('button') as HTMLButtonElement
+    await React.act(async () => { openBtn.click() })
+    expect(onOpenTask).toHaveBeenCalledWith('tk-work-1')
     expect(onOpenThread).not.toHaveBeenCalled()
-    expect(onTabChange).not.toHaveBeenCalledWith('focus')
+    expect(onOpenFocus).not.toHaveBeenCalled()
   })
 
   it('Bug 2: hides Swarm/Workflows in zero/completed Calm Mode and auto-surfaces active ones', async () => {
@@ -339,7 +242,7 @@ describe('w1-frontend-studio-dock: targeted bug regressions', () => {
     expect(calmLabels.some(l => l?.startsWith('蜂群'))).toBe(false)
     expect(calmLabels.some(l => l?.startsWith('流水线'))).toBe(false)
     expect(calmLabels.some(l => l?.startsWith('任务'))).toBe(true)
-    expect(calmLabels).toContain('GitHub')
+    expect(calmLabels).not.toContain('GitHub')
 
     onTabChange.mockClear()
     await renderWith(makeDockProps({

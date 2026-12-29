@@ -45,7 +45,7 @@ export function SettingsDoctorCard(props: { readonly onMessage: (msg: string) =>
       <div className="gov-section-head">
         <div className="topbar-group">
           <h3 className="gov-section-title">系统健康体检</h3>
-          {report && (
+          {report?.summary && (
             <>
               <span className="pill pill-sage tabular">正常 {report.summary.ok}</span>
               {report.summary.warn > 0 && <span className="pill pill-brass tabular">提示 {report.summary.warn}</span>}
@@ -81,11 +81,11 @@ export function SettingsDoctorCard(props: { readonly onMessage: (msg: string) =>
         </div>
       </div>
 
-      {!report ? (
+      {!report || !Array.isArray(report.checks) ? (
         <div className="muted">正在读取环境与服务诊断…</div>
       ) : (
         <div className="doctor-check-list">
-          {report.checks.map(c => {
+          {(report.checks as DoctorReport['checks']).map(c => {
             const meta = STATUS_META[c.status]
             return (
               <div key={c.id} className="doctor-check-row">

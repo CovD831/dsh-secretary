@@ -3,11 +3,12 @@ import { ChevronRight, ShieldCheck } from 'lucide-react'
 import { useImInbox } from '../../hooks/useImInbox'
 import { waitingGates, selectVisibleProposal } from '../../lib/focus-count'
 import { formatTaskError, formatTaskStatus, stripInlineMarkdown } from '../../lib/summary-cleaner'
-import type { ApprovalGrant, ApprovalGrantScope, EvalProposalItem, MemoryAttentionView, RulingItem, TaskRecord, ThreadRecord, WatchItem, WorkItemRecord, WorkflowRunRecord, WorkspaceDef } from '../../types'
-import { RulingOptions } from '../composer/RulingOptions'
+import type { ApprovalGrant, ApprovalGrantScope, ConnectorPromptMeta, EvalProposalItem, MemoryAttentionView, RulingItem, TaskRecord, ThreadRecord, WatchItem, WorkItemRecord, WorkflowRunRecord, WorkspaceDef } from '../../types'
+import type { GovTabId } from '../governance/GovernanceModal'
 import { FocusImSignalsSection } from './FocusImSignalsSection'
 import { FocusMatterSection } from './FocusMatterSection'
 import { FocusMemoryProposalCards } from './FocusMemoryProposalCards'
+import { FocusRulingGroups } from './FocusRulingGroups'
 import { FocusWatchSection } from './FocusWatchSection'
 import { WorkflowGateCards, WorkflowRunningRows } from './FocusWorkflowCards'
 
@@ -26,7 +27,9 @@ interface FocusInboxPanelProps {
   readonly onResolveMemoryAttention?: (id: string, action: 'approve' | 'dismiss') => Promise<void>
   readonly onAdoptProposal?: (item: EvalProposalItem) => Promise<void>
   readonly onOpenModules?: () => void
-  readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope, selectedOptionId?: string) => Promise<void>
+  readonly onConnectPrompt?: (meta: ConnectorPromptMeta) => void
+  readonly onOpenGov?: (tab: GovTabId) => void
+  readonly onResolveRuling: (id: string, decision: 'approve' | 'reject', falseBlock?: boolean, grantScope?: ApprovalGrantScope, selectedOptionId?: string, note?: string) => Promise<void>
   readonly onRevokeGrant: (id: string) => Promise<void>
   readonly onOpenThread: (threadId: string) => void
   readonly onOpenTask: (taskId: string) => void
@@ -65,40 +68,17 @@ export function FocusInboxPanel(props: FocusInboxPanelProps) {
   return (
     <div className="gov-list">
       {emptyAll && (
-        <div className="banner-info">目前无待拍板项或阻塞追踪，系统运行安静。可在下方添加事项或关注追踪，或在总秘频道随口交代。</div>
+        <div className="focus-calm-empty">目前无待拍板项或阻塞追踪，系统运行安静。可在下方添加事项或关注追踪，或在总秘频道随口交代。</div>
       )}
 
       {plainRulings.length > 0 && (
-        <div className="field">
-          <span className="field-label">待拍板审批 ({plainRulings.length})</span>
-          {plainRulings.map(r => (
-            <div key={r.id} className="delivery-receipt">
-              <div className="delivery-receipt-head">
-                <span className="topbar-group">
-                  <span className="pill pill-rust">待裁决</span>
-                  {r.toolName && <span className="pill mono">{r.toolName}</span>}
-                </span>
-                {r.grantLabel && <span className="muted mono">{r.grantLabel}</span>}
-              </div>
-              <div className="delivery-receipt-lead">{r.question}</div>
-              {r.inputSummary && <pre className="tool-pre">{r.inputSummary}</pre>}
-              {r.kind !== 'tool_approval' && r.options && r.options.length > 0 ? (
-                <RulingOptions options={r.options} onSelect={optId => void props.onResolveRuling(r.id, 'approve', false, undefined, optId)} />
-              ) : (
-                <div className="ruling-dock-actions">
-                  <button type="button" className="btn btn-primary btn-xs" onClick={() => void props.onResolveRuling(r.id, 'approve', false, 'once')}>允许本次</button>
-                  {(r.maxGrantScope === 'thread' || r.maxGrantScope === 'persistent') && (
-                    <button type="button" className="btn btn-xs" onClick={() => void props.onResolveRuling(r.id, 'approve', false, 'thread')}>本会话允许</button>
-                  )}
-                  {r.maxGrantScope === 'persistent' && (
-                    <button type="button" className="btn btn-xs" onClick={() => void props.onResolveRuling(r.id, 'approve', false, 'persistent')}>本工作区永久</button>
-                  )}
-                  <button type="button" className="btn btn-danger btn-xs" onClick={() => void props.onResolveRuling(r.id, 'reject')}>拒绝</button>
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
+        <FocusRulingGroups
+          rulings={plainRulings}
+          onResolveRuling={props.onResolveRuling}
+          onConnectPrompt={props.onConnectPrompt}
+          onOpenGov={props.onOpenGov}
+          onToast={props.onToast}
+        />
       )}
 
       <WorkflowGateCards gates={gates} onOpenWorkflows={props.onOpenWorkflows} onResolved={() => { props.onRefreshFocus(); props.onRefreshWorkflows() }} onToast={props.onToast} />

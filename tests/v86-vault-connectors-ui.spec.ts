@@ -176,7 +176,7 @@ describe('v86/v87 Vault & Connectors UI separation', () => {
     expect(host.querySelector('.conn-quick-grid')).toBeNull()
     expect(host.querySelector('.conn-quick-card')).toBeNull()
     expect(host.textContent).toContain('API 与 SSH')
-    expect(host.textContent).toContain('MCP 外部软件')
+    expect(host.textContent).toContain('账号工位')
     expect(host.textContent).toContain('GitHub API')
     expect(host.textContent).toContain('HK Server')
     expect(host.textContent).toContain('引用 gh-tok')
@@ -209,18 +209,19 @@ describe('v86/v87 Vault & Connectors UI separation', () => {
     await React.act(async () => { submitBtn.click(); await Promise.resolve(); await Promise.resolve() })
     expect(saveConnSpy).toHaveBeenCalledWith('api-example-com', expect.objectContaining({ kind: 'http', secretRefId: 'gh-tok', tlsRefId: 'mtls-prod' }))
 
-    const mcpTabBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'MCP 外部软件')!
-    await React.act(async () => { mcpTabBtn.click(); await Promise.resolve() })
-    expect(host.textContent).toContain('引用凭据: gh-tok')
+    const { SkillsAndMcpPanel } = await loadMod<{ SkillsAndMcpPanel: unknown }>('app/src/components/governance/SkillsAndMcpPanel.tsx')
+    const mcpHost = await mount(React.createElement(SkillsAndMcpPanel, { initialSub: 'mcp', onMessage: () => {} }))
+    expect(mcpHost.textContent).toContain('本机 MCP 桥与外部服务')
+    expect(mcpHost.textContent).toContain('引用凭据: gh-tok')
 
-    const addMcpBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('新增 MCP 服务'))!
+    const addMcpBtn = [...mcpHost.querySelectorAll('button')].find(b => b.textContent?.includes('新增 MCP 服务'))!
     await React.act(async () => { addMcpBtn.click() })
     await React.act(async () => {
-      setValue(host.querySelector('input[placeholder*="服务标识"]') as HTMLInputElement, 'docs')
-      setValue(host.querySelector('input[placeholder*="command"]') as HTMLInputElement, 'npx')
-      setValue(host.querySelector('select[aria-label="绑定安全存储凭据"]') as HTMLSelectElement, 'gh-tok')
+      setValue(mcpHost.querySelector('input[placeholder*="服务标识"]') as HTMLInputElement, 'docs')
+      setValue(mcpHost.querySelector('input[placeholder*="command"]') as HTMLInputElement, 'npx')
+      setValue(mcpHost.querySelector('select[aria-label="绑定安全存储凭据"]') as HTMLSelectElement, 'gh-tok')
     })
-    const saveMcpBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '保存服务')!
+    const saveMcpBtn = [...mcpHost.querySelectorAll('button')].find(b => b.textContent?.trim() === '保存服务')!
     await React.act(async () => { saveMcpBtn.click(); await Promise.resolve() })
     expect(saveMcpSpy).toHaveBeenCalledWith('docs', expect.objectContaining({ secretRefId: 'gh-tok', secretRefEnv: 'GITHUB_TOKEN' }))
   })

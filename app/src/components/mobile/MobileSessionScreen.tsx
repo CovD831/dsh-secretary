@@ -6,7 +6,7 @@ import type {
   RulingItem, TaskDetailTab, TaskRecord, ThreadRecord, ThreadTimelineItem, WorkerHarnessId, WorkflowRecipe,
 } from '../../types'
 import { ThreadPersistentBar } from '../dock/ThreadPersistentBar'
-import type { ComposerContextProps, ComposerSendPayload } from '../composer/types'
+import type { ComposerContextProps, ComposerSendPayload, SecretaryBrainMode } from '../composer/types'
 import type { LivePulseItem } from '../../hooks/useLiveActivityPulse'
 import { LiveActivityBar } from '../timeline/LiveActivityBar'
 import { TimelineList } from '../timeline/TimelineList'
@@ -38,6 +38,8 @@ interface MobileSessionScreenProps {
   readonly defaultWorkspaceId?: string
   readonly composerContext?: ComposerContextProps
   readonly draftValue: string
+  readonly secretaryMode?: SecretaryBrainMode
+  readonly onSecretaryModeChange?: (mode: SecretaryBrainMode) => void
   readonly onDraftChange: (v: string) => void
   readonly onBack: () => void
   readonly onLoadMore: () => void
@@ -210,6 +212,7 @@ export function MobileSessionScreen(props: MobileSessionScreenProps) {
 
           <MobileComposer
             mode={th ? 'thread' : 'secretary'} thread={th} workspaceId={wsId} composerContext={props.composerContext}
+            secretaryMode={props.secretaryMode} onSecretaryModeChange={props.onSecretaryModeChange}
             harnesses={props.harnesses} providers={props.providers} workflows={props.workflows}
             busy={busy} canSteer={th ? th.canSteer : true}
             queuedMessages={th?.queuedMessages ?? []} pendingRulings={props.pendingRulings}

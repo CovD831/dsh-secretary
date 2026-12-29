@@ -119,8 +119,8 @@ describe('v84 ui-prefs, controlled palettes/accents, composer & timeline prefs',
     const onEvt = (e: Event) => events.push((e as CustomEvent).detail)
     window.addEventListener(UI_PREFS_EVENT, onEvt)
     try {
-      const updated = patchUiPrefs({ palette: 'atelier', accent: 'sage', density: 'compact' })
-      expect(updated.palette).toBe('atelier')
+      const updated = patchUiPrefs({ palette: 'graphite', accent: 'sage', density: 'compact' })
+      expect(updated.palette).toBe('graphite')
       expect(updated.accent).toBe('sage')
       expect(updated.density).toBe('compact')
       expect(updated.expandToolsByDefault).toBe(true)
@@ -172,7 +172,7 @@ describe('v84 ui-prefs, controlled palettes/accents, composer & timeline prefs',
     expect(document.documentElement.dataset.codeSize).toBe('md')
   })
 
-  it('passes WCAG AA >= 4.5:1 across mist default + graphite/atelier/terracotta palettes and all 5 accents in light and dark modes', () => {
+  it('passes WCAG AA >= 4.5:1 across atelier default + graphite/terracotta palettes and all 5 accents in light and dark modes', () => {
     const tokensCss = readFileSync(join(process.cwd(), 'app/src/styles/tokens.css'), 'utf8')
     const baseLight = parseBlockTokens(tokensCss, ':root')
     const baseDark = parseBlockTokens(tokensCss, '[data-theme="dark"]')
@@ -192,14 +192,14 @@ describe('v84 ui-prefs, controlled palettes/accents, composer & timeline prefs',
         const fg = parseHex(t[inkKey]!)
         for (const [sName, bg] of surfaces) {
           const ratio = contrastRatio(fg, bg)
-          expect(ratio, `mist/${mode} ${inkKey}@${sName} (${ratio.toFixed(2)}:1)`).toBeGreaterThanOrEqual(4.5)
+          expect(ratio, `atelier/${mode} ${inkKey}@${sName} (${ratio.toFixed(2)}:1)`).toBeGreaterThanOrEqual(4.5)
         }
       }
-      expect(contrastRatio(parseHex(t['--cta-ink']!), parseHex(t['--cta-bg']!)), `mist/${mode} CTA`).toBeGreaterThanOrEqual(4.5)
-      expect(contrastRatio(parseHex(t['--cta-ink']!), parseHex(t['--cta-hover']!)), `mist/${mode} CTA hover`).toBeGreaterThanOrEqual(4.5)
+      expect(contrastRatio(parseHex(t['--cta-ink']!), parseHex(t['--cta-bg']!)), `atelier/${mode} CTA`).toBeGreaterThanOrEqual(4.5)
+      expect(contrastRatio(parseHex(t['--cta-ink']!), parseHex(t['--cta-hover']!)), `atelier/${mode} CTA hover`).toBeGreaterThanOrEqual(4.5)
     }
 
-    for (const palette of ['graphite', 'atelier', 'terracotta'] as const) {
+    for (const palette of ['graphite', 'terracotta'] as const) {
       for (const [mode, base, sel] of [
         ['light', baseLight, `[data-palette="${palette}"]`],
         ['dark', baseDark, `[data-theme="dark"][data-palette="${palette}"]`],

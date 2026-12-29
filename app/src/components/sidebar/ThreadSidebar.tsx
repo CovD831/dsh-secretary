@@ -120,12 +120,9 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
   return (
     <aside className="sidebar" aria-label="工作台导航与直连工位">
       <div className="sidebar-actions">
-        {props.onToggleCollapse && (
-          <button type="button" className="btn btn-ghost btn-sm" data-testid="sidebar-collapse-btn" title="收起为图标轨 (⌘B)" aria-label="收起侧栏 (⌘B)" onClick={props.onToggleCollapse}><PanelLeftClose size={15} /></button>
-        )}
         <div ref={splitRef} className="menu-wrap split-btn">
-          <button type="button" className="btn btn-primary btn-xs split-btn-main" disabled={props.creatingThread} title="一键新建空白会话（首条消息自动命名）" onClick={() => props.onOpenNew()}>{props.creatingThread ? '准备中…' : <><Plus size={13} /> 新建对话</>}</button>
-          <button type="button" className="btn btn-primary btn-xs split-btn-caret" aria-label="更多新建方式" aria-expanded={newMenuOpen} onClick={() => setNewMenuOpen(v => !v)}><ChevronDown size={12} /></button>
+          <button type="button" className="btn btn-xs split-btn-main sidebar-new-main" disabled={props.creatingThread} title="一键新建空白会话（首条消息自动命名）" onClick={() => props.onOpenNew()}>{props.creatingThread ? '准备中…' : <><Plus size={13} /> 新建对话</>}</button>
+          <button type="button" className="btn btn-xs split-btn-caret sidebar-new-caret" aria-label="更多新建方式" aria-expanded={newMenuOpen} onClick={() => setNewMenuOpen(v => !v)}><ChevronDown size={12} /></button>
           {newMenuOpen && (
             <div className="dropdown-menu">
               {props.onOpenCustomNew && <button type="button" className="dropdown-item" onClick={() => { setNewMenuOpen(false); props.onOpenCustomNew?.() }}><span>自定义新建…</span><Plus size={13} /></button>}
@@ -139,6 +136,9 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
             </div>
           )}
         </div>
+        {props.onToggleCollapse && (
+          <button type="button" className="btn btn-ghost btn-sm" data-testid="sidebar-collapse-btn" title="收起为图标轨 (⌘B)" aria-label="收起侧栏 (⌘B)" onClick={props.onToggleCollapse}><PanelLeftClose size={15} /></button>
+        )}
       </div>
 
       <div className="sidebar-search-row">
@@ -171,38 +171,44 @@ export const ThreadSidebar = memo(function ThreadSidebar(props: ThreadSidebarPro
           </button>
         </div>
 
-        <div className="sidebar-divider" />
-        <div className="sidebar-list-head">
-          <span className="sidebar-list-label">工位</span>
-          <button type="button" className="btn btn-ghost btn-xs sidebar-sort-btn" onClick={() => setSortMode(m => (m === 'recent' ? 'workspace' : 'recent'))} title={sortMode === 'recent' ? '按最近活跃排序' : '按仓库分组'}>
-            <ArrowDownUp size={11} /><span>{sortMode === 'recent' ? '最近' : '按仓库'}</span>
-          </button>
-        </div>
-        <div className="sidebar-filter-bar" role="group" aria-label="过滤工位">
-          {FILTER_OPTIONS.map(f => (
-            <button key={f.id} type="button" className={`sidebar-filter-pill${filterMode === f.id ? ' is-active' : ''}`} aria-pressed={filterMode === f.id} onClick={() => setFilterMode(f.id)}>{f.label}</button>
-          ))}
-        </div>
-
-        {sortMode === 'recent' ? (
-          <div className="sidebar-section">{visibleThreads.length > 0 ? visibleThreads.map(renderThreadRow) : props.threads.length > 0 ? <div className="sidebar-empty-hint">无匹配工位</div> : null}</div>
-        ) : (
-          [...grouped.entries()].map(([wsKey, list]) => {
-            if (wsKey === '__unassigned__' && list.length === 0) return null
-            const label = wsKey === '__unassigned__' ? '其他目录' : wsKey
-            const isWsCollapsed = collapsedWs[wsKey] ?? (list.length === 0)
-            return (
-              <div key={wsKey} className="sidebar-section">
-                <div className="sidebar-group-label">
-                  <button type="button" className="sidebar-group-toggle" onClick={() => setCollapsedWs(prev => ({ ...prev, [wsKey]: !(prev[wsKey] ?? (list.length === 0)) }))}>
-                    {isWsCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}<FolderGit2 size={12} /><span className="sidebar-group-name">{label}</span><span className="mono">{list.length}</span>
-                  </button>
-                  {wsKey !== '__unassigned__' && <button type="button" className="btn btn-ghost btn-xs sidebar-group-add" title={`在 ${label} 中新建工位`} onClick={() => props.onOpenNew(wsKey)}><Plus size={12} /></button>}
-                </div>
-                {!isWsCollapsed && list.map(renderThreadRow)}
+        {props.threads.length > 0 && (
+          <>
+            <div className="sidebar-divider" />
+            <div className="sidebar-list-head">
+              <span className="sidebar-list-label">工位</span>
+              <button type="button" className="btn btn-ghost btn-xs sidebar-sort-btn" onClick={() => setSortMode(m => (m === 'recent' ? 'workspace' : 'recent'))} title={sortMode === 'recent' ? '按最近活跃排序' : '按仓库分组'}>
+                <ArrowDownUp size={11} /><span>{sortMode === 'recent' ? '最近' : '按仓库'}</span>
+              </button>
+            </div>
+            {(props.threads.length >= 2 || filterMode !== 'all') && (
+              <div className="sidebar-filter-bar" role="group" aria-label="过滤工位">
+                {FILTER_OPTIONS.map(f => (
+                  <button key={f.id} type="button" className={`sidebar-filter-pill${filterMode === f.id ? ' is-active' : ''}`} aria-pressed={filterMode === f.id} onClick={() => setFilterMode(f.id)}>{f.label}</button>
+                ))}
               </div>
-            )
-          })
+            )}
+
+            {sortMode === 'recent' ? (
+              <div className="sidebar-section">{visibleThreads.length > 0 ? visibleThreads.map(renderThreadRow) : <div className="sidebar-empty-hint">无匹配工位</div>}</div>
+            ) : (
+              [...grouped.entries()].map(([wsKey, list]) => {
+                if (wsKey === '__unassigned__' && list.length === 0) return null
+                const label = wsKey === '__unassigned__' ? '其他目录' : wsKey
+                const isWsCollapsed = collapsedWs[wsKey] ?? (list.length === 0)
+                return (
+                  <div key={wsKey} className="sidebar-section">
+                    <div className="sidebar-group-label">
+                      <button type="button" className="sidebar-group-toggle" onClick={() => setCollapsedWs(prev => ({ ...prev, [wsKey]: !(prev[wsKey] ?? (list.length === 0)) }))}>
+                        {isWsCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}<FolderGit2 size={12} /><span className="sidebar-group-name">{label}</span><span className="mono">{list.length}</span>
+                      </button>
+                      {wsKey !== '__unassigned__' && <button type="button" className="btn btn-ghost btn-xs sidebar-group-add" title={`在 ${label} 中新建工位`} onClick={() => props.onOpenNew(wsKey)}><Plus size={12} /></button>}
+                    </div>
+                    {!isWsCollapsed && list.map(renderThreadRow)}
+                  </div>
+                )
+              })
+            )}
+          </>
         )}
       </div>
 

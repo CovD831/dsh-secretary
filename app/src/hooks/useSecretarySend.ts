@@ -55,6 +55,7 @@ export function useSecretarySend(deps: UseSecretarySendDeps) {
       meta: {
         optimistic: true,
         clientMsgId,
+        ...(payload.secretaryMode === 'plan' ? { brainMode: 'plan' } : {}),
         ...(workspaceId ? { workspaceId } : {}),
         ...(payload.files.length ? { files: payload.files } : {}),
       },
@@ -70,6 +71,7 @@ export function useSecretarySend(deps: UseSecretarySendDeps) {
         files: payload.files,
         attachmentIds: payload.attachmentIds,
         clientMsgId,
+        ...(payload.secretaryMode ? { mode: payload.secretaryMode } : {}),
       })
       secBusyRef.current = false
       if (bossTurnInFlightRef) bossTurnInFlightRef.current = false

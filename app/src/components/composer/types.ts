@@ -24,12 +24,15 @@ export interface PickDirectoryResponse {
   readonly probe?: DirectoryProbeResult
 }
 
+export type SecretaryBrainMode = 'fast' | 'plan'
+
 export interface ComposerSendPayload {
   readonly text: string
   readonly delivery: 'auto' | 'steer' | 'queue' | 'interrupt'
   readonly files: string[]
   readonly attachmentIds: string[]
   readonly workspaceId?: string
+  readonly secretaryMode?: SecretaryBrainMode
 }
 
 export interface ComposerContextProps {

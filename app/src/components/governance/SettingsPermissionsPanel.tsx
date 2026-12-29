@@ -1,8 +1,10 @@
 import { RotateCcw } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api'
+import { readAssetPolicyDefaults, writeAssetPolicyDefault, type AssetPolicyDefaults } from '../../lib/api-assets'
 import { apiExt, type PublicMcpServerView } from '../../lib/api-ext'
-import type { AppSettings, ApprovalGrant, PublicConnectorView, WatchItem, WorkflowRecipe } from '../../types'
+import type { AppSettings, ApprovalGrant, AssetPolicyScopeKind, AssetPolicyTier, PublicConnectorView, WatchItem, WorkflowRecipe } from '../../types'
+import { AssetPolicyControl } from './AssetPolicyControl'
 import { PermissionsSurfaceList } from './PermissionsSurfaceList'
 import { SegmentedControl, type SegmentedOption } from './SegmentedControl'
 
@@ -24,6 +26,7 @@ export function SettingsPermissionsPanel(props: {
   const { settings, onMessage, onRefresh } = props
   const [approvalMode, setApprovalMode] = useState<ApprovalMode>(settings.approvalMode ?? 'smart-auto')
   const [maxTaskTokens, setMaxTaskTokens] = useState(settings.maxTaskTokens ? String(settings.maxTaskTokens) : '')
+  const [assetPolicies, setAssetPolicies] = useState<AssetPolicyDefaults>(() => readAssetPolicyDefaults())
   const [grants, setGrants] = useState<readonly ApprovalGrant[]>([])
   const [connectors, setConnectors] = useState<readonly PublicConnectorView[]>([])
   const [mcpServers, setMcpServers] = useState<readonly PublicMcpServerView[]>([])
@@ -164,10 +167,35 @@ export function SettingsPermissionsPanel(props: {
       onRefresh()
     })
 
+  const handlePolicyDefault = (scope: AssetPolicyScopeKind, tier: AssetPolicyTier) => {
+    setAssetPolicies(writeAssetPolicyDefault(scope, tier))
+    onMessage(`已更新 ${scope} 默认策略预设为「${tier}」`)
+  }
+
   const approvalHint = APPROVAL_META.find(([id]) => id === approvalMode)?.[2] ?? ''
 
   return (
     <div className="gov-section" data-testid="settings-permissions-panel">
+      <section className="gov-section" data-setting-id="asset-policy-defaults">
+        <div className="gov-section-head">
+          <h3 className="gov-section-title">三类高风险资产默认策略</h3>
+          <span className="gov-row-sub">仅限连接器 / 模型 / MCP</span>
+        </div>
+        <div className="gov-pref-list">
+          {([['connector', '连接器资产'], ['model', '模型接口资产'], ['mcp', 'MCP 外部工具']] as const).map(([scope, title]) => (
+            <div key={scope} className="gov-pref-row">
+              <div className="gov-pref-copy">
+                <span className="gov-pref-title">{title}</span>
+                <span className="gov-pref-desc">标准档：读放行、可逆写首次问记住、不可逆锁死逐次</span>
+              </div>
+              <div className="gov-pref-ctrl">
+                <AssetPolicyControl scope={scope} value={assetPolicies[scope]} onChange={t => handlePolicyDefault(scope, t)} />
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
       <section className="gov-section" data-setting-id="permissions-default-policy">
         <div className="gov-section-head">
           <h3 className="gov-section-title">默认执行与外部访问策略</h3>
@@ -195,6 +223,16 @@ export function SettingsPermissionsPanel(props: {
                 onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); commitMaxTokens() } }} />
             </div>
           </div>
+        </div>
+      </section>
+
+      <section className="gov-section" data-setting-id="budget-watermarks">
+        <div className="gov-section-head">
+          <h3 className="gov-section-title">请求前预算硬停闸与次数保护</h3>
+        </div>
+        <div className="gov-card">
+          <div className="gov-row-sub">80% 软预警推入收件箱提示不停机；100% 在下一次请求发起前预检拒放并生成缺件票（不掐半截代码流）。</div>
+          <div className="gov-row-sub mono">初值参考：单工位 $1.6/$2.0 · 文本中转日 $10 · 生图生视频日 $5；未计量调用按次数熔断保护（媒体日 50 次 / Web 日 200 次）。</div>
         </div>
       </section>
 

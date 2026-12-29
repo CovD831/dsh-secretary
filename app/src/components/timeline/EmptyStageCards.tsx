@@ -111,11 +111,14 @@ export function EmptyStageCards(props: EmptyStageCardsProps) {
               title={tip}
               onClick={() => handlePrimary(s)}
             >
-              <span className={`starter-card-ico is-${s.tone}`} aria-hidden="true">
-                <Icon size={14} />
+              <span className="starter-card-head">
+                <span className={`starter-card-ico is-${s.tone}`} aria-hidden="true">
+                  <Icon size={14} />
+                </span>
+                {s.action === 'edit' && <span className="starter-card-mode">先编辑</span>}
               </span>
               <span className="starter-card-title">{s.label}</span>
-              {s.action === 'edit' && <span className="starter-card-mode">先编辑</span>}
+              <span className="starter-card-desc">{s.desc}</span>
             </button>
             {s.action === 'send' && (
               <button

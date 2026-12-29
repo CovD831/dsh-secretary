@@ -1,30 +1,27 @@
-/** 右侧按需 Dock：直连工位 Live Diff 审查 + GitHub Issues/PR + 后台工作 L1/L2/L3 无损分诊与详情审阅。 */
+/** 右侧按需 Dock：直连工位 Live Diff 审查（含 1/N 多工位连审）与后台工作 L1/L2/L3 无损分诊及详情审阅。 */
 import { Bell, RefreshCw, X } from 'lucide-react'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { api } from '../../lib/api'
 import { canShowSwarmSurface, canShowWorkflowSurface } from '../../lib/calm-surface'
-import type { ApprovalGrant, ApprovalGrantScope, EvalProposalItem, HarnessProbe, MemoryAttentionView, MergePreflight, ProviderSummary, RulingItem, StructuredDiff, SwarmPostView, SwarmSummaryView, TaskDetailTab, TaskRecord, ThreadRecord, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef } from '../../types'
+import type { ApprovalGrant, ApprovalGrantScope, ConnectorPromptMeta, EvalProposalItem, HarnessProbe, MemoryAttentionView, MergePreflight, ProviderSummary, RulingItem, StructuredDiff, SwarmPostView, SwarmSummaryView, TaskDetailTab, TaskRecord, ThreadRecord, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef } from '../../types'
 import type { DesktopSessionView } from '../DesktopSessionStage'
+import type { GovTabId } from '../governance/GovernanceModal'
 import { DiffDockThreadPane } from './DiffDockThreadPane'
 import { FocusInboxPanel } from './FocusInboxPanel'
-import { GitHubTrackerPanel } from './GitHubTrackerPanel'
 import { RemoteScreenPane } from './RemoteScreenPane'
 import { SwarmBoardPanel } from './SwarmBoardPanel'
 import { TaskDetailPanel } from './TaskDetailPanel'
 import { TaskListPanel } from './TaskListPanel'
 import { WorkflowRunPanel } from './WorkflowRunPanel'
 
-const PixelStudioPane = lazy(() => import('../studio/PixelStudioPane'))
-
-export type DockTabId = 'focus' | 'diff' | 'swarms' | 'tasks' | 'workflows' | 'github' | 'studio' | 'screen'
-type BgTabId = 'swarms' | 'tasks' | 'workflows' | 'github'
+export type DockTabId = 'focus' | 'diff' | 'swarms' | 'tasks' | 'workflows' | 'screen'
+type BgTabId = 'swarms' | 'tasks' | 'workflows'
 const BG_TABS: ReadonlyArray<{ readonly id: BgTabId; readonly label: string }> = [
   { id: 'swarms', label: '蜂群' },
   { id: 'tasks', label: '任务' },
   { id: 'workflows', label: '流水线' },
-  { id: 'github', label: 'GitHub' },
 ]
-const isBgTab = (t: DockTabId): t is BgTabId => t === 'swarms' || t === 'tasks' || t === 'workflows' || t === 'github'
+const isBgTab = (t: DockTabId): t is BgTabId => t === 'swarms' || t === 'tasks' || t === 'workflows'
 
 interface DiffDockProps {
   readonly open: boolean
@@ -71,9 +68,8 @@ interface DiffDockProps {
   readonly onFocusRefresh: () => void
   readonly onWorkflowRefresh: () => void
   readonly onPrecipitateDraft: (draft: WorkflowRecipe) => void
-  readonly onOpenConnectors?: () => void
-  readonly onSpawnedThread?: (thread: ThreadRecord, prefillPrompt: string) => void
-  readonly onPrefillPrompt?: (prompt: string) => void
+  readonly onConnectPrompt?: (meta: ConnectorPromptMeta) => void
+  readonly onOpenGov?: (tab: GovTabId) => void
   readonly onToast: (msg: string) => void
 }
 
@@ -179,8 +175,12 @@ export function DiffDock(props: DiffDockProps) {
     [props.tasks, props.selectedTaskId],
   )
   const activeSwarmsCount = useMemo(() => props.swarms.filter(s => s.status === 'active').length, [props.swarms])
+  const diffThreads = useMemo(
+    () => props.threads.filter(t => !t.archivedAt && Boolean(t.diffStat && (t.diffStat.additions > 0 || t.diffStat.deletions > 0))),
+    [props.threads],
+  )
   const isDiffMode = props.activeTab === 'diff' && Boolean(props.thread)
-  const isViewportMode = props.activeTab === 'studio' || props.activeTab === 'screen'
+  const isViewportMode = props.activeTab === 'screen'
   const bgActive = isBgTab(props.activeTab)
   const focusActive = !isDiffMode && !isViewportMode && !bgActive
   const visibleBgTabs = useMemo(() => BG_TABS.filter(t => (t.id === 'swarms' ? showSwarms : t.id === 'workflows' ? showWorkflows : true)), [showSwarms, showWorkflows])
@@ -201,16 +201,27 @@ export function DiffDock(props: DiffDockProps) {
       <div className="dock-head">
         <div className="dock-tabs">
           {isDiffMode ? (
-            <span className="dock-diff-title">变更审阅{diff ? ` (${diff.files.length} 文件)` : ''}</span>
+            <>
+              <span className="dock-diff-title">变更审阅{diff ? ` (${diff.files.length} 文件)` : ''}</span>
+              {diffThreads.length >= 2 && (
+                <select
+                  className="select select-sm dock-diff-switcher"
+                  data-testid="dock-diff-thread-switcher"
+                  aria-label="切换待审工位"
+                  value={props.thread!.id}
+                  onChange={e => props.onOpenThread(e.target.value)}
+                >
+                  {!diffThreads.some(t => t.id === props.thread!.id) && (
+                    <option value={props.thread!.id}>{props.thread!.title || props.thread!.id}</option>
+                  )}
+                  {diffThreads.map((t, i) => (
+                    <option key={t.id} value={t.id}>{i + 1}/{diffThreads.length} {t.title || t.id}</option>
+                  ))}
+                </select>
+              )}
+            </>
           ) : isViewportMode ? (
-            props.advancedMode ? (
-              <>
-                <button type="button" className={`dock-tab${props.activeTab === 'studio' ? ' is-active' : ''}`} onClick={() => props.onTabChange('studio')}>像素工作室</button>
-                <button type="button" className={`dock-tab${props.activeTab === 'screen' ? ' is-active' : ''}`} onClick={() => props.onTabChange('screen')}>远程屏幕</button>
-              </>
-            ) : (
-              <span className="dock-diff-title">像素工坊</span>
-            )
+            <span className="dock-diff-title">网页速览与远程屏幕</span>
           ) : (
             <>
               <button type="button" className={`dock-tab${focusActive ? ' is-active' : ''}`} onClick={() => props.onTabChange('focus')}>
@@ -256,21 +267,11 @@ export function DiffDock(props: DiffDockProps) {
             tasks={props.tasks} workflowRuns={props.workflowRuns} workspaces={props.workspaces}
             memoryAttention={props.memoryAttention} evalProposals={props.evalProposals} secBusy={props.secBusy}
             onResolveMemoryAttention={props.onResolveMemoryAttention} onAdoptProposal={props.onAdoptProposal} onOpenModules={props.onOpenModules}
+            onConnectPrompt={props.onConnectPrompt} onOpenGov={props.onOpenGov}
             onResolveRuling={props.onResolveRuling} onRevokeGrant={props.onRevokeGrant} onOpenThread={props.onOpenThread}
             onOpenTask={tid => { props.onSelectTask(tid); props.onTabChange('tasks') }} onOpenWorkflows={() => props.onTabChange('workflows')}
             onRefreshFocus={props.onFocusRefresh} onRefreshWorkflows={props.onWorkflowRefresh} onToast={props.onToast}
           />
-        ) : props.activeTab === 'studio' ? (
-          <Suspense fallback={<div className="muted">正在加载工作室…</div>}>
-            <PixelStudioPane
-              theme={props.theme} threads={props.threads} reviewedThreads={props.reviewedThreads} tasks={props.tasks} rulings={props.rulings}
-              secBusy={Boolean(props.secBusy)} focusBadgeCount={props.focusBadgeCount}
-              dreamerRunning={props.dreamerRunning} onOpenThread={props.onOpenThread}
-              onResolveRuling={props.onResolveRuling} onThreadUpdated={props.onThreadUpdated} onToast={props.onToast}
-              onOpenTask={id => { props.onSelectTask(id ?? null); props.onTabChange('tasks') }}
-              onOpenFocus={() => props.onTabChange('focus')}
-            />
-          </Suspense>
         ) : props.activeTab === 'screen' ? (
           <RemoteScreenPane onToast={props.onToast} />
         ) : props.activeTab === 'diff' && props.thread ? (
@@ -285,12 +286,6 @@ export function DiffDock(props: DiffDockProps) {
             harnesses={props.harnesses} providers={props.providers} onSelectSwarm={props.onSelectSwarm}
             onSwarmUpdated={props.onSwarmUpdated} onOpenThread={props.onOpenThread} onThreadUpdated={props.onThreadUpdated}
             onOpenNewSwarm={() => props.onOpenNewSwarm?.()} onToast={props.onToast}
-          />
-        ) : props.activeTab === 'github' ? (
-          <GitHubTrackerPanel
-            workspaces={props.workspaces} activeWorkspaceId={props.thread?.workspaceId} activeThread={props.thread}
-            onSpawnedThread={props.onSpawnedThread} onPrefillPrompt={props.onPrefillPrompt}
-            onOpenConnectors={props.onOpenConnectors} onToast={props.onToast}
           />
         ) : showWorkflows && props.activeTab === 'workflows' ? (
           <WorkflowRunPanel

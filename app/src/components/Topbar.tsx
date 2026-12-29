@@ -3,23 +3,28 @@ import { ArrowLeft, Bell, BookmarkPlus, Columns2, GitBranch, Monitor, Moon, More
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { buildTopbarIslandModel, type IslandImSignalLike, type IslandPulseLike } from '../lib/topbar-island'
 import type { ResolveRulingFn, RulingItem, TaskRecord, ThreadRecord, WorkflowRunRecord } from '../types'
+import type { SecretaryBrainMode } from './composer/types'
 import type { DesktopSessionView } from './DesktopSessionStage'
 import type { DockTabId } from './dock/DiffDock'
 import { ExternalOpenMenu } from './dock/ExternalOpenMenu'
 import type { GovTabId } from './governance/GovernanceModal'
 import { HarnessIcon } from './HarnessIcon'
+import { PlanTopicStrip } from './PlanTopicStrip'
 import { TopbarFocusPopover } from './TopbarFocusPopover'
 
 interface TopbarProps {
   readonly activeThread?: ThreadRecord; readonly toast: string; readonly desktopView: DesktopSessionView
   readonly dockOpen: boolean; readonly dockTab: DockTabId; readonly theme: 'light' | 'dark'
   readonly focusBadgeCount: number; readonly advancedMode: boolean; readonly sidebarCollapsed?: boolean; readonly hideRailActions?: boolean
+  readonly secretaryMode?: SecretaryBrainMode; readonly planTopic?: string; readonly pendingReviewCount?: number
   readonly rulings?: readonly RulingItem[]; readonly threads?: readonly ThreadRecord[]; readonly tasks?: readonly TaskRecord[]
   readonly workflowRuns?: readonly WorkflowRunRecord[]; readonly livePulseItems?: readonly IslandPulseLike[]
   readonly imSignals?: readonly IslandImSignalLike[]
   readonly onToggleViewport: () => void; readonly onToggleSidebar: () => void
   readonly onChangeDesktopView: (view: DesktopSessionView) => void; readonly onToggleInspector: () => void
   readonly onOpenSwarms: () => void; readonly onOpenRace: () => void; readonly onOpenPersist?: () => void
+  readonly onOpenObservability?: () => void; readonly onOpenReviewDiff?: () => void
+  readonly onDispatchPlan?: () => void; readonly onExitPlan?: () => void
   readonly onToggleTheme: () => void; readonly onOpenGov: (tab: GovTabId) => void
   readonly onBackToSecretary: () => void; readonly onPrecipitateThread?: () => void
   readonly onResolveRuling?: ResolveRulingFn; readonly onOpenFocusDock?: () => void
@@ -37,17 +42,12 @@ function formatTokensTelemetry(th: ThreadRecord): string {
 export function Topbar(props: TopbarProps) {
   const [moreOpen, setMoreOpen] = useState(false)
   const [focusOpen, setFocusOpen] = useState(false)
-  const moreRef = useRef<HTMLDivElement | null>(null)
-  const focusRef = useRef<HTMLDivElement | null>(null)
+  const moreRef = useRef<HTMLDivElement | null>(null); const focusRef = useRef<HTMLDivElement | null>(null)
   const th = props.activeThread
 
   const island = useMemo(() => buildTopbarIslandModel({
-    rulings: props.rulings ?? [],
-    threads: props.threads ?? [],
-    tasks: props.tasks ?? [],
-    workflowRuns: props.workflowRuns,
-    livePulseItems: props.livePulseItems,
-    imSignals: props.imSignals,
+    rulings: props.rulings ?? [], threads: props.threads ?? [], tasks: props.tasks ?? [],
+    workflowRuns: props.workflowRuns, livePulseItems: props.livePulseItems, imSignals: props.imSignals,
     focusBadgeCount: props.focusBadgeCount,
   }), [props.rulings, props.threads, props.tasks, props.workflowRuns, props.livePulseItems, props.imSignals, props.focusBadgeCount])
 
@@ -62,20 +62,15 @@ export function Topbar(props: TopbarProps) {
       if (moreOpen && moreRef.current && !moreRef.current.contains(target)) setMoreOpen(false)
       if (focusOpen && focusRef.current && !focusRef.current.contains(target)) setFocusOpen(false)
     }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      e.stopPropagation()
-      setMoreOpen(false); setFocusOpen(false)
-    }
-    document.addEventListener('mousedown', onDoc)
-    document.addEventListener('keydown', onKey, true)
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); setMoreOpen(false); setFocusOpen(false) } }
+    document.addEventListener('mousedown', onDoc); document.addEventListener('keydown', onKey, true)
     return () => { document.removeEventListener('mousedown', onDoc); document.removeEventListener('keydown', onKey, true) }
   }, [moreOpen, focusOpen])
 
   const shortBranch = th?.branch ? th.branch.replace(/^sec\//, '') : ''
   const hasDiff = Boolean(th?.diffStat && (th.diffStat.additions > 0 || th.diffStat.deletions > 0))
   const showPersistTab = Boolean(th && (th.persistent?.enabled || th.status === 'resting' || props.desktopView === 'persist'))
-  const viewportActive = props.dockOpen && (props.dockTab === 'studio' || props.dockTab === 'screen')
+  const viewportActive = props.dockOpen && props.dockTab === 'screen'
   const focusDockOpen = props.dockOpen && props.dockTab === 'focus'
   const inspectorActive = props.dockOpen && (th ? props.dockTab === 'diff' : props.dockTab === 'focus')
   const canQuickPopover = !focusDockOpen && island.totalQuickCount > 0 && Boolean(props.onResolveRuling)
@@ -85,38 +80,25 @@ export function Topbar(props: TopbarProps) {
   }
   const bellBadge = props.focusBadgeCount > 0
     ? <span className="pill pill-rust tabular topbar-count">{props.focusBadgeCount}</span>
-    : island.stalledCount > 0
-      ? <span className="pill pill-brass tabular topbar-count" data-testid="topbar-stalled-count">慢 {island.stalledCount}</span>
-      : null
+    : island.stalledCount > 0 ? <span className="pill pill-brass tabular topbar-count" data-testid="topbar-stalled-count">慢 {island.stalledCount}</span> : null
   const focusPopover = focusOpen && props.onResolveRuling ? (
     <TopbarFocusPopover
-      rulings={island.rulings} gates={island.gates} attentionRows={island.attentionRows}
-      activeThreadId={th?.id} hiddenCount={island.hiddenCount} extraInboxCount={island.extraInboxCount}
-      onResolveRuling={props.onResolveRuling} onOpenThread={props.onOpenThread} onOpenTask={props.onOpenTask}
-      onOpenWorkflows={props.onOpenWorkflows} onWorkflowRefresh={props.onWorkflowRefresh}
-      onFocusRefresh={props.onFocusRefresh} onOpenFocusDock={props.onOpenFocusDock ?? props.onToggleInspector}
-      onClose={() => setFocusOpen(false)} onToast={props.onToast}
+      rulings={island.rulings} gates={island.gates} attentionRows={island.attentionRows} activeThreadId={th?.id}
+      hiddenCount={island.hiddenCount} extraInboxCount={island.extraInboxCount} onResolveRuling={props.onResolveRuling}
+      onOpenThread={props.onOpenThread} onOpenTask={props.onOpenTask} onOpenWorkflows={props.onOpenWorkflows}
+      onWorkflowRefresh={props.onWorkflowRefresh} onFocusRefresh={props.onFocusRefresh}
+      onOpenFocusDock={props.onOpenFocusDock ?? props.onToggleInspector} onClose={() => setFocusOpen(false)} onToast={props.onToast}
     />
   ) : null
 
   return (
-    <header className="topbar">
+    <header className={`topbar${th ? '' : ' is-calm'}`}>
       <div className="topbar-left">
-        {!props.hideRailActions && (
-          <button type="button" className="btn btn-ghost btn-sm" onClick={props.onToggleSidebar} title="展开/收起会话列表 (⌘B)" aria-label="展开/收起左栏 (⌘B)">
-            <PanelLeft size={15} />
-          </button>
-        )}
-        {th && (
-          <button type="button" className="btn btn-ghost btn-sm topbar-back-btn" onClick={props.onBackToSecretary} title="返回总秘主入口">
-            <ArrowLeft size={14} /><span>总秘</span>
-          </button>
-        )}
+        {!props.hideRailActions && <button type="button" className="btn btn-ghost btn-sm" onClick={props.onToggleSidebar} title="展开/收起会话列表 (⌘B)" aria-label="展开/收起左栏 (⌘B)"><PanelLeft size={15} /></button>}
+        {th && <button type="button" className="btn btn-ghost btn-sm topbar-back-btn" onClick={props.onBackToSecretary} title="返回总秘主入口"><ArrowLeft size={14} /><span>总秘</span></button>}
         {th && <HarnessIcon harness={th.harness} size={13} />}
-        <span className="topbar-title" title={th ? th.title : '总秘'}>{th ? th.title : '总秘'}</span>
-        {shortBranch && (
-          <span className="pill pill-slate mono topbar-branch" title={th?.branch}><GitBranch size={11} /> {shortBranch}</span>
-        )}
+        {(th || !props.hideRailActions) && <span className="topbar-title" title={th ? th.title : '总秘'}>{th ? th.title : '总秘'}</span>}
+        {shortBranch && <span className="pill pill-slate mono topbar-branch" title={th?.branch}><GitBranch size={11} /> {shortBranch}</span>}
         {th && props.toast && <span className="pill pill-brass topbar-toast">{props.toast}</span>}
       </div>
 
@@ -141,16 +123,27 @@ export function Topbar(props: TopbarProps) {
           </nav>
         ) : props.toast ? (
           <div className="topbar-sec-center"><span className="pill pill-brass topbar-toast">{props.toast}</span></div>
+        ) : props.secretaryMode === 'plan' && props.onDispatchPlan && props.onExitPlan ? (
+          <PlanTopicStrip topic={props.planTopic} onDispatchPlan={props.onDispatchPlan} onExitPlan={props.onExitPlan} />
         ) : null}
       </div>
 
       <div className="topbar-right">
+        {!th && (props.pendingReviewCount ?? 0) > 0 && props.onOpenReviewDiff && (
+          <button type="button" className="btn btn-ghost btn-xs" data-testid="topbar-review-diff-btn" onClick={props.onOpenReviewDiff}>
+            审阅 Diff ({props.pendingReviewCount})
+          </button>
+        )}
+        {!th && props.onOpenObservability && (
+          <button type="button" className="btn btn-ghost btn-xs" data-testid="topbar-status-wall-btn" onClick={props.onOpenObservability}>
+            状态墙
+          </button>
+        )}
         {(!props.hideRailActions || props.advancedMode) && (
           <button
             type="button" className={`btn btn-ghost btn-sm${viewportActive ? ' is-active' : ''}`}
             onClick={props.onToggleViewport} aria-pressed={viewportActive}
-            title={props.advancedMode ? '展开/收起实景视口（工坊 / 远程屏幕）' : '展开/收起像素工坊'}
-            aria-label="展开/收起实景视口（工作室 / 远程屏幕）"
+            title="展开/收起网页速览与远程屏幕" aria-label="展开/收起网页速览与远程屏幕"
           >
             <Monitor size={15} />
           </button>

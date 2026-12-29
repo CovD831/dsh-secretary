@@ -96,43 +96,29 @@ describe('v84 settings IA, fuzzy/pinyin search, and appearance workbench', () =>
     })
 
     const groups = [...host.querySelectorAll('.gov-nav-group-label')].map(n => n.textContent)
-    expect(groups).toEqual(['基础', '模型与工作区', '连接与安全'])
+    expect(groups).toEqual(['资产与模型', '执行器与能力', '信任与记忆', '个人与维护'])
     expect(host.querySelector('[data-testid="gov-nav-general"]')?.getAttribute('aria-current')).toBe('page')
     const search = host.querySelector('[data-testid="gov-settings-search"]') as HTMLInputElement
     expect(search.placeholder).toBe('搜索设置')
     expect(search.placeholder.length).toBeLessThanOrEqual(8)
-    expect(host.querySelector('[data-testid="gov-nav-general"]')).toBeTruthy()
-    expect(host.querySelector('[data-testid="gov-nav-personalization"]')).toBeTruthy()
-    expect(host.querySelector('[data-testid="gov-nav-routing"]')).toBeTruthy()
-    expect(host.querySelector('[data-testid="gov-nav-workspaces"]')).toBeTruthy()
-    expect(host.querySelector('[data-testid="gov-nav-connectors"]')).toBeTruthy()
-    expect(host.querySelector('[data-testid="gov-nav-vault"]')).toBeTruthy()
-    expect(host.querySelector('[data-testid="gov-nav-permissions"]')).toBeTruthy()
-    expect(host.querySelector('[data-testid="gov-nav-memory"]')).toBeTruthy()
-    expect(host.querySelector('[data-testid="gov-nav-appearance"]')).toBeNull()
-    expect(host.querySelector('[data-testid="gov-nav-interaction"]')).toBeNull()
+    for (const id of [
+      'routing', 'connectors', 'vault', 'workspaces',
+      'harnesses', 'skills',
+      'permissions', 'memory',
+      'general', 'personalization', 'remote', 'ops',
+    ]) {
+      expect(host.querySelector(`[data-testid="gov-nav-${id}"]`), id).toBeTruthy()
+    }
+    for (const oldId of ['advanced-toggle', 'appearance', 'interaction', 'compaction', 'modules', 'recipes']) {
+      expect(host.querySelector(`[data-testid="gov-nav-${oldId}"]`), oldId).toBeNull()
+    }
 
-    const advToggle = host.querySelector('[data-testid="gov-nav-advanced-toggle"]') as HTMLButtonElement
-    expect(advToggle).toBeTruthy()
-    expect(advToggle.getAttribute('aria-expanded')).toBe('false')
-    expect(host.querySelector('[data-testid="gov-nav-harnesses"]')).toBeNull()
-    expect(host.querySelector('[data-testid="gov-nav-compaction"]')).toBeNull()
-    expect(host.querySelector('[data-testid="gov-nav-skills"]')).toBeNull()
-    expect(host.querySelector('[data-testid="gov-nav-modules"]')).toBeNull()
-    expect(host.querySelector('[data-testid="gov-nav-ops"]')).toBeNull()
-    expect(host.querySelector('[data-testid="gov-nav-recipes"]')).toBeNull()
-    expect(host.textContent).not.toContain('工作流配方')
-
-    await React.act(async () => { advToggle.click() })
-    expect(advToggle.getAttribute('aria-expanded')).toBe('true')
-    expect(host.querySelector('[data-testid="gov-nav-harnesses"]')).toBeTruthy()
-    expect(host.querySelector('[data-testid="gov-nav-compaction"]')).toBeTruthy()
-    expect(host.querySelector('[data-testid="gov-nav-skills"]')).toBeTruthy()
-    expect(host.querySelector('[data-testid="gov-nav-modules"]')).toBeTruthy()
-    expect(host.querySelector('[data-testid="gov-nav-ops"]')).toBeTruthy()
-    expect(host.querySelector('[data-testid="gov-nav-recipes"]')).toBeNull()
-    await React.act(async () => { advToggle.click() })
-    expect(advToggle.getAttribute('aria-expanded')).toBe('false')
+    await React.act(async () => {
+      ;(host.querySelector('[data-testid="gov-nav-ops"]') as HTMLButtonElement).click()
+    })
+    const frozen = host.querySelector('[data-testid="gov-frozen-experiments"]') as HTMLDetailsElement
+    expect(frozen).toBeTruthy()
+    expect(frozen.open).toBe(false)
 
     await React.act(async () => {
       ;(host.querySelector('[data-testid="gov-nav-vault"]') as HTMLButtonElement).click()
@@ -151,9 +137,10 @@ describe('v84 settings IA, fuzzy/pinyin search, and appearance workbench', () =>
       providers: [], harnesses: [], workflows: [draft], onConsumeDraft: vi.fn(), onStartedWorkflow: vi.fn(),
       onClose: vi.fn(), onRefresh: vi.fn(),
     })
-    const recBtn = host.querySelector('[data-testid="gov-nav-recipes"]')
-    expect(recBtn?.textContent).toContain('工作流配方')
-    expect(recBtn?.textContent).toContain('1')
+    const opsBtn = host.querySelector('[data-testid="gov-nav-ops"]')
+    expect(opsBtn?.textContent).toContain('1')
+    await React.act(async () => { (opsBtn as HTMLButtonElement).click() })
+    expect((host.querySelector('[data-testid="gov-frozen-experiments"]') as HTMLDetailsElement).open).toBe(true)
   })
 
   it('supports Chinese/English/pinyin search without indexing secrets, and resets 2s highlight timer on re-select', async () => {
@@ -176,7 +163,7 @@ describe('v84 settings IA, fuzzy/pinyin search, and appearance workbench', () =>
 
     requestGovSection('compaction', 'review-advisor')
     const deep = consumeGovSection()
-    expect(deep).toEqual({ section: 'compaction', highlightSettingId: 'review-advisor' })
+    expect(deep).toEqual({ section: 'routing', highlightSettingId: 'review-advisor' })
     expect(consumeGovSection()).toBeUndefined()
     expect(resolveInitialSection('settings', {})).toBe('general')
     expect(resolveInitialSection('settings', { explicit: 'appearance' })).toBe('general')

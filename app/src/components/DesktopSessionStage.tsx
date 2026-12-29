@@ -8,7 +8,7 @@ import type {
   TaskDetailTab, TaskRecord, ThreadRecord, ThreadTimelineItem, WorkflowRecipe,
 } from '../types'
 import { RichComposer } from './composer/RichComposer'
-import type { ComposerCapabilitiesProps, ComposerContextProps, ComposerSendPayload } from './composer/types'
+import type { ComposerCapabilitiesProps, ComposerContextProps, ComposerSendPayload, SecretaryBrainMode } from './composer/types'
 import { BrowserCheckBar } from './dock/BrowserCheckBar'
 import { DiffDockThreadPane } from './dock/DiffDockThreadPane'
 import { ThreadPersistentBar } from './dock/ThreadPersistentBar'
@@ -42,6 +42,9 @@ interface DesktopSessionStageProps {
   readonly providers?: readonly ProviderSummary[]
   readonly settings?: AppSettings
   readonly draftValue: string
+  readonly secretaryMode?: SecretaryBrainMode
+  readonly suppressRulingDock?: boolean
+  readonly onSecretaryModeChange?: (mode: SecretaryBrainMode) => void
   readonly composerContext?: ComposerContextProps
   readonly capabilities?: ComposerCapabilitiesProps
   readonly onDraftChange: (v: string) => void
@@ -183,7 +186,8 @@ export function DesktopSessionStage(props: DesktopSessionStageProps) {
           />}
           <RichComposer
             mode={th ? 'thread' : 'secretary'} threadId={th?.id} workspaceId={wsId} composerContext={props.composerContext} capabilities={props.capabilities}
-            harnessId={th?.harness} harnessLabel={th ? `${th.harness} · ${th.editMode}` : '总秘 (零执行)'}
+            harnessId={th?.harness} harnessLabel={th ? `${th.harness} · ${th.editMode}` : '总秘 (零写入)'}
+            secretaryMode={props.secretaryMode} onSecretaryModeChange={props.onSecretaryModeChange} suppressRulingDock={props.suppressRulingDock}
             thread={th} timeline={props.timeline} feed={props.feed} hasHistory={props.timeline.length > 0} harnesses={props.harnesses} providers={props.providers} settings={props.settings}
             busy={th ? (th.status === 'running' || th.status === 'waiting_approval') : props.secBusy}
             onThreadUpdated={props.onThreadUpdated} onOpenSettings={props.onOpenSettings} onOpenObservability={props.onOpenObservability} onToast={props.onToast}

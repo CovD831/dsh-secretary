@@ -219,7 +219,7 @@
   position: fixed;
   inset: 0;
   z-index: 80;
-  background: var(--bg-shell);
+  background: var(--bg-desk);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -232,8 +232,8 @@
   overflow: hidden;
 }
 .gov-sidebar {
-  background: var(--bg-shell);
-  border-right: none;
+  background: var(--bg-panel);
+  border-right: 1px solid var(--line-soft);
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -373,11 +373,11 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  margin: var(--shell-inset) var(--shell-inset) var(--shell-inset) 0;
-  border-radius: var(--r-md);
-  border: 1px solid var(--line-soft);
+  margin: 0;
+  border-radius: 0;
+  border: none;
   background: var(--bg-desk);
-  box-shadow: var(--shadow-card);
+  box-shadow: none;
   overflow: hidden;
 }
 .gov-main-head {
@@ -565,11 +565,9 @@
   border: 1px solid var(--line-mid);
   flex: 0 0 auto;
 }
-.swatch-dot.is-mist { background: var(--cta-bg); border-color: var(--cta-bg); }
-.swatch-dot.is-atelier { background: var(--bg-subtle); border-color: var(--brass-line); }
+.swatch-dot.is-atelier { background: var(--brass-bright); border-color: var(--brass-line); }
 .swatch-dot.is-graphite { background: var(--ink-muted); border-color: var(--line-strong); }
 .swatch-dot.is-terracotta { background: var(--rust); border-color: var(--rust); }
-.swatch-dot.is-accent-mist { background: var(--cta-bg); border-color: var(--cta-bg); }
 .swatch-dot.is-accent-ink { background: var(--ink); border-color: var(--line-strong); }
 .swatch-dot.is-accent-sage { background: var(--sage); border-color: var(--sage); }
 .swatch-dot.is-accent-slate { background: var(--slate-blue); border-color: var(--slate-blue); }
@@ -681,4 +679,15 @@
   .gov-main-body .mp-trigger { width: 100%; max-width: 100%; justify-content: space-between; }
   .gov-main-body .mp-popover { left: 0; right: 0; width: 100%; max-width: 100%; }
   .gov-main-body .topbar-group { flex-wrap: wrap; }
+}
+
+.gov-modality-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.gov-modality-bar .sidebar-filter-pill {
+  flex: 0 0 auto;
+  padding: 0 10px;
 }

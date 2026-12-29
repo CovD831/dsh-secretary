@@ -93,7 +93,7 @@ afterEach(async () => {
   }
 })
 
-describe('v7.9.8 Phase 3: Memory Pin + M6 Conflict + PixelStudio Quick Actions + Swarm Wide + Verify Presets + Diff Viewed', () => {
+describe('v7.9.8 Phase 3: Memory Pin + M6 Conflict + StatusWall Quick Actions + Swarm Wide + Verify Presets + Diff Viewed', () => {
   it('MemoryWriter.pinResident & POST /api/memory/pin 加锁常驻且受预算约束，dreamer-deep 不降级已加锁条目', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dsh-v79-p3-mem-'))
     tmpDirs.push(dir)
@@ -280,15 +280,18 @@ describe('v7.9.8 Phase 3: Memory Pin + M6 Conflict + PixelStudio Quick Actions +
     expect(onResolve).toHaveBeenNthCalledWith(2, 'att-c1', 'dismiss')
   })
 
-  it('PixelStudio projectThreadsToStudio + StudioLiveFeed 支持 @成员徽标、原地审批与两步快合', async () => {
-    const { projectThreadsToStudio } = await loadMod<{
-      projectThreadsToStudio: (input: {
+  it('StatusWall projectToStatusWall + StatusWallBoard 支持 @成员徽标、原地审批与两步快合', async () => {
+    const { projectToStatusWall } = await loadMod<{
+      projectToStatusWall: (input: {
         threads: readonly ThreadRecord[]
         rulings: readonly RulingItem[]
         secBusy: boolean
-      }) => { feed: readonly { worker: { id: string }; swarmMember?: string; canQuickMerge?: boolean; rulingId?: string }[] }
-    }>('app/src/components/studio/project-threads.ts')
-    const { StudioLiveFeed } = await loadMod<{ StudioLiveFeed: unknown }>('app/src/components/studio/StudioLiveFeed.tsx')
+      }) => {
+        columns: Record<'needs_you' | 'running' | 'waiting_dormant' | 'completed', readonly unknown[]>
+        feed: readonly { id: string; swarmMember?: string; canQuickMerge?: boolean; ruling?: { id: string } }[]
+      }
+    }>('app/src/components/observability/status-wall-model.ts')
+    const { StatusWallBoard } = await loadMod<{ StatusWallBoard: unknown }>('app/src/components/observability/StatusWallBoard.tsx')
 
     const threads: ThreadRecord[] = [
       makeThread({
@@ -306,12 +309,12 @@ describe('v7.9.8 Phase 3: Memory Pin + M6 Conflict + PixelStudio Quick Actions +
       { id: 'rl-tool', kind: 'tool_approval', status: 'pending', taskId: 'th-wait', question: '允许运行 pnpm test?', createdAt: '2026-12-21T01:00:00Z' },
       { id: 'rl-ask', kind: 'secretary_ask', status: 'pending', taskId: 'th-ask', question: '选方案 A 还是 B?', createdAt: '2026-12-21T01:00:00Z' },
     ]
-    const proj = projectThreadsToStudio({ threads, rulings, secBusy: false })
-    const byId = new Map(proj.feed.map(item => [item.worker.id, item]))
+    const proj = projectToStatusWall({ threads, rulings, secBusy: false })
+    const byId = new Map(proj.feed.map(item => [item.id, item]))
     expect(byId.get('th-swarm')?.swarmMember).toBe('@frontend')
     expect(byId.get('th-swarm')?.canQuickMerge).toBe(true)
-    expect(byId.get('th-wait')?.rulingId).toBe('rl-tool')
-    expect(byId.get('th-ask')?.rulingId).toBeUndefined()
+    expect(byId.get('th-wait')?.ruling?.id).toBe('rl-tool')
+    expect(byId.get('th-ask')?.ruling).toBeUndefined()
 
     const fetchMock = vi.fn().mockImplementation(() => jsonResp({ ok: true, branch: 'sec/th-swarm', baseBranch: 'main', mergedCommit: 'abc123' }))
     vi.stubGlobal('fetch', fetchMock)
@@ -319,8 +322,8 @@ describe('v7.9.8 Phase 3: Memory Pin + M6 Conflict + PixelStudio Quick Actions +
     const onResolveRuling = vi.fn().mockResolvedValue(undefined)
     const onThreadUpdated = vi.fn()
     const onToast = vi.fn()
-    const { host } = await mountComp(StudioLiveFeed, {
-      items: proj.feed,
+    const { host } = await mountComp(StatusWallBoard, {
+      columns: proj.columns,
       onOpenThread: vi.fn(),
       onOpenFocus: vi.fn(),
       onResolveRuling,
@@ -329,14 +332,14 @@ describe('v7.9.8 Phase 3: Memory Pin + M6 Conflict + PixelStudio Quick Actions +
     })
 
     expect(host.textContent).toContain('@frontend')
-    const approveBtn = host.querySelector('[data-testid="studio-approve-rl-tool"]') as HTMLButtonElement
-    const rejectBtn = host.querySelector('[data-testid="studio-reject-rl-tool"]') as HTMLButtonElement
+    const approveBtn = host.querySelector('[data-testid="wall-approve-rl-tool"]') as HTMLButtonElement
+    const rejectBtn = host.querySelector('[data-testid="wall-reject-rl-tool"]') as HTMLButtonElement
     await React.act(async () => { approveBtn.click() })
     await React.act(async () => { rejectBtn.click() })
     expect(onResolveRuling).toHaveBeenNthCalledWith(1, 'rl-tool', 'approve', false, 'once')
     expect(onResolveRuling).toHaveBeenNthCalledWith(2, 'rl-tool', 'reject', false, 'once')
 
-    const mergeBtn = host.querySelector('[data-testid="studio-merge-th-swarm"]') as HTMLButtonElement
+    const mergeBtn = host.querySelector('[data-testid="wall-merge-th-swarm"]') as HTMLButtonElement
     expect(mergeBtn.textContent).toContain('合入')
     await React.act(async () => { mergeBtn.click() })
     expect(mergeBtn.textContent).toContain('确认合入?')

@@ -8,6 +8,7 @@ import { isAnnotatablePlan } from '../../lib/plan-sections'
 import type { ConnectorPromptMeta, FeedEntry, PublicConnectorView, RulingItem, TaskDetailTab, TaskRecord, ThreadRecord, ThreadTimelineItem } from '../../types'
 import type { DesktopSessionView } from '../DesktopSessionStage'
 import { HarnessIcon, harnessDisplayName } from '../HarnessIcon'
+import { ConnectorPromptCard } from './ConnectorPromptCard'
 import { EmptyStageCards } from './EmptyStageCards'
 import { MessageTelemetryFooter } from './MessageTelemetryFooter'
 import { PlanAnnotator } from './PlanAnnotator'
@@ -185,6 +186,11 @@ export const TimelineList = memo(function TimelineList(props: TimelineListProps)
             }
             if (item.kind === 'error') return <div key={item.id} className="banner-err">{formatHumanError(item.message)}</div>
             if (item.kind === 'notification') return <div key={item.id} className="banner-info">{item.message}</div>
+            if (item.kind === 'connector_prompt') {
+              return props.onConnectPrompt
+                ? <ConnectorPromptCard key={item.id} prompt={item.prompt} connectors={props.connectors ?? []} onConnect={props.onConnectPrompt} />
+                : <div key={item.id} className="banner-info">{item.text}</div>
+            }
             return <div key={item.id} className="banner-info"><ShieldAlert size={14} /> {item.question}</div>
           })}
 

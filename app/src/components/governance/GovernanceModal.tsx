@@ -1,32 +1,17 @@
 /** 全覆盖设置工作台：分组导航 + 标题正文齐平 + 左上返回与 Esc 退出。 */
 import {
-  Activity, ArrowLeft, BookOpen, ChevronDown, ChevronRight, Cpu, FolderGit2, Hand, Layers, Lock,
-  MessageSquareText, Palette, Plug, Search, Settings, Shield, SlidersHorizontal, Sparkles, UserCog, Workflow, X,
+  Activity, ArrowLeft, BookOpen, Cpu, FolderGit2, Hand, Lock,
+  Plug, Search, Settings, Shield, SlidersHorizontal, Smartphone, Sparkles, UserCog, X,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { canShowRecipesTab, listPendingAgentDraftWorkflows } from '../../lib/calm-surface'
 import { consumeGovSection, consumeGovSubTab, normalizeGovSection, type GovSectionId } from '../../lib/gov-deep-link'
 import {
-  findSettingsSection, isAdvancedSection, resolveInitialSection, searchSettingsCatalog,
-  SETTINGS_ADVANCED_SECTIONS, SETTINGS_NAV_GROUPS, SETTINGS_PRIMARY_SECTIONS, type SettingsSearchHit,
+  findSettingsSection, resolveInitialSection, searchSettingsCatalog,
+  SETTINGS_NAV_GROUPS, SETTINGS_PRIMARY_SECTIONS, type SettingsSearchHit,
 } from '../../lib/settings-catalog'
 import type { AppSettings, HarnessProbe, ProviderSummary, WorkflowRecipe } from '../../types'
-import { ConnectorsTab } from './ConnectorsTab'
-import { MemoryTab } from './MemoryTab'
-import { ModulesTab } from './ModulesTab'
-import { SettingsAppearancePanel } from './SettingsAppearancePanel'
-import { SettingsCompactionPanel } from './SettingsCompactionPanel'
-import { SettingsInterconnectCard } from './SettingsInterconnectCard'
-import { SettingsNotificationsPanel } from './SettingsNotificationsPanel'
-import { SettingsOpsPanel } from './SettingsOpsPanel'
-import { SettingsPermissionsPanel } from './SettingsPermissionsPanel'
-import { SettingsPersonalizationPanel } from './SettingsPersonalizationPanel'
-import { SettingsRoutingPanel } from './SettingsRoutingPanel'
-import { SettingsTab } from './SettingsTab'
-import { SettingsVaultPanel } from './SettingsVaultPanel'
-import { SettingsWorkspacesPanel } from './SettingsWorkspacesPanel'
-import { SkillsPanel } from './SkillsPanel'
-import { WorkflowRecipesTab } from './WorkflowRecipesTab'
+import { GovernanceSectionContent } from './GovernanceSectionContent'
 
 export type GovTabId = 'recipes' | 'modules' | 'connectors' | 'memory' | 'settings'
 
@@ -35,11 +20,12 @@ const LEGACY_TAB_LABELS: Record<GovTabId, string> = {
 }
 
 const SECTION_ICONS: Record<GovSectionId, React.ReactNode> = {
-  general: <Settings size={14} />, appearance: <Palette size={14} />, interaction: <MessageSquareText size={14} />,
+  general: <Settings size={14} />, appearance: <Settings size={14} />, interaction: <Settings size={14} />,
   personalization: <UserCog size={14} />, routing: <SlidersHorizontal size={14} />, harnesses: <Cpu size={14} />,
-  compaction: <Layers size={14} />, workspaces: <FolderGit2 size={14} />, connectors: <Plug size={14} />,
-  vault: <Lock size={14} />, skills: <Sparkles size={14} />, recipes: <Workflow size={14} />,
-  permissions: <Hand size={14} />, memory: <BookOpen size={14} />, modules: <Shield size={14} />, ops: <Activity size={14} />,
+  compaction: <SlidersHorizontal size={14} />, workspaces: <FolderGit2 size={14} />, connectors: <Plug size={14} />,
+  vault: <Lock size={14} />, skills: <Sparkles size={14} />, recipes: <Activity size={14} />,
+  permissions: <Hand size={14} />, memory: <BookOpen size={14} />, modules: <Shield size={14} />,
+  remote: <Smartphone size={14} />, ops: <Activity size={14} />,
 }
 
 const escapeAttr = (v: string) =>
@@ -54,7 +40,8 @@ export function GovernanceModal(props: {
 }) {
   const [initState] = useState(() => {
     const deep = consumeGovSection(), subModules = consumeGovSubTab('modules'), subConnectors = consumeGovSubTab('connectors'), subSettings = consumeGovSubTab('settings')
-    return { section: resolveInitialSection(props.initialTab, { explicit: deep?.section, subModules, subConnectors, subSettings }), subConnectors, highlightId: deep?.highlightSettingId }
+    const section = normalizeGovSection(resolveInitialSection(props.initialTab, { explicit: deep?.section, subModules, subConnectors, subSettings }))
+    return { section, subConnectors, highlightId: deep?.highlightSettingId }
   })
 
   const pendingDraftCount = listPendingAgentDraftWorkflows(props.workflows).length
@@ -62,7 +49,9 @@ export function GovernanceModal(props: {
   const [subConnectors, setSubConnectors] = useState<'connectors' | 'mcp' | 'accounts' | 'im-monitor' | undefined>(
     () => initState.subConnectors ?? (initState.highlightId === 'ops-inbound-signals' ? 'im-monitor' : undefined),
   )
-  const [advancedOpen, setAdvancedOpen] = useState(() => Boolean(props.advancedMode) || pendingDraftCount > 0 || isAdvancedSection(initState.section))
+  const [subSkills, setSubSkills] = useState<'skills' | 'mcp' | undefined>(
+    () => (initState.subConnectors === 'mcp' ? 'mcp' : undefined),
+  )
   const [msg, setMsg] = useState('')
   const [query, setQuery] = useState('')
   const [activeHitIdx, setActiveHitIdx] = useState(0)
@@ -82,13 +71,9 @@ export function GovernanceModal(props: {
   const highlightTimerRef = useRef<number | null>(null)
   const highlightedElRef = useRef<HTMLElement | null>(null)
 
-  const showRecipes = canShowRecipesTab(props.advancedMode, section === 'recipes' ? 'recipes' : 'settings', props.workflows)
+  const showRecipes = canShowRecipesTab(props.advancedMode, section === 'ops' ? 'recipes' : 'settings', props.workflows)
   const activeMeta = findSettingsSection(section)
   const searchHits = useMemo(() => searchSettingsCatalog(query, { includeRecipes: showRecipes }), [query, showRecipes])
-
-  useEffect(() => {
-    if (props.advancedMode || pendingDraftCount > 0 || isAdvancedSection(section)) setAdvancedOpen(true)
-  }, [props.advancedMode, pendingDraftCount, section])
 
   const clearHighlight = useCallback(() => {
     highlightGenRef.current += 1
@@ -156,11 +141,11 @@ export function GovernanceModal(props: {
     const norm = normalizeGovSection(next)
     clearHighlight()
     setSection(norm)
-    if (norm === 'connectors') {
-      if (highlightSettingId === 'ops-inbound-signals') setSubConnectors('im-monitor')
-      else if (highlightSettingId === 'connectors-panel') setSubConnectors('connectors')
+    if (norm === 'connectors' && highlightSettingId === 'connectors-panel') setSubConnectors('connectors')
+    if (norm === 'skills') {
+      if (highlightSettingId === 'mcp-servers-panel') setSubSkills('mcp')
+      else if (highlightSettingId === 'skills-panel') setSubSkills('skills')
     }
-    if (isAdvancedSection(norm)) setAdvancedOpen(true)
     if (highlightSettingId) { highlightSeqRef.current += 1; setHighlightReq({ id: highlightSettingId, seq: highlightSeqRef.current }) }
     else setHighlightReq(null)
   }, [clearHighlight])
@@ -181,8 +166,10 @@ export function GovernanceModal(props: {
   }
 
   const hasQuery = query.trim().length > 0
-  const visibleAdvanced = SETTINGS_ADVANCED_SECTIONS.filter(s => !s.conditional || showRecipes)
-  const isWideContent = section === 'connectors' || section === 'memory' || section === 'modules' || section === 'recipes'
+  const isWideContent = section === 'connectors' || section === 'memory' || section === 'ops' || section === 'skills'
+  const activeHighlightId = highlightReq?.id ?? initState.highlightId
+  const expandCompaction = Boolean(activeHighlightId && (activeHighlightId.startsWith('compaction-') || activeHighlightId.startsWith('review-')))
+  const frozenOpen = props.initialTab === 'recipes' || pendingDraftCount > 0 || activeHighlightId === 'recipes-panel' || activeHighlightId === 'ops-interconnect'
   const renderNavBtn = (item: (typeof SETTINGS_PRIMARY_SECTIONS)[number]) => (
     <button key={item.id} type="button" data-testid={`gov-nav-${item.id}`}
       aria-current={section === item.id ? 'page' : undefined}
@@ -190,7 +177,7 @@ export function GovernanceModal(props: {
       onClick={() => selectSection(item.id)}>
       {SECTION_ICONS[item.id]}
       <span className="gov-nav-item-label">{item.label}</span>
-      {item.id === 'recipes' && pendingDraftCount > 0 && (
+      {item.id === 'ops' && pendingDraftCount > 0 && (
         <span className="pill pill-brass tabular">{pendingDraftCount}</span>
       )}
     </button>
@@ -237,15 +224,6 @@ export function GovernanceModal(props: {
                     {SETTINGS_PRIMARY_SECTIONS.filter(s => s.navGroup === grp.id).map(renderNavBtn)}
                   </div>
                 ))}
-                <div className="gov-nav-group">
-                  <button type="button" className="gov-nav-item" data-testid="gov-nav-advanced-toggle"
-                    aria-expanded={advancedOpen} onClick={() => setAdvancedOpen(v => !v)}>
-                    {advancedOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                    <span className="gov-nav-item-label">高级</span>
-                    {!advancedOpen && pendingDraftCount > 0 && <span className="pill pill-brass tabular">{pendingDraftCount}</span>}
-                  </button>
-                  {advancedOpen && visibleAdvanced.map(renderNavBtn)}
-                </div>
               </nav>
             )}
 
@@ -270,31 +248,25 @@ export function GovernanceModal(props: {
             <div className="gov-main-body" ref={mainBodyRef}>
               <div className={`gov-main-inner${isWideContent ? ' is-wide-content' : ''}`}>
                 {msg && <div className="banner-info">{msg}</div>}
-                {section === 'general' && <SettingsAppearancePanel mode="all" settings={props.settings} onMessage={setMsg} onRefresh={props.onRefresh} />}
-                {section === 'personalization' && <SettingsPersonalizationPanel settings={props.settings} onMessage={setMsg} onRefresh={props.onRefresh} />}
-                {section === 'routing' && <SettingsRoutingPanel settings={props.settings} providers={props.providers} harnesses={props.harnesses} onNavigate={selectSection} onMessage={setMsg} onRefresh={props.onRefresh} />}
-                {section === 'harnesses' && <SettingsTab initialSubTab="harnesses" hideSubTabs settings={props.settings} providers={props.providers} harnesses={props.harnesses} onMessage={setMsg} onRefresh={props.onRefresh} />}
-                {section === 'compaction' && <SettingsCompactionPanel settings={props.settings} providers={props.providers} harnesses={props.harnesses} onMessage={setMsg} onRefresh={props.onRefresh} />}
-                {section === 'workspaces' && <SettingsWorkspacesPanel workspaces={props.settings.workspaces} onNavigate={selectSection} onMessage={setMsg} onRefresh={props.onRefresh} />}
-                {section === 'connectors' && <div className="gov-section" data-setting-id="connectors-panel"><ConnectorsTab initialSubTab={subConnectors} onMessage={setMsg} /></div>}
-                {section === 'vault' && <SettingsVaultPanel onMessage={setMsg} />}
-                {section === 'skills' && <div className="gov-section" data-setting-id="skills-panel"><SkillsPanel onMessage={setMsg} /></div>}
-                {section === 'recipes' && (
-                  <div className="gov-section" data-setting-id="recipes-panel">
-                    <WorkflowRecipesTab recipes={props.workflows} workspaces={props.settings.workspaces} initialDraft={props.draftRecipe}
-                      onMessage={setMsg} onRefresh={props.onRefresh} onStartedRun={() => { props.onClose(); props.onStartedWorkflow() }} onConsumeDraft={props.onConsumeDraft} />
-                  </div>
-                )}
-                {section === 'permissions' && <SettingsPermissionsPanel settings={props.settings} workflows={props.workflows} onMessage={setMsg} onRefresh={props.onRefresh} />}
-                {section === 'memory' && <div className="gov-section" data-setting-id="memory-panel"><MemoryTab settings={props.settings} onRefresh={props.onRefresh} onMessage={setMsg} /></div>}
-                {section === 'modules' && <div className="gov-section" data-setting-id="modules-panel"><ModulesTab initialSubTab="modules" advancedMode={props.advancedMode} defaultExpandAdvanced={props.defaultExpandAdvanced} onMessage={setMsg} /></div>}
-                {section === 'ops' && (
-                  <div className="gov-section" data-setting-id="ops-panel">
-                    <SettingsOpsPanel settings={props.settings} onMessage={setMsg} onRefresh={props.onRefresh} />
-                    <SettingsInterconnectCard onMessage={setMsg} />
-                    <SettingsNotificationsPanel onMessage={setMsg} />
-                  </div>
-                )}
+                <GovernanceSectionContent
+                  section={section}
+                  settings={props.settings}
+                  providers={props.providers}
+                  harnesses={props.harnesses}
+                  workflows={props.workflows}
+                  draftRecipe={props.draftRecipe}
+                  subConnectors={subConnectors}
+                  subSkills={subSkills}
+                  expandCompaction={expandCompaction}
+                  frozenOpen={frozenOpen}
+                  advancedMode={props.advancedMode}
+                  defaultExpandAdvanced={props.defaultExpandAdvanced}
+                  onSelectSection={selectSection}
+                  onMessage={setMsg}
+                  onRefresh={props.onRefresh}
+                  onStartedWorkflow={() => { props.onClose(); props.onStartedWorkflow() }}
+                  onConsumeDraft={props.onConsumeDraft}
+                />
               </div>
             </div>
           </section>

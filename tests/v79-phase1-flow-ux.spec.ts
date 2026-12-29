@@ -10,7 +10,6 @@ import {
   hasLiveUnmergedDiff, isThreadPendingReview, pruneReviewedMap,
   readReviewedMap, threadReviewFingerprint, writeReviewedMap,
 } from '../app/src/lib/thread-review-state.ts'
-import { projectThreadsToStudio } from '../app/src/components/studio/project-threads.ts'
 import type {
   DoctorReport, HarnessProbe, SwarmSummaryView, ThreadRecord, ThreadTimelineItem, WorkflowRecipe, WorkflowRunRecord,
 } from '../app/src/types.ts'
@@ -144,9 +143,12 @@ describe('v79 Phase 1 flow UX: calm auto-surface, doctor, rescue bar, and pendin
       onClose: vi.fn(),
       onRefresh: vi.fn(),
     })
-    const recipeTab = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('工作流配方'))
-    expect(recipeTab).toBeDefined()
-    expect(recipeTab?.textContent).toContain('1')
+    const opsTab = host.querySelector('[data-testid="gov-nav-ops"]') as HTMLButtonElement
+    expect(opsTab).toBeTruthy()
+    expect(opsTab.textContent).toContain('1')
+    await React.act(async () => { opsTab.click() })
+    expect((host.querySelector('[data-testid="gov-frozen-experiments"]') as HTMLDetailsElement).open).toBe(true)
+    expect(host.textContent).toContain('自动起草流')
   })
 
   it('renders WorkflowDraftBanner for agent drafts, enables via POST /api/workflows/:id/enabled, and supports dismiss', async () => {
@@ -344,9 +346,17 @@ describe('v79 Phase 1 flow UX: calm auto-surface, doctor, rescue bar, and pendin
     writeReviewedMap({ 'th-rev': fp, stale: 'x' })
     expect(pruneReviewedMap(readReviewedMap(), [thReview])).toEqual({ 'th-rev': fp })
 
-    // Studio compatibility when reviewedThreads omitted vs passed
-    expect(projectThreadsToStudio({ threads: [thReview], rulings: [], secBusy: false }).snapshot.workers[0]?.tag).toBe('codex')
-    expect(projectThreadsToStudio({ threads: [thReview], reviewedThreads: {}, rulings: [], secBusy: false }).feed[0]?.pendingReview).toBe(true)
+    // StatusWall compatibility when reviewedThreads omitted vs passed
+    const { projectToStatusWall } = await loadMod<{
+      projectToStatusWall: (i: {
+        threads: readonly ThreadRecord[]
+        reviewedThreads?: Readonly<Record<string, string>>
+        rulings: readonly never[]
+        secBusy: boolean
+      }) => { columns: Record<'needs_you' | 'running' | 'waiting_dormant' | 'completed', readonly { harness?: string; pendingReview?: boolean; tag: string }[]> }
+    }>('app/src/components/observability/status-wall-model.ts')
+    expect(projectToStatusWall({ threads: [thReview], rulings: [], secBusy: false }).columns.completed[0]?.harness).toBe('codex')
+    expect(projectToStatusWall({ threads: [thReview], reviewedThreads: {}, rulings: [], secBusy: false }).columns.completed[0]).toMatchObject({ pendingReview: true, tag: '待验收' })
 
     const { ThreadSidebar } = await loadMod<{ ThreadSidebar: unknown }>('app/src/components/sidebar/ThreadSidebar.tsx')
     const sbMount = await mountComp(ThreadSidebar, {
@@ -375,17 +385,18 @@ describe('v79 Phase 1 flow UX: calm auto-surface, doctor, rescue bar, and pendin
     expect(sbMount.host.querySelector('.pulse-dot.is-review')).toBeNull()
     expect(sbMount.host.textContent).not.toContain('待验收')
 
-    // PixelStudioPane jumps directly to 'changes' when clicking pendingReview entry
-    const { PixelStudioPane } = await loadMod<{ PixelStudioPane: unknown }>('app/src/components/studio/PixelStudioPane.tsx')
-    const onOpenThreadStudio = vi.fn()
-    const psMount = await mountComp(PixelStudioPane, {
-      theme: 'dark', threads: [thReview], reviewedThreads: {}, rulings: [], secBusy: false, focusBadgeCount: 0,
-      onOpenThread: onOpenThreadStudio, onOpenFocus: vi.fn(),
+    // StatusWallBoard jumps directly to 'changes' when clicking pendingReview diff button
+    const { StatusWallBoard } = await loadMod<{ StatusWallBoard: unknown }>('app/src/components/observability/StatusWallBoard.tsx')
+    const onOpenThreadWall = vi.fn()
+    const wallProj = projectToStatusWall({ threads: [thReview], reviewedThreads: {}, rulings: [], secBusy: false })
+    const wallMount = await mountComp(StatusWallBoard, {
+      columns: wallProj.columns,
+      onOpenThread: onOpenThreadWall, onOpenFocus: vi.fn(),
     })
-    expect(psMount.host.textContent).toContain('待验收')
-    const rowBtn = psMount.host.querySelector('.studio-shortcut-row') as HTMLButtonElement
-    await React.act(async () => { rowBtn.click() })
-    expect(onOpenThreadStudio).toHaveBeenCalledWith('th-rev', 'changes')
+    expect(wallMount.host.textContent).toContain('待验收')
+    const diffBtn = wallMount.host.querySelector('[data-testid="wall-diff-th-rev"]') as HTMLButtonElement
+    await React.act(async () => { diffBtn.click() })
+    expect(onOpenThreadWall).toHaveBeenCalledWith('th-rev', 'changes')
 
     // DesktopSessionStage keeps LiveActivityBar in changes view & DiffDockThreadPane shows rework banner
     const fetchMock = vi.fn().mockImplementation((url: string) => {

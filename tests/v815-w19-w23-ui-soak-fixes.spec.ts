@@ -202,7 +202,7 @@ describe('v8.15 W19-W23 UI, SSE Retry & Mobile Hitbox Fixes [MECH-046]', () => {
     const { searchSettingsCatalog } = await loadMod<{ searchSettingsCatalog: (q: string) => Array<{ id: string; sectionId: string }> }>('app/src/lib/settings-catalog.ts')
     for (const q of ['Tailscale', '远程', '中继', '手机配对']) {
       const hits = searchSettingsCatalog(q)
-      expect(hits.some(h => h.id === 'ops-remote-access' && h.sectionId === 'ops'), `query=${q}`).toBe(true)
+      expect(hits.some(h => h.id === 'ops-remote-access' && h.sectionId === 'remote'), `query=${q}`).toBe(true)
     }
     const mobileCss = readFileSync(join(process.cwd(), 'app/src/styles/mobile.css'), 'utf8')
     const govCss = readFileSync(join(process.cwd(), 'app/src/styles/governance.css'), 'utf8')

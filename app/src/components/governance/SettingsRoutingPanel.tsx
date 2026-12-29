@@ -5,9 +5,11 @@ import { govApi } from '../../lib/api-gov'
 import { requestGovSection, type GovSectionId } from '../../lib/gov-deep-link'
 import type { AppSettings, HarnessProbe, ProviderSummary, RoleModelsConfig, RoleModelTarget, RoutingPoolSummary } from '../../types'
 import { ModelPickerPopover } from '../model-picker/ModelPickerPopover'
+import { ModelCatalogSection } from './ModelCatalogSection'
 import { RoutingPoolsSection } from './RoutingPoolsSection'
 import { RoutingProvidersSection } from './RoutingProvidersSection'
 import { SegmentedControl, type SegmentedOption } from './SegmentedControl'
+import { SettingsCompactionPanel } from './SettingsCompactionPanel'
 import { SubagentRoutingSection } from './SubagentRoutingSection'
 
 const THINKING_OPTIONS: readonly SegmentedOption<string>[] = [
@@ -60,6 +62,7 @@ export function SettingsRoutingPanel(props: {
   readonly settings: AppSettings
   readonly providers: readonly ProviderSummary[]
   readonly harnesses: readonly HarnessProbe[]
+  readonly expandCompaction?: boolean
   readonly onNavigate?: (section: GovSectionId, highlightSettingId?: string) => void
   readonly onMessage: (msg: string) => void
   readonly onRefresh: () => void
@@ -70,7 +73,12 @@ export function SettingsRoutingPanel(props: {
   const [roleFallbacks, setRoleFallbacks] = useState<Record<string, string>>(() => initRoleMap(incomingModels, c => c.fallback ? `${c.fallback.provider}::${c.fallback.model}` : ''))
   const [roleThinking, setRoleThinking] = useState<Record<string, string>>(() => initRoleMap(incomingModels, c => c.thinkingLevel ?? ''))
   const [expandedFallbacks, setExpandedFallbacks] = useState<Record<string, boolean>>({})
+  const [compactionOpen, setCompactionOpen] = useState(Boolean(props.expandCompaction))
   const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    if (props.expandCompaction) setCompactionOpen(true)
+  }, [props.expandCompaction])
 
   useEffect(() => {
     void govApi.listRoutingPools().then(list => setPools(Array.isArray(list) ? list : [])).catch(() => undefined)
@@ -125,6 +133,7 @@ export function SettingsRoutingPanel(props: {
 
   return (
     <div className="gov-section">
+      <ModelCatalogSection providers={props.providers} harnesses={props.harnesses} />
       <SubagentRoutingSection settings={props.settings} onMessage={props.onMessage} onRefresh={props.onRefresh} />
       <section className="gov-section">
         <div className="gov-section-head">
@@ -209,14 +218,17 @@ export function SettingsRoutingPanel(props: {
       <RoutingProvidersSection providers={props.providers} onMessage={props.onMessage} onRefresh={props.onRefresh} />
       <RoutingPoolsSection providers={props.providers} onMessage={props.onMessage} onPoolsChange={setPools} onRefresh={props.onRefresh} />
 
+      <details className="gov-details" open={compactionOpen} onToggle={e => setCompactionOpen((e.currentTarget as HTMLDetailsElement).open)}>
+        <summary>上下文自动压缩与独立复核策略</summary>
+        <div className="gov-details-body">
+          <SettingsCompactionPanel settings={props.settings} providers={props.providers} harnesses={props.harnesses} onMessage={props.onMessage} onRefresh={props.onRefresh} />
+        </div>
+      </details>
+
       <section className="gov-section">
         <div className="gov-pref-list">
           <button type="button" className="gov-nav-item" data-testid="routing-drill-harnesses" onClick={() => jumpToGov('harnesses')}>
-            <span className="gov-nav-item-label">执行器与预设</span>
-            <ChevronRight size={14} aria-hidden="true" />
-          </button>
-          <button type="button" className="gov-nav-item" data-testid="routing-drill-compaction" onClick={() => jumpToGov('compaction')}>
-            <span className="gov-nav-item-label">上下文与复核</span>
+            <span className="gov-nav-item-label">原生执行器与能力矩阵</span>
             <ChevronRight size={14} aria-hidden="true" />
           </button>
         </div>

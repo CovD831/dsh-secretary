@@ -141,7 +141,7 @@ export const api = {
   // Secretary & Tasks & Rulings (严格对齐 http-server.ts 返回 { items } 契约)
   getFeed: (limit = 150) => request<{ items?: FeedEntry[]; entries?: FeedEntry[]; latestSeq?: number }>(`/api/feed?limit=${limit}`)
     .then(r => ({ items: r.items ?? r.entries ?? [], latestSeq: r.latestSeq ?? 0 })),
-  sendSecretaryChat: (text: string, opts?: { workspaceId?: string; files?: string[]; attachmentIds?: string[]; clientMsgId?: string }) =>
+  sendSecretaryChat: (text: string, opts?: { workspaceId?: string; files?: string[]; attachmentIds?: string[]; clientMsgId?: string; mode?: 'fast' | 'plan' }) =>
     request<unknown>('/api/chat', {
       method: 'POST',
       body: JSON.stringify({
@@ -150,6 +150,7 @@ export const api = {
         ...(opts?.files?.length ? { files: opts.files } : {}),
         ...(opts?.attachmentIds?.length ? { attachmentIds: opts.attachmentIds } : {}),
         ...(opts?.clientMsgId ? { clientMsgId: opts.clientMsgId } : {}),
+        ...(opts?.mode ? { mode: opts.mode } : {}),
       }),
     }),
   steerSecretaryChat: (text: string, mode: 'steer' | 'followUp' = 'steer') => request<unknown>('/api/chat/steer', { method: 'POST', body: JSON.stringify({ text, mode }) }),

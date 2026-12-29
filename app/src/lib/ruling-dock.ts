@@ -9,7 +9,7 @@ export interface RulingDockSeen {
   readonly carried: boolean
 }
 
-export type RulingDockIgnoreWhy = 'repeat' | 'cooldown' | 'covered' | 'high_risk' | 'options'
+export type RulingDockIgnoreWhy = 'repeat' | 'cooldown' | 'covered' | 'high_risk' | 'options' | 'prereq' | 'proposal'
 
 export type RulingDockDecision =
   | { readonly action: 'passthrough' }
@@ -37,7 +37,7 @@ export function isImeComposing(ev: {
 }
 
 export function isToolLikeApproval(ruling: RulingItem): boolean {
-  if (ruling.kind === 'secretary_ask') return false
+  if (ruling.kind === 'secretary_ask' || ruling.kind === 'blocked_prereq' || ruling.kind === 'proposal') return false
   if (ruling.kind === 'tool_approval') return true
   return ruling.toolName === 'workflow.gate' || !(ruling.options && ruling.options.length > 0)
 }
@@ -80,6 +80,8 @@ export function decideRulingDockAction(
 
   const elapsed = input.seen && input.seen.rulingId === ruling.id ? (input.now - input.seen.shownAt) : 0
   if (elapsed < RULING_DOCK_COOLDOWN_MS) return { action: 'ignore', why: 'cooldown' }
+  if (ruling.kind === 'blocked_prereq') return { action: 'ignore', why: 'prereq' }
+  if (ruling.kind === 'proposal') return { action: 'ignore', why: 'proposal' }
   if (ruling.kind !== 'tool_approval' && ruling.options && ruling.options.length > 0) {
     return { action: 'ignore', why: 'options' }
   }
@@ -98,6 +100,8 @@ export function rulingDockIdleHint(ruling: RulingItem, carried: boolean, hasPost
     return ruling.toolName === 'workflow.gate' ? '按 Enter 附带这段理由中止' : '按 Enter 附带这段理由拒绝'
   }
   if (carried) return '卡片出现前已写好的内容，按 Enter 照常发送/排队'
+  if (ruling.kind === 'blocked_prereq') return '缺件阻塞：请点击上方卡片补齐后点已补齐续跑'
+  if (ruling.kind === 'proposal') return '异步建议：请在上方或收件箱中点击采纳或忽略'
   if (ruling.kind !== 'tool_approval' && ruling.options && ruling.options.length > 0) {
     return '请在上方卡片直接点击一个选项'
   }
@@ -113,5 +117,7 @@ export function rulingDockIgnoreHint(why: RulingDockIgnoreWhy): string {
     case 'covered': return '当前有浮层遮挡，请先关闭弹窗后再操作'
     case 'high_risk': return '高危或单次审批需点击按钮或按 ⌘/Ctrl+Enter 确认'
     case 'options': return '多选提问请直接点击上方选项按钮'
+    case 'prereq': return '缺件阻塞需点击上方卡片补齐后点已补齐续跑'
+    case 'proposal': return '异步建议请在收件箱中点击采纳或忽略'
   }
 }

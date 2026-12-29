@@ -17,6 +17,7 @@ export function isComposerCovered(doc?: Document | null): boolean {
 
 export interface UseRulingDockGuardInput {
   readonly topRuling?: RulingItem
+  readonly pendingRulings?: readonly RulingItem[]
   readonly draftValue: string
   readonly hasAttachments: boolean
   readonly onDraftChange: (v: string) => void
@@ -25,7 +26,11 @@ export interface UseRulingDockGuardInput {
 }
 
 export function useRulingDockGuard(input: UseRulingDockGuardInput) {
-  const { topRuling, draftValue, hasAttachments, onDraftChange, onResolveRuling, clearTextarea } = input
+  const { draftValue, hasAttachments, onDraftChange, onResolveRuling, clearTextarea } = input
+  const [dockIdx, setDockIdx] = useState(0)
+  const rulingList = input.pendingRulings ?? (input.topRuling ? [input.topRuling] : [])
+  const safeIdx = rulingList.length > 0 ? Math.min(dockIdx, rulingList.length - 1) : 0
+  const topRuling = rulingList[safeIdx]
   const draftRef = useRef(draftValue)
   draftRef.current = draftValue
   const seenRef = useRef<RulingDockSeen | null>(null)
@@ -162,6 +167,8 @@ export function useRulingDockGuard(input: UseRulingDockGuardInput) {
     markDraftCleared,
     markDraftCarried,
     dockProps: {
+      activeIndex: safeIdx,
+      onSelectIndex: setDockIdx,
       hintText,
       announceText,
       rejectReason: postDraftReason,

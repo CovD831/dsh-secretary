@@ -5,7 +5,7 @@ import { api } from '../../lib/api'
 import type { ApprovalGrantScope, AttachmentRef, HarnessProbe, ProviderSummary, QueuedMessage, RulingItem, ThreadRecord, WorkflowRecipe } from '../../types'
 import { SLASH_COMMANDS } from '../composer/composer-commands'
 import { RulingOptions } from '../composer/RulingOptions'
-import { COMPOSER_FILE_ACCEPT, isSupportedUploadFile, type ComposerContextProps, type ComposerSendPayload } from '../composer/types'
+import { COMPOSER_FILE_ACCEPT, isSupportedUploadFile, type ComposerContextProps, type ComposerSendPayload, type SecretaryBrainMode } from '../composer/types'
 import { MobileWorkspaceSheet } from './MobileComposerContextSheets'
 import { MobileAtFileSheet, MobileModelSheet, MobileQuickCommandsSheet } from './MobileComposerSheets'
 
@@ -22,6 +22,8 @@ interface MobileComposerProps {
   readonly pendingRulings: readonly RulingItem[]
   readonly draftValue: string
   readonly attachedFiles: readonly string[]
+  readonly secretaryMode?: SecretaryBrainMode
+  readonly onSecretaryModeChange?: (mode: SecretaryBrainMode) => void
   readonly composerContext?: ComposerContextProps
   readonly onAttachedFilesChange: (fn: (prev: string[]) => string[]) => void
   readonly onDraftChange: (val: string) => void
@@ -77,8 +79,10 @@ export function MobileComposer(props: MobileComposerProps) {
     const text = (textOverride ?? props.draftValue).trim()
     if (!text || uploading) return
     if (voice.recording) voice.stopVoice(false)
+    let sendMode = props.mode === 'secretary' ? (props.secretaryMode ?? 'fast') : undefined
     if (text.startsWith('/')) {
       const [cmd, ...rest] = text.split(/\s+/)
+      if (props.mode === 'secretary' && cmd!.toLowerCase() === '/plan') { sendMode = 'plan'; props.onSecretaryModeChange?.('plan') }
       if (!textOverride) props.onDraftChange('')
       const handled = await props.onSlashAction(cmd!.toLowerCase(), rest.join(' '))
       if (handled) return
@@ -87,7 +91,7 @@ export function MobileComposer(props: MobileComposerProps) {
     const attachmentIds = attachments.map(a => a.id)
     if (!textOverride) { props.onDraftChange(''); props.onAttachedFilesChange(() => []); setAttachments([]) }
     try {
-      await props.onSend({ text, delivery: props.busy ? (props.canSteer ? 'steer' : 'queue') : 'auto', files, attachmentIds, workspaceId: effectiveWsId })
+      await props.onSend({ text, delivery: props.busy ? (props.canSteer ? 'steer' : 'queue') : 'auto', files, attachmentIds, workspaceId: effectiveWsId, ...(sendMode ? { secretaryMode: sendMode } : {}) })
     } catch (e) {
       if (!textOverride) props.onDraftChange(text)
       props.onToast(e instanceof Error ? e.message : String(e))
@@ -185,6 +189,16 @@ export function MobileComposer(props: MobileComposerProps) {
                 <ChevronDown size={12} />
               </button>
             ) : null}
+            {props.mode === 'secretary' && props.onSecretaryModeChange && (
+              <button
+                type="button"
+                className={`mob-pod-pill${props.secretaryMode === 'plan' ? ' is-pinned' : ''}`}
+                data-testid="mob-brain-mode-btn"
+                onClick={() => props.onSecretaryModeChange?.(props.secretaryMode === 'plan' ? 'fast' : 'plan')}
+              >
+                {props.secretaryMode === 'plan' ? '深谋' : '快答'}
+              </button>
+            )}
             <button type="button" className="mob-pod-pill" onClick={() => setSheet('quick')}>
               <Zap size={12} /> 快捷
             </button>

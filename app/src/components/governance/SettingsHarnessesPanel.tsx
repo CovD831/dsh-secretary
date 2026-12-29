@@ -5,6 +5,7 @@ import { govApi } from '../../lib/api-gov'
 import type { AppSettings, HarnessHandshakeResult, HarnessProbe, HarnessReadiness, ProviderSummary, RoutingPoolSummary, WorkerHarnessId } from '../../types'
 import { HarnessIcon, harnessDisplayName } from '../HarnessIcon'
 import { HarnessOverrideEditor } from './HarnessOverrideEditor'
+import { HarnessParityMatrix } from './HarnessParityMatrix'
 
 const DEFAULT_ROLES: ReadonlyArray<readonly ['coding' | 'readonly' | 'diffReview', string]> = [
   ['coding', '编码实施默认'],
@@ -256,6 +257,7 @@ export function SettingsHarnessesPanel(props: {
           </div>
         </details>
       )}
+      <HarnessParityMatrix probes={probes} />
     </div>
   )
 }

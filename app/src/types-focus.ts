@@ -252,3 +252,18 @@ export interface WorkItemRecord {
   readonly updatedAt: string
   readonly closedAt?: string
 }
+
+export type RulingKind = 'tool_approval' | 'secretary_ask' | 'blocked_prereq' | 'proposal'
+export type BlockedPrereqKind = 'missing_key' | 'auth_expired' | 'budget_exhausted' | 'rate_limited'
+
+export interface ThreadBlockedPrereq {
+  readonly kind: BlockedPrereqKind
+  readonly assetId?: string
+  readonly message: string
+  readonly rulingId?: string
+}
+
+export type AssetPolicyTier = 'readonly' | 'standard' | 'strict'
+export type AssetPolicyScopeKind = 'connector' | 'model' | 'mcp'
+export type AssetHealthStatus = 'ready' | 'needs_auth' | 'degraded' | 'unmeasured'
+export type ModelModality = 'text' | 'code' | 'image' | 'video' | 'audio' | 'embedding'

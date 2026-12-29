@@ -55,6 +55,15 @@ function extractRecalledMemories(meta?: Record<string, unknown>): readonly Recal
   )
 }
 
+function formatBrainSourceLabel(meta?: Record<string, unknown>): string | null {
+  const raw = typeof meta?.sourceBrain === 'string' ? meta.sourceBrain.trim() : ''
+  const isPlan = meta?.brainMode === 'plan' || Boolean(raw)
+  if (!isPlan) return null
+  if (raw === 'agy') return '深谋 · agy'
+  if (raw === 'flagship' || raw === 'pi-flagship') return '深谋 · 旗舰'
+  return raw ? `深谋 · ${raw}` : '深谋'
+}
+
 export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedProps) {
   const taskMap = useMemo(() => new Map((props.tasks ?? []).map(t => [t.id, t])), [props.tasks])
   const threadMap = useMemo(() => new Map((props.threads ?? []).map(t => [t.id, t])), [props.threads])
@@ -144,10 +153,12 @@ export const SecretaryFeed = memo(function SecretaryFeed(props: SecretaryFeedPro
         const parallelBatch = entry.role === 'secretary' && entry.kind === 'message' && !hasDeliveryBar
           ? dispatchBatches.get(entry.id)
           : undefined
+        const brainSourceLabel = !isSystem ? formatBrainSourceLabel(entry.meta) : null
         return (
           <article key={entry.id} className="msg-assistant">
             <div className="msg-meta">
               <span className="pill pill-sage">{isSystem ? '系统' : '总秘'}</span>
+              {brainSourceLabel && <span className="pill pill-slate" data-testid="sec-brain-source">{brainSourceLabel}</span>}
               {entry.kind === 'delivery' && <button type="button" className="btn btn-ghost btn-xs" onClick={() => props.onOpenTask?.(entry.taskId)}>查看交付 <ChevronRight size={12} /></button>}
               {canAnnotate && <button type="button" className="btn btn-ghost btn-xs" onClick={() => setAnnotatingId(isAnnotating ? null : entry.id)}>{isAnnotating ? '退出批注' : '逐段批注'}</button>}
             </div>

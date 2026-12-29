@@ -49,8 +49,8 @@ export function SettingsNotificationsPanel(props: { readonly onMessage: (msg: st
 
   const reload = useCallback(async () => {
     const res = await p1Api.listNotifications()
-    setItems(res.items)
-    setLogs(res.logs)
+    setItems(Array.isArray(res?.items) ? res.items : [])
+    setLogs(Array.isArray(res?.logs) ? res.logs : [])
   }, [])
 
   useEffect(() => {
@@ -86,7 +86,7 @@ export function SettingsNotificationsPanel(props: { readonly onMessage: (msg: st
         ...(kind === 'telegram' && chatId.trim() ? { chatId: chatId.trim() } : {}),
         ...(kind !== 'telegram' && secret.trim() ? { secret: secret.trim() } : {}),
       })
-      setItems(res.items)
+      setItems(Array.isArray(res?.items) ? res.items : [])
       setWebhookUrl(''); setSecret(''); setFormOpen(false)
       props.onMessage(`已保存推送渠道「${res.channel.name}」`)
     } catch (e) {
@@ -98,7 +98,7 @@ export function SettingsNotificationsPanel(props: { readonly onMessage: (msg: st
     props.onMessage('')
     try {
       const res = await p1Api.saveNotification(c.id, { kind: c.kind, events: c.events, enabled: !c.enabled })
-      setItems(res.items)
+      setItems(Array.isArray(res?.items) ? res.items : [])
       props.onMessage(`已${c.enabled ? '停用' : '启用'}推送渠道「${c.name}」`)
     } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
   }
@@ -123,7 +123,7 @@ export function SettingsNotificationsPanel(props: { readonly onMessage: (msg: st
     setArmedDeleteId(null); props.onMessage('')
     try {
       const res = await p1Api.deleteNotification(targetId)
-      setItems(res.items)
+      setItems(Array.isArray(res?.items) ? res.items : [])
       props.onMessage(`已删除推送渠道「${targetId}」`)
     } catch (e) { props.onMessage(e instanceof Error ? e.message : String(e)) }
   }

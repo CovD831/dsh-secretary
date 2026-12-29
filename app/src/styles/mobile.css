@@ -973,8 +973,10 @@
   .mob-composer { padding-left: 8px; padding-right: 8px; }
   .mob-pod-toolbar { gap: 4px; padding: 4px 6px 6px; }
   .mob-pod-tools { gap: 4px; }
-  .mob-pod-pill { flex: 0 1 auto; min-width: 56px; max-width: 108px; padding: 0 8px; }
+  .mob-pod-pill { flex: 0 0 auto; min-width: 56px; max-width: 108px; padding: 0 7px; }
+  .mob-pod-pill[data-testid="mob-device-btn"] { min-width: 64px; max-width: 68px; }
   .mob-pod-pill[data-testid="mob-workspace-btn"] { flex-shrink: 0; }
+  .mob-pod-pill[data-testid="mob-brain-mode-btn"] { flex: 0 0 auto; min-width: 44px; justify-content: center; padding: 0 8px; }
   .sec-delivery-actions .btn-xs,
   .task-detail-nav .btn-xs,
   .task-subtabs .btn-xs,

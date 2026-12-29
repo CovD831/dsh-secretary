@@ -10,7 +10,7 @@ import type {
   SwarmPostView, SwarmSummaryView, TaskDetailTab, TaskRecord, ThreadRecord, ThreadTimelineItem, WatchItem, WorkItemRecord, WorkflowRecipe, WorkflowRunRecord, WorkspaceDef,
 } from '../../types'
 import { SwarmBoardPanel } from '../dock/SwarmBoardPanel'
-import type { ComposerContextProps, ComposerSendPayload } from '../composer/types'
+import type { ComposerContextProps, ComposerSendPayload, SecretaryBrainMode } from '../composer/types'
 import type { GovTabId } from '../governance/GovernanceModal'
 import { MobileAgentsHome } from './MobileAgentsHome'
 import { MobileFocusScreen } from './MobileFocusScreen'
@@ -58,6 +58,8 @@ interface MobileWorkbenchShellProps {
   readonly focusBadgeCount: number
   readonly activeSwarmsCount: number
   readonly draftValue: string
+  readonly secretaryMode?: SecretaryBrainMode
+  readonly onSecretaryModeChange?: (mode: SecretaryBrainMode) => void
   readonly composerContext?: ComposerContextProps
   readonly memoryAttention?: readonly MemoryAttentionView[]
   readonly evalProposals?: readonly EvalProposalItem[]
@@ -189,6 +191,7 @@ export function MobileWorkbenchShell(props: MobileWorkbenchShellProps) {
           pendingRulings={props.rulings} attentionCount={props.focusBadgeCount} advancedMode={adv}
           secBusy={props.secBusy} secStream={props.secStream} secTools={props.secTools} hasMore={props.hasMore}
           defaultWorkspaceId={props.workspaces[0]?.id} composerContext={props.composerContext} draftValue={props.draftValue}
+          secretaryMode={props.secretaryMode} onSecretaryModeChange={props.onSecretaryModeChange}
           onDraftChange={props.onDraftChange} onBack={props.onCloseSession} onLoadMore={props.onLoadMore}
           onOpenTask={(id, tab) => { returnToSessionRef.current = true; setFocusSubTabReq(s => ({ tab: 'tasks', detailTab: tab ?? 'brief', seq: s.seq + 1 })); props.onSelectTask(id ?? null); props.onSelectL1Tab('focus'); props.onCloseSession() }}
           onOpenThread={openSession}

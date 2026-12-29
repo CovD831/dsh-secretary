@@ -5,12 +5,11 @@ import { WORKER_HARNESS_IDS, type AgentProfile, type AppSettings, type Capabilit
 import { ModelPickerPopover } from '../model-picker/ModelPickerPopover'
 import { SegmentedControl, type SegmentedOption } from './SegmentedControl'
 import { SettingsHarnessesPanel } from './SettingsHarnessesPanel'
-import { SettingsNotificationsPanel } from './SettingsNotificationsPanel'
 import { SettingsOpsPanel } from './SettingsOpsPanel'
 import { SettingsRoutingPanel } from './SettingsRoutingPanel'
 import { SettingsWorkspacesPanel } from './SettingsWorkspacesPanel'
 
-type SettingsSubTab = 'harnesses' | 'routing' | 'workspaces' | 'ops' | 'notifications'
+type SettingsSubTab = 'harnesses' | 'routing' | 'workspaces' | 'ops'
 const CAP_OPTIONS: readonly CapabilityId[] = ['gflow', 'colab', 'web', 'github', 'cloudflare', 'ego', 'desktop']
 const CAP_LABELS: Partial<Record<CapabilityId, string>> = { ego: '受控浏览器', desktop: '受控桌面' }
 const ROLE_PRESETS = ['lead', 'ideator', 'executor', 'reviewer'] as const
@@ -90,7 +89,6 @@ export function SettingsTab(props: {
             ['routing', '模型与审批'],
             ['workspaces', `工作区 (${props.settings.workspaces.length})`],
             ['ops', '体检 · 联网 · 巡检'],
-            ['notifications', '推送通知'],
           ] as const).map(([k, label]) => (
             <button key={k} type="button" role="tab" className={`btn btn-xs btn-ghost${subTab === k ? ' is-active' : ''}`} onClick={() => setSubTab(k)}>
               {label}
@@ -218,10 +216,6 @@ export function SettingsTab(props: {
           onMessage={props.onMessage}
           onRefresh={props.onRefresh}
         />
-      )}
-
-      {subTab === 'notifications' && (
-        <SettingsNotificationsPanel onMessage={props.onMessage} />
       )}
     </div>
   )

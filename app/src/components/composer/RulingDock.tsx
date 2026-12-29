@@ -1,4 +1,5 @@
-/** 吸底拍板裁决条与排队消息条（无 Hook 纯视图，支持外部传入键盘提示与驳回理由）。 */
+/** 吸底拍板裁决条与排队消息条（无 Hook 纯视图，支持 1/N 队列切换、折叠详情、键盘提示与驳回理由）。 */
+import { ChevronLeft, ChevronRight } from 'lucide-react'
 import type { QueuedMessage, ResolveRulingFn, RulingItem, WorkflowRunRecord } from '../../types'
 import { stripInlineMarkdown } from '../../lib/summary-cleaner'
 import { RulingOptions } from './RulingOptions'
@@ -8,6 +9,9 @@ export interface RulingDockProps {
   readonly queuedMessages: readonly QueuedMessage[]
   readonly workflowRuns?: readonly WorkflowRunRecord[]
   readonly queueHeld?: boolean
+  readonly suppressed?: boolean
+  readonly activeIndex?: number
+  readonly onSelectIndex?: (idx: number) => void
   readonly hintText?: string
   readonly announceText?: string
   readonly rejectReason?: string
@@ -31,13 +35,18 @@ function findReworkableGate(runs: readonly WorkflowRunRecord[] | undefined, ruli
 }
 
 export function RulingDock(props: RulingDockProps) {
-  const topRuling = props.pendingRulings[0]
+  if (props.suppressed) return null
+  const total = props.pendingRulings.length
+  const safeIdx = total > 0 ? Math.min(Math.max(0, props.activeIndex ?? 0), total - 1) : 0
+  const topRuling = props.pendingRulings[safeIdx]
   if (!topRuling && props.queuedMessages.length === 0) return null
   const isWorkflowGate = topRuling?.toolName === 'workflow.gate'
+  const isPrereq = topRuling?.kind === 'blocked_prereq'
   const canRework = Boolean(isWorkflowGate && (topRuling?.canRework ?? findReworkableGate(props.workflowRuns, topRuling?.id)))
   const summaryText = topRuling?.inputSummary
     ? (isWorkflowGate ? cleanGateSummary(topRuling.inputSummary) : topRuling.inputSummary)
     : ''
+  const collapseSummary = Boolean(summaryText && (total >= 2 || summaryText.length > 120))
   const rejectNote = props.rejectReason?.trim() || undefined
   const rejectAction = () => void props.onResolveRuling(topRuling!.id, 'reject', false, undefined, undefined, rejectNote)
   return (
@@ -45,17 +54,34 @@ export function RulingDock(props: RulingDockProps) {
       {topRuling && (
         <div className="ruling-dock">
           <div className="ruling-dock-top">
-            <span>待拍板 ({props.pendingRulings.length}) · {topRuling.question}</span>
-            {isWorkflowGate
-              ? <span className="pill pill-brass">工作流门禁</span>
-              : topRuling.toolName && <span className="pill mono">{topRuling.toolName}</span>}
+            <span>待拍板 ({total}) · {topRuling.question}</span>
+            <span className="topbar-group">
+              {total >= 2 && props.onSelectIndex && (
+                <span className="topbar-group">
+                  <button type="button" className="btn btn-ghost btn-xs" data-testid="ruling-dock-prev" aria-label="上一条待拍板" onClick={() => props.onSelectIndex!((safeIdx - 1 + total) % total)}><ChevronLeft size={12} /></button>
+                  <span className="mono tabular">{safeIdx + 1}/{total}</span>
+                  <button type="button" className="btn btn-ghost btn-xs" data-testid="ruling-dock-next" aria-label="下一条待拍板" onClick={() => props.onSelectIndex!((safeIdx + 1) % total)}><ChevronRight size={12} /></button>
+                </span>
+              )}
+              {isWorkflowGate
+                ? <span className="pill pill-brass">工作流门禁</span>
+                : isPrereq ? <span className="pill pill-rust">缺件阻塞</span>
+                : topRuling.toolName && <span className="pill mono">{topRuling.toolName}</span>}
+            </span>
           </div>
           {summaryText && (isWorkflowGate
             ? <div className="ruling-gate-summary">{summaryText}</div>
-            : <pre className="tool-pre">{summaryText}</pre>)}
-          {topRuling.kind !== 'tool_approval' && topRuling.options && topRuling.options.length > 0 ? (
+            : collapseSummary
+              ? <details className="ruling-summary-fold"><summary>展开详情</summary><pre className="tool-pre">{summaryText}</pre></details>
+              : <pre className="tool-pre">{summaryText}</pre>)}
+          {isPrereq ? (
+            <div className="ruling-dock-actions">
+              <button type="button" className="btn btn-primary btn-xs" onClick={() => void props.onResolveRuling(topRuling.id, 'approve')}>已补齐续跑</button>
+              <button type="button" className="btn btn-danger btn-xs" onClick={rejectAction}>取消</button>
+            </div>
+          ) : topRuling.kind !== 'tool_approval' && topRuling.options && topRuling.options.length > 0 ? (
             <>
-              <RulingOptions options={topRuling.options} onSelect={optId => void (rejectNote ? props.onResolveRuling(topRuling.id, 'approve', false, undefined, optId, rejectNote) : props.onResolveRuling(topRuling.id, 'approve', false, undefined, optId))} />
+              <RulingOptions options={topRuling.options.slice(0, 3)} onSelect={optId => void (rejectNote ? props.onResolveRuling(topRuling.id, 'approve', false, undefined, optId, rejectNote) : props.onResolveRuling(topRuling.id, 'approve', false, undefined, optId))} />
               {rejectNote && <div className="ruling-dock-hint">附带备注：{rejectNote}</div>}
             </>
           ) : isWorkflowGate ? (

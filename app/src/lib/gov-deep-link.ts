@@ -1,4 +1,4 @@
-/** 治理与设置弹窗跨子页直达传递槽：供 ⌘K 与底栏微胶囊深链跳至 Skills / MCP / Doctor 或指定设置项。 */
+/** 治理与设置弹窗跨子页直达传递槽：供 ⌘K 与底栏微胶囊深链跳至指定分组与设置项。 */
 export interface GovSubTabMap {
   readonly modules: 'skills'
   readonly connectors: 'mcp' | 'accounts' | 'im-monitor'
@@ -13,10 +13,13 @@ export type GovSectionId =
   | 'general' | 'appearance' | 'interaction' | 'personalization'
   | 'routing' | 'harnesses' | 'compaction'
   | 'workspaces' | 'connectors' | 'vault' | 'skills' | 'recipes'
-  | 'permissions' | 'memory' | 'modules' | 'ops'
+  | 'permissions' | 'memory' | 'modules' | 'remote' | 'ops'
 
 export function normalizeGovSection(id: GovSectionId): GovSectionId {
-  return id === 'appearance' || id === 'interaction' ? 'general' : id
+  if (id === 'appearance' || id === 'interaction') return 'general'
+  if (id === 'compaction') return 'routing'
+  if (id === 'modules' || id === 'recipes') return 'ops'
+  return id
 }
 
 export interface GovSectionTarget {

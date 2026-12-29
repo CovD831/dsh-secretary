@@ -257,15 +257,11 @@ describe('v8.11 Zero-Terminal Desktop Host & In-App Restart', () => {
       return jsonResp({})
     }))
 
-    const { ConnectorsTab } = await loadMod<{ ConnectorsTab: unknown }>('app/src/components/governance/ConnectorsTab.tsx')
-    const host = await mount(React.createElement(ConnectorsTab, { onMessage: vi.fn() }))
+    const { SettingsRemotePanel } = await loadMod<{ SettingsRemotePanel: unknown }>('app/src/components/governance/SettingsRemotePanel.tsx')
+    const host = await mount(React.createElement(SettingsRemotePanel, { onMessage: vi.fn() }))
     await flush()
 
-    const imTab = findBtn(host, '群聊监控')
-    expect(imTab).toBeTruthy()
-    await React.act(async () => { imTab!.click() })
-    await flush()
-
+    expect(host.textContent).toContain('群聊监控')
     expect(host.querySelector('[data-testid="im-monitor-fda-guide"]')).toBeTruthy()
     await React.act(async () => { findBtn(host, '引导添加权限')!.click() })
     await flush()

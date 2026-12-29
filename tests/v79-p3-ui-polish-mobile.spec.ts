@@ -3,8 +3,6 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { buildCompactPlan } from '../app/src/components/studio/plans.ts'
-import { buildActors } from '../app/src/components/studio/scene.ts'
 import { isAnnotatablePlan, isSecretaryPlanMessage } from '../app/src/lib/plan-sections.ts'
 import { extractL1Conclusion } from '../app/src/lib/summary-cleaner.ts'
 import type { FeedEntry, TaskRecord, ThreadRecord } from '../app/src/types.ts'
@@ -583,11 +581,14 @@ describe('v7.9 Packet 3: UI polish, diff nav, rework snapshots & mobile parity',
     const { MobileSessionScreen } = await loadMod<{ MobileSessionScreen: unknown }>('app/src/components/mobile/MobileSessionScreen.tsx')
     const { TimelineList } = await loadMod<{ TimelineList: unknown }>('app/src/components/timeline/TimelineList.tsx')
 
-    // scene.ts de-jargon
-    const actors = buildActors(buildCompactPlan(), { secretary: 'idle', workers: [] }, { crewMode: true })
-    const secActor = actors.find(a => a.id === 'secretary')
-    expect(secActor?.subtitle).toBe('随时待命 · 统筹协调')
-    expect(secActor?.subtitle).not.toContain('物理零执行')
+    // StatusWall de-jargon & DesktopSessionStage label check
+    const { projectToStatusWall } = await loadMod<{
+      projectToStatusWall: (input: { threads: readonly ThreadRecord[]; rulings: readonly never[]; secBusy: boolean }) => { activeCount: number }
+    }>('app/src/components/observability/status-wall-model.ts')
+    expect(projectToStatusWall({ threads: [], rulings: [], secBusy: true }).activeCount).toBe(1)
+    const stageSrc = readFileSync(join(process.cwd(), 'app/src/components/DesktopSessionStage.tsx'), 'utf8')
+    expect(stageSrc).toContain('总秘 (零写入)')
+    expect(stageSrc).not.toContain('物理零执行')
 
     // MobileSessionScreen de-jargon
     const mobSec = await mountEl(React.createElement(MobileSessionScreen, {
@@ -657,7 +658,8 @@ describe('v7.9 Packet 3: UI polish, diff nav, rework snapshots & mobile parity',
       'app/src/components/timeline/SecretaryDeliveryBar.tsx': 295,
       'app/src/components/timeline/LiveActivityBar.tsx': 295,
       'app/src/components/timeline/TimelineList.tsx': 295,
-      'app/src/components/studio/scene.ts': 295,
+      'app/src/components/observability/StatusWallBoard.tsx': 295,
+      'app/src/components/observability/status-wall-model.ts': 295,
       'app/src/components/governance/GovernanceModal.tsx': 300,
       'app/src/components/mobile/MobileWorkbenchShell.tsx': 295,
       'app/src/components/mobile/MobileFocusScreen.tsx': 295,

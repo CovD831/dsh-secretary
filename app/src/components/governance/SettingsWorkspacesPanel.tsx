@@ -102,7 +102,7 @@ export function SettingsWorkspacesPanel(props: {
         <h3 className="gov-section-title">工作区（{props.workspaces.length}）</h3>
         <div className="topbar-group">
           <button type="button" className="btn btn-ghost btn-xs" data-testid="ws-jump-subagents" onClick={jumpToSubagents}>
-            子代理并发与递归在「模型」页设置
+            子代理并发与递归在「模型与生成」页设置
           </button>
           <button type="button" className="btn btn-ghost btn-xs" disabled={busy} onClick={() => void runGc()}>清理过期 Worktree</button>
         </div>
@@ -202,6 +202,22 @@ export function SettingsWorkspacesPanel(props: {
           </div>
         ))}
       </div>
+
+      <section className="gov-section" data-setting-id="media-library">
+        <div className="gov-section-head">
+          <h3 className="gov-section-title">素材库路径与回收</h3>
+          <button type="button" className="btn btn-ghost btn-xs" disabled={busy} onClick={() => {
+            setBusy(true)
+            void govApi.scanStorage()
+              .then(r => props.onMessage(`存储扫描完成：可回收 ${Math.round(r.reclaimableBytes / 1024)} KB`))
+              .catch(e => props.onMessage(e instanceof Error ? e.message : String(e)))
+              .finally(() => setBusy(false))
+          }}>扫描待回收产物</button>
+        </div>
+        <div className="gov-card">
+          <div className="gov-row-sub mono">存放路径：&lt;stateDir&gt;/media-blobs/（按内容寻址，不写入记忆 Git 仓，对编码工位仅开放只读 @引用）</div>
+        </div>
+      </section>
     </div>
   )
 }

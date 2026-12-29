@@ -11,7 +11,7 @@ const commentRatio = (src: string) => {
   return lines.length === 0 ? 0 : comments / lines.length
 }
 
-describe('v6.2 right visual viewport: Pixel Studio + L1 Remote Screen inside DiffDock', () => {
+describe('v6.2 right visual viewport: L1 Remote Screen inside DiffDock + v10.2 StatusWall wiring', () => {
   it('removes top-banner PixelStudioPane from DesktopSessionStage for 100% secretary height', () => {
     const stage = readRel('app/src/components/DesktopSessionStage.tsx')
     expect(stage).not.toContain('PixelStudioPane')
@@ -20,11 +20,10 @@ describe('v6.2 right visual viewport: Pixel Studio + L1 Remote Screen inside Dif
     expect(stage).toContain('<TimelineList')
   })
 
-  it('extends DiffDock with studio/screen visual viewport switcher, Bell focus jump, and lazy PixelStudioPane', () => {
+  it('extends DiffDock with screen visual viewport and Bell focus jump without PixelStudioPane', () => {
     const dock = readRel('app/src/components/dock/DiffDock.tsx')
-    expect(dock).toContain("'studio' | 'screen'")
-    expect(dock).toContain("lazy(() => import('../studio/PixelStudioPane'))")
-    expect(dock).toContain('像素工作室')
+    expect(dock).toContain("'focus' | 'diff' | 'swarms' | 'tasks' | 'workflows' | 'screen'")
+    expect(dock).not.toContain('PixelStudioPane')
     expect(dock).toContain('远程屏幕')
     expect(dock).toContain('<RemoteScreenPane')
     expect(dock).toContain("onTabChange('focus')")
@@ -47,39 +46,37 @@ describe('v6.2 right visual viewport: Pixel Studio + L1 Remote Screen inside Dif
     expect(screen).not.toMatch(/style\s*=|style=\{\{|cssText/)
   })
 
-  it('wires Topbar, App, ThreadSidebar, api.ts, PixelStudioPane, studio.css, and DESIGN.md consistently', () => {
+  it('wires Topbar, App, ThreadSidebar, api.ts, StatusWallBoard, observability.css, and DESIGN.md consistently', () => {
     const topbar = readRel('app/src/components/Topbar.tsx')
     const app = readRel('app/src/App.tsx')
     const sidebar = readRel('app/src/components/sidebar/ThreadSidebar.tsx')
     const apiSrc = readRel('app/src/lib/api.ts')
-    const studio = readRel('app/src/components/studio/PixelStudioPane.tsx')
-    const css = readRel('app/src/styles/studio.css')
+    const wall = readRel('app/src/components/observability/StatusWallBoard.tsx')
+    const css = readRel('app/src/styles/observability.css')
     const design = readRel('DESIGN.md')
 
     expect(topbar).toContain('Monitor')
     expect(topbar).toContain('onToggleViewport')
     expect(topbar).not.toContain('Building2')
-    expect(app).toContain("'dsh.viewport.mode'")
+    expect(app).toContain("useState<DockTabId>('focus')")
     expect(app).not.toContain('dsh.studio.open')
     expect(sidebar).toContain("props.dockOpen && props.dockTab === 'focus'")
     expect(apiSrc).toContain('getScreenStatus')
     expect(apiSrc).toContain('fetchScreenFrame')
     expect(apiSrc).toContain('resolveAssetUrl')
     expect(apiSrc).toContain('fetchAssetBlob')
-    expect(studio).toContain('现场动态')
-    expect(studio).toContain('.slice(0, 6)')
-    expect(studio).toContain('onClose?: () => void')
-    expect(css).toContain('height: 280px')
-    expect(css).toContain('aspect-ratio: 16 / 9')
-    expect(design).toContain('实景视口')
-    expect(design).toContain('远程屏幕')
+    expect(wall).toContain('status-wall-board')
+    expect(wall).toContain('Alt+1')
+    expect(css).toContain('.wall-grid')
+    expect(design).toContain('状态墙')
+    expect(design).toContain('网页速览')
   })
 
   it('enforces <= 300 non-empty lines, exact per-file caps, <= 15% comments, zero inline styles and hex colors', () => {
     const limits: Record<string, number> = {
       'app/src/components/dock/RemoteScreenPane.tsx': 185,
       'app/src/components/dock/DiffDock.tsx': 298,
-      'app/src/components/studio/PixelStudioPane.tsx': 175,
+      'app/src/components/observability/StatusWallBoard.tsx': 240,
       'app/src/components/DesktopSessionStage.tsx': 240,
       'app/src/components/Topbar.tsx': 225,
       'app/src/App.tsx': 295,
@@ -97,6 +94,6 @@ describe('v6.2 right visual viewport: Pixel Studio + L1 Remote Screen inside Dif
         expect(src, `${rel} hex color`).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
       }
     }
-    expect(readRel('app/src/styles/studio.css')).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
+    expect(readRel('app/src/styles/observability.css')).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
   })
 })

@@ -1,8 +1,7 @@
 /** 外部智能体互联与能力分享包控制卡：本机回环管理访问令牌与两步预览安全导入。 */
-import { Copy, KeyRound, Package, RefreshCw, ShieldCheck, Smartphone, X } from 'lucide-react'
+import { Copy, KeyRound, Package, RefreshCw, ShieldCheck, X } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { interconnectApi, type AgentPackSummary, type InterconnectOverview } from '../../lib/api-interconnect'
-import { MobilePairModal } from './MobilePairModal'
 
 async function copyText(text: string): Promise<boolean> {
   if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return false
@@ -19,7 +18,6 @@ export function SettingsInterconnectCard(props: { readonly onMessage: (msg: stri
   const [packName, setPackName] = useState('')
   const [packJson, setPackJson] = useState('')
   const [previewSummary, setPreviewSummary] = useState<AgentPackSummary | null>(null)
-  const [showPairModal, setShowPairModal] = useState(false)
 
   const reload = useCallback(async (silent = false) => {
     try {
@@ -111,20 +109,10 @@ export function SettingsInterconnectCard(props: { readonly onMessage: (msg: stri
   }
 
   const activeGrants = (overview?.grants ?? []).filter(g => !g.revoked)
-  const enabled = Boolean(overview?.config.enabled)
+  const enabled = Boolean(overview?.config?.enabled)
 
   return (
-    <>
-      <section className="gov-section" data-setting-id="ops-remote-access" data-testid="settings-remote-access-card">
-        <div className="gov-section-head">
-          <h3 className="gov-section-title">手机配对与远程接入</h3>
-          <button type="button" className="btn btn-xs" onClick={() => setShowPairModal(true)}>
-            <Smartphone size={12} /> 打开配对与组网
-          </button>
-        </div>
-        <div className="gov-row-sub">统一管理手机扫码配对、公网隧道、多设备中继、局域网监听与 Tailscale 跨机 SSH/A2A 组网。</div>
-      </section>
-      <section className="gov-section" data-setting-id="ops-interconnect" data-testid="settings-interconnect-card">
+    <section className="gov-section" data-setting-id="ops-interconnect" data-testid="settings-interconnect-card">
       <div className="gov-section-head">
         <h3 className="gov-section-title">外部智能体互联与能力包</h3>
         <div className="topbar-group">
@@ -146,9 +134,9 @@ export function SettingsInterconnectCard(props: { readonly onMessage: (msg: stri
 
         <div className="field-row">
           <input className="input" aria-label="访问令牌名称" value={grantName} onChange={e => setGrantName(e.target.value)} placeholder="授权名称（如 外部协作节点）" />
-          {(overview?.envoys.length ?? 0) > 1 && (
+          {(overview?.envoys?.length ?? 0) > 1 && (
             <select className="select" aria-label="目标外交分身" value={envoyId} onChange={e => setEnvoyId(e.target.value)}>
-              {overview!.envoys.map(ev => <option key={ev.id} value={ev.id}>{ev.name}</option>)}
+              {(overview?.envoys ?? []).map(ev => <option key={ev.id} value={ev.id}>{ev.name}</option>)}
             </select>
           )}
           <button type="button" className="btn btn-primary btn-xs" disabled={busy !== null} onClick={() => void handleIssueGrant()}>
@@ -229,7 +217,5 @@ export function SettingsInterconnectCard(props: { readonly onMessage: (msg: stri
         )}
       </div>
     </section>
-    {showPairModal && <MobilePairModal onClose={() => setShowPairModal(false)} onToast={props.onMessage} />}
-    </>
   )
 }

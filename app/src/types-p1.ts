@@ -1,49 +1,6 @@
-/** P1 强类型 REST 客户端 & DTO：右栏只读 GitHub、通知渠道、多执行器赛马、蜂群与移动端契约。 */
+/** P1 强类型 REST 客户端 & DTO：通知渠道、多执行器赛马、蜂群与移动端契约。 */
 import type { AcceptanceReport, MergePreflight, StructuredDiff, ThreadRecord, WorkerHarnessId } from './types.ts'
 export * from './types-mobile.ts'
-
-export interface GitHubIssueItem {
-  readonly number: number
-  readonly title: string
-  readonly state: string
-  readonly htmlUrl: string
-  readonly author: string
-  readonly labels: readonly string[]
-  readonly updatedAt: string
-  readonly bodyPreview: string
-}
-
-export interface GitHubCheckItem {
-  readonly name: string
-  readonly status: string
-  readonly conclusion: string | null
-  readonly detailsUrl?: string
-}
-
-export interface GitHubPrItem {
-  readonly number: number
-  readonly title: string
-  readonly state: string
-  readonly draft: boolean
-  readonly headRef: string
-  readonly baseRef: string
-  readonly headSha: string
-  readonly htmlUrl: string
-  readonly author: string
-  readonly updatedAt: string
-  readonly checkStatus: 'success' | 'failure' | 'pending' | 'unknown'
-  readonly checks: readonly GitHubCheckItem[]
-}
-
-export interface GitHubWorkspaceOverview {
-  readonly ok: boolean
-  readonly source: 'connector' | 'gh' | 'none'
-  readonly repo?: string
-  readonly issues: readonly GitHubIssueItem[]
-  readonly prs: readonly GitHubPrItem[]
-  readonly reason?: string
-  readonly fetchedAt: string
-}
 
 export type NotificationChannelKind = 'feishu' | 'telegram' | 'generic'
 export type NotificationEventKind = 'ruling_queued' | 'acceptance_halted' | 'thread_needs_boss' | 'watch_triggered' | 'inbound_signal'

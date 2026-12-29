@@ -198,11 +198,11 @@ export function SettingsOpsPanel(props: {
         </div>
         {!patrol ? (
           <div className="muted">正在加载巡检任务…</div>
-        ) : patrol.jobs.length === 0 ? (
+        ) : !Array.isArray(patrol.jobs) || patrol.jobs.length === 0 ? (
           <div className="muted">暂无已注册巡检任务。</div>
         ) : (
           <div className="gov-list">
-            {patrol.jobs.map(j => {
+            {(patrol.jobs ?? []).map(j => {
               const id = j.jobId ?? j.id ?? ''
               const custom = customById.get(id)
               const isCustom = j.kind === 'custom' || Boolean(custom)

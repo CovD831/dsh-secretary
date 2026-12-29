@@ -14,7 +14,7 @@ import { ComposerHarnessMenu } from './ComposerHarnessMenu'
 import { ComposerPlusMenu } from './ComposerPlusMenu'
 import { ComposerTelemetryBar } from './ComposerTelemetryBar'
 import { RulingDock } from './RulingDock'
-import { COMPOSER_FILE_ACCEPT, isSupportedUploadFile, type ComposerCapabilitiesProps, type ComposerContextProps, type ComposerSendPayload } from './types'
+import { COMPOSER_FILE_ACCEPT, isSupportedUploadFile, type ComposerCapabilitiesProps, type ComposerContextProps, type ComposerSendPayload, type SecretaryBrainMode } from './types'
 import { useRulingDockGuard } from './useRulingDockGuard'
 import { stripAnsi } from '../timeline/TurnCollapseGroup'
 
@@ -26,6 +26,8 @@ export interface RichComposerProps {
   readonly timeline?: readonly ThreadTimelineItem[]; readonly feed?: readonly FeedEntry[]
   readonly harnesses?: readonly HarnessProbe[]; readonly providers?: readonly ProviderSummary[]; readonly settings?: AppSettings
   readonly draftValue: string; readonly lastUserPrompt?: string
+  readonly secretaryMode?: SecretaryBrainMode; readonly suppressRulingDock?: boolean
+  readonly onSecretaryModeChange?: (mode: SecretaryBrainMode) => void
   readonly composerContext?: ComposerContextProps; readonly capabilities?: ComposerCapabilitiesProps
   readonly onDraftChange: (v: string) => void; readonly onSend: (payload: ComposerSendPayload) => Promise<void>; readonly onAbort: () => Promise<void>
   readonly onPromoteQueue?: (qid: string) => Promise<void>; readonly onRemoveQueue?: (qid: string) => Promise<void>
@@ -53,7 +55,8 @@ export function RichComposer(props: RichComposerProps) {
   const sizeCacheRef = useRef({ h: 44, lines: 1, len: 0 })
   const sessionKey = props.mode === 'thread' ? (props.threadId ?? 'thread') : 'secretary'
   const clearInput = () => { lastEnterClearAtRef.current = Date.now(); if (textareaRef.current) textareaRef.current.value = '' }
-  const rulingGuard = useRulingDockGuard({ topRuling: props.pendingRulings[0], draftValue: props.draftValue, hasAttachments: files.length > 0 || attachments.length > 0, onDraftChange: props.onDraftChange, onResolveRuling: props.onResolveRuling, clearTextarea: clearInput })
+  const dockRulings = props.pendingRulings.filter(r => r.kind !== 'proposal')
+  const rulingGuard = useRulingDockGuard({ pendingRulings: dockRulings, draftValue: props.draftValue, hasAttachments: files.length > 0 || attachments.length > 0, onDraftChange: props.onDraftChange, onResolveRuling: props.onResolveRuling, clearTextarea: clearInput })
 
   const effectiveWsId = props.mode === 'thread' ? props.workspaceId : props.composerContext?.selectedWorkspaceId
   const closePopover = () => { setPopKind(null); setPopItems([]); setTriggerRange(null) }
@@ -189,8 +192,10 @@ export function RichComposer(props: RichComposerProps) {
     if (!text) return
     if (voice.recording) voice.stopVoice(false)
     closePopover(); setNote('')
+    let sendMode = props.mode === 'secretary' ? (props.secretaryMode ?? 'fast') : undefined
     if (text.startsWith('/')) {
       const [cmd, ...rest] = text.split(/\s+/)
+      if (props.mode === 'secretary' && cmd!.toLowerCase() === '/plan') { sendMode = 'plan'; props.onSecretaryModeChange?.('plan') }
       if (textareaRef.current) textareaRef.current.value = ''
       props.onDraftChange('')
       if (await props.onSlashAction(cmd!.toLowerCase(), rest.join(' '))) return
@@ -199,7 +204,7 @@ export function RichComposer(props: RichComposerProps) {
     const sendFiles = [...files], sendAtts = attachments.map(a => a.id)
     pushSentHistory(historyRef.current, sessionKey, text)
     clearInput(); props.onDraftChange(''); setFiles([]); setAttachments([]); rulingGuard.markDraftCleared()
-    try { await props.onSend({ text, delivery, files: sendFiles, attachmentIds: sendAtts, workspaceId: effectiveWsId }) } catch (err) { props.onDraftChange(text); setNote(err instanceof Error ? err.message : String(err)) }
+    try { await props.onSend({ text, delivery, files: sendFiles, attachmentIds: sendAtts, workspaceId: effectiveWsId, ...(sendMode ? { secretaryMode: sendMode } : {}) }) } catch (err) { props.onDraftChange(text); setNote(err instanceof Error ? err.message : String(err)) }
   }
 
   const handleRecallQueue = async (q: QueuedMessage) => {
@@ -243,7 +248,7 @@ export function RichComposer(props: RichComposerProps) {
 
   return (
     <footer className="composer-area" data-composer-stage="" onDragOver={e => e.preventDefault()} onDrop={handleDrop}>
-      <RulingDock pendingRulings={props.pendingRulings} queuedMessages={props.queuedMessages} queueHeld={props.queueHeld} {...rulingGuard.dockProps} onPromoteQueue={props.onPromoteQueue} onRemoveQueue={props.onRemoveQueue} onRecallQueue={props.onRemoveQueue ? handleRecallQueue : undefined} />
+      <RulingDock pendingRulings={dockRulings} queuedMessages={props.queuedMessages} queueHeld={props.queueHeld} suppressed={props.suppressRulingDock} {...rulingGuard.dockProps} onPromoteQueue={props.onPromoteQueue} onRemoveQueue={props.onRemoveQueue} onRecallQueue={props.onRemoveQueue ? handleRecallQueue : undefined} />
       <div className="composer-shell">
         {popKind && popItems.length > 0 && (
           <div className="mention-popover" role="listbox">
@@ -268,6 +273,12 @@ export function RichComposer(props: RichComposerProps) {
             <ComposerPlusMenu mode={props.mode} workspaceId={props.workspaceId} effectiveWsId={effectiveWsId} threadId={props.threadId} uploading={uploading} onPickFile={() => fileInputRef.current?.click()} onSnapAndDictate={() => void voice.snapScreenAndDictate()} onTriggerAt={triggerAtButton} onTriggerSlash={triggerSlashButton} onInsertDraft={t => { rulingGuard.markDraftCarried(); props.onDraftChange(t); focusAtEnd(t.length) }} onSendPrompt={t => props.onSend({ text: t, delivery: 'auto', files: [], attachmentIds: [], workspaceId: effectiveWsId })} onToast={props.onToast ?? setNote} />
             <input ref={fileInputRef} type="file" accept={COMPOSER_FILE_ACCEPT} hidden onChange={e => { const f = e.target.files?.[0]; if (f) void uploadAttachmentFile(f); e.target.value = '' }} />
             <ComposerContextBar mode={props.mode} context={props.composerContext} />
+            {props.mode === 'secretary' && props.onSecretaryModeChange && (
+              <div className="composer-brain-pill" role="group" aria-label="总秘思考模式" data-testid="composer-brain-mode">
+                <button type="button" data-testid="composer-brain-fast" aria-pressed={(props.secretaryMode ?? 'fast') === 'fast'} className={`composer-brain-opt${(props.secretaryMode ?? 'fast') === 'fast' ? ' is-active' : ''}`} onClick={() => props.onSecretaryModeChange?.('fast')}>快答</button>
+                <button type="button" data-testid="composer-brain-plan" aria-pressed={props.secretaryMode === 'plan'} className={`composer-brain-opt${props.secretaryMode === 'plan' ? ' is-active' : ''}`} onClick={() => props.onSecretaryModeChange?.('plan')}>深谋</button>
+              </div>
+            )}
             {props.mode === 'thread' && <ComposerHarnessMenu harnessId={props.harnessId} harnessLabel={props.harnessLabel} thread={props.thread} busy={props.busy} hasHistory={props.hasHistory} harnesses={props.harnesses} providers={props.providers} settings={props.settings} onHashSwitch={props.onHashSwitch} onThreadUpdated={props.onThreadUpdated} onOpenSettings={props.onOpenSettings} onToast={props.onToast ?? setNote} />}
             {props.mode === 'thread' && props.capabilities && <ComposerCapabilityMenu capabilities={props.capabilities} approvalMode={props.settings?.approvalMode} threadId={props.threadId} onToast={props.onToast ?? setNote} />}
             {note && <span className="pill pill-rust">{note}</span>}

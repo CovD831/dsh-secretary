@@ -270,7 +270,7 @@ describe('v85 model picker curation, search, folding & routing role cards', () =
     await React.act(async () => { (host.querySelector('[data-testid="routing-drill-harnesses"]') as HTMLButtonElement).click() })
     expect(consumeGovSection()).toEqual({ section: 'harnesses' })
 
-    await React.act(async () => { (host.querySelector('[data-testid="routing-drill-compaction"]') as HTMLButtonElement).click() })
-    expect(consumeGovSection()).toEqual({ section: 'compaction' })
+    expect(host.textContent).toContain('上下文自动压缩与独立复核策略')
+    expect(host.querySelector('[data-setting-id="review-advisor"]')).toBeTruthy()
   })
 })

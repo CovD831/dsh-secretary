@@ -1,10 +1,10 @@
-/** P1 强类型 REST 客户端：工作区 GitHub、通知渠道、原生蜂群、移动端配对与 WAN/Relay Fleet 接口。 */
+/** P1 强类型 REST 客户端：通知渠道、原生蜂群、移动端配对与 WAN/Relay Fleet 接口。 */
 import { buildFleetHeaders, fleetFetch, resolveApiUrl } from './fleet-store'
 import type {
-  CreateSwarmInput, CreateSwarmMemberInput, FleetDeviceEntry, GitHubCheckItem, GitHubWorkspaceOverview,
+  CreateSwarmInput, CreateSwarmMemberInput, FleetDeviceEntry,
   MobileAuthCheckView, MobilePairClaimResult, MobileStatusView,
   NotificationDeliveryLog, PublicNotificationChannel, QuickCommandItem, RelayNodeSummaryView, SwarmMemberView, SwarmPostView,
-  SwarmSummaryView, TailscaleStatusView, ThreadRecord, UpsertNotificationPayload, WorkspaceFileReadResult, WorkspaceGitStatus, WorkspaceTreeEntry,
+  SwarmSummaryView, TailscaleStatusView, UpsertNotificationPayload, WorkspaceFileReadResult, WorkspaceGitStatus, WorkspaceTreeEntry,
 } from '../types'
 
 const enc = encodeURIComponent
@@ -163,12 +163,6 @@ export const mobileApi = {
 }
 
 export const p1Api = {
-  getGitHubOverview: (workspaceId: string, refresh = false) =>
-    req<GitHubWorkspaceOverview>(`/api/workspaces/${enc(workspaceId)}/github${refresh ? '?refresh=1' : ''}`),
-  spawnThreadFromIssue: (workspaceId: string, body: { issueNumber: number; title: string; body?: string; htmlUrl?: string; autoSend?: boolean }) =>
-    req<{ thread: ThreadRecord; prompt: string }>(`/api/workspaces/${enc(workspaceId)}/github/spawn`, { method: 'POST', body: JSON.stringify(body) }),
-  feedCiFailureToThread: (threadId: string, body: { prNumber: number; prTitle: string; htmlUrl?: string; failedChecks: readonly GitHubCheckItem[]; autoSend?: boolean }) =>
-    req<{ ok: boolean; prompt: string; sent: boolean }>(`/api/threads/${enc(threadId)}/github/feed-ci`, { method: 'POST', body: JSON.stringify(body) }),
   listNotifications: () => req<{ items: PublicNotificationChannel[]; logs: NotificationDeliveryLog[] }>('/api/notifications'),
   saveNotification: (id: string, body: UpsertNotificationPayload) =>
     req<{ channel: PublicNotificationChannel; items: PublicNotificationChannel[] }>(`/api/notifications/${enc(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
