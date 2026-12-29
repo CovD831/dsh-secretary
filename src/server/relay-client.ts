@@ -53,6 +53,7 @@ export class RelayNodeClient {
   private readonly localStreams = new Map<string, WsConnection>()
   private readonly e2eSessions = new Map<string, RelayE2eResponder>()
   private readonly waiters = new Set<() => void>()
+  private mailboxHooks?: { onConnected?: () => void; onEvent?: (seq: number) => void; onSyncRes?: (msg: Record<string, unknown>) => void }
 
   constructor(opts: {
     readonly store: StateStore; readonly vault: ConnectorVault
@@ -80,6 +81,11 @@ export class RelayNodeClient {
     return created
   }
 
+  setMailboxHooks(hooks: { onConnected?: () => void; onEvent?: (seq: number) => void; onSyncRes?: (msg: Record<string, unknown>) => void }): void { this.mailboxHooks = hooks }
+  sendMailboxFrame(frame: Record<string, unknown>): boolean {
+    if (this.state !== 'connected' || !this.hubWs?.isOpen()) return false
+    try { this.hubWs.sendText(JSON.stringify(frame)); return true } catch { return false }
+  }
   getStatus(): MobileRelayStatusView {
     return {
       enabled: this.enabled, state: this.state, hasRelayKey: this.vault.has(VAULT_RELAY_KEY),
@@ -160,6 +166,7 @@ export class RelayNodeClient {
       this.hubWs = ws; this.state = 'connected'; this.error = undefined; this.backoffMs = 1000
       this.connectedNodeName = node.nodeName
       this.connectedAt = new Date().toISOString(); this.notifyWaiters()
+      this.mailboxHooks?.onConnected?.()
 
       ws.on('message', (raw: string) => { void this.handleHubMessage(ws, raw) })
       ws.on('close', () => {
@@ -198,6 +205,10 @@ export class RelayNodeClient {
       if (e2e) { this.e2eSessions.delete(sid); e2e.dispose() }
       const lws = this.localStreams.get(sid)
       if (lws) { this.localStreams.delete(sid); lws.close(Number(msg['code'] ?? 1000), String(msg['reason'] ?? '')) }
+    } else if (kind === 'mailbox_event') {
+      this.mailboxHooks?.onEvent?.(Number(msg['latestSeq'] ?? 0))
+    } else if (kind === 'mailbox_sync_res') {
+      this.mailboxHooks?.onSyncRes?.(msg)
     }
   }
 

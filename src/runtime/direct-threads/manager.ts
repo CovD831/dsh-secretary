@@ -10,6 +10,7 @@ import type { WorkspaceDef } from '../../workspaces/index.ts'
 import type { WorkerHarnessId } from '../cli-adapters/types.ts'
 import type { AssetPolicyStore } from '../asset-policy.ts'
 import type { ConnectorProxyServer } from '../connectors/proxy.ts'
+import { resolveMediaRefsInTurn, type MediaBlobStore } from '../media/index.ts'
 import type { RuntimeEventBus } from '../event-bus.ts'
 import type { ProviderManager } from '../providers.ts'
 import type { RulingManager } from '../rulings.ts'
@@ -37,7 +38,7 @@ export interface DirectThreadManagerDeps {
   readonly getExtraExtensions?: (ctx: { readonly mode: 'coding'; readonly taskId: string; readonly workDir: string }) => readonly InlineExtension[]
   readonly getExtraSkillPaths?: (ctx: { readonly workDir: string; readonly mode: 'coding' }) => readonly string[]
   readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string }) => readonly ToolDefinition[]; readonly getRiskOracle?: () => ToolRiskOracle | undefined
-  readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined; readonly onTurnEnded?: (rec: ThreadRecord, outcome: DirectTurnOutcome) => void
+  readonly getPreToolPolicy?: () => PreToolGuardPolicy | undefined; readonly getMediaStore?: () => MediaBlobStore | undefined; readonly onTurnEnded?: (rec: ThreadRecord, outcome: DirectTurnOutcome) => void
   readonly onPrepareTurn?: (rec: ThreadRecord, text: string, origin: ThreadTurnOrigin) => { readonly rec: ThreadRecord; readonly prompt: string }
   readonly onAbortThread?: (rec: ThreadRecord) => ThreadRecord | undefined; readonly onBootThreadInterrupted?: (rec: ThreadRecord) => void
   readonly createDriverOverride?: (rec: ThreadRecord) => DirectSessionDriver; readonly interruptWaitMs?: number
@@ -164,7 +165,10 @@ export class DirectThreadManager {
     if (!text) throw httpErr(400, '消息不能为空')
 
     const resolvedAtts = (input.attachmentIds ?? []).flatMap(aid => { const s = this.deps.attachments.get(aid); return s ? [s] : [] })
-    const attRefs = resolvedAtts.map(a => this.deps.attachments.toRef(a)), files = (input.files ?? []).map(f => f.trim()).filter(Boolean)
+    const attRefs = resolvedAtts.map(a => this.deps.attachments.toRef(a)), rawFiles = (input.files ?? []).map(f => f.trim()).filter(Boolean)
+    const mediaRefs = resolveMediaRefsInTurn({ files: rawFiles, text, mediaStore: this.deps.getMediaStore?.(), refKey: `thread:${threadId}` })
+    const files = [...mediaRefs.cleanFiles, ...mediaRefs.resolvedRefs.map(r => `@media:${r.artifact.id}`)]
+    const effectiveText = mediaRefs.promptHint ? `${mediaRefs.promptHint}\n\n${text}` : text
     const requested: ThreadDeliveryMode = input.delivery ?? 'auto', origin: ThreadTurnOrigin = input.origin ?? 'boss'
     const driver = this.getOrCreateDriver(rec), busy = driver.isBusy() || rec.status === 'running' || rec.status === 'waiting_approval'
 
@@ -198,7 +202,7 @@ export class DirectThreadManager {
     })
     const nextTitle = !latestRec.race && !latestRec.swarm && (latestRec.title.includes(' · ') || latestRec.title === '新对话') && this.threadStore.listItems(threadId, { limit: 3 }).rows.length <= 1
       ? text.replace(/\s+/g, ' ').slice(0, 48) : latestRec.title
-    const prep = this.deps.onPrepareTurn ? this.deps.onPrepareTurn(latestRec, text, origin) : { rec: latestRec, prompt: text }
+    const prep = this.deps.onPrepareTurn ? this.deps.onPrepareTurn(latestRec, effectiveText, origin) : { rec: latestRec, prompt: effectiveText }
     const runningRec = this.emitUpdated({ ...prep.rec, title: nextTitle, status: 'running', blockedPrereq: undefined, lastError: undefined, queueHeld: false })
     const runToken = Symbol(threadId); this.activeRunTokens.set(threadId, runToken)
     const runPromise = (async () => {
@@ -210,7 +214,7 @@ export class DirectThreadManager {
         this.deps.onTurnEnded?.(this.emitUpdated({ ...(this.get(threadId) ?? runningRec), status: 'error', lastError: errMsg }), { turnId: `trn-${randomUUID().slice(0, 10)}`, origin, prompt: prep.prompt, assistantText: '', toolSummaries: [], error: errMsg, endedAt: this.now().toISOString() })
         return
       }
-      await executeDirectTurn({ rec: runningRec, driver, input: { prompt: prep.prompt, files, attachments: resolvedAtts }, origin, threadStore: this.threadStore, bus: this.deps.bus, appender: this.deps.appender, now: this.now, isClosed: () => this.closed, isCurrentTurn: () => this.activeRunTokens.get(threadId) === runToken, getThread: id => this.get(id), emitUpdated: r => this.emitUpdated(r), appendAndEmit: (tid, it) => this.appendAndEmit(tid, it), onTurnEnded: this.deps.onTurnEnded, onDrainNext: tid => { void this.drainNextQueued(tid) } })
+      await executeDirectTurn({ rec: runningRec, driver, input: { prompt: prep.prompt, files: mediaRefs.cleanFiles, attachments: resolvedAtts }, origin, threadStore: this.threadStore, bus: this.deps.bus, appender: this.deps.appender, now: this.now, isClosed: () => this.closed, isCurrentTurn: () => this.activeRunTokens.get(threadId) === runToken, getThread: id => this.get(id), emitUpdated: r => this.emitUpdated(r), appendAndEmit: (tid, it) => this.appendAndEmit(tid, it), onTurnEnded: this.deps.onTurnEnded, onDrainNext: tid => { void this.drainNextQueued(tid) } })
     })().finally(() => { if (this.activeRunPromises.get(threadId) === runPromise) this.activeRunPromises.delete(threadId); if (this.activeRunTokens.get(threadId) === runToken) this.activeRunTokens.delete(threadId) })
     this.activeRunPromises.set(threadId, runPromise)
     return { ok: true, threadId, appliedDelivery: requested === 'interrupt' ? 'interrupt' : 'direct', item: userItem }

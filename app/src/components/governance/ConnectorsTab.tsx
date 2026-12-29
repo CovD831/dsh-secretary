@@ -2,10 +2,12 @@ import { Globe, PlugZap, Plus, Terminal } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import { readAssetPolicyDefaults, writeAssetPolicyDefault } from '../../lib/api-assets'
+import { fetchMuseStatus, type MuseStatusResponse } from '../../lib/api-media-muse'
 import type { AssetPolicyTier, ConnectorPreset, PublicConnectorView } from '../../types'
 import { AssetHealthBadge, AssetPolicyControl } from './AssetPolicyControl'
 import { ConnectorConnectModal, type ConnectorConnectInitial } from './ConnectorConnectModal'
 import { EgoAccountsPanel } from './EgoAccountsPanel'
+import { MuseRemoteSection } from './MuseRemoteSection'
 import { SegmentedControl } from './SegmentedControl'
 
 function connectorSummary(c: PublicConnectorView): string {
@@ -22,6 +24,7 @@ export function ConnectorsTab(props: { readonly initialSubTab?: 'connectors' | '
   const [busyId, setBusyId] = useState<string | null>(null)
   const [subTab, setSubTab] = useState<'connectors' | 'accounts'>(props.initialSubTab === 'accounts' ? 'accounts' : 'connectors')
   const [connPolicy, setConnPolicy] = useState<AssetPolicyTier>(() => readAssetPolicyDefaults().connector)
+  const [museStatus, setMuseStatus] = useState<MuseStatusResponse | null>(null)
 
   useEffect(() => {
     if (props.initialSubTab === 'accounts' || props.initialSubTab === 'connectors') setSubTab(props.initialSubTab)
@@ -31,6 +34,7 @@ export function ConnectorsTab(props: { readonly initialSubTab?: 'connectors' | '
     void Promise.all([api.listConnectorPresets(), api.listConnectors()])
       .then(([p, list]) => { setPresets(p); setItems(list) })
       .catch(e => props.onMessage(e instanceof Error ? e.message : String(e)))
+    void fetchMuseStatus().then(setMuseStatus).catch(() => undefined)
   }, [])
 
   const handleTest = async (c: PublicConnectorView) => {
@@ -52,7 +56,7 @@ export function ConnectorsTab(props: { readonly initialSubTab?: 'connectors' | '
 
   const quickPresets = presets.filter(p => p.id !== 'custom')
   const connItems = items.filter(c => (c.kind ?? 'http') === 'http' || c.kind === 'ssh')
-  const museItem = items.find(c => c.id.includes('muse') || c.name.toLowerCase().includes('muse'))
+  const museBadge = !museStatus || !museStatus.peers?.length ? 'unmeasured' : (museStatus.relayConnected || museStatus.allowRemote) ? 'ready' : 'degraded'
 
   return (
     <div className="gov-section">
@@ -76,9 +80,17 @@ export function ConnectorsTab(props: { readonly initialSubTab?: 'connectors' | '
         <div className="gov-row-main">
           <span className="gov-row-title">
             <strong>Muse 远端出口</strong>
-            <AssetHealthBadge status={museItem ? (museItem.enabled ? 'ready' : 'degraded') : 'unmeasured'} />
+            <AssetHealthBadge status={museBadge} />
           </span>
-          <span className="gov-row-sub">远端汇报与任务拉取出口；回传记忆强制标记为外部不可信提案，经收件箱人工采纳。</span>
+          <span className="gov-row-sub">
+            {museStatus && (museStatus.peers?.length ?? 0) > 0
+              ? `已配对 ${museStatus.peers.length} 节点 · 边缘游标 #${museStatus.lastSyncedSeq} · L1-L3 就绪 / L4 未测`
+              : '尚未配对 Muse 节点；展开下方配置单次令牌、/mcp/muse 出口或 VPS 边缘信箱。'}
+          </span>
+          <details className="gov-details">
+            <summary>展开管理 Muse 节点令牌与信箱同步</summary>
+            <div className="gov-details-body"><MuseRemoteSection compact onMessage={props.onMessage} /></div>
+          </details>
         </div>
       </div>
 

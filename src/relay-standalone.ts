@@ -11,6 +11,7 @@ export interface StandaloneRelayArgs {
   readonly webDir?: string
   readonly tlsCertPath?: string
   readonly tlsKeyPath?: string
+  readonly dataDir?: string
   readonly help: boolean
 }
 
@@ -21,6 +22,7 @@ export function parseStandaloneRelayArgs(argv: readonly string[], env: NodeJS.Pr
   let webDir = env['DSH_RELAY_WEB_DIR']?.trim() || undefined
   let tlsCertPath = env['DSH_RELAY_TLS_CERT']?.trim() || undefined
   let tlsKeyPath = env['DSH_RELAY_TLS_KEY']?.trim() || undefined
+  let dataDir = env['DSH_RELAY_DATA_DIR']?.trim() || undefined
   let help = false
 
   for (let i = 0; i < argv.length; i++) {
@@ -37,6 +39,7 @@ export function parseStandaloneRelayArgs(argv: readonly string[], env: NodeJS.Pr
     const vWeb = takeVal('--web-dir'); if (vWeb !== undefined) { webDir = vWeb.trim() || undefined; continue }
     const vCert = takeVal('--tls-cert'); if (vCert !== undefined) { tlsCertPath = vCert.trim() || undefined; continue }
     const vTlsKey = takeVal('--tls-key'); if (vTlsKey !== undefined) { tlsKeyPath = vTlsKey.trim() || undefined; continue }
+    const vData = takeVal('--data-dir'); if (vData !== undefined) { dataDir = vData.trim() || undefined; continue }
   }
 
   const parsedPort = Number(portRaw)
@@ -49,13 +52,14 @@ export function parseStandaloneRelayArgs(argv: readonly string[], env: NodeJS.Pr
     ...(webDir ? { webDir } : {}),
     ...(tlsCertPath ? { tlsCertPath } : {}),
     ...(tlsKeyPath ? { tlsKeyPath } : {}),
+    ...(dataDir ? { dataDir } : {}),
   }
 }
 
 async function main(argv: readonly string[]): Promise<void> {
   const opts = parseStandaloneRelayArgs(argv)
   if (opts.help) {
-    console.log('用法: node relay.js [--port=8780] [--host=0.0.0.0] [--relay-key=<secret>] [--web-dir=<dir>] [--tls-cert=<pem>] [--tls-key=<pem>]')
+    console.log('用法: node relay.js [--port=8780] [--host=0.0.0.0] [--relay-key=<secret>] [--web-dir=<dir>] [--data-dir=<dir>] [--tls-cert=<pem>] [--tls-key=<pem>]')
     return
   }
   const tls = Boolean(opts.tlsCertPath && opts.tlsKeyPath)
@@ -64,6 +68,7 @@ async function main(argv: readonly string[]): Promise<void> {
     ...(opts.webDir ? { webDir: opts.webDir } : {}),
     ...(opts.tlsCertPath ? { tlsCertPath: opts.tlsCertPath } : {}),
     ...(opts.tlsKeyPath ? { tlsKeyPath: opts.tlsKeyPath } : {}),
+    ...(opts.dataDir ? { dataDir: opts.dataDir } : {}),
   })
   const bound = await hub.start(opts.port, opts.host)
   const displayHost = opts.host === '0.0.0.0' || opts.host === '::' ? '127.0.0.1' : opts.host

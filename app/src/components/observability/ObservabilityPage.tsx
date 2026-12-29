@@ -2,6 +2,7 @@
 import { ArrowLeft } from 'lucide-react'
 import { useMemo } from 'react'
 import { usePersistentChoice } from '../../hooks/usePersistentFlag'
+import { usePhase4LiveState } from '../../hooks/usePhase4LiveState'
 import type {
   AppSettings, ApprovalGrantScope, ConnectorPromptMeta, HarnessProbe, ProviderSummary, RulingItem,
   SwarmPostView, SwarmSummaryView, TaskRecord, ThreadRecord, WatchItem,
@@ -60,6 +61,7 @@ export interface ObservabilityPageProps {
 export function ObservabilityPage(props: ObservabilityPageProps) {
   const [activeTab, setActiveTab] = usePersistentChoice<ObsTab>('dsh.obs.tab', OBS_TABS, 'wall')
   const [viewMode, setViewMode] = usePersistentChoice<ObsViewMode>('dsh.obs.view', OBS_VIEW_MODES, 'wall')
+  const phase4 = usePhase4LiveState(true)
 
   const projection = useMemo(
     () => projectToStatusWall({
@@ -68,10 +70,12 @@ export function ObservabilityPage(props: ObservabilityPageProps) {
       tasks: props.tasks,
       rulings: props.rulings,
       watches: props.watches,
+      mediaJobs: phase4.mediaJobs,
+      museTasks: phase4.museTasks,
       secBusy: props.secBusy,
       nowMs: Date.now(),
     }),
-    [props.threads, props.reviewedThreads, props.tasks, props.rulings, props.watches, props.secBusy],
+    [props.threads, props.reviewedThreads, props.tasks, props.rulings, props.watches, phase4.mediaJobs, phase4.museTasks, props.secBusy],
   )
   const raceThreads = useMemo(() => props.threads.filter(t => Boolean(t.race)), [props.threads])
   const swarms = props.swarms ?? []
@@ -209,10 +213,15 @@ export function ObservabilityPage(props: ObservabilityPageProps) {
           <ArtifactsDeliveryTab
             threads={props.threads}
             tasks={props.tasks}
+            mediaItems={phase4.mediaItems}
+            mediaJobs={phase4.mediaJobs}
+            mediaLoading={phase4.mediaLoading}
+            onRefreshMedia={phase4.refresh}
             onOpenThread={props.onOpenThread}
             onOpenTask={props.onOpenTask}
             onInsertFileRef={props.onInsertFileRef}
             onBackToWorkspace={props.onBackToWorkspace}
+            onToast={props.onToast}
           />
         )}
 

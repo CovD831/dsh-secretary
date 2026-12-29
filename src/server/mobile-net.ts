@@ -42,6 +42,9 @@ export const isA2aPublicPath = (p: string): boolean =>
 export const isInboundWebhookPath = (p: string): boolean =>
   p === '/inbound/signals' || p.startsWith('/inbound/signals/')
 
+export const isMuseMcpPath = (p: string): boolean =>
+  p === '/mcp/muse'
+
 const firstHeaderVal = (v: string | string[] | undefined): string => {
   const s = Array.isArray(v) ? (v[0] ?? '') : (v ?? '')
   return s.split(',')[0]?.trim() ?? ''

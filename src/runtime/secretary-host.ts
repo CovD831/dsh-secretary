@@ -18,6 +18,7 @@ import type { BriefingExecutor } from './briefing-executor.ts'
 import { createHostBriefingSubsystem } from './host-briefing.ts'
 import { ConnectorVault } from './connectors/vault.ts'
 import type { IsolatedDiffReviewer } from './isolated-verifier.ts'
+import type { MediaBlobStore } from './media/index.ts'
 import { isRoleFallbackError } from './provider-role-resolver.ts'
 import { startSecretaryTurnTelemetry } from './turn-telemetry.ts'
 import { PlannerBrainController, type BrainMode, type BrainStateSnapshot, type PlannerExternalDeps } from './planner-brain.ts'
@@ -49,7 +50,7 @@ export interface SecretaryHostOptions {
   readonly getExtraWorkerTools?: (ctx?: { readonly taskId: string; readonly workspaceId?: string; readonly prompt: string; readonly getSessionId: () => string | undefined; readonly onApprovalWait?: (waiting: boolean) => void }) => readonly ToolDefinition[]
   readonly consumeExtraTurnContext?: (maxWaitMs?: number) => Promise<string>
   readonly onSecretarySessionReset?: () => void; readonly onThreadBriefed?: (threadId: string, turnId: string) => void
-  readonly getWatches?: () => WatchSyncSource | undefined; readonly getAssetPolicy?: () => AssetPolicyStore | undefined; readonly inlineReadonlyTimeoutMs?: number; readonly webFetchImpl?: typeof fetch; readonly homeDir?: string
+  readonly getWatches?: () => WatchSyncSource | undefined; readonly getAssetPolicy?: () => AssetPolicyStore | undefined; readonly getMediaStore?: () => MediaBlobStore | undefined; readonly inlineReadonlyTimeoutMs?: number; readonly webFetchImpl?: typeof fetch; readonly homeDir?: string
 }
 
 const KV_SETTINGS = 'v3-settings', KV_FEED = 'v3-feed', KV_SECRETARY_SESSION = 'v3-secretary-session', KV_BRIEFING_AUTO_MIGRATED = 'v7.8-briefing-auto-migrated'
@@ -230,7 +231,7 @@ export class SecretaryHost {
   }
 
   async chat(text: string, opts?: SecretaryChatOptions): Promise<{ readonly bossEntry: FeedEntry; readonly replyEntry: FeedEntry; readonly sessionId: string; readonly aborted?: boolean }> {
-    const prep = prepareSecretaryChatTurn({ text, opts, workspaces: this.getSettings().workspaces, attachments: this.attachments })
+    const prep = prepareSecretaryChatTurn({ text, opts, workspaces: this.getSettings().workspaces, attachments: this.attachments, mediaStore: this.opts.getMediaStore?.() })
     if (prep.slashMode && !prep.cleanText) {
       if (this.isChatInFlight()) throw Object.assign(new Error('秘书正在回复中，请稍候或先停止当前回复'), { statusCode: 409 })
       const brain = this.setBrainMode(prep.slashMode, { ...(prep.workspaceId ? { workspaceId: prep.workspaceId } : {}) }), at = this.now().toISOString()

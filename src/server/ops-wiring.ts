@@ -1,7 +1,7 @@
 /** 运营子系统与防休眠租约组合辅助（保持 app.ts 与 app-routes.ts 瘦身）。 */
 import type { spawn } from 'node:child_process'
 import type { DirectThreadManager } from '../runtime/direct-threads/index.ts'
-import { EgoAccountRegistry } from '../runtime/ego-browser/index.ts'
+import { cleanupEgoTaskSpaces, EgoAccountRegistry, EgoBrowserRunner, type EgoRunScriptFn } from '../runtime/ego-browser/index.ts'
 import { HostWakeLockManager } from '../runtime/host-wakelock.ts'
 import { ImMonitorService } from '../runtime/im-monitor/index.ts'
 import type { InboundSignalManager } from '../runtime/inbound-signals.ts'
@@ -22,6 +22,24 @@ export function createHostWakeLockSubsystem(input: {
       || Boolean(input.getThreads()?.list({ includeArchived: false }).some(t => t.status === 'running' || t.status === 'waiting_approval')),
   })
   return { wakeLock, unsub: wakeLock.attachBus(input.host.bus) }
+}
+
+export function attachEgoTaskCleanup(input: {
+  readonly stateDir: string
+  readonly host: SecretaryHost
+  readonly egoAccounts: EgoAccountRegistry
+  readonly egoTaskIds: Set<string>
+  readonly egoRunScript?: EgoRunScriptFn
+}): () => void {
+  return input.host.bus.subscribe(ev => {
+    if (ev.type !== 'task.completed' && ev.type !== 'task.failed' && ev.type !== 'task.cancelled' && ev.type !== 'thread.deleted') return
+    const rec = ev.data as { id?: string; workDir?: string; capabilities?: readonly string[] } | undefined
+    if (!rec?.id) return
+    input.egoAccounts.releaseHolder(rec.id)
+    if (!(input.egoTaskIds.delete(rec.id) || Boolean(rec.capabilities?.includes('ego')))) return
+    const cleanupRunner = new EgoBrowserRunner({ workDir: rec.workDir ?? input.stateDir, ...(input.egoRunScript ? { runScriptImpl: input.egoRunScript } : {}) })
+    void cleanupEgoTaskSpaces(cleanupRunner, rec.id).catch(() => undefined)
+  })
 }
 
 export function createOpsSubsystems(input: {

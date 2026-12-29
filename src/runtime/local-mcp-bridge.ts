@@ -13,6 +13,8 @@ import { scrubSecretsFromText } from './connectors/vault.ts'
 import { buildEgoBrowserWorkerTools, EgoBrowserRunner } from './ego-browser/index.ts'
 import type { GatewayLeaseInfo, GatewaySubHandler } from './loopback-gateway.ts'
 import { executePlannerReadonlyTool, type PlannerReadonlyDeps } from './planner-readonly-tools.ts'
+import type { AsyncJobRunner, MediaBlobStore } from './media/index.ts'
+import { formatMediaOutcomeText } from './media/index.ts'
 import type { RulingManager } from './rulings.ts'
 import type { SkillRegistry } from './skill-registry.ts'
 
@@ -31,6 +33,8 @@ export interface LocalMcpBridgeDeps {
   readonly rulings: RulingManager
   readonly skills: SkillRegistry
   readonly connectors?: ConnectorGateway
+  readonly media?: AsyncJobRunner
+  readonly mediaStore?: MediaBlobStore
   readonly getSettings: () => Settings
   readonly getAssetsSummary?: () => AssetsSummaryResponse
   readonly getBlockedLocalPorts?: () => readonly number[]
@@ -53,7 +57,7 @@ const ALL_BRIDGE_TOOLS: Readonly<Record<string, McpToolMeta>> = {
   memory_recall: { name: 'memory_recall', description: '检索持久化记忆（工位严格限定工作区密级，禁止读取私密层）', inputSchema: OBJ({ query: S }, ['query']) },
   skill_read: { name: 'skill_read', description: '按名称只读拉取中央/本机已启用技能全文', inputSchema: OBJ({ name: S }, ['name']) },
   ask_boss: { name: 'ask_boss', description: '向老板发起带选项的结构化决策卡（≤3 项）', inputSchema: OBJ({ question: S, options: { type: 'array', items: OBJ({ id: S, label: S, consequence: S, recommended: B }, ['id', 'label', 'consequence']) } }, ['question', 'options']) },
-  generate_media: { name: 'generate_media', description: '生成图像/视频/音频（Phase 4 接入前返回未计量状态）', inputSchema: OBJ({ kind: S, prompt: S }, ['prompt']) },
+  generate_media: { name: 'generate_media', description: '生成图像/视频/音频并落盘到 media-blobs 素材库，返回 @media:<id> 引用与只读路径', inputSchema: OBJ({ kind: S, prompt: S, providerId: S, model: S, protocol: S, wait: B }, ['prompt']) },
   ego_browser: { name: 'ego_browser', description: '受控隔离浏览器执行（open/snapshot/screenshot/act/finish）', inputSchema: OBJ({ operation: S, action: S, url: S, target: S, value: S, path: S, account: S, slug: S }) },
 }
 
@@ -144,7 +148,24 @@ export function createLocalMcpGatewayHandler(deps: LocalMcpBridgeDeps): GatewayS
         deps.appendFeed?.({ id: `ask-${r.id}`, at: r.createdAt, role: 'secretary', kind: 'ruling', text: r.question, rulingId: r.id, meta: { options: r.options } })
         text = JSON.stringify({ rulingId: r.id, status: r.status })
       } else if (name === 'generate_media') {
-        ok = false; errMsg = 'unmeasured: Phase 4 尚未挂载生成器'; text = JSON.stringify({ ok: false, status: 'unmeasured', message: '媒体生成器将于 Phase 4 接入' })
+        if (!deps.media) {
+          ok = false; errMsg = 'unmeasured: 媒体生成器尚未挂载'; text = JSON.stringify({ ok: false, status: 'unmeasured', message: '媒体生成器尚未挂载' })
+        } else {
+          const kind = args.kind === 'video' || args.kind === 'audio' ? args.kind : 'image'
+          const res = await deps.media.submit({
+            kind, prompt: String(args.prompt ?? ''),
+            ...(typeof args.providerId === 'string' && args.providerId.trim() ? { providerId: args.providerId.trim() } : {}),
+            ...(typeof args.model === 'string' && args.model.trim() ? { model: args.model.trim() } : {}),
+            ...(typeof args.protocol === 'string' && args.protocol.trim() ? { protocol: args.protocol.trim() as never } : {}),
+            ...(lease.scope.threadId ? { threadId: lease.scope.threadId } : {}),
+            ...(lease.scope.taskId ? { taskId: lease.scope.taskId } : {}),
+            ...(lease.scope.workspaceId ? { workspaceId: lease.scope.workspaceId } : {}),
+            ...(lease.scope.headless ? { headless: true } : {}),
+            wait: args.wait !== false,
+          })
+          ok = res.ok; if (!ok) errMsg = res.error ?? res.status
+          text = formatMediaOutcomeText(res, deps.mediaStore)
+        }
       } else if (name === 'ego_browser') {
         text = await callEgoBridgeTool(args, lease, deps)
       } else {

@@ -8,6 +8,8 @@ import type { VaultLockState } from './connectors/vault.ts'
 import type { EgoAccountRegistry } from './ego-browser/accounts.ts'
 import type { PeerEnvoyStore } from './interconnect/envoy-store.ts'
 import type { McpRegistry } from './mcp-registry.ts'
+import type { MediaBlobStore } from './media/index.ts'
+import type { MuseBridge } from './muse/muse-bridge.ts'
 import type { AssetModality, ProviderManager } from './providers.ts'
 import type { WebSearchConfigStore } from './web-search-store.ts'
 
@@ -31,7 +33,7 @@ export interface AssetsSummaryResponse {
 export interface AssetsSummaryDeps {
   readonly stateDir: string; readonly providers?: ProviderManager; readonly connectors?: ConnectorGateway
   readonly webSearch?: WebSearchConfigStore; readonly egoAccounts?: EgoAccountRegistry; readonly mcp?: McpRegistry
-  readonly envoyStore?: PeerEnvoyStore; readonly vaultItems?: PrivateVaultStore
+  readonly envoyStore?: PeerEnvoyStore; readonly vaultItems?: PrivateVaultStore; readonly mediaStore?: MediaBlobStore; readonly museBridge?: MuseBridge
   readonly workspaces?: readonly WorkspaceDef[]; readonly now?: () => Date
 }
 
@@ -91,8 +93,11 @@ export function buildAssetsSummary(deps: AssetsSummaryDeps): AssetsSummaryRespon
   for (const w of deps.workspaces ?? []) {
     items.push({ id: `ws:${w.id}`, kind: 'workspace', name: w.id, authMode: 'none', capabilitiesHint: w.repository, status: existsSync(w.repository) ? 'ready' : 'degraded' })
   }
-  const mediaDir = join(deps.stateDir, 'media-blobs')
-  items.push({ id: 'media:blobs', kind: 'media', name: '素材库 (media-blobs)', authMode: 'none', capabilitiesHint: mediaDir, status: existsSync(mediaDir) ? 'ready' : 'unmeasured' })
+  for (const p of deps.museBridge?.mailbox.listPeers() ?? []) {
+    items.push({ id: `muse:${p.id}`, kind: 'muse', name: p.name, authMode: 'api_key', capabilitiesHint: `MCP 边缘信箱 · ${p.lastSeenAt ? '已联调' : '待连接'}`, status: !p.enabled ? 'degraded' : p.lastSeenAt ? 'ready' : 'unmeasured' })
+  }
+  const mediaDir = join(deps.stateDir, 'media-blobs'), mStats = deps.mediaStore?.stats()
+  items.push({ id: 'media:blobs', kind: 'media', name: '素材库 (media-blobs)', authMode: 'none', capabilitiesHint: mStats ? `${mStats.artifactCount} 个素材 · ${Math.round(mStats.totalBytes / 1024)} KB · ${mediaDir}` : mediaDir, status: (mStats?.artifactCount ?? 0) > 0 || existsSync(mediaDir) ? 'ready' : 'unmeasured' })
   const counts: Record<AssetKind, number> = { model: 0, connector: 0, mcp: 0, vault: 0, workspace: 0, media: 0, muse: 0, web_account: 0 }
   for (const item of items) counts[item.kind] += 1
   const gwOrigin = deps.providers?.gateway.getOrigin()

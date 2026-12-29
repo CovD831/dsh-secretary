@@ -1,10 +1,11 @@
 import { RotateCcw } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api'
-import { readAssetPolicyDefaults, writeAssetPolicyDefault, type AssetPolicyDefaults } from '../../lib/api-assets'
+import { fetchAssetPolicies, readAssetPolicyDefaults, writeAssetPolicyDefault, type AssetPolicyDefaults } from '../../lib/api-assets'
 import { apiExt, type PublicMcpServerView } from '../../lib/api-ext'
 import type { AppSettings, ApprovalGrant, AssetPolicyScopeKind, AssetPolicyTier, PublicConnectorView, WatchItem, WorkflowRecipe } from '../../types'
 import { AssetPolicyControl } from './AssetPolicyControl'
+import { BudgetWatermarksSection } from './BudgetWatermarksSection'
 import { PermissionsSurfaceList } from './PermissionsSurfaceList'
 import { SegmentedControl, type SegmentedOption } from './SegmentedControl'
 
@@ -62,7 +63,10 @@ export function SettingsPermissionsPanel(props: {
     setLoading(false)
   }, [onMessage])
 
-  useEffect(() => { void loadSurfaces() }, [loadSurfaces])
+  useEffect(() => {
+    void loadSurfaces()
+    void fetchAssetPolicies().then(setAssetPolicies).catch(() => undefined)
+  }, [loadSurfaces])
 
   const runAction = async (key: string, fn: () => Promise<void>) => {
     setBusyKey(key)
@@ -226,15 +230,7 @@ export function SettingsPermissionsPanel(props: {
         </div>
       </section>
 
-      <section className="gov-section" data-setting-id="budget-watermarks">
-        <div className="gov-section-head">
-          <h3 className="gov-section-title">请求前预算硬停闸与次数保护</h3>
-        </div>
-        <div className="gov-card">
-          <div className="gov-row-sub">80% 软预警推入收件箱提示不停机；100% 在下一次请求发起前预检拒放并生成缺件票（不掐半截代码流）。</div>
-          <div className="gov-row-sub mono">初值参考：单工位 $1.6/$2.0 · 文本中转日 $10 · 生图生视频日 $5；未计量调用按次数熔断保护（媒体日 50 次 / Web 日 200 次）。</div>
-        </div>
-      </section>
+      <BudgetWatermarksSection onMessage={onMessage} />
 
       <PermissionsSurfaceList grants={grants} connectors={connectors} mcpServers={mcpServers}
         watches={watches} workflows={workflows} loading={loading} busyKey={busyKey}

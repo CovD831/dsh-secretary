@@ -198,6 +198,8 @@ export function createWorkbenchBusHandler(deps: WorkbenchBusDeps): (ev: StreamEv
       }
     } else if (ev.type === 'inbound.signal' || ev.type === 'inbound.digest' || ev.type === 'im.inbox.updated') {
       void refreshImInbox()
+    } else if (ev.type === 'media.job.updated' || ev.type === 'media.artifact.created' || ev.type === 'muse.updated' || ev.type === 'budget.updated') {
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('dsh:phase4-event', { detail: ev }))
     }
   }
 }

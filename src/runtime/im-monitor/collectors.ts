@@ -58,13 +58,13 @@ export function probeUsernotedDb(rawDbPath: string): UsernotedProbeResult {
     const matchedImApps = (db.prepare(`
       SELECT a.identifier AS identifier, COUNT(r.rec_id) AS count
       FROM record r LEFT JOIN app a ON r.app_id = a.app_id
-      WHERE LOWER(a.identifier) LIKE '%wechat%' OR LOWER(a.identifier) LIKE '%tencent.qq%' OR LOWER(a.identifier) LIKE '%telegram%'
+      WHERE LOWER(a.identifier) LIKE '%wechat%' OR LOWER(a.identifier) LIKE '%tencent.qq%' OR LOWER(a.identifier) LIKE '%telegram%' OR LOWER(a.identifier) LIKE '%meta.muse%' OR LOWER(a.identifier) LIKE '%facebook.muse%'
       GROUP BY a.identifier ORDER BY count DESC
     `).all() as Array<{ identifier: string; count: number }>).map(r => ({ identifier: String(r.identifier ?? ''), count: Number(r.count ?? 0) }))
     const diagRows = db.prepare(`
       SELECT r.rec_id AS recId, a.identifier AS bid, r.delivered_date AS deliveredDate, r.data AS data
       FROM record r LEFT JOIN app a ON r.app_id = a.app_id
-      WHERE LOWER(a.identifier) LIKE '%wechat%' OR LOWER(a.identifier) LIKE '%tencent.qq%' OR LOWER(a.identifier) LIKE '%telegram%'
+      WHERE LOWER(a.identifier) LIKE '%wechat%' OR LOWER(a.identifier) LIKE '%tencent.qq%' OR LOWER(a.identifier) LIKE '%telegram%' OR LOWER(a.identifier) LIKE '%meta.muse%' OR LOWER(a.identifier) LIKE '%facebook.muse%'
       ORDER BY r.rec_id DESC LIMIT 8
     `).all() as Array<{ recId: number; bid: string | null; deliveredDate: number | null; data: Uint8Array | null }>
     const recentDiagnostics = diagRows.map(r => summarizeUsernotedRowDiag(Number(r.recId), String(r.bid ?? ''), r.deliveredDate, r.data ?? Buffer.alloc(0)))
@@ -193,7 +193,7 @@ export class UsernotedCollector {
       const rows = (db.prepare(`
         SELECT r.rec_id AS recId, a.identifier AS bid, r.delivered_date AS deliveredDate, r.data AS data
         FROM record r LEFT JOIN app a ON r.app_id = a.app_id
-        WHERE LOWER(a.identifier) LIKE '%wechat%' OR LOWER(a.identifier) LIKE '%tencent.qq%' OR LOWER(a.identifier) LIKE '%telegram%'
+        WHERE LOWER(a.identifier) LIKE '%wechat%' OR LOWER(a.identifier) LIKE '%tencent.qq%' OR LOWER(a.identifier) LIKE '%telegram%' OR LOWER(a.identifier) LIKE '%meta.muse%' OR LOWER(a.identifier) LIKE '%facebook.muse%'
         ORDER BY r.rec_id DESC LIMIT ?
       `).all(lim) as Array<{ recId: number; bid: string | null; deliveredDate: number | null; data: Uint8Array | null }>).reverse()
       db.close(); db = undefined

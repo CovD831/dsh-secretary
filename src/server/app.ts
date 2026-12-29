@@ -12,12 +12,14 @@ import { buildConnectorSecretaryTools, buildConnectorWorkerTools, ConnectorGatew
 import { PrivateVaultStore } from '../runtime/connectors/vault-items.ts'
 import { buildPersistentWorkerTools, buildThreadSecretaryTools, DirectThreadManager, PersistentThreadController, ThreadRaceManager, ThreadSupervisorBridge, type SideChatCompleteFn } from '../runtime/direct-threads/index.ts'
 import type { HostWakeLockManager } from '../runtime/host-wakelock.ts'
-import { cleanupEgoTaskSpaces, type EgoAccountRegistry, EgoBrowserRunner, type EgoRunScriptFn } from '../runtime/ego-browser/index.ts'
+import type { EgoAccountRegistry, EgoRunScriptFn } from '../runtime/ego-browser/index.ts'
 import { createNativeDesktopDriver, type DesktopDriver } from '../runtime/desktop/index.ts'
 import { buildImMonitorWorkerTools, type ImMonitorService } from '../runtime/im-monitor/index.ts'
 import { buildInterconnectWorkerTools, PeerEnvoyRunner, PeerEnvoyStore, type EnvoyCompleteFn } from '../runtime/interconnect/index.ts'
 import { InboundSignalManager } from '../runtime/inbound-signals.ts'
 import { McpRegistry } from '../runtime/mcp-registry.ts'
+import { AsyncJobRunner, buildMediaWorkerTools, MediaBlobStore } from '../runtime/media/index.ts'
+import type { MuseBridge } from '../runtime/muse/muse-bridge.ts'
 import { NotificationDispatcher } from '../runtime/notifications.ts'
 import { PatrolScheduler, runSandboxedPrecheck } from '../runtime/patrol-scheduler.ts'
 import type { AssetPolicyStore } from '../runtime/asset-policy.ts'
@@ -36,7 +38,8 @@ import { wirePhase3Subsystems } from './brain-routes.ts'
 import { SecretaryHttpServer } from './http-server.ts'
 import { MobileAuthService } from './mobile-auth.ts'
 import { MobileWanManager, type MobileWanTunnelOptions } from './mobile-wan.ts'
-import { createHostWakeLockSubsystem, createOpsSubsystems } from './ops-wiring.ts'
+import { attachEgoTaskCleanup, createHostWakeLockSubsystem, createOpsSubsystems } from './ops-wiring.ts'
+import { createPhase4Subsystems } from './phase4-wiring.ts'
 import { runSafePatrolStorageHygiene } from './storage-routes.ts'
 import { runWorkspacesGc } from './workspace-extras.ts'
 
@@ -54,6 +57,8 @@ export interface BackendAppOptions {
   readonly sideChatCompleteFn?: SideChatCompleteFn
   readonly enableWakeLock?: boolean
   readonly wakeLockSpawn?: typeof spawn
+  readonly mediaFetchImpl?: typeof fetch
+  readonly mediaPollIntervalMs?: number
   readonly now?: () => Date
   readonly onError?: (err: unknown) => void
 }
@@ -84,6 +89,9 @@ export interface BackendApp {
   readonly wakeLock: HostWakeLockManager
   readonly assetPolicies: AssetPolicyStore
   readonly budgetGate: BudgetGate
+  readonly mediaStore: MediaBlobStore
+  readonly mediaRunner: AsyncJobRunner
+  readonly museBridge: MuseBridge
   readonly server: SecretaryHttpServer
   start(port?: number): Promise<number>
   close(): Promise<void>
@@ -109,11 +117,12 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   let threads: DirectThreadManager | undefined, persistent: PersistentThreadController | undefined, swarms: SwarmOrchestrator | undefined
   let threadBridge: ThreadSupervisorBridge | undefined, watches: WatchManager | undefined, connectors: ConnectorGateway | undefined, connectorProxy: ConnectorProxyServer | undefined
   let assetPoliciesRef: AssetPolicyStore | undefined
+  let mediaStoreRef: MediaBlobStore | undefined, mediaRunnerRef: AsyncJobRunner | undefined, museBridgeRef: MuseBridge | undefined
   let skills: SkillRegistry | undefined, mobileAuthRef: MobileAuthService | undefined, envoyStoreRef: PeerEnvoyStore | undefined, inboundSignalsRef: InboundSignalManager | undefined, imMonitorRef: ImMonitorService | undefined, egoAccountsRef: EgoAccountRegistry | undefined
   let server!: SecretaryHttpServer
   let closed = false
   const egoTaskIds = new Set<string>()
-  const desiredListenHost = (): '127.0.0.1' | '0.0.0.0' => (mobileAuthRef?.isEnabled() || envoyStoreRef?.isEnabled() || inboundSignalsRef?.isRemoteAllowed()) ? '0.0.0.0' : '127.0.0.1'
+  const desiredListenHost = (): '127.0.0.1' | '0.0.0.0' => (mobileAuthRef?.isEnabled() || envoyStoreRef?.isEnabled() || inboundSignalsRef?.isRemoteAllowed() || museBridgeRef?.isRemoteAllowed()) ? '0.0.0.0' : '127.0.0.1'
   const getInterconnectDeps = () => ({
     store: envoyStoreRef!, vault: connectors!.vault,
     getSelfNodeId: () => mobileAuthRef!.getNodeIdentity().nodeId,
@@ -154,8 +163,10 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
         ...buildDesktopToolsForTarget({ target: task, host, driver: desktopDriver, getVaultSecrets, ...(ctx?.onApprovalWait ? { onApprovalWait: ctx.onApprovalWait } : {}) }),
         ...(envoyStoreRef && connectors && mobileAuthRef ? buildInterconnectWorkerTools(getInterconnectDeps()) : []),
         ...buildImMonitorWorkerTools(() => imMonitorRef, getVaultSecrets),
+        ...buildMediaWorkerTools(() => mediaRunnerRef, () => mediaStoreRef, ctx),
       ]
     },
+    getMediaStore: () => mediaStoreRef,
     consumeExtraTurnContext: async maxWaitMs => {
       const [thCtx, watchCtx] = await Promise.all([
         threadBridge ? threadBridge.consumePendingPrompt(maxWaitMs) : Promise.resolve(''),
@@ -169,16 +180,6 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     getWatches: () => watches,
     getRiskOracle: () => oracle,
     getAssetPolicy: () => assetPoliciesRef,
-  })
-
-  const unsubEgoCleanup = host.bus.subscribe(ev => {
-    if (ev.type !== 'task.completed' && ev.type !== 'task.failed' && ev.type !== 'task.cancelled' && ev.type !== 'thread.deleted') return
-    const rec = ev.data as { id?: string; workDir?: string; capabilities?: readonly string[] } | undefined
-    if (!rec?.id) return
-    egoAccountsRef?.releaseHolder(rec.id)
-    if (!(egoTaskIds.delete(rec.id) || Boolean(rec.capabilities?.includes('ego')))) return
-    const cleanupRunner = new EgoBrowserRunner({ workDir: rec.workDir ?? stateDir, ...(options.egoRunScript ? { runScriptImpl: options.egoRunScript } : {}) })
-    void cleanupEgoTaskSpaces(cleanupRunner, rec.id).catch(() => undefined)
   })
 
   modules = new ModuleManager({ moduleDirs, builtinModuleDirs, store: host.store, appender: host.appender, ...(options.now ? { now: options.now } : {}) })
@@ -234,7 +235,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   })
   threads = new DirectThreadManager({
     stateDir, sessionsDir: host.sessionsDir, memoryDir: host.memoryDir, store: host.store, appender: host.appender, bus: host.bus,
-    providers: host.providers, connectorProxy, rulings: host.rulings, assetPolicy: trust.assetPolicies, skills, attachments: host.attachments, getSettings: () => host.getSettings(),
+    providers: host.providers, connectorProxy, rulings: host.rulings, assetPolicy: trust.assetPolicies, skills, attachments: host.attachments, getSettings: () => host.getSettings(), getMediaStore: () => mediaStoreRef,
     getExtraExtensions: ctx => modules ? modules.buildBindings({ mode: ctx.mode, taskId: ctx.taskId, workDir: ctx.workDir }).inlineExtensions : [],
     getExtraSkillPaths: ctx => skills ? skills.resolveForSession({ workDir: ctx.workDir, mode: ctx.mode }).skillPaths : [],
     getExtraWorkerTools: ctx => {
@@ -245,6 +246,7 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
         ...buildEgoToolsForTarget({ target: th ? { id: th.id, title: th.title, workspaceId: th.workspaceId, workDir: th.workDir, mode: 'coding', capabilities: th.capabilities } : undefined, host, ...(egoAccountsRef ? { egoAccounts: egoAccountsRef } : {}), getBlockedLocalPorts, getVaultSecrets, ...(options.egoRunScript ? { egoRunScript: options.egoRunScript } : {}), onTrackEgoTask: id => { egoTaskIds.add(id) } }),
         ...buildDesktopToolsForTarget({ target: th ? { id: th.id, title: th.title, workspaceId: th.workspaceId, workDir: th.workDir, mode: 'coding', capabilities: th.capabilities } : undefined, host, driver: desktopDriver, getVaultSecrets }),
         ...(envoyStoreRef && connectors && mobileAuthRef ? buildInterconnectWorkerTools(getInterconnectDeps()) : []), ...buildImMonitorWorkerTools(() => imMonitorRef, getVaultSecrets),
+        ...buildMediaWorkerTools(() => mediaRunnerRef, () => mediaStoreRef, ctx),
       ]
     },
     getRiskOracle: () => oracle, getPreToolPolicy: () => extractPreToolGuardPolicy(modules ? modules.list().flatMap(m => { const manifest = modules!.getDepositManifest(m.id); return manifest ? [{ id: m.id, stage: m.stage, manifest }] : [] }) : []),
@@ -254,7 +256,6 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
     onBootThreadInterrupted: rec => host.appendFeed({ id: `th-boot-${rec.id}-${Date.now().toString(36)}`, at: (options.now ?? (() => new Date()))().toISOString(), role: 'system', kind: 'delivery', text: `【中断】${rec.title}：服务重启，原工位执行已中断，已恢复待命（点击可进入现场续聊）。`, meta: { threadId: rec.id, threadTitle: rec.title, harness: rec.harness, status: 'interrupted' } }),
     ...(options.now ? { now: options.now } : {}),
   })
-  const phase3 = wirePhase3Subsystems({ stateDir, host, connectors, connectorProxy, skills, getBlockedLocalPorts, getVaultSecrets, ...(options.now ? { now: options.now } : {}), isClosed: () => closed })
   persistent = new PersistentThreadController({
     stateDir, appender: host.appender, bus: host.bus, getSettings: () => host.getSettings(), providers: host.providers,
     getThread: id => threads!.get(id), listThreads: () => threads!.list({ includeArchived: true }),
@@ -285,19 +286,23 @@ export async function createBackendApp(options: BackendAppOptions): Promise<Back
   mobileAuth.setInboundRemoteChecker(() => inboundSignals.isRemoteAllowed())
   const { imMonitor, egoAccounts } = createOpsSubsystems({ stateDir, host, vault: connectors.vault, inboundSignals, getVaultSecrets, ...(options.now ? { now: options.now } : {}) })
   imMonitorRef = imMonitor; egoAccountsRef = egoAccounts
+  const unsubEgoCleanup = attachEgoTaskCleanup({ stateDir, host, egoAccounts, egoTaskIds, ...(options.egoRunScript ? { egoRunScript: options.egoRunScript } : {}) })
   const { wakeLock, unsub: unsubWakeLock } = createHostWakeLockSubsystem({ host, getThreads: () => threads, enableWakeLock: options.enableWakeLock, wakeLockSpawn: options.wakeLockSpawn })
   const mobileWan = new MobileWanManager({ store: host.store, vault: connectors.vault, mobileAuth, getLocalPort: () => server.port(), ...(options.tunnelOptions ? { tunnelOptions: options.tunnelOptions } : {}) })
+  const phase4 = createPhase4Subsystems({ stateDir, host, assetPolicies: trust.assetPolicies, budgetGate: trust.budgetGate, mobileAuth, mobileWan, getVaultSecrets, ...(options.mediaFetchImpl ? { fetchImpl: options.mediaFetchImpl } : {}), ...(options.mediaPollIntervalMs !== undefined ? { pollIntervalMs: options.mediaPollIntervalMs } : {}), ...(options.now ? { now: options.now } : {}) })
+  mediaStoreRef = phase4.mediaStore; mediaRunnerRef = phase4.mediaRunner; museBridgeRef = phase4.museBridge
+  const phase3 = wirePhase3Subsystems({ stateDir, host, connectors, connectorProxy, skills, media: phase4.mediaRunner, mediaStore: phase4.mediaStore, museBridge: phase4.museBridge, getBlockedLocalPorts, getVaultSecrets, ...(options.now ? { now: options.now } : {}), isClosed: () => closed })
   server = new SecretaryHttpServer({
     host, listenHost: desiredListenHost(), mobileAuth,
-    extraRoutes: buildAppExtraRoutes({ stateDir, host, modules, threads, persistent, races, swarms, watches, connectors, connectorProxy, vaultItems, skills, mcp, notifier, workflows, patrol, mobileAuth, mobileWan, envoyStore, envoyRunner, inboundSignals, imMonitor, egoAccounts, assetPolicies: trust.assetPolicies, budgetGate: trust.budgetGate, ...(options.egoRunScript ? { egoRunScript: options.egoRunScript } : {}), desktopDriver, ...(options.sideChatCompleteFn ? { sideChatCompleteFn: options.sideChatCompleteFn } : {}), acquireWakeLease: k => wakeLock.acquireLease(k), getServer: () => server, ...(options.webDir ? { webDir: options.webDir } : {}), ...(options.now ? { now: options.now } : {}) }),
+    extraRoutes: buildAppExtraRoutes({ stateDir, host, modules, threads, persistent, races, swarms, watches, connectors, connectorProxy, vaultItems, skills, mcp, notifier, workflows, patrol, mobileAuth, mobileWan, envoyStore, envoyRunner, inboundSignals, imMonitor, egoAccounts, assetPolicies: trust.assetPolicies, budgetGate: trust.budgetGate, mediaStore: phase4.mediaStore, mediaRunner: phase4.mediaRunner, museBridge: phase4.museBridge, ...(options.egoRunScript ? { egoRunScript: options.egoRunScript } : {}), desktopDriver, ...(options.sideChatCompleteFn ? { sideChatCompleteFn: options.sideChatCompleteFn } : {}), acquireWakeLease: k => wakeLock.acquireLease(k), getServer: () => server, ...(options.webDir ? { webDir: options.webDir } : {}), ...(options.now ? { now: options.now } : {}) }),
     ...(options.onError ? { onError: options.onError } : {}),
   })
 
   return {
-    host, threads, races, swarms, threadBridge, watches, connectors, connectorProxy, skills, mcp, notifier, workflows, modules, oracle, patrol, mobileAuth, mobileWan, envoyStore, envoyRunner, inboundSignals, imMonitor, egoAccounts, wakeLock, assetPolicies: trust.assetPolicies, budgetGate: trust.budgetGate, server,
+    host, threads, races, swarms, threadBridge, watches, connectors, connectorProxy, skills, mcp, notifier, workflows, modules, oracle, patrol, mobileAuth, mobileWan, envoyStore, envoyRunner, inboundSignals, imMonitor, egoAccounts, wakeLock, assetPolicies: trust.assetPolicies, budgetGate: trust.budgetGate, mediaStore: phase4.mediaStore, mediaRunner: phase4.mediaRunner, museBridge: phase4.museBridge, server,
     start: async (port = 0) => { const bound = await server.start(port, desiredListenHost()); patrol.start(); await imMonitor.start(); await mobileWan.resumeOnStart(bound); return bound },
     close: async () => {
-      closed = true; trust.dispose(); unsubWakeLock(); unsubEgoCleanup(); unsubNotifier(); unsubSpaceProposals(); await imMonitor.stop(); envoyRunner.dispose(); threadBridge?.dispose(); persistent?.close(); swarms?.close()
+      closed = true; trust.dispose(); phase4.close(); unsubWakeLock(); unsubEgoCleanup(); unsubNotifier(); unsubSpaceProposals(); await imMonitor.stop(); envoyRunner.dispose(); threadBridge?.dispose(); persistent?.close(); swarms?.close()
       await wakeLock.close(); await mobileWan.close(); await patrol.stop(); await workflows!.shutdown(); await threads!.close(); await connectorProxy?.close(); await server.close(); await host.close()
     },
   }

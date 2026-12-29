@@ -43,6 +43,9 @@ import { createScreenRoutes } from './screen-routes.ts'
 import { createTrustRoutes } from './trust-routes.ts'
 import type { AssetPolicyStore } from '../runtime/asset-policy.ts'
 import type { BudgetGate } from '../runtime/budget-gate.ts'
+import type { AsyncJobRunner, MediaBlobStore } from '../runtime/media/index.ts'
+import type { MuseBridge } from '../runtime/muse/muse-bridge.ts'
+import { createPhase4Routes } from './phase4-wiring.ts'
 import { createStage4Routes } from './stage4-routes.ts'
 import { createStorageRoutes } from './storage-routes.ts'
 import { createStage6bRoutes } from './stage6b-routes.ts'
@@ -86,6 +89,9 @@ export interface AppExtraRoutesDeps {
   readonly egoAccounts: EgoAccountRegistry
   readonly assetPolicies: AssetPolicyStore
   readonly budgetGate: BudgetGate
+  readonly mediaStore?: MediaBlobStore
+  readonly mediaRunner?: AsyncJobRunner
+  readonly museBridge?: MuseBridge
   readonly egoRunScript?: EgoRunScriptFn
   readonly desktopDriver?: DesktopDriver
   readonly sideChatCompleteFn?: SideChatCompleteFn
@@ -195,11 +201,11 @@ export function buildWrappedInterconnectSecretaryTools(
 export function buildAppExtraRoutes(deps: AppExtraRoutesDeps): ExtraRouteHandler[] {
   const { host, modules, threads, persistent, races, swarms, watches, connectors, connectorProxy, vaultItems, skills, mcp, notifier, workflows, patrol, mobileAuth, mobileWan, envoyStore, envoyRunner, inboundSignals, imMonitor, egoAccounts, getServer } = deps
   const node = mobileAuth.getNodeIdentity()
-  const desiredListenHost = () => (mobileAuth.isEnabled() || envoyStore.isEnabled() || inboundSignals.isRemoteAllowed()) ? '0.0.0.0' : '127.0.0.1'
+  const desiredListenHost = () => (mobileAuth.isEnabled() || envoyStore.isEnabled() || inboundSignals.isRemoteAllowed() || Boolean(deps.museBridge?.isRemoteAllowed())) ? '0.0.0.0' : '127.0.0.1'
   const blockedPorts = () => collectBlockedLocalPorts(getServer().port(), host.providers.proxy.getOrigin(), connectorProxy?.getOrigin())
   return [
     createV4MobileRoutes(mobileAuth, getServer, host.appender, mobileWan),
-    createBrainRoutes({ host, threads }),
+    createBrainRoutes({ host, threads, museBridge: deps.museBridge }),
     createMemoryRoutes(host),
     createWorkspaceExtrasRoutes(host, { activeWorkDirs: () => threads.list({ includeArchived: false }).map(t => t.workDir) }),
     createStorageRoutes({ host, threads }),
@@ -221,8 +227,13 @@ export function buildAppExtraRoutes(deps: AppExtraRoutesDeps): ExtraRouteHandler
     createV4MobileWorkspaceRoutes(host, threads),
     createFocusRoutes(host, watches),
     createTrustRoutes({ host, assetPolicies: deps.assetPolicies, budgetGate: deps.budgetGate }),
+    ...(deps.mediaStore && deps.mediaRunner && deps.museBridge ? createPhase4Routes({
+      mediaStore: deps.mediaStore, mediaRunner: deps.mediaRunner, museBridge: deps.museBridge,
+      getThreads: () => threads, getHost: () => host, getServer, desiredListenHost,
+    }) : []),
     createConnectorRoutes(connectors, {
       providers: host.providers, mcp, vaultItems, webSearch: host.webSearch, egoAccounts, envoyStore,
+      mediaStore: deps.mediaStore, museBridge: deps.museBridge,
       getWorkspaces: () => host.getSettings().workspaces, stateDir: deps.stateDir, now: deps.now,
     }),
     createVaultRoutes({ items: vaultItems, appender: host.appender, ...(deps.now ? { now: deps.now } : {}) }),

@@ -11,7 +11,7 @@ export type ImDeliveryMode = 'inbox' | 'inbox_notify' | 'feed'
 export type DesktopNotifyFn = (input: { readonly title: string; readonly body: string; readonly chatKey: string }) => Promise<void> | void
 
 const execFileAsync = promisify(execFile)
-const PLAT_ZH: Record<string, string> = { wechat: '微信', qq: 'QQ', telegram: 'Telegram', custom: '外部源' }
+const PLAT_ZH: Record<string, string> = { wechat: '微信', qq: 'QQ', telegram: 'Telegram', muse: 'Muse', custom: '外部源' }
 const PRIO_ORD: Record<string, number> = { P0: 0, P1: 1, P2: 2 }
 
 function safeParseJsonObj(raw: string): Record<string, unknown> | undefined {

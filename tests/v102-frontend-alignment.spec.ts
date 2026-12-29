@@ -282,4 +282,45 @@ describe('v10.2 frontend alignment verification', () => {
     await React.act(async () => { btn.click() })
     expect(onChange).toHaveBeenCalledWith('strict')
   })
+
+  it('6. Phase 4 StatusWall mediaJobs/museTasks projection & ArtifactsDeliveryTab @media:<id> citation work cleanly', async () => {
+    const { projectToStatusWall } = await loadMod<{
+      projectToStatusWall: (i: Record<string, unknown>) => {
+        columns: Record<'needs_you' | 'running' | 'waiting_dormant' | 'completed', readonly { id: string; source: string }[]>
+      }
+    }>('app/src/components/observability/status-wall-model.ts')
+    const { ArtifactsDeliveryTab } = await loadMod<{ ArtifactsDeliveryTab: unknown }>('app/src/components/observability/ArtifactsDeliveryTab.tsx')
+
+    const proj = projectToStatusWall({
+      threads: [], rulings: [], secBusy: false,
+      mediaJobs: [
+        { id: 'mj-need', kind: 'image', status: 'blocked_prereq', prompt: 'blocked poster', createdAt: 't1', updatedAt: 't1', notice: '超出预算' },
+        { id: 'mj-run', kind: 'video', status: 'polling', prompt: 'ocean dolly', createdAt: 't2', updatedAt: 't2' },
+        { id: 'mj-done', kind: 'audio', status: 'completed', prompt: 'voiceover', artifactIds: ['art-1'], createdAt: 't3', updatedAt: 't3' },
+      ],
+      museTasks: [
+        { id: 'mt-wait', title: '每日研报', prompt: '查今日热点', status: 'queued', attempts: 0, createdAt: 't4', updatedAt: 't4' },
+        { id: 'mt-done', title: '竞品追踪', prompt: '总结', status: 'acked', attempts: 1, ackStatus: 'completed', ackSummary: '已整理', createdAt: 't5', updatedAt: 't5' },
+        { id: 'mt-fail', title: '巡检', prompt: '查', status: 'acked', attempts: 1, ackStatus: 'failed', ackError: '超时', createdAt: 't6', updatedAt: 't6' },
+      ],
+    })
+    expect(proj.columns.needs_you.map(c => c.id)).toEqual(expect.arrayContaining(['media:mj-need', 'muse:mt-fail']))
+    expect(proj.columns.running.map(c => c.id)).toContain('media:mj-run')
+    expect(proj.columns.waiting_dormant.map(c => c.id)).toContain('muse:mt-wait')
+    expect(proj.columns.completed.map(c => c.id)).toEqual(expect.arrayContaining(['media:mj-done', 'muse:mt-done']))
+
+    const onInsertFileRef = vi.fn(), onBackToWorkspace = vi.fn()
+    const { host } = await mountComp(ArtifactsDeliveryTab, {
+      threads: [], tasks: [],
+      mediaItems: [{ id: 'art-xyz', kind: 'image', title: '手绘海报', prompt: 'warm paper atelier', url: '/api/media/artifacts/art-xyz/content', provider: 'oai', model: 'gpt-image', costStatus: 'unmeasured', createdAt: '2026-12-30T00:00:00Z' }],
+      mediaJobs: [{ id: 'mj-run', kind: 'video', status: 'polling', prompt: 'ocean dolly', createdAt: 't2', updatedAt: 't2' }],
+      mediaLoading: false,
+      onOpenThread: vi.fn(), onInsertFileRef, onBackToWorkspace,
+    })
+    expect(host.querySelector('[data-testid="media-jobs-list"]')?.textContent).toContain('轮询中')
+    expect(host.querySelector('[data-testid="media-card-art-xyz"]')?.textContent).toContain('未计量按次保护')
+    await React.act(async () => { (host.querySelector('[data-testid="media-cite-art-xyz"]') as HTMLButtonElement).click() })
+    expect(onInsertFileRef).toHaveBeenCalledWith('media:art-xyz')
+    expect(onBackToWorkspace).toHaveBeenCalledTimes(1)
+  })
 })

@@ -7,12 +7,13 @@ import type { AddressInfo } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { readJsonBody, writeJson } from './http-helpers.ts'
 import { isInboundWebhookPath } from './mobile-net.ts'
+import { RelayEdgeMailbox, type EdgePeerRecord } from './relay-edge-mailbox.ts'
 import { createWebStaticRoute } from './web-static.ts'
 import { upgradeToWebSocket, type WsConnection } from './ws-codec.ts'
 
 export interface RelayHubOptions {
   readonly port?: number; readonly host?: string; readonly enrollKey?: string; readonly webDir?: string
-  readonly tlsCertPath?: string; readonly tlsKeyPath?: string
+  readonly tlsCertPath?: string; readonly tlsKeyPath?: string; readonly dataDir?: string; readonly mailbox?: RelayEdgeMailbox
 }
 
 export interface RelayNodeSummaryView {
@@ -21,7 +22,7 @@ export interface RelayNodeSummaryView {
 }
 export interface RelayHubServer {
   start(port?: number, host?: string): Promise<number>; close(): Promise<void>
-  port(): number; listNodes(): RelayNodeSummaryView[]
+  port(): number; listNodes(): RelayNodeSummaryView[]; getMailbox(): RelayEdgeMailbox
 }
 interface PendingHttp {
   readonly timer: ReturnType<typeof setTimeout>
@@ -77,11 +78,16 @@ async function readRawBody(req: IncomingMessage): Promise<Buffer> {
 export function createRelayHubServer(opts: RelayHubOptions = {}): RelayHubServer {
   let server: Server | HttpsServer | undefined, boundPort = 0
   const nodes = new Map<string, NodeRecord>()
+  const mailbox = opts.mailbox ?? new RelayEdgeMailbox({ ...(opts.dataDir ? { dataDir: opts.dataDir } : {}) })
   const webDir = opts.webDir?.trim()
   const staticHandler = createWebStaticRoute(webDir ? { webDir } : undefined)
   const listNodes = (): RelayNodeSummaryView[] => [...nodes.values()].map(n => ({
     nodeId: n.nodeId, nodeName: n.nodeName, platform: n.platform, online: n.online, connectedAt: n.connectedAt, lastSeenAt: n.lastSeenAt,
   }))
+  const broadcastMailboxEvent = () => {
+    const frame = JSON.stringify({ kind: 'mailbox_event', latestSeq: mailbox.latestSeq() })
+    for (const r of nodes.values()) if (r.online && r.ws?.isOpen()) try { r.ws.sendText(frame) } catch { /* ignore */ }
+  }
 
   function disconnectNode(rec: NodeRecord, code = 1000, reason = 'closed'): void {
     if (rec.hb) { clearInterval(rec.hb); rec.hb = undefined }
@@ -128,6 +134,16 @@ export function createRelayHubServer(opts: RelayHubOptions = {}): RelayHubServer
       else if (kind === 'ws_close') {
         const cws = rec.streams.get(sid); if (!cws) return
         rec.streams.delete(sid); cws.close(Number(msg['code'] ?? 1000), String(msg['reason'] ?? ''))
+      } else if (kind === 'mailbox_sync_peers' && Array.isArray(msg['peers'])) {
+        mailbox.syncPeers(msg['peers'] as EdgePeerRecord[])
+      } else if (kind === 'mailbox_enqueue_task' && msg['task'] && typeof msg['task'] === 'object') {
+        const t = msg['task'] as { id?: string; peerId?: string; title?: string; prompt?: string; createdAt?: string }
+        if (t.title && t.prompt) mailbox.enqueueTask({ id: t.id, peerId: t.peerId, title: t.title, prompt: t.prompt, createdAt: t.createdAt })
+      } else if (kind === 'mailbox_cancel_task') {
+        mailbox.cancelTask(String(msg['taskId'] ?? ''))
+      } else if (kind === 'mailbox_pull_since') {
+        const diff = mailbox.getChangesSince(Number(msg['sinceSeq'] ?? 0))
+        try { ws.sendText(JSON.stringify({ kind: 'mailbox_sync_res', reqId: msg['reqId'], ...diff })) } catch { /* ignore */ }
       }
     })
     ws.on('close', () => { if (rec.ws === ws) disconnectNode(rec) })
@@ -164,9 +180,21 @@ export function createRelayHubServer(opts: RelayHubOptions = {}): RelayHubServer
     if (method === 'OPTIONS') { res.writeHead(204); res.end(); return }
     if (method === 'GET' && p === '/api/relay/info') {
       const all = listNodes()
-      writeJson(res, 200, { ok: true, isRelayHub: true, nodesOnline: all.filter(n => n.online).length, totalNodes: all.length }); return
+      writeJson(res, 200, { ok: true, isRelayHub: true, edgeMailbox: true, nodesOnline: all.filter(n => n.online).length, totalNodes: all.length }); return
     }
     if (method === 'GET' && p === '/api/relay/nodes') { writeJson(res, 200, { ok: true, nodes: listNodes() }); return }
+    if (/^(?:\/d\/[^/]+)?\/mcp\/muse$/.test(p)) {
+      if (method !== 'POST') { writeJson(res, 405, { error: 'Method Not Allowed' }); return }
+      const auth = typeof req.headers.authorization === 'string' ? /^Bearer\s+(.+)$/i.exec(req.headers.authorization.trim())?.[1] : undefined
+      const peer = mailbox.verifyPeerToken(auth)
+      if (!peer) { writeJson(res, 401, { error: 'Unauthorized Muse peer token' }); return }
+      const rpc = await readJsonBody<Record<string, unknown>>(req).catch(() => null)
+      if (!rpc) { writeJson(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON' } }); return }
+      const out = mailbox.handleMcpRpc(peer, rpc)
+      if (out.mutated) broadcastMailboxEvent()
+      if (out.status === 202) { res.writeHead(202); res.end(); return }
+      writeJson(res, out.status, out.body); return
+    }
 
     const dm = /^\/d\/([^/]+)(\/.*)?$/.exec(p)
     if (dm) {
@@ -202,7 +230,7 @@ export function createRelayHubServer(opts: RelayHubOptions = {}): RelayHubServer
   }
 
   return {
-    port: () => boundPort, listNodes,
+    port: () => boundPort, listNodes, getMailbox: () => mailbox,
     async start(port = opts.port ?? 0, host = opts.host ?? '0.0.0.0'): Promise<number> {
       if (server) return boundPort
       const certPath = opts.tlsCertPath?.trim(), keyPath = opts.tlsKeyPath?.trim()

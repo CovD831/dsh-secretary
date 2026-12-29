@@ -13,7 +13,10 @@ export interface HarnessParityRow {
   readonly notes: string
 }
 
-export function buildHarnessParityMatrix(probes: readonly HarnessProbeInfo[]): readonly HarnessParityRow[] {
+export function buildHarnessParityMatrix(
+  probes: readonly HarnessProbeInfo[],
+  museStatus?: { readonly peerCount: number; readonly hasActivity: boolean },
+): readonly HarnessParityRow[] {
   const byId = new Map(probes.map(p => [p.id, p]))
   const statusOf = (id: WorkerHarnessId, hasFixture: boolean): ParityMeasuredStatus => {
     const p = byId.get(id)
@@ -58,10 +61,12 @@ export function buildHarnessParityMatrix(probes: readonly HarnessProbeInfo[]): r
       notes: byId.get('opencode')?.available ? '本机已安装 opencode' : '缺本机二进制时走 ACP 回放夹具；openCode serve 待 Phase 4/P2 实测',
     },
     {
-      id: 'muse', label: 'Muse (外部代理)', protocol: 'MCP 边缘网关 (Phase 4)', mcpBridge: '未接（Phase 4 持久化信箱）',
-      readOnlyConstraint: 'external_untrusted 强制入 M6 待裁',
-      measuredStatus: 'unmeasured',
-      notes: '远端持久化边缘信箱与 L1/L2 协同将于 Phase 4 实测接入',
+      id: 'muse', label: 'Muse (外部代理)', protocol: 'MCP 边缘信箱 (/mcp/muse)', mcpBridge: '3 工具窄白名单 (report / pull / ack)',
+      readOnlyConstraint: 'external_untrusted 强制入 M6 待裁 · L4 未测',
+      measuredStatus: !museStatus || museStatus.peerCount === 0 ? 'unmeasured' : museStatus.hasActivity ? 'verified' : 'fixture_verified',
+      notes: museStatus && museStatus.peerCount > 0
+        ? `已接入 ${museStatus.peerCount} 个 Muse 出口（L1/L2/L3 就绪，L4 仅可见不可控 unmeasured）`
+        : '尚未配对 Muse 出口（可在远程接入配置 VPS 边缘信箱，L4 标 unmeasured）',
     },
   ]
 }

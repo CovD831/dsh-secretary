@@ -130,7 +130,7 @@ export class PiDirectDriver implements DirectSessionDriver {
       prompt: '', createdAt: this.deps.thread.createdAt,
     }
     const skillPaths = this.deps.getExtraSkillPaths?.({ workDir: this.deps.thread.workDir, mode: 'coding' }) ?? []
-    const guardReadDirs = [taskTempDir, ...skillPaths.map(p => (p.endsWith('.md') ? dirname(p) : p))]
+    const guardReadDirs = [taskTempDir, join(this.deps.stateDir, 'media-blobs'), ...skillPaths.map(p => (p.endsWith('.md') ? dirname(p) : p))]
     const mcp = resolveSessionMcpWiring(this.deps.stateDir, 'coding', this.deps.providers.vault, { appender: this.deps.appender, threadId: this.deps.thread.id, ...(this.deps.thread.workspaceId ? { workspaceId: this.deps.thread.workspaceId } : {}) })
     const guardExt = createWorkerGuardExtension({
       task: pseudoTask,

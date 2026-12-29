@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import type { WorkspaceDef } from '../workspaces/types.ts'
 import type { ThreadAttachmentRef } from './direct-threads/types.ts'
 import { scrubSecretsFromText } from './connectors/vault.ts'
+import { resolveMediaRefsInTurn, type MediaBlobStore } from './media/index.ts'
 import { redactValue } from '../spine/redact.ts'
 import { formatTextAttachmentsExcerpt, type AttachmentStore } from './workspace-files.ts'
 
@@ -52,6 +53,7 @@ export function prepareSecretaryChatTurn(input: {
   readonly opts?: SecretaryChatOptions
   readonly workspaces: readonly WorkspaceDef[]
   readonly attachments: AttachmentStore
+  readonly mediaStore?: MediaBlobStore
 }): PreparedSecretaryTurn {
   const rawTrimmed = input.text.trim()
   if (!rawTrimmed) throw Object.assign(new Error('消息不能为空'), { statusCode: 400 })
@@ -64,22 +66,25 @@ export function prepareSecretaryChatTurn(input: {
   const pinnedWs = reqWs ? input.workspaces.find(w => w.id === reqWs) : undefined
   if (reqWs && !pinnedWs) throw Object.assign(new Error(`未找到指定工作区：${reqWs}`), { statusCode: 400 })
 
-  const files = sanitizeFiles(input.opts?.files)
+  const rawFiles = sanitizeFiles(input.opts?.files)
+  const mediaRefs = resolveMediaRefsInTurn({ files: rawFiles, text: cleanText, mediaStore: input.mediaStore, refKey: 'secretary' })
+  const files = [...mediaRefs.cleanFiles, ...mediaRefs.resolvedRefs.map(r => `@media:${r.artifact.id}`)]
   const attIds = [...new Set((input.opts?.attachmentIds ?? []).map(s => (typeof s === 'string' ? s.trim() : '')).filter(Boolean))]
   const resolvedAtts = attIds.flatMap(aid => {
     const found = input.attachments.get(aid)
     return found ? [found] : []
   })
   const attRefs: ThreadAttachmentRef[] = resolvedAtts.map(a => input.attachments.toRef(a))
-  const images: SecretaryImageBlock[] = resolvedAtts.filter(a => a.mimeType.startsWith('image/')).flatMap(a => {
+  const images: SecretaryImageBlock[] = [...resolvedAtts.filter(a => a.mimeType.startsWith('image/')).flatMap(a => {
     try { return [{ type: 'image' as const, data: readFileSync(a.path).toString('base64'), mimeType: a.mimeType }] }
     catch { return [] }
-  })
+  }), ...mediaRefs.imageBlocks]
   const textExcerpt = formatTextAttachmentsExcerpt(resolvedAtts)
 
   const hints: string[] = []
   if (pinnedWs) hints.push(`[老板本轮指定工作区：${pinnedWs.id} (${pinnedWs.repository})]`)
-  if (files.length > 0) hints.push(`[老板本轮引用文件：\n${files.map(f => `- ${f}`).join('\n')}]`)
+  if (mediaRefs.cleanFiles.length > 0) hints.push(`[老板本轮引用文件：\n${mediaRefs.cleanFiles.map(f => `- ${f}`).join('\n')}]`)
+  if (mediaRefs.promptHint) hints.push(mediaRefs.promptHint)
   if (textExcerpt) hints.push(textExcerpt)
 
   const rawCid = typeof input.opts?.clientMsgId === 'string' ? input.opts.clientMsgId.replace(/[^\x21-\x7e]/g, '').slice(0, 64) : ''

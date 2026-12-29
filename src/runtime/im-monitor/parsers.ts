@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto'
 import { parseBplist } from './bplist.ts'
 
-export type ImPlatform = 'wechat' | 'qq' | 'telegram' | 'custom'
+export type ImPlatform = 'wechat' | 'qq' | 'telegram' | 'muse' | 'custom'
 export type ImMessageSource = 'usernoted' | 'onebot11' | 'simulate'
 
 export interface ImRawMessage {
@@ -32,6 +32,9 @@ const BUNDLE_TO_PLATFORM: Readonly<Record<string, ImPlatform>> = {
   'com.tencent.qq': 'qq',
   'ru.keepcoder.telegram': 'telegram',
   'org.telegram.desktop': 'telegram',
+  'com.meta.muse': 'muse',
+  'com.facebook.muse': 'muse',
+  'ai.meta.muse': 'muse',
 }
 
 const MEDIA_PATTERNS: ReadonlyArray<readonly [string, readonly string[]]> = [

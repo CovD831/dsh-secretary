@@ -47,7 +47,7 @@ export class ProviderManager {
   readonly vault: ConnectorVault
   readonly router = new ModelRouter()
   readonly proxy: ModelProxyServer
-  private readonly secretStore: ProviderSecretStore
+  readonly secretStore: ProviderSecretStore
   private providers = new Map<string, StoredProviderConfig>()
   private pools = new Map<string, RoutingPoolConfig>()
   private revision = 0

@@ -1,8 +1,9 @@
 /** 工作区与命名通用空间管理子面板：支持添加 Git 仓或创建非 Git 事务空间、编辑高级配置与清理过期 Worktree。 */
 import { FolderPlus, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import { govApi } from '../../lib/api-gov'
+import { fetchMediaState, runMediaGc, type MediaStatsView } from '../../lib/api-media-muse'
 import { requestGovSection, type GovSectionId } from '../../lib/gov-deep-link'
 import type { WorkspaceDef } from '../../types'
 import { SegmentedControl, type SegmentedOption } from './SegmentedControl'
@@ -28,6 +29,11 @@ export function SettingsWorkspacesPanel(props: {
   const [spaceDesc, setSpaceDesc] = useState('')
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [mediaStats, setMediaStats] = useState<MediaStatsView | null>(null)
+
+  useEffect(() => {
+    void fetchMediaState().then(res => { if (res.stats) setMediaStats(res.stats) }).catch(() => undefined)
+  }, [])
 
   const jumpToSubagents = () => {
     if (props.onNavigate) props.onNavigate('routing', 'routing-subagents')
@@ -205,17 +211,39 @@ export function SettingsWorkspacesPanel(props: {
 
       <section className="gov-section" data-setting-id="media-library">
         <div className="gov-section-head">
-          <h3 className="gov-section-title">素材库路径与回收</h3>
-          <button type="button" className="btn btn-ghost btn-xs" disabled={busy} onClick={() => {
-            setBusy(true)
-            void govApi.scanStorage()
-              .then(r => props.onMessage(`存储扫描完成：可回收 ${Math.round(r.reclaimableBytes / 1024)} KB`))
-              .catch(e => props.onMessage(e instanceof Error ? e.message : String(e)))
-              .finally(() => setBusy(false))
-          }}>扫描待回收产物</button>
+          <h3 className="gov-section-title">素材库路径与安全回收</h3>
+          <div className="topbar-group">
+            <button type="button" className="btn btn-ghost btn-xs" disabled={busy} onClick={() => {
+              setBusy(true)
+              void Promise.all([govApi.scanStorage(), runMediaGc({ dryRun: true })])
+                .then(([r, mgc]) => {
+                  if (mgc.stats) setMediaStats(mgc.stats)
+                  props.onMessage(`扫描完成：工作区可回收 ${Math.round(r.reclaimableBytes / 1024)} KB；素材库待清理 ${mgc.removedArtifactIds.length} 项 / 孤儿 ${mgc.removedOrphanFiles.length} 个 (${Math.round(mgc.reclaimedBytes / 1024)} KB)`)
+                })
+                .catch(e => props.onMessage(e instanceof Error ? e.message : String(e)))
+                .finally(() => setBusy(false))
+            }}>预演回收</button>
+            <button type="button" className="btn btn-xs" disabled={busy} onClick={() => {
+              setBusy(true)
+              void runMediaGc({ dryRun: false })
+                .then(mgc => {
+                  if (mgc.stats) setMediaStats(mgc.stats)
+                  props.onMessage(`已安全回收 ${mgc.removedArtifactIds.length} 项过期未引用素材与 ${mgc.removedOrphanFiles.length} 个孤儿文件，释放 ${Math.round(mgc.reclaimedBytes / 1024)} KB（保留置顶与活跃引用 ${mgc.keptArtifactIds.length} 项）`)
+                })
+                .catch(e => props.onMessage(e instanceof Error ? e.message : String(e)))
+                .finally(() => setBusy(false))
+            }}>执行安全回收</button>
+          </div>
         </div>
         <div className="gov-card">
-          <div className="gov-row-sub mono">存放路径：&lt;stateDir&gt;/media-blobs/（按内容寻址，不写入记忆 Git 仓，对编码工位仅开放只读 @引用）</div>
+          <div className="gov-row-sub mono">
+            存放路径：{mediaStats?.mediaDir ?? '<stateDir>/media-blobs/'}（按 SHA-256 存盘，不入记忆 Git 仓，仅对工位开放只读 @引用）
+          </div>
+          {mediaStats && (
+            <div className="gov-row-sub mono">
+              当前索引 {mediaStats.artifactCount} 项（置顶 {mediaStats.pinnedCount}）· 物理文件 {mediaStats.blobFileCount} 个 · 占用 {Math.round(mediaStats.totalBytes / 1024)} KB
+            </div>
+          )}
         </div>
       </section>
     </div>

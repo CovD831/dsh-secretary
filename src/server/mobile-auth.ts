@@ -6,7 +6,7 @@ import type { StateStore } from '../storage/state-store.ts'
 import type { MobileTunnelStatusView } from './cloudflared-tunnel.ts'
 import {
   authorizeLoopbackFallback, COOKIE_NAME, detectLocalEndpoints, extractClientIp,
-  hasForbiddenCsrfCt, hasSameOrigin, isA2aPublicPath, isInboundWebhookPath, isLoopbackOnlyPath, isPhysicalLoopback,
+  hasForbiddenCsrfCt, hasSameOrigin, isA2aPublicPath, isInboundWebhookPath, isLoopbackOnlyPath, isMuseMcpPath, isPhysicalLoopback,
   MUTATING_METHODS, parseBearerToken, parseCookie,
   type GateResult, type MobileDeviceView, type MobileNodeIdentityView, type MobileReachableEndpoint,
 } from './mobile-net.ts'
@@ -60,6 +60,7 @@ export class MobileAuthService {
   private wanProvider?: WanContextProvider
   private a2aEnabledChecker?: () => boolean
   private inboundRemoteChecker?: () => boolean
+  private museRemoteChecker?: () => boolean
 
   constructor(opts: { readonly store: StateStore; readonly now?: () => Date }) {
     this.store = opts.store
@@ -71,6 +72,8 @@ export class MobileAuthService {
   isA2aEnabled(): boolean { return Boolean(this.a2aEnabledChecker?.()) }
   setInboundRemoteChecker(checker: () => boolean): void { this.inboundRemoteChecker = checker }
   isInboundRemoteEnabled(): boolean { return Boolean(this.inboundRemoteChecker?.()) }
+  setMuseRemoteChecker(checker: () => boolean): void { this.museRemoteChecker = checker }
+  isMuseRemoteEnabled(): boolean { return Boolean(this.museRemoteChecker?.()) }
 
   private readConfig(): StoredMobileConfig { return this.store.getRaw<StoredMobileConfig>(KV_MOBILE_CONFIG) ?? {} }
 
@@ -273,6 +276,12 @@ export class MobileAuthService {
       if (hasForbiddenCsrfCt(req, method)) return { ok: false, status: 415, body: { error: 'Unsupported Media Type' } }
       if (isPhysicalLoopback(req)) return { ok: true, isLoopback: true }
       if (!this.inboundRemoteChecker?.()) return { ok: false, status: 403, body: { error: 'Inbound remote webhook is disabled' } }
+      return { ok: true, isLoopback: false }
+    }
+    if (isMuseMcpPath(pathname)) {
+      if (hasForbiddenCsrfCt(req, method)) return { ok: false, status: 415, body: { error: 'Unsupported Media Type' } }
+      if (isPhysicalLoopback(req)) return { ok: true, isLoopback: true }
+      if (!this.museRemoteChecker?.()) return { ok: false, status: 403, body: { error: 'Muse remote MCP is disabled' } }
       return { ok: true, isLoopback: false }
     }
     if (isPhysicalLoopback(req)) {

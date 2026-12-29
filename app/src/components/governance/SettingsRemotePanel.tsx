@@ -2,6 +2,7 @@
 import { Smartphone } from 'lucide-react'
 import { useState } from 'react'
 import { MobilePairModal } from './MobilePairModal'
+import { MuseRemoteSection } from './MuseRemoteSection'
 import { SettingsInboundSignalsCard } from './SettingsInboundSignalsCard'
 import { SettingsNotificationsPanel } from './SettingsNotificationsPanel'
 
@@ -20,6 +21,10 @@ export function SettingsRemotePanel(props: { readonly onMessage: (msg: string) =
         <div className="gov-row-sub">
           过渡期支持 Mac 常开 + cloudflared 隧道与 Tailscale 跨机接入；目标态由公网 VPS 中继持久化边缘信箱承接 Mac 合盖期的移动端与 Muse 入站。
         </div>
+      </section>
+
+      <section className="gov-section" data-setting-id="ops-muse-remote">
+        <MuseRemoteSection onMessage={props.onMessage} />
       </section>
 
       <SettingsInboundSignalsCard onMessage={props.onMessage} />

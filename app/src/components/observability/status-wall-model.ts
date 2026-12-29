@@ -1,4 +1,5 @@
 /** 四栏实态状态墙投影模型：按真实运行态归入「需要你 / 运行中 / 外部等待与休眠 / 已完成」，复用线程排序与待验收状态。 */
+import type { MediaJobView, MuseTaskView } from '../../lib/api-media-muse.ts'
 import { formatHumanError } from '../../lib/feed-digest.ts'
 import { isThreadPendingReview } from '../../lib/thread-review-state.ts'
 import type { BlockedPrereqKind, RulingItem, TaskRecord, ThreadRecord, WatchItem, WorkerHarnessId } from '../../types.ts'
@@ -39,6 +40,8 @@ export interface StatusWallProjectionInput {
   readonly tasks?: readonly TaskRecord[]
   readonly rulings: readonly RulingItem[]
   readonly watches?: readonly WatchItem[]
+  readonly mediaJobs?: readonly MediaJobView[]
+  readonly museTasks?: readonly MuseTaskView[]
   readonly secBusy: boolean
   readonly nowMs?: number
   readonly lingerMs?: number
@@ -176,7 +179,9 @@ function classifyTaskCard(task: TaskRecord, rulingByTarget: ReadonlyMap<string, 
 export function projectToStatusWall(input: StatusWallProjectionInput): StatusWallProjectionResult {
   const pendingRulings = input.rulings.filter(r => !r.status || r.status === 'pending')
   const rulingByTarget = new Map<string, RulingItem>()
+  const rulingById = new Map<string, RulingItem>()
   for (const r of pendingRulings) {
+    rulingById.set(r.id, r)
     if (r.taskId && r.kind !== 'secretary_ask' && !rulingByTarget.has(r.taskId)) rulingByTarget.set(r.taskId, r)
   }
 
@@ -202,6 +207,46 @@ export function projectToStatusWall(input: StatusWallProjectionInput): StatusWal
     }
     if (t.endedAt && Number.isFinite(endedMs) && nowMs - endedMs <= lingerMs && (t.status === 'completed' || t.status === 'failed' || t.status === 'error')) {
       cards.push(classifyTaskCard(t, rulingByTarget))
+    }
+  }
+
+  for (const j of input.mediaJobs ?? []) {
+    if (j.status === 'cancelled' || j.status === 'unmeasured') continue
+    const linkedRuling = j.rulingId ? rulingById.get(j.rulingId) : undefined
+    if (linkedRuling) claimedRulingIds.add(linkedRuling.id)
+    if (j.status === 'blocked_prereq' || j.status === 'failed') {
+      cards.push({
+        id: `media:${j.id}`, source: 'generator', column: 'needs_you',
+        title: `${j.kind.toUpperCase()} 生成 · ${j.prompt.slice(0, 32)}`,
+        subtitle: j.error || j.notice || '媒体生成需要处理或补齐额度',
+        tag: j.status === 'blocked_prereq' ? '生成受阻' : '生成失败',
+        updatedAt: j.updatedAt, ...(linkedRuling ? { ruling: linkedRuling, ...(linkedRuling.prereqKind ? { prereqKind: linkedRuling.prereqKind } : {}) } : {}),
+      })
+    } else if (j.status === 'queued' || j.status === 'running' || j.status === 'polling') {
+      cards.push({
+        id: `media:${j.id}`, source: 'generator', column: 'running',
+        title: `${j.kind.toUpperCase()} · ${j.prompt.slice(0, 36)}`,
+        subtitle: `${j.providerId ?? 'auto'} · ${j.model ?? j.protocol ?? j.kind}`,
+        tag: j.status === 'polling' ? '轮询产出中' : '生成中', updatedAt: j.updatedAt,
+      })
+    } else if (j.status === 'completed') {
+      cards.push({
+        id: `media:${j.id}`, source: 'generator', column: 'completed',
+        title: `${j.kind.toUpperCase()} · ${j.prompt.slice(0, 36)}`,
+        subtitle: `${j.artifactIds?.length ?? 0} 个产物已落盘 media-blobs`,
+        tag: '已生成', updatedAt: j.updatedAt,
+      })
+    }
+  }
+
+  for (const mt of input.museTasks ?? []) {
+    if (mt.status === 'cancelled') continue
+    if (mt.status === 'acked' && mt.ackStatus === 'failed') {
+      cards.push({ id: `muse:${mt.id}`, source: 'muse', column: 'needs_you', title: `Muse · ${mt.title}`, subtitle: mt.ackError || mt.prompt, tag: 'Muse 失败', updatedAt: mt.updatedAt })
+    } else if (mt.status === 'queued' || mt.status === 'leased') {
+      cards.push({ id: `muse:${mt.id}`, source: 'muse', column: 'waiting_dormant', title: `Muse · ${mt.title}`, subtitle: mt.prompt, tag: mt.status === 'leased' ? 'Muse 执行中' : 'Muse 待拉取', updatedAt: mt.updatedAt })
+    } else if (mt.status === 'acked' && mt.ackStatus === 'completed') {
+      cards.push({ id: `muse:${mt.id}`, source: 'muse', column: 'completed', title: `Muse · ${mt.title}`, subtitle: mt.ackSummary || mt.prompt, tag: 'Muse 已回执', updatedAt: mt.updatedAt })
     }
   }
 

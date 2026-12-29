@@ -2,7 +2,7 @@
 import { randomBytes } from 'node:crypto'
 import { scrubVaultAndRedact } from './vault-scrub.ts'
 
-export type InboundPlatform = 'wechat' | 'qq' | 'telegram' | 'custom'
+export type InboundPlatform = 'wechat' | 'qq' | 'telegram' | 'muse' | 'custom'
 export type InboundPriority = 'P0' | 'P1' | 'P2'
 export type InboundSourceKind = 'im-gateway' | 'generic'
 
@@ -49,9 +49,9 @@ export type ParsedInboundEnvelope =
       readonly items: readonly InboundDigestChatItem[]
     }
 
-const PLATFORMS = new Set<InboundPlatform>(['wechat', 'qq', 'telegram', 'custom'])
+const PLATFORMS = new Set<InboundPlatform>(['wechat', 'qq', 'telegram', 'muse', 'custom'])
 const PRIORITIES = new Set<InboundPriority>(['P0', 'P1', 'P2'])
-export const PLATFORM_LABELS: Record<InboundPlatform, string> = { wechat: '微信', qq: 'QQ', telegram: 'Telegram', custom: '外部源' }
+export const PLATFORM_LABELS: Record<InboundPlatform, string> = { wechat: '微信', qq: 'QQ', telegram: 'Telegram', muse: 'Muse', custom: '外部源' }
 
 const httpErr = (statusCode: number, msg: string) => Object.assign(new Error(msg), { statusCode })
 const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v))

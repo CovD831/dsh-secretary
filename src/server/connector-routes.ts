@@ -9,6 +9,8 @@ import type { PrivateVaultStore } from '../runtime/connectors/vault-items.ts'
 import type { EgoAccountRegistry } from '../runtime/ego-browser/accounts.ts'
 import type { PeerEnvoyStore } from '../runtime/interconnect/envoy-store.ts'
 import type { McpRegistry } from '../runtime/mcp-registry.ts'
+import type { MediaBlobStore } from '../runtime/media/index.ts'
+import type { MuseBridge } from '../runtime/muse/muse-bridge.ts'
 import type { ProviderManager } from '../runtime/providers.ts'
 import type { WebSearchConfigStore } from '../runtime/web-search-store.ts'
 import type { WorkspaceDef } from '../workspaces/index.ts'
@@ -21,6 +23,8 @@ export interface ConnectorRoutesExtras {
   readonly webSearch?: WebSearchConfigStore
   readonly egoAccounts?: EgoAccountRegistry
   readonly envoyStore?: PeerEnvoyStore
+  readonly mediaStore?: MediaBlobStore
+  readonly museBridge?: MuseBridge
   readonly getWorkspaces?: () => readonly WorkspaceDef[]
   readonly stateDir?: string
   readonly now?: () => Date
@@ -115,7 +119,8 @@ export function createConnectorRoutes(connectors: ConnectorGateway, extras?: Con
           stateDir: extras?.stateDir ?? connectors.vault.stateDir,
           providers: extras?.providers, connectors, webSearch: extras?.webSearch,
           egoAccounts: extras?.egoAccounts, mcp: extras?.mcp, envoyStore: extras?.envoyStore,
-          vaultItems: extras?.vaultItems, workspaces: extras?.getWorkspaces?.() ?? [], now: extras?.now,
+          vaultItems: extras?.vaultItems, mediaStore: extras?.mediaStore, museBridge: extras?.museBridge,
+          workspaces: extras?.getWorkspaces?.() ?? [], now: extras?.now,
         }))
         return true
       }
